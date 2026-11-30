@@ -136,7 +136,9 @@ pnpm exec playwright-core install chromium
 node scripts/verify-x86-cross-clang.mjs /path/to/bundle/cross-toolchain.v1.json out/x86-qualification
 ```
 
-The output directory must be empty. The probe loads the built public SDK in a Chromium Worker,
+The output directory must be empty. The probe records a skipped C++23 stacktrace case when
+the selected GNU library does not advertise the feature. Use `--require-stacktrace` before
+the manifest path to require it, as the frozen bundle's CI check does. The probe loads the built public SDK in a Chromium Worker,
 compiles C and GNU C++/PBDS programs, checks AVX2 assembly/object output, and verifies that a failed compile
 does not return stale bytes. On Linux x64 it also runs the generated baseline executables
 with stdin and checks stdout. It writes the artifacts and `qualification.json`, including
