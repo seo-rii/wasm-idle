@@ -198,8 +198,8 @@ describe('compile-only x86-64 Clang host', () => {
 		const compiler = await createCrossClangCompiler(bundle().options);
 		try {
 			for (const [language, standards] of [
-				['c', ['c89', 'gnu89', 'c90', 'gnu90', 'c2y', 'gnu2y']],
-				['cpp', ['c++26', 'gnu++26', 'c++2c', 'gnu++2c']]
+				['c', ['c89', 'gnu89', 'c90', 'gnu90', 'c18', 'gnu18', 'c2x', 'gnu2x', 'c2y', 'gnu2y']],
+				['cpp', ['c++98', 'gnu++98', 'c++03', 'gnu++03', 'c++26', 'gnu++26', 'c++2c', 'gnu++2c']]
 			] as const) {
 				for (const standard of standards) {
 					expect(compiler.compile({ code: '', language, standard }).argv).toContain(`-std=${standard}`);
