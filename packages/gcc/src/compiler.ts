@@ -19,6 +19,8 @@ import {
 	gccSysrootTree,
 	mountGccSysroot,
 	mountGccPch,
+	matchesGccPchWorkspace,
+	watchGccPchWorkspace,
 	requireGccDirectoryTraversal,
 	type GccSysrootDirectory
 } from './sysroot-fs.js';
@@ -236,7 +238,13 @@ export async function createGccCompiler(
 		CrossGccTool,
 		{ factory?: GccModuleFactory; revoke(): void; wasm: WebAssembly.Module }
 	>();
-	let precompiled: { flags: readonly string[]; bytes: Uint8Array } | undefined;
+	let precompiled:
+		| {
+				flags: readonly string[];
+				bytes: Uint8Array;
+				workspaceLookups: Map<string, number>;
+		  }
+		| undefined;
 	let stdModulesFiles: ReadonlyMap<string, Uint8Array> | undefined;
 	let disposed = false,
 		active = false;
@@ -345,7 +353,8 @@ export async function createGccCompiler(
 			tool: CrossGccTool;
 			argv: readonly string[];
 			output: string;
-			precompiledHeader?: Uint8Array;
+			precompiledHeader?: NonNullable<typeof precompiled>;
+			preparePch?: { directories: readonly string[]; lookups: Map<string, number> };
 			coverageNote?: { path: string; dataPath: string };
 		}[],
 		files: readonly { path: string; contents: Uint8Array }[],
@@ -525,7 +534,6 @@ export async function createGccCompiler(
 					!(module.HEAPU8 instanceof Uint8Array)
 				)
 					throw new Error(`GCC ${stage.tool} has an incompatible Emscripten interface`);
-				if (manifest.target === 'x86_64-linux-gnu') requireGccDirectoryTraversal(module.FS);
 				module.FS.mkdirTree('/workspace');
 				module.FS.mkdirTree('/tmp');
 				if (stage.output === pchPath) module.FS.mkdirTree(`${pchDirectory}/bits`);
@@ -562,12 +570,20 @@ export async function createGccCompiler(
 							// GCC mmap writes into MEMFS: each frontend owns a fresh BMI copy.
 							module.FS.writeFile(path, Uint8Array.from(bytes), { canOwn: true });
 				}
-				// GCC maps a PCH privately, so the shared bytes are copied, never modified.
-				if (stage.precompiledHeader)
-					mountGccPch(module.FS, pchPath, stage.precompiledHeader);
 				module.FS.chdir('/workspace');
+				if (manifest.target === 'x86_64-linux-gnu') requireGccDirectoryTraversal(module.FS);
+				const argv = [...stage.argv];
+				const pch = stage.precompiledHeader;
+				if (pch && matchesGccPchWorkspace(module.FS, pch.workspaceLookups)) {
+					mountGccPch(module.FS, pchPath, pch.bytes);
+					argv.splice(argv.indexOf('-isystem'), 0, '-isystem', pchDirectory);
+				}
+				if (stage.preparePch?.directories.length) {
+					for (const dir of stage.preparePch.directories) module.FS.mkdirTree(dir);
+					watchGccPchWorkspace(module.FS, stage.preparePch.lookups);
+				}
 				try {
-					const status = module.callMain([...stage.argv]);
+					const status = module.callMain([...argv]);
 					if (typeof status === 'number') exitCode = status;
 				} catch (error) {
 					if (
@@ -585,7 +601,7 @@ export async function createGccCompiler(
 					throw new Error('GCC tool returned an invalid exit code');
 				results.push({
 					tool: stage.tool,
-					argv: [...stage.argv],
+					argv,
 					exitCode,
 					milliseconds: performance.now() - start,
 					peakMemoryBytes: module.HEAPU8.byteLength
@@ -676,11 +692,12 @@ export async function createGccCompiler(
 			!request ||
 			typeof request !== 'object' ||
 			Object.keys(request).some(
-				(key) => !['cpu', 'optimization', 'standard', 'defines'].includes(key)
+				(key) =>
+					!['cpu', 'optimization', 'standard', 'defines', 'includePaths'].includes(key)
 			)
 		)
 			throw new Error('Unsupported GCC precompiled header option');
-		const { frontEndFlags } = gccCompilePlan(
+		const { frontEndFlags, includePaths } = gccCompilePlan(
 			{ ...request, code: '', language: 'cpp', emit: 'assembly' },
 			manifest,
 			sysroot
@@ -698,6 +715,7 @@ export async function createGccCompiler(
 			});
 		if (!header) throw new Error('GCC sysroot has no bits/stdc++.h');
 		precompiled = undefined;
+		const workspaceLookups = new Map<string, number>();
 		const result = await run(
 			[
 				{
@@ -706,11 +724,12 @@ export async function createGccCompiler(
 						...frontEndFlags,
 						header,
 						'-o',
-						'/workspace/stdc++.h.s',
+						'/tmp/stdc++.h.s',
 						'--output-pch',
 						pchPath
 					],
-					output: pchPath
+					output: pchPath,
+					preparePch: { directories: includePaths, lookups: workspaceLookups }
 				}
 			],
 			[]
@@ -718,7 +737,7 @@ export async function createGccCompiler(
 		if (!result.workspace) return result;
 		const { workspace } = result;
 		const bytes = workspace.get(pchPath)!;
-		precompiled = { flags: frontEndFlags, bytes };
+		precompiled = { flags: frontEndFlags, bytes, workspaceLookups };
 		return {
 			exitCode: result.exitCode,
 			stdout: result.stdout,
@@ -758,17 +777,7 @@ export async function createGccCompiler(
 						!flags.every((flag, index) => flag === pch.flags[index])
 					)
 						return stage;
-					const include = stage.argv.indexOf('-isystem');
-					return {
-						...stage,
-						argv: [
-							...stage.argv.slice(0, include),
-							'-isystem',
-							pchDirectory,
-							...stage.argv.slice(include)
-						],
-						precompiledHeader: pch.bytes
-					};
+					return { ...stage, precompiledHeader: pch };
 				}),
 				plan.files,
 				'simd' in plan && plan.simd,

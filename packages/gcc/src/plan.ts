@@ -28,11 +28,16 @@ const reservedNames = new Set([
 	'program.elf'
 ]);
 
+// Linux PATH_MAX includes the terminating NUL. UTF-16 code units encode to at most three bytes each.
+export function gccLinuxPathTooLong(path: string) {
+	return path.length > 4095 || (path.length > 1365 && encoder.encode(path).length > 4095);
+}
+
 export function gccRelativePath(value: unknown, linux = false): string {
 	if (
 		typeof value !== 'string' ||
 		!value ||
-		value.length > 4096 ||
+		(linux ? gccLinuxPathTooLong(value) : value.length > 4096) ||
 		/[\\\x00-\x1f]/u.test(value) ||
 		value
 			.split('/')
@@ -168,8 +173,6 @@ export function gccCompileInputs(
 			throw new Error('Invalid GCC macro definition; use NAME or NAME=value');
 		return `-D${definition}`;
 	});
-	if (request.preprocessed && definitions.length)
-		throw new Error('GCC macro definitions require ordinary source, not preprocessed input');
 	if (
 		request.sources !== undefined &&
 		(!Array.isArray(request.sources) || request.sources.length > 63)
@@ -188,6 +191,15 @@ export function gccCompileInputs(
 		}
 		return gccRelativePath(unit, linux);
 	});
+	if (
+		request.preprocessed &&
+		definitions.length &&
+		!(
+			linux &&
+			request.sources?.some((unit) => typeof unit === 'object' && unit.preprocessed === false)
+		)
+	)
+		throw new Error('GCC macro definitions require ordinary source, not preprocessed input');
 	if (new Set(sources).size !== sources.length) throw new Error('Duplicate GCC translation unit');
 	if (sources.length && emit !== 'executable')
 		throw new Error('Additional GCC translation units require executable output');
@@ -350,7 +362,13 @@ export function gccCompilePlan(
 			const object = `/tmp/${stem}.o`;
 			stages.push({
 				tool: 'as',
-				argv: ['--64', '-o', object, assembly],
+				argv: [
+					'--64',
+					...includePaths.flatMap((dir) => ['-I', dir]),
+					'-o',
+					object,
+					assembly
+				],
 				output: object
 			});
 			objects.push(object);
@@ -408,6 +426,7 @@ export function gccCompilePlan(
 		emit,
 		fileName: stages.at(-1)!.output.split('/').at(-1)!,
 		// A precompiled header is valid only for these exact front-end flags.
-		frontEndFlags
+		frontEndFlags,
+		includePaths
 	};
 }
