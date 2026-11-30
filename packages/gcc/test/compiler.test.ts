@@ -2148,6 +2148,26 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		}
 	});
 
+	it('applies defines to ordinary helpers when the main unit is preprocessed', async () => {
+		const compiler = await createCrossGccCompiler(bundle().options);
+		const request = {
+			code: '', language: 'c' as const, preprocessed: true, defines: ['ANSWER=42'],
+			files: [{ path: 'helper.c', contents: 'int helper = ANSWER;' }]
+		};
+		try {
+			const result = await compiler.compile({
+				...request, sources: [{ path: 'helper.c', preprocessed: false }]
+			});
+			const [main, helper] = result.stages.filter(({ tool }) => tool === 'cc1');
+			expect(main.argv).not.toContain('-DANSWER=42');
+			expect(helper.argv).toContain('-DANSWER=42');
+			await expect(compiler.compile({ ...request, sources: ['helper.c'] }))
+				.rejects.toThrow('macro definitions require ordinary source');
+		} finally {
+			compiler.dispose();
+		}
+	});
+
 	it('enforces Linux NAME_MAX in UTF-8 bytes for each project file component', async () => {
 		const compiler = await createCrossGccCompiler(bundle().options);
 		try {

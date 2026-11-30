@@ -168,8 +168,6 @@ export function gccCompileInputs(
 			throw new Error('Invalid GCC macro definition; use NAME or NAME=value');
 		return `-D${definition}`;
 	});
-	if (request.preprocessed && definitions.length)
-		throw new Error('GCC macro definitions require ordinary source, not preprocessed input');
 	if (
 		request.sources !== undefined &&
 		(!Array.isArray(request.sources) || request.sources.length > 63)
@@ -188,6 +186,11 @@ export function gccCompileInputs(
 		}
 		return gccRelativePath(unit, linux);
 	});
+	if (
+		request.preprocessed && definitions.length &&
+		!(linux && request.sources?.some((unit) => typeof unit === 'object' && unit.preprocessed === false))
+	)
+		throw new Error('GCC macro definitions require ordinary source, not preprocessed input');
 	if (new Set(sources).size !== sources.length) throw new Error('Duplicate GCC translation unit');
 	if (sources.length && emit !== 'executable')
 		throw new Error('Additional GCC translation units require executable output');
