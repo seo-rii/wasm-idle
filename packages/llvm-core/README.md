@@ -99,6 +99,8 @@ The `wasm-llvm` cross producer supplies the separately deployed `clang.wasm`, `l
 and `sysroot.tar`. This requires a compiler with the X86 backend and an ELF-capable LLD;
 the default WASI compiler bundle cannot be reused. The GNU/Linux sysroot supplies real
 glibc, GCC runtime and libstdc++ headers/libraries, including `bits/stdc++.h` and PBDS.
+Bundles missing the declared GCC installation can still emit objects and assembly for
+sources independent of its headers. Linking requires the declared GNU version.
 Executable builds link the sysroot's static libatomic for operations such as 16-byte atomics and libresolv for resolver functions when those archives are present. C++ executables also link available libstdc++exp and libstdc++fs archives for features such as stacktrace and the Filesystem TS.
 All assets and the manifest require exact SHA-256 pins. Raw asset paths are relative to
 the manifest. Per-asset and extracted-sysroot limits default to 512 MiB and are configurable.

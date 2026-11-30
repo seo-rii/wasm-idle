@@ -219,6 +219,7 @@ describe('compile-only x86-64 Clang host', () => {
 			try {
 				const result = compiler.compile({ code: '', emit });
 				expect(result.argv.includes('-fno-addrsig')).toBe(emit === 'assembly');
+				expect(result.argv).toContain('--gcc-toolchain=/bin/clang');
 				expect(result.artifact?.format).toBe(format);
 				expect(result.artifact?.bytes).toEqual(output);
 				expect(result.argv).toContain('-fno-pie');
@@ -227,6 +228,21 @@ describe('compile-only x86-64 Clang host', () => {
 			}
 			finally { compiler.dispose(); }
 		}
+	});
+
+	it.each([
+		['usr/include/stdio.h', true], ['usr/lib/gcc/x86_64-linux-gnu/14/crtbegin.o', false],
+		['usr/lib/gcc/x86_64-linux-gnu/14/64/crtbegin.o', false]
+	] as const)('checks the GCC marker at %s (explicit manifest: %s)', async (archivePath, explicit) => {
+		const gccInstallation = '/sysroot/usr/lib/gcc/x86_64-linux-gnu/14';
+		const fixture = bundle({ archivePath, output: elf(1), fileName: 'program.o' });
+		const bytes = encoder.encode(JSON.stringify({ ...fixture.manifest, ...(explicit && { gccInstallation }) }));
+		fixture.files.set('cross-toolchain.v1.json', bytes);
+		const compiler = await createCrossClangCompiler({ ...fixture.options, manifestSha256: hash(bytes) });
+		try {
+			const flag = archivePath.endsWith('crtbegin.o') ? `--gcc-install-dir=${gccInstallation}` : '--gcc-toolchain=/bin/clang';
+			expect(compiler.compile({ code: '', emit: 'object' }).argv).toContain(flag);
+		} finally { compiler.dispose(); }
 	});
 
 	it.each([

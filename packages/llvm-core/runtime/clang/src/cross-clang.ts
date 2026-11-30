@@ -257,7 +257,7 @@ function workspaceBuffer(contents: string | Uint8Array, remaining: number): Arra
 	return new Uint8Array(new Uint8Array(viewBuffer.call(contents), viewOffset.call(contents), length)).buffer;
 }
 
-function compilePlan(request: CrossClangCompileRequest, manifest: CrossClangManifest, linkLibraries: Record<'c' | 'cpp', readonly string[]>) {
+function compilePlan(request: CrossClangCompileRequest, manifest: CrossClangManifest, linkLibraries: Record<'c' | 'cpp', readonly string[]>, standalone: boolean) {
 	const source = request?.code;
 	if (typeof source !== 'string') throw new Error('Cross Clang requires source text');
 	for (const key of Object.keys(request)) {
@@ -285,8 +285,10 @@ function compilePlan(request: CrossClangCompileRequest, manifest: CrossClangMani
 		remaining -= contents.byteLength;
 		files.push({ path, contents });
 	}
+	// A regular file as the search prefix prevents discovery of a different GCC.
+	const gcc = standalone && emit !== 'executable' ? `--gcc-toolchain=${manifest.compilerPath}` : `--gcc-install-dir=${manifest.gccInstallation}`;
 	const argv = [manifest.compilerPath, `--target=${target}`, `--sysroot=${manifest.sysrootPath}`,
-		`--gcc-install-dir=${manifest.gccInstallation}`, `-resource-dir=${manifest.resourceDir}`,
+		gcc, `-resource-dir=${manifest.resourceDir}`,
 		`-march=${cpu}`, `-O${optimization}`, `-std=${standard}`, '-fno-pie', '-fdiagnostics-color=never',
 		'-x', language === 'c' ? 'c' : 'c++'];
 	if (language === 'cpp') argv.push('--driver-mode=g++', '-stdlib=libstdc++');
@@ -372,6 +374,7 @@ export async function createCrossClangCompiler(options: CreateCrossClangCompiler
 	});
 	if (!seen.size) throw new Error('Cross Clang sysroot is empty');
 	const gcc = manifest.gccInstallation.slice(manifest.sysrootPath.length + 1);
+	const standalone = !seen.has(`${gcc}/crtbegin.o`) && !seen.has(`${gcc}/64/crtbegin.o`);
 	const commonLibraries: string[] = [];
 	if (seen.has(`${gcc}/libatomic.a`)) commonLibraries.push('-latomic');
 	if (seen.has('usr/lib/x86_64-linux-gnu/libresolv.a') || seen.has('lib/x86_64-linux-gnu/libresolv.a')) commonLibraries.push('-lresolv');
@@ -443,7 +446,7 @@ export async function createCrossClangCompiler(options: CreateCrossClangCompiler
 		compile(request) {
 			if (!host) throw new Error('Cross Clang compiler is disposed');
 			if (active) throw new Error('Cross Clang compiler is busy');
-			const plan = compilePlan(request, manifest, linkLibraries), workspace = new Directory(new Map());
+			const plan = compilePlan(request, manifest, linkLibraries, standalone), workspace = new Directory(new Map());
 			for (const file of plan.files) addFile(workspace, file.path, file.contents, false);
 			active = { root: new Directory(new Map([['sysroot', sysroot], ['bin', toolsDirectory], ['tmp', new Directory(new Map())], ['workspace', workspace]])), stdout: '', stderr: '', diagnosticBytes: 0 };
 			try {
