@@ -373,8 +373,9 @@ export async function createCrossClangCompiler(options: CreateCrossClangCompiler
 		}
 	});
 	if (!seen.size) throw new Error('Cross Clang sysroot is empty');
-	const gcc = manifest.gccInstallation.slice(manifest.sysrootPath.length + 1);
-	const standalone = !seen.has(`${gcc}/crtbegin.o`) && !seen.has(`${gcc}/64/crtbegin.o`);
+	let gcc = manifest.gccInstallation.slice(manifest.sysrootPath.length + 1);
+	if (seen.has(`${gcc}/64/crtbegin.o`)) gcc += '/64';
+	const standalone = !seen.has(`${gcc}/crtbegin.o`);
 	const commonLibraries: string[] = [];
 	if (seen.has(`${gcc}/libatomic.a`)) commonLibraries.push('-latomic');
 	if (seen.has('usr/lib/x86_64-linux-gnu/libresolv.a') || seen.has('lib/x86_64-linux-gnu/libresolv.a')) commonLibraries.push('-lresolv');

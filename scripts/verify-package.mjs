@@ -85,7 +85,7 @@ export const scenarios = [
 		// Cross Clang workspace and tool handling add 1,614 installed bytes.
 		// Checking directory traversal in the Clang host adds 1,705 installed bytes.
 		// The x86 Clang working file and shared ELF check bring the root install to 7,670,047 bytes / 877 files.
-		// The packed x86 SDKs bring this install to 7,672,019 bytes.
+		// The packed x86 SDKs bring this install to 7,672,107 bytes.
 		budget: { maxBytes: 7672832, maxFiles: 877, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',

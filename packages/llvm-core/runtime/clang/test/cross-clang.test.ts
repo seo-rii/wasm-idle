@@ -99,19 +99,23 @@ function tool(output = elf(), fileName = 'program.elf', noOutput = false): Uint8
 		...section(11, [1, 0, ...constant(0), 0x0b, ...unsigned(data.length), ...data])
 	]);
 }
-function tar(path = 'usr/include/stdio.h') {
-	const bytes = new Uint8Array(2048);
-	bytes.set(encoder.encode(path));
-	for (const offset of [100, 108, 116]) bytes.set(encoder.encode('0000000\0'), offset);
-	bytes.set(encoder.encode('00000000000\0'), 136);
-	bytes.set(encoder.encode('00000000001\0'), 124);
-	bytes[156] = 48; bytes.set(encoder.encode('ustar\0'), 257); bytes[512] = 10;
-	bytes.fill(32, 148, 156);
-	const checksum = bytes.subarray(0, 512).reduce((sum, value) => sum + value, 0);
-	bytes.set(encoder.encode(`${checksum.toString(8).padStart(6, '0')}\0 `), 148);
-	return bytes;
+function tar(paths: string | readonly string[] = 'usr/include/stdio.h') {
+	const entries = typeof paths === 'string' ? [paths] : paths;
+	const archive = new Uint8Array((entries.length + 1) * 1024);
+	for (const [index, path] of entries.entries()) {
+		const bytes = archive.subarray(index * 1024, (index + 1) * 1024);
+		bytes.set(encoder.encode(path));
+		for (const offset of [100, 108, 116]) bytes.set(encoder.encode('0000000\0'), offset);
+		bytes.set(encoder.encode('00000000000\0'), 136);
+		bytes.set(encoder.encode('00000000001\0'), 124);
+		bytes[156] = 48; bytes.set(encoder.encode('ustar\0'), 257); bytes[512] = 10;
+		bytes.fill(32, 148, 156);
+		const checksum = bytes.subarray(0, 512).reduce((sum, value) => sum + value, 0);
+		bytes.set(encoder.encode(`${checksum.toString(8).padStart(6, '0')}\0 `), 148);
+	}
+	return archive;
 }
-function bundle(options: { output?: Uint8Array; fileName?: string; archivePath?: string; noOutput?: boolean } = {}) {
+function bundle(options: { output?: Uint8Array; fileName?: string; archivePath?: string | readonly string[]; noOutput?: boolean } = {}) {
 	const assets = { clang: tool(options.output, options.fileName, options.noOutput), lld: tool(), sysroot: tar(options.archivePath) };
 	const manifest = {
 		schemaVersion: 1, kind: 'clang-x86_64-linux-gnu', host: 'wasm32-wasip1', target: 'x86_64-unknown-linux-gnu',
@@ -259,6 +263,17 @@ describe('compile-only x86-64 Clang host', () => {
 		try {
 			expect(objectCompiler.compile({ code: '', emit: 'object' }).argv).not.toContain(flag);
 		} finally { objectCompiler.dispose(); }
+	});
+
+	it.each(['', '64/'])('detects optional archives in %s with a selected 64 multilib', async subdir => {
+		const gcc = 'usr/lib/gcc/x86_64-linux-gnu/14/';
+		const names = ['libatomic.a', 'libstdc++exp.a', 'libstdc++fs.a'];
+		const paths = ['crtbegin.o', '64/crtbegin.o', ...names.map(name => subdir + name)];
+		const compiler = await createCrossClangCompiler(bundle({ archivePath: paths.map(path => gcc + path) }).options);
+		try {
+			const { argv } = compiler.compile({ code: '' });
+			for (const flag of ['-latomic', '-lstdc++exp', '-lstdc++fs']) expect(argv.includes(flag)).toBe(subdir === '64/');
+		} finally { compiler.dispose(); }
 	});
 
 	it.each(['c', 'cpp'] as const)('links the GNU atomic runtime for %s executables when the pinned sysroot contains it', async language => {
