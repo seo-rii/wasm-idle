@@ -15,8 +15,10 @@ import { executionCommand } from './verify-x86-cross-native.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const argv = process.argv.slice(2);
+const requireStacktrace = argv[0] === '--require-stacktrace';
+if (requireStacktrace) argv.shift();
 if (argv.includes('--help')) {
-	console.log('Usage: node scripts/verify-x86-cross-clang.mjs /path/to/cross-toolchain.v1.json [output-directory]\n\nBuild @wasm-idle/core and @wasm-idle/llvm-core first. Requires a real wasm-llvm x86-64 bundle and installed Chromium.\nOn Linux x64, also verifies the generated programs with stdin/stdout. Install qemu-user when the execution host lacks a requested SIMD profile.');
+	console.log('Usage: node scripts/verify-x86-cross-clang.mjs [--require-stacktrace] /path/to/cross-toolchain.v1.json [output-directory]\n\nBuild @wasm-idle/core and @wasm-idle/llvm-core first. Requires a real wasm-llvm x86-64 bundle and installed Chromium.\nOn Linux x64, also verifies the generated programs with stdin/stdout. Install qemu-user when the execution host lacks a requested SIMD profile.');
 	process.exit(0);
 }
 if (argv.length < 1 || argv.length > 2) throw new Error('Expected a producer manifest path and optional fresh output directory; see --help');
@@ -61,7 +63,18 @@ int main() {
 	},
 	{
 		name: 'cpp-stacktrace', language: 'cpp', standard: 'c++23', emit: 'executable', cpu: 'x86-64',
-		code: '#include <cstdio>\n#include <stacktrace>\nint main() { if (std::stacktrace::current().empty()) return 1; std::puts("trace"); }\n',
+		code: `#include <cstdio>
+#if __has_include(<version>)
+#include <version>
+#endif
+#if defined(__cpp_lib_stacktrace) && __cpp_lib_stacktrace >= 202011L
+#include <stacktrace>
+int main() { if (std::stacktrace::current().empty()) return 1; std::puts("trace"); }
+#else
+#pragma message("qualification: __cpp_lib_stacktrace unavailable")
+int main() {}
+#endif
+`,
 		stdin: '', stdout: 'trace\n'
 	},
 	{
@@ -223,6 +236,11 @@ self.onmessage = async ({ data }) => {
 		assert.equal(result.name, fixture.name);
 		assert.equal(result.exitCode, 0, `${fixture.name}: ${result.stderr}`);
 		assert(result.artifact, `${fixture.name}: no output artifact`);
+		if (fixture.name === 'cpp-stacktrace' && result.stderr.includes('qualification: __cpp_lib_stacktrace unavailable')) {
+			assert(!requireStacktrace, 'The pinned GNU library must support C++23 stacktrace');
+			report.cases.push({ name: fixture.name, status: 'skipped', reason: 'The selected GNU library does not advertise __cpp_lib_stacktrace' });
+			continue;
+		}
 		assert.equal(result.artifact.target, 'x86_64-unknown-linux-gnu');
 		assert.equal(result.artifact.cpu, fixture.cpu);
 		const bytes = Buffer.from(result.artifact.bytesBase64, 'base64');

@@ -19,6 +19,7 @@ export interface CrossClangManifest {
 	readonly target: 'x86_64-unknown-linux-gnu';
 	readonly sysrootPath: '/sysroot';
 	readonly gccToolchain: '/sysroot/usr';
+	readonly gccInstallation: string;
 	readonly resourceDir: string;
 	readonly compilerPath: '/bin/clang';
 	readonly linkerPath: '/bin/ld.lld';
@@ -85,20 +86,27 @@ const fixedManifest = {
 } as const;
 
 // A UTF-16 code unit uses at most three UTF-8 bytes.
-function tooLongComponent(name: string): boolean {
-	return name.length > 255 || (name.length > 85 && encoder.encode(name).length > 255);
+function exceedsByteLength(name: string, limit: number): boolean {
+	return name.length > limit || (name.length * 3 > limit && encoder.encode(name).length > limit);
 }
 
 // The WASI shim lexically removes "." and ".." before looking up any inode.
 // POSIX requires every preceding component to resolve to an existing directory.
-function traversalError(root: Directory, path: string): number {
-	if (!/(?:^|\/)\.\.?(?:\/|$)/u.test(path) && (path.length <= 85 || !path.split('/').some(tooLongComponent))) return 0;
+function traversalError(fd: OpenDirectory, path: string): number {
+	// WASI libc resolves the working directory and strips leading "./".
+	// The root fd only sees the resulting workspace-relative filename.
+	if (path.length * 3 > 4095) {
+		const lookup = fd instanceof PreopenDirectory && path.startsWith('workspace/')
+			? path.slice('workspace/'.length) : path;
+		if (exceedsByteLength(lookup, 4095)) return wasi.ERRNO_NAMETOOLONG;
+	}
+	if (!/(?:^|\/)\.\.?(?:\/|$)/u.test(path) && (path.length <= 85 || !path.split('/').some(part => exceedsByteLength(part, 255)))) return 0;
 	if (path.startsWith('/')) return wasi.ERRNO_NOTCAPABLE;
 	if (path.includes('\0')) return wasi.ERRNO_INVAL;
-	const parts = path.split('/'), directories = [root];
+	const parts = path.split('/'), directories = [fd.dir];
 	for (let i = 0; i < parts.length; i++) {
 		const part = parts[i];
-		if (tooLongComponent(part)) return wasi.ERRNO_NAMETOOLONG;
+		if (exceedsByteLength(part, 255)) return wasi.ERRNO_NAMETOOLONG;
 		if (part === '..') {
 			if (directories.length === 1) return wasi.ERRNO_NOTCAPABLE;
 			directories.pop();
@@ -115,11 +123,11 @@ function traversalError(root: Directory, path: string): number {
 function checkLookupPaths(fd: OpenDirectory): OpenDirectory {
 	const stat = fd.path_filestat_get.bind(fd), open = fd.path_open.bind(fd);
 	fd.path_filestat_get = (flags, path) => {
-		const ret = traversalError(fd.dir, path);
+		const ret = traversalError(fd, path);
 		return ret ? { ret, filestat: null } : stat(flags, path);
 	};
 	fd.path_open = (dirflags, path, ...flags) => {
-		const ret = traversalError(fd.dir, path);
+		const ret = traversalError(fd, path);
 		if (ret) return { ret, fd_obj: null };
 		const result = open(dirflags, path, ...flags);
 		if (result.fd_obj instanceof OpenDirectory) checkLookupPaths(result.fd_obj);
@@ -156,10 +164,10 @@ function record(value: unknown, label: string): Record<string, unknown> {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid cross Clang ${label}`);
 	return value as Record<string, unknown>;
 }
-function text(value: unknown, label: string): string {
-	if (typeof value !== 'string' || !value || value.length > 4096 || value.includes('\0')) throw new Error(`Invalid cross Clang ${label}`);
+function text(value: unknown, label: string, maxBytes = 4096): string {
+	if (typeof value !== 'string' || !value || value.length > maxBytes || value.includes('\0')) throw new Error(`Invalid cross Clang ${label}`);
 	const bytes = encoder.encode(value);
-	if (bytes.length > 4096 || textDecoder.decode(bytes) !== value) throw new Error(`Invalid cross Clang ${label}`);
+	if (bytes.length > maxBytes || textDecoder.decode(bytes) !== value) throw new Error(`Invalid cross Clang ${label}`);
 	return value;
 }
 function digest(value: unknown): string {
@@ -167,8 +175,8 @@ function digest(value: unknown): string {
 	return value;
 }
 function relativePath(value: unknown): string {
-	const path = text(value, 'path');
-	if (path.includes('\\') || path.split('/').some(part => !part || part === '.' || part === '..' || tooLongComponent(part))) throw new Error(`Invalid cross Clang relative path: ${path}`);
+	const path = text(value, 'path', 4095);
+	if (path.includes('\\') || path.split('/').some(part => !part || part === '.' || part === '..' || exceedsByteLength(part, 255))) throw new Error(`Invalid cross Clang relative path: ${path}`);
 	return path;
 }
 
@@ -196,9 +204,13 @@ export function parseCrossClangManifest(value: unknown): CrossClangManifest {
 		distribution: text(inputGnu.distribution, 'distribution'), source: text(inputGnu.source, 'GNU source'),
 		licenses: Object.freeze(inputGnu.licenses.map(value => text(value, 'GNU license')))
 	});
+	if (!/^\d+(?:\.\d+){0,2}$/u.test(gnu.gccVersion)) throw new Error('Invalid cross Clang GCC version');
+	// Older v1 manifests identify this directory only by their GNU version.
+	const gccInstallation = `/sysroot/usr/lib/gcc/x86_64-linux-gnu/${gnu.gccVersion}`;
+	if (root.gccInstallation !== undefined && root.gccInstallation !== gccInstallation) throw new Error('Invalid cross Clang GCC installation');
 	const status = record(root.qualification, 'qualification').status;
 	if (status !== 'unverified' && status !== 'verified') throw new Error('Invalid cross Clang qualification status');
-	return Object.freeze({ ...fixedManifest, resourceDir, assets: Object.freeze(assets),
+	return Object.freeze({ ...fixedManifest, gccInstallation, resourceDir, assets: Object.freeze(assets),
 		cpuProfiles: Object.freeze(['x86-64', 'x86-64-v3'] as const), gnu, qualification: Object.freeze({ status }) });
 }
 
@@ -245,7 +257,7 @@ function workspaceBuffer(contents: string | Uint8Array, remaining: number): Arra
 	return new Uint8Array(new Uint8Array(viewBuffer.call(contents), viewOffset.call(contents), length)).buffer;
 }
 
-function compilePlan(request: CrossClangCompileRequest, manifest: CrossClangManifest, linkLibraries: Record<'c' | 'cpp', readonly string[]>) {
+function compilePlan(request: CrossClangCompileRequest, manifest: CrossClangManifest, linkLibraries: Record<'c' | 'cpp', readonly string[]>, standalone: boolean) {
 	const source = request?.code;
 	if (typeof source !== 'string') throw new Error('Cross Clang requires source text');
 	for (const key of Object.keys(request)) {
@@ -256,8 +268,8 @@ function compilePlan(request: CrossClangCompileRequest, manifest: CrossClangMani
 	if (!['c', 'cpp'].includes(language) || !manifest.cpuProfiles.includes(cpu) || !['executable', 'object', 'assembly'].includes(emit) || !['0', '1', '2', '3', 's'].includes(optimization)) throw new Error('Invalid cross Clang compilation profile');
 	const standard = request.standard ?? (language === 'c' ? 'gnu17' : 'gnu++20');
 	const standards = language === 'c'
-		? ['c89', 'gnu89', 'c90', 'gnu90', 'c99', 'gnu99', 'c11', 'gnu11', 'c17', 'gnu17', 'c23', 'gnu23', 'c2y', 'gnu2y']
-		: ['c++11', 'gnu++11', 'c++14', 'gnu++14', 'c++17', 'gnu++17', 'c++20', 'gnu++20', 'c++23', 'gnu++23', 'c++26', 'gnu++26', 'c++2c', 'gnu++2c'];
+		? ['c89', 'gnu89', 'c90', 'gnu90', 'c99', 'gnu99', 'c11', 'gnu11', 'c17', 'gnu17', 'c18', 'gnu18', 'c2x', 'gnu2x', 'c23', 'gnu23', 'c2y', 'gnu2y']
+		: ['c++98', 'gnu++98', 'c++03', 'gnu++03', 'c++11', 'gnu++11', 'c++14', 'gnu++14', 'c++17', 'gnu++17', 'c++20', 'gnu++20', 'c++23', 'gnu++23', 'c++26', 'gnu++26', 'c++2c', 'gnu++2c'];
 	if (!standards.includes(standard)) throw new Error('Unsupported cross Clang language standard');
 	const fileName = emit === 'assembly' ? 'program.s' : emit === 'object' ? 'program.o' : 'program.elf';
 	const main = language === 'c' ? 'main.c' : 'main.cpp';
@@ -273,8 +285,10 @@ function compilePlan(request: CrossClangCompileRequest, manifest: CrossClangMani
 		remaining -= contents.byteLength;
 		files.push({ path, contents });
 	}
+	// A regular file as the search prefix prevents discovery of a different GCC.
+	const gcc = standalone && emit !== 'executable' ? `--gcc-toolchain=${manifest.compilerPath}` : `--gcc-install-dir=${manifest.gccInstallation}`;
 	const argv = [manifest.compilerPath, `--target=${target}`, `--sysroot=${manifest.sysrootPath}`,
-		`--gcc-toolchain=${manifest.gccToolchain}`, `-resource-dir=${manifest.resourceDir}`,
+		gcc, `-resource-dir=${manifest.resourceDir}`,
 		`-march=${cpu}`, `-O${optimization}`, `-std=${standard}`, '-fno-pie', '-fdiagnostics-color=never',
 		'-x', language === 'c' ? 'c' : 'c++'];
 	if (language === 'cpp') argv.push('--driver-mode=g++', '-stdlib=libstdc++');
@@ -359,7 +373,9 @@ export async function createCrossClangCompiler(options: CreateCrossClangCompiler
 		}
 	});
 	if (!seen.size) throw new Error('Cross Clang sysroot is empty');
-	const gcc = `usr/lib/gcc/x86_64-linux-gnu/${manifest.gnu.gccVersion}`;
+	let gcc = manifest.gccInstallation.slice(manifest.sysrootPath.length + 1);
+	if (seen.has(`${gcc}/64/crtbegin.o`)) gcc += '/64';
+	const standalone = !seen.has(`${gcc}/crtbegin.o`);
 	const commonLibraries: string[] = [];
 	if (seen.has(`${gcc}/libatomic.a`)) commonLibraries.push('-latomic');
 	if (seen.has('usr/lib/x86_64-linux-gnu/libresolv.a') || seen.has('lib/x86_64-linux-gnu/libresolv.a')) commonLibraries.push('-lresolv');
@@ -431,7 +447,7 @@ export async function createCrossClangCompiler(options: CreateCrossClangCompiler
 		compile(request) {
 			if (!host) throw new Error('Cross Clang compiler is disposed');
 			if (active) throw new Error('Cross Clang compiler is busy');
-			const plan = compilePlan(request, manifest, linkLibraries), workspace = new Directory(new Map());
+			const plan = compilePlan(request, manifest, linkLibraries, standalone), workspace = new Directory(new Map());
 			for (const file of plan.files) addFile(workspace, file.path, file.contents, false);
 			active = { root: new Directory(new Map([['sysroot', sysroot], ['bin', toolsDirectory], ['tmp', new Directory(new Map())], ['workspace', workspace]])), stdout: '', stderr: '', diagnosticBytes: 0 };
 			try {

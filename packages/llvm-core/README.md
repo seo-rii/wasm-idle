@@ -99,7 +99,10 @@ The `wasm-llvm` cross producer supplies the separately deployed `clang.wasm`, `l
 and `sysroot.tar`. This requires a compiler with the X86 backend and an ELF-capable LLD;
 the default WASI compiler bundle cannot be reused. The GNU/Linux sysroot supplies real
 glibc, GCC runtime and libstdc++ headers/libraries, including `bits/stdc++.h` and PBDS.
+Bundles missing the declared GCC installation can still emit objects and assembly for
+sources independent of its headers. Linking requires the declared GNU version.
 Executable builds link the sysroot's static libatomic for operations such as 16-byte atomics and libresolv for resolver functions when those archives are present. C++ executables also link available libstdc++exp and libstdc++fs archives for features such as stacktrace and the Filesystem TS.
+With `64/crtbegin.o`, Clang selects the GCC archives in `64/`.
 All assets and the manifest require exact SHA-256 pins. Raw asset paths are relative to
 the manifest. Per-asset and extracted-sysroot limits default to 512 MiB and are configurable.
 The manifest's `qualification.status` is producer metadata; release qualification must
@@ -112,9 +115,12 @@ All three output modes compile with `-fno-pie` for the static Linux target.
 `emit: 'object'` and `'assembly'` return `program.o` and `program.s`. Assembly output disables
 LLVM address-significance directives so GNU `as` can assemble the generated instructions. Executable builds
 return a checked little-endian x86-64 ELF `program.elf`. C defaults to GNU17 and C++ to
-GNU++20. The Clang 22 bundle also supports ISO/GNU C89 and C90, C2y, and C++26
-(including the C++2c spelling). Select dialects using `standard`, such as `gnu89`, `c2y`,
-or `gnu++26`. Additional headers/data can be supplied as `files` with relative workspace paths. Each filename or directory component is limited to 255 UTF-8 bytes.
+GNU++20. The Clang 22 bundle also supports ISO/GNU C89, C90, C2y, C++98, C++03
+and C++26, including the C18, C2x and C++2c dialect aliases. Select dialects using `standard`, such as `gnu89`, `c2y`,
+or `gnu++26`. Additional headers/data can be supplied as `files` with relative workspace paths.
+Workspace-relative names allow 4,095 UTF-8 bytes, with 255 bytes per component. WASI libc
+normalizes lookups before the host sees them. Native Linux counts the extra two bytes of
+Clang's `./` header-search prefix or the eleven bytes of an explicit `/workspace/` prefix.
 Workspace files use the Unix epoch as their modification time, including for the C/C++ preprocessor’s `__TIMESTAMP__`.
 The main file (`main.c` / `main.cpp`) and selected output filename are reserved. Workspaces
 are limited to 16 MiB and 1,024 additional files; captured diagnostics are limited to 4 MiB.
@@ -136,7 +142,9 @@ pnpm exec playwright-core install chromium
 node scripts/verify-x86-cross-clang.mjs /path/to/bundle/cross-toolchain.v1.json out/x86-qualification
 ```
 
-The output directory must be empty. The probe loads the built public SDK in a Chromium Worker,
+The output directory must be empty. The probe records a skipped C++23 stacktrace case when
+the selected GNU library does not advertise the feature. Use `--require-stacktrace` before
+the manifest path to require it, as the frozen bundle's CI check does. The probe loads the built public SDK in a Chromium Worker,
 compiles C and GNU C++/PBDS programs, checks AVX2 assembly/object output, and verifies that a failed compile
 does not return stale bytes. On Linux x64 it also runs the generated baseline executables
 with stdin and checks stdout. It writes the artifacts and `qualification.json`, including

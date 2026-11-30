@@ -74,7 +74,7 @@ jobs:
                   PINS
             - name: Qualify Clang in Chromium and run the generated ELF programs
               run: |
-                  node scripts/verify-x86-cross-clang.mjs "$RUNNER_TEMP/bundles/clang/cross-toolchain.v1.json" "$RUNNER_TEMP/x86-results/clang"
+                  node scripts/verify-x86-cross-clang.mjs --require-stacktrace "$RUNNER_TEMP/bundles/clang/cross-toolchain.v1.json" "$RUNNER_TEMP/x86-results/clang"
             - name: Qualify GCC in Chromium and run its multi-source and CPU cases
               run: |
                   manifest="$RUNNER_TEMP/bundles/gcc/gcc-toolchain.v1.json"

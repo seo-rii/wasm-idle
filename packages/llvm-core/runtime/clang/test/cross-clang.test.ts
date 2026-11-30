@@ -99,19 +99,23 @@ function tool(output = elf(), fileName = 'program.elf', noOutput = false): Uint8
 		...section(11, [1, 0, ...constant(0), 0x0b, ...unsigned(data.length), ...data])
 	]);
 }
-function tar(path = 'usr/include/stdio.h') {
-	const bytes = new Uint8Array(2048);
-	bytes.set(encoder.encode(path));
-	for (const offset of [100, 108, 116]) bytes.set(encoder.encode('0000000\0'), offset);
-	bytes.set(encoder.encode('00000000000\0'), 136);
-	bytes.set(encoder.encode('00000000001\0'), 124);
-	bytes[156] = 48; bytes.set(encoder.encode('ustar\0'), 257); bytes[512] = 10;
-	bytes.fill(32, 148, 156);
-	const checksum = bytes.subarray(0, 512).reduce((sum, value) => sum + value, 0);
-	bytes.set(encoder.encode(`${checksum.toString(8).padStart(6, '0')}\0 `), 148);
-	return bytes;
+function tar(paths: string | readonly string[] = 'usr/include/stdio.h') {
+	const entries = typeof paths === 'string' ? [paths] : paths;
+	const archive = new Uint8Array((entries.length + 1) * 1024);
+	for (const [index, path] of entries.entries()) {
+		const bytes = archive.subarray(index * 1024, (index + 1) * 1024);
+		bytes.set(encoder.encode(path));
+		for (const offset of [100, 108, 116]) bytes.set(encoder.encode('0000000\0'), offset);
+		bytes.set(encoder.encode('00000000000\0'), 136);
+		bytes.set(encoder.encode('00000000001\0'), 124);
+		bytes[156] = 48; bytes.set(encoder.encode('ustar\0'), 257); bytes[512] = 10;
+		bytes.fill(32, 148, 156);
+		const checksum = bytes.subarray(0, 512).reduce((sum, value) => sum + value, 0);
+		bytes.set(encoder.encode(`${checksum.toString(8).padStart(6, '0')}\0 `), 148);
+	}
+	return archive;
 }
-function bundle(options: { output?: Uint8Array; fileName?: string; archivePath?: string; noOutput?: boolean } = {}) {
+function bundle(options: { output?: Uint8Array; fileName?: string; archivePath?: string | readonly string[]; noOutput?: boolean } = {}) {
 	const assets = { clang: tool(options.output, options.fileName, options.noOutput), lld: tool(), sysroot: tar(options.archivePath) };
 	const manifest = {
 		schemaVersion: 1, kind: 'clang-x86_64-linux-gnu', host: 'wasm32-wasip1', target: 'x86_64-unknown-linux-gnu',
@@ -146,7 +150,9 @@ describe('compile-only x86-64 Clang host', () => {
 			launchedArgv.push([...this.args]);
 			return start.call(this, instance);
 		});
-		const fixture = bundle(), directory = process.env.WASM_IDLE_CLANG_HOST_FIXTURE_DIR!;
+		// The driver recognizes an explicit GCC installation from its crtbegin.o.
+		const fixture = bundle({ archivePath: 'usr/lib/gcc/x86_64-linux-gnu/14/crtbegin.o' });
+		const directory = process.env.WASM_IDLE_CLANG_HOST_FIXTURE_DIR!;
 		for (const [name, sha256] of [
 			['clang', 'e0b548b70e13ad9620c1f47a1ef3f552b74cea586866ef1d8dcc0558c87f50e3'],
 			['lld', '3da2fc3d37702d3d56bce834672912334e36d245efaf97fbdda7e4b5e810134a']
@@ -178,7 +184,7 @@ describe('compile-only x86-64 Clang host', () => {
 			const result = compiler.compile({ code: 'int main() {}', cpu: 'x86-64-v3', optimization: '3' });
 			expect(result.exitCode).toBe(0); expect(result.stdout).toBe('compiler stdout\n');
 			expect(result.artifact).toMatchObject({ target: 'x86_64-unknown-linux-gnu', format: 'elf-executable', cpu: 'x86-64-v3', fileName: 'program.elf', bytes: elf() });
-			expect(result.argv).toEqual(expect.arrayContaining(['--target=x86_64-unknown-linux-gnu', '-march=x86-64-v3', '-O3', '--driver-mode=g++', '-stdlib=libstdc++', '-static', '-fno-pie', '--ld-path=/bin/ld.lld']));
+			expect(result.argv).toEqual(expect.arrayContaining(['--target=x86_64-unknown-linux-gnu', '--gcc-install-dir=/sysroot/usr/lib/gcc/x86_64-linux-gnu/14', '-march=x86-64-v3', '-O3', '--driver-mode=g++', '-stdlib=libstdc++', '-static', '-fno-pie', '--ld-path=/bin/ld.lld']));
 			expect(result.argv).not.toContain('-latomic');
 			expect(compiler.identity.sysrootSha256).toBe(fixture.manifest.assets.sysroot.sha256);
 			expect(preparedCalls).toBeGreaterThanOrEqual(2);
@@ -196,8 +202,8 @@ describe('compile-only x86-64 Clang host', () => {
 		const compiler = await createCrossClangCompiler(bundle().options);
 		try {
 			for (const [language, standards] of [
-				['c', ['c89', 'gnu89', 'c90', 'gnu90', 'c2y', 'gnu2y']],
-				['cpp', ['c++26', 'gnu++26', 'c++2c', 'gnu++2c']]
+				['c', ['c89', 'gnu89', 'c90', 'gnu90', 'c18', 'gnu18', 'c2x', 'gnu2x', 'c2y', 'gnu2y']],
+				['cpp', ['c++98', 'gnu++98', 'c++03', 'gnu++03', 'c++26', 'gnu++26', 'c++2c', 'gnu++2c']]
 			] as const) {
 				for (const standard of standards) {
 					expect(compiler.compile({ code: '', language, standard }).argv).toContain(`-std=${standard}`);
@@ -217,6 +223,7 @@ describe('compile-only x86-64 Clang host', () => {
 			try {
 				const result = compiler.compile({ code: '', emit });
 				expect(result.argv.includes('-fno-addrsig')).toBe(emit === 'assembly');
+				expect(result.argv).toContain('--gcc-toolchain=/bin/clang');
 				expect(result.artifact?.format).toBe(format);
 				expect(result.artifact?.bytes).toEqual(output);
 				expect(result.argv).toContain('-fno-pie');
@@ -225,6 +232,21 @@ describe('compile-only x86-64 Clang host', () => {
 			}
 			finally { compiler.dispose(); }
 		}
+	});
+
+	it.each([
+		['usr/include/stdio.h', true], ['usr/lib/gcc/x86_64-linux-gnu/14/crtbegin.o', false],
+		['usr/lib/gcc/x86_64-linux-gnu/14/64/crtbegin.o', false]
+	] as const)('checks the GCC marker at %s (explicit manifest: %s)', async (archivePath, explicit) => {
+		const gccInstallation = '/sysroot/usr/lib/gcc/x86_64-linux-gnu/14';
+		const fixture = bundle({ archivePath, output: elf(1), fileName: 'program.o' });
+		const bytes = encoder.encode(JSON.stringify({ ...fixture.manifest, ...(explicit && { gccInstallation }) }));
+		fixture.files.set('cross-toolchain.v1.json', bytes);
+		const compiler = await createCrossClangCompiler({ ...fixture.options, manifestSha256: hash(bytes) });
+		try {
+			const flag = archivePath.endsWith('crtbegin.o') ? `--gcc-install-dir=${gccInstallation}` : '--gcc-toolchain=/bin/clang';
+			expect(compiler.compile({ code: '', emit: 'object' }).argv).toContain(flag);
+		} finally { compiler.dispose(); }
 	});
 
 	it.each([
@@ -241,6 +263,17 @@ describe('compile-only x86-64 Clang host', () => {
 		try {
 			expect(objectCompiler.compile({ code: '', emit: 'object' }).argv).not.toContain(flag);
 		} finally { objectCompiler.dispose(); }
+	});
+
+	it.each(['', '64/'])('detects optional archives in %s with a selected 64 multilib', async subdir => {
+		const gcc = 'usr/lib/gcc/x86_64-linux-gnu/14/';
+		const names = ['libatomic.a', 'libstdc++exp.a', 'libstdc++fs.a'];
+		const paths = ['crtbegin.o', '64/crtbegin.o', ...names.map(name => subdir + name)];
+		const compiler = await createCrossClangCompiler(bundle({ archivePath: paths.map(path => gcc + path) }).options);
+		try {
+			const { argv } = compiler.compile({ code: '' });
+			for (const flag of ['-latomic', '-lstdc++exp', '-lstdc++fs']) expect(argv.includes(flag)).toBe(subdir === '64/');
+		} finally { compiler.dispose(); }
 	});
 
 	it.each(['c', 'cpp'] as const)('links the GNU atomic runtime for %s executables when the pinned sysroot contains it', async language => {
@@ -351,7 +384,10 @@ describe('compile-only x86-64 Clang host', () => {
 					['dir/../missing/../config.h', wasi.ERRNO_NOENT], ['leaf/.', wasi.ERRNO_NOTDIR],
 					['dir/.//../config.h', wasi.ERRNO_SUCCESS],
 					['子'.repeat(85), wasi.ERRNO_SUCCESS], ['子'.repeat(85) + 'a', wasi.ERRNO_NAMETOOLONG],
-					['missing/' + 'a'.repeat(256), wasi.ERRNO_NOENT]
+					['missing/' + 'a'.repeat(256), wasi.ERRNO_NOENT],
+					['.//' + './'.repeat(2042) + 'config.h', wasi.ERRNO_SUCCESS], // 4095 bytes
+					['./'.repeat(2044) + 'config.h', wasi.ERRNO_NAMETOOLONG],
+					[('子'.repeat(85) + '/').repeat(16), wasi.ERRNO_NAMETOOLONG]
 				] as const) {
 					expect(fd.path_filestat_get(0, prefix + path).ret, path).toBe(errno);
 					expect(fd.path_open(0, prefix + path, 0, read, 0n, 0).ret, path).toBe(errno);
@@ -372,6 +408,17 @@ describe('compile-only x86-64 Clang host', () => {
 			const files = ['한.h', '\uFEFF한.h'].map(path => ({ path, contents: '' }));
 			expect(compiler.compile({ code: '', files }).exitCode).toBe(0);
 			expect(() => compiler.compile({ code: '', files: [{ path: '\ud800.h', contents: '' }] })).toThrow('path');
+		} finally { compiler.dispose(); }
+	});
+
+	it('bounds workspace paths by their complete UTF-8 length', async () => {
+		const compiler = await createCrossClangCompiler(bundle().options);
+		try {
+			const boundary = ('子'.repeat(85) + '/').repeat(15) + '子'.repeat(85);
+			expect(encoder.encode(boundary)).toHaveLength(4095);
+			expect(compiler.compile({ code: '', files: [{ path: boundary, contents: '' }] }).exitCode).toBe(0);
+			const tooLong = boundary.slice(0, -1) + '/abc';
+			expect(() => compiler.compile({ code: '', files: [{ path: tooLong, contents: '' }] })).toThrow('path');
 		} finally { compiler.dispose(); }
 	});
 
@@ -513,6 +560,11 @@ describe('compile-only x86-64 Clang host', () => {
 
 	it('rejects incompatible manifests and returns an immutable independent snapshot', () => {
 		const { manifest } = bundle(), parsed = parseCrossClangManifest(manifest);
+		const gccInstallation = '/sysroot/usr/lib/gcc/x86_64-linux-gnu/14';
+		expect(parsed.gccInstallation).toBe(gccInstallation);
+		expect(parseCrossClangManifest({ ...manifest, gccInstallation }).gccInstallation).toBe(gccInstallation);
+		expect(() => parseCrossClangManifest({ ...manifest, gccInstallation: '/sysroot/usr/lib/gcc/x86_64-linux-gnu/16' })).toThrow('GCC installation');
+		expect(() => parseCrossClangManifest({ ...manifest, gnu: { ...manifest.gnu, gccVersion: '../16' } })).toThrow('GCC version');
 		manifest.assets.clang.sha256 = '0'.repeat(64);
 		expect(parsed.assets.clang.sha256).not.toBe(manifest.assets.clang.sha256);
 		expect(Object.isFrozen(parsed.assets.clang)).toBe(true);
