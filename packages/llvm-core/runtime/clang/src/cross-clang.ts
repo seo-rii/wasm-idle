@@ -93,11 +93,11 @@ function exceedsByteLength(name: string, limit: number): boolean {
 // The WASI shim lexically removes "." and ".." before looking up any inode.
 // POSIX requires every preceding component to resolve to an existing directory.
 function traversalError(fd: OpenDirectory, path: string): number {
-	// Clang searches its source directory as "./". WASI libc replaces that
-	// spelling with "workspace/" when forwarding the lookup to the root fd.
+	// WASI libc resolves the working directory and strips leading "./".
+	// The root fd only sees the resulting workspace-relative filename.
 	if (path.length * 3 > 4095) {
 		const lookup = fd instanceof PreopenDirectory && path.startsWith('workspace/')
-			? './' + path.slice('workspace/'.length) : path;
+			? path.slice('workspace/'.length) : path;
 		if (exceedsByteLength(lookup, 4095)) return wasi.ERRNO_NAMETOOLONG;
 	}
 	if (!/(?:^|\/)\.\.?(?:\/|$)/u.test(path) && (path.length <= 85 || !path.split('/').some(part => exceedsByteLength(part, 255)))) return 0;

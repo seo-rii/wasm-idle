@@ -347,9 +347,6 @@ describe('compile-only x86-64 Clang host', () => {
 			const root = this.fds[3] as PreopenDirectory;
 			const read = BigInt(wasi.RIGHTS_FD_READ);
 			const workspace = root.path_open(0, 'workspace', wasi.OFLAGS_DIRECTORY, read, 0n, 0).fd_obj as OpenDirectory;
-			const longLookup = './'.repeat(2043) + 'config.h'; // 4094 bytes before Clang's source-directory prefix
-			expect(workspace.path_filestat_get(0, longLookup).ret).toBe(wasi.ERRNO_SUCCESS);
-			expect(root.path_filestat_get(0, 'workspace/' + longLookup).ret).toBe(wasi.ERRNO_NAMETOOLONG);
 			for (const [fd, prefix] of [[root, 'workspace/'], [workspace, '']] as const) {
 				for (const [path, errno] of [
 					['missing/../config.h', wasi.ERRNO_NOENT], ['leaf/../config.h', wasi.ERRNO_NOTDIR],
@@ -357,6 +354,7 @@ describe('compile-only x86-64 Clang host', () => {
 					['dir/.//../config.h', wasi.ERRNO_SUCCESS],
 					['子'.repeat(85), wasi.ERRNO_SUCCESS], ['子'.repeat(85) + 'a', wasi.ERRNO_NAMETOOLONG],
 					['missing/' + 'a'.repeat(256), wasi.ERRNO_NOENT],
+					['.//' + './'.repeat(2042) + 'config.h', wasi.ERRNO_SUCCESS], // 4095 bytes
 					['./'.repeat(2044) + 'config.h', wasi.ERRNO_NAMETOOLONG],
 					[('子'.repeat(85) + '/').repeat(16), wasi.ERRNO_NAMETOOLONG]
 				] as const) {
