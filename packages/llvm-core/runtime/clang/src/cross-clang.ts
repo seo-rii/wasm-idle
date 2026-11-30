@@ -86,20 +86,27 @@ const fixedManifest = {
 } as const;
 
 // A UTF-16 code unit uses at most three UTF-8 bytes.
-function tooLongComponent(name: string): boolean {
-	return name.length > 255 || (name.length > 85 && encoder.encode(name).length > 255);
+function exceedsByteLength(name: string, limit: number): boolean {
+	return name.length > limit || (name.length * 3 > limit && encoder.encode(name).length > limit);
 }
 
 // The WASI shim lexically removes "." and ".." before looking up any inode.
 // POSIX requires every preceding component to resolve to an existing directory.
-function traversalError(root: Directory, path: string): number {
-	if (!/(?:^|\/)\.\.?(?:\/|$)/u.test(path) && (path.length <= 85 || !path.split('/').some(tooLongComponent))) return 0;
+function traversalError(fd: OpenDirectory, path: string): number {
+	// Clang searches its source directory as "./". WASI libc replaces that
+	// spelling with "workspace/" when forwarding the lookup to the root fd.
+	if (path.length * 3 > 4095) {
+		const lookup = fd instanceof PreopenDirectory && path.startsWith('workspace/')
+			? './' + path.slice('workspace/'.length) : path;
+		if (exceedsByteLength(lookup, 4095)) return wasi.ERRNO_NAMETOOLONG;
+	}
+	if (!/(?:^|\/)\.\.?(?:\/|$)/u.test(path) && (path.length <= 85 || !path.split('/').some(part => exceedsByteLength(part, 255)))) return 0;
 	if (path.startsWith('/')) return wasi.ERRNO_NOTCAPABLE;
 	if (path.includes('\0')) return wasi.ERRNO_INVAL;
-	const parts = path.split('/'), directories = [root];
+	const parts = path.split('/'), directories = [fd.dir];
 	for (let i = 0; i < parts.length; i++) {
 		const part = parts[i];
-		if (tooLongComponent(part)) return wasi.ERRNO_NAMETOOLONG;
+		if (exceedsByteLength(part, 255)) return wasi.ERRNO_NAMETOOLONG;
 		if (part === '..') {
 			if (directories.length === 1) return wasi.ERRNO_NOTCAPABLE;
 			directories.pop();
@@ -116,11 +123,11 @@ function traversalError(root: Directory, path: string): number {
 function checkLookupPaths(fd: OpenDirectory): OpenDirectory {
 	const stat = fd.path_filestat_get.bind(fd), open = fd.path_open.bind(fd);
 	fd.path_filestat_get = (flags, path) => {
-		const ret = traversalError(fd.dir, path);
+		const ret = traversalError(fd, path);
 		return ret ? { ret, filestat: null } : stat(flags, path);
 	};
 	fd.path_open = (dirflags, path, ...flags) => {
-		const ret = traversalError(fd.dir, path);
+		const ret = traversalError(fd, path);
 		if (ret) return { ret, fd_obj: null };
 		const result = open(dirflags, path, ...flags);
 		if (result.fd_obj instanceof OpenDirectory) checkLookupPaths(result.fd_obj);
@@ -157,10 +164,10 @@ function record(value: unknown, label: string): Record<string, unknown> {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid cross Clang ${label}`);
 	return value as Record<string, unknown>;
 }
-function text(value: unknown, label: string): string {
-	if (typeof value !== 'string' || !value || value.length > 4096 || value.includes('\0')) throw new Error(`Invalid cross Clang ${label}`);
+function text(value: unknown, label: string, maxBytes = 4096): string {
+	if (typeof value !== 'string' || !value || value.length > maxBytes || value.includes('\0')) throw new Error(`Invalid cross Clang ${label}`);
 	const bytes = encoder.encode(value);
-	if (bytes.length > 4096 || textDecoder.decode(bytes) !== value) throw new Error(`Invalid cross Clang ${label}`);
+	if (bytes.length > maxBytes || textDecoder.decode(bytes) !== value) throw new Error(`Invalid cross Clang ${label}`);
 	return value;
 }
 function digest(value: unknown): string {
@@ -168,8 +175,8 @@ function digest(value: unknown): string {
 	return value;
 }
 function relativePath(value: unknown): string {
-	const path = text(value, 'path');
-	if (path.includes('\\') || path.split('/').some(part => !part || part === '.' || part === '..' || tooLongComponent(part))) throw new Error(`Invalid cross Clang relative path: ${path}`);
+	const path = text(value, 'path', 4095);
+	if (path.includes('\\') || path.split('/').some(part => !part || part === '.' || part === '..' || exceedsByteLength(part, 255))) throw new Error(`Invalid cross Clang relative path: ${path}`);
 	return path;
 }
 

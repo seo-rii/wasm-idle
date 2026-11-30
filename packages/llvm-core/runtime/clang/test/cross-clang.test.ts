@@ -347,13 +347,18 @@ describe('compile-only x86-64 Clang host', () => {
 			const root = this.fds[3] as PreopenDirectory;
 			const read = BigInt(wasi.RIGHTS_FD_READ);
 			const workspace = root.path_open(0, 'workspace', wasi.OFLAGS_DIRECTORY, read, 0n, 0).fd_obj as OpenDirectory;
+			const longLookup = './'.repeat(2043) + 'config.h'; // 4094 bytes before Clang's source-directory prefix
+			expect(workspace.path_filestat_get(0, longLookup).ret).toBe(wasi.ERRNO_SUCCESS);
+			expect(root.path_filestat_get(0, 'workspace/' + longLookup).ret).toBe(wasi.ERRNO_NAMETOOLONG);
 			for (const [fd, prefix] of [[root, 'workspace/'], [workspace, '']] as const) {
 				for (const [path, errno] of [
 					['missing/../config.h', wasi.ERRNO_NOENT], ['leaf/../config.h', wasi.ERRNO_NOTDIR],
 					['dir/../missing/../config.h', wasi.ERRNO_NOENT], ['leaf/.', wasi.ERRNO_NOTDIR],
 					['dir/.//../config.h', wasi.ERRNO_SUCCESS],
 					['子'.repeat(85), wasi.ERRNO_SUCCESS], ['子'.repeat(85) + 'a', wasi.ERRNO_NAMETOOLONG],
-					['missing/' + 'a'.repeat(256), wasi.ERRNO_NOENT]
+					['missing/' + 'a'.repeat(256), wasi.ERRNO_NOENT],
+					['./'.repeat(2044) + 'config.h', wasi.ERRNO_NAMETOOLONG],
+					[('子'.repeat(85) + '/').repeat(16), wasi.ERRNO_NAMETOOLONG]
 				] as const) {
 					expect(fd.path_filestat_get(0, prefix + path).ret, path).toBe(errno);
 					expect(fd.path_open(0, prefix + path, 0, read, 0n, 0).ret, path).toBe(errno);
@@ -374,6 +379,17 @@ describe('compile-only x86-64 Clang host', () => {
 			const files = ['한.h', '\uFEFF한.h'].map(path => ({ path, contents: '' }));
 			expect(compiler.compile({ code: '', files }).exitCode).toBe(0);
 			expect(() => compiler.compile({ code: '', files: [{ path: '\ud800.h', contents: '' }] })).toThrow('path');
+		} finally { compiler.dispose(); }
+	});
+
+	it('bounds workspace paths by their complete UTF-8 length', async () => {
+		const compiler = await createCrossClangCompiler(bundle().options);
+		try {
+			const boundary = ('子'.repeat(85) + '/').repeat(15) + '子'.repeat(85);
+			expect(encoder.encode(boundary)).toHaveLength(4095);
+			expect(compiler.compile({ code: '', files: [{ path: boundary, contents: '' }] }).exitCode).toBe(0);
+			const tooLong = boundary.slice(0, -1) + '/abc';
+			expect(() => compiler.compile({ code: '', files: [{ path: tooLong, contents: '' }] })).toThrow('path');
 		} finally { compiler.dispose(); }
 	});
 
