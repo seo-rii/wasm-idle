@@ -525,7 +525,6 @@ export async function createGccCompiler(
 					!(module.HEAPU8 instanceof Uint8Array)
 				)
 					throw new Error(`GCC ${stage.tool} has an incompatible Emscripten interface`);
-				if (manifest.target === 'x86_64-linux-gnu') requireGccDirectoryTraversal(module.FS);
 				module.FS.mkdirTree('/workspace');
 				module.FS.mkdirTree('/tmp');
 				if (stage.output === pchPath) module.FS.mkdirTree(`${pchDirectory}/bits`);
@@ -566,6 +565,7 @@ export async function createGccCompiler(
 				if (stage.precompiledHeader)
 					mountGccPch(module.FS, pchPath, stage.precompiledHeader);
 				module.FS.chdir('/workspace');
+				if (manifest.target === 'x86_64-linux-gnu') requireGccDirectoryTraversal(module.FS);
 				try {
 					const status = module.callMain([...stage.argv]);
 					if (typeof status === 'number') exitCode = status;

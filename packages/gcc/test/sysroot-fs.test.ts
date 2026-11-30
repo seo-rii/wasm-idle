@@ -70,6 +70,9 @@ it('preserves Emscripten lookup errors and checks the type of intermediate dot c
 		}
 	};
 	requireGccDirectoryTraversal(fs as unknown as GccFileSystem);
+	const prefix = ('子'.repeat(85) + '/').repeat(15);
+	expect(() => fs.lookupPath(prefix + 'x'.repeat(255))).not.toThrow();
+	expect(() => fs.lookupPath(prefix + 'x'.repeat(254) + '/y')).toThrow(expect.objectContaining({ errno: 37 }));
 	expect(() => fs.lookupPath('missing/../file')).toThrow(expect.objectContaining({ errno: 44 }));
 	expect(() => fs.lookupPath('file/./sibling')).toThrow(expect.objectContaining({ errno: 54 }));
 	expect(() => fs.lookupPath('missing/')).toThrow(expect.objectContaining({ errno: 44 }));

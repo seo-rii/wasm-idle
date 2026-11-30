@@ -1,4 +1,5 @@
 import type { GccFileSystem, GccFileSystemNode } from './module-loader.js';
+import { gccLinuxPathTooLong } from './plan.js';
 
 /** Verified sysroot entries. Files are views of the extracted archive bytes. */
 export type GccSysrootDirectory = Map<string, GccSysrootDirectory | Uint8Array>;
@@ -24,6 +25,7 @@ export function requireGccDirectoryTraversal(fs: GccFileSystem) {
 	const lookup = fs.lookupPath?.bind(fs);
 	if (!lookup) return;
 	fs.lookupPath = (path, options) => {
+		if (path && gccLinuxPathTooLong(path)) throw new fs.ErrnoError(37); // ENAMETOOLONG
 		if (path?.includes('/.')) {
 			for (const dot of path.matchAll(/\/\.{1,2}(?=\/|$)/g)) {
 				if (!dot.index) continue;

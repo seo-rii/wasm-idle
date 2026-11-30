@@ -28,11 +28,16 @@ const reservedNames = new Set([
 	'program.elf'
 ]);
 
+// Linux PATH_MAX includes the terminating NUL. UTF-16 code units encode to at most three bytes each.
+export function gccLinuxPathTooLong(path: string) {
+	return path.length > 4095 || (path.length > 1365 && encoder.encode(path).length > 4095);
+}
+
 export function gccRelativePath(value: unknown, linux = false): string {
 	if (
 		typeof value !== 'string' ||
 		!value ||
-		value.length > 4096 ||
+		(linux ? gccLinuxPathTooLong(value) : value.length > 4096) ||
 		/[\\\x00-\x1f]/u.test(value) ||
 		value
 			.split('/')

@@ -2168,9 +2168,17 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		}
 	});
 
-	it('enforces Linux NAME_MAX in UTF-8 bytes for each project file component', async () => {
+	it('enforces Linux NAME_MAX and PATH_MAX in UTF-8 bytes for project files', async () => {
 		const compiler = await createCrossGccCompiler(bundle().options);
 		try {
+			const prefix = ('子'.repeat(85) + '/').repeat(15);
+			for (const last of ['子'.repeat(85), '子'.repeat(85) + '/a']) {
+				const path = prefix + last;
+				const request = { code: '', files: [{ path, contents: '' }] };
+				if (new TextEncoder().encode(path).length === 4095)
+					expect((await compiler.compile(request)).exitCode).toBe(0);
+				else await expect(compiler.compile(request)).rejects.toThrow('relative path');
+			}
 			for (const unit of ['a'.repeat(255), '子'.repeat(85)]) {
 				expect(
 					(
