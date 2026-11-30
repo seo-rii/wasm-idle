@@ -2120,6 +2120,13 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			expect(cc[2].argv).not.toContain('-I');
 			const dirs = cc[0].argv.flatMap((arg, i, argv) => (arg === '-I' ? [argv[i + 1]] : []));
 			expect(dirs).toEqual(['/workspace/includes', '/workspace']);
+			for (const stage of result.stages.filter(({ tool }) => tool === 'as'))
+				expect(stage.argv.slice(1, 5)).toEqual([
+					'-I',
+					'/workspace/includes',
+					'-I',
+					'/workspace'
+				]);
 			expect(result.stages.at(-1)!.argv).toContain('-lstdc++');
 			for (const unit of [
 				{ path: 'x.cpp', language: 'rust' },
@@ -2146,9 +2153,42 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		}
 	});
 
-	it('enforces Linux NAME_MAX in UTF-8 bytes for each project file component', async () => {
+	it('applies defines to ordinary helpers when the main unit is preprocessed', async () => {
+		const compiler = await createCrossGccCompiler(bundle().options);
+		const request = {
+			code: '',
+			language: 'c' as const,
+			preprocessed: true,
+			defines: ['ANSWER=42'],
+			files: [{ path: 'helper.c', contents: 'int helper = ANSWER;' }]
+		};
+		try {
+			const result = await compiler.compile({
+				...request,
+				sources: [{ path: 'helper.c', preprocessed: false }]
+			});
+			const [main, helper] = result.stages.filter(({ tool }) => tool === 'cc1');
+			expect(main.argv).not.toContain('-DANSWER=42');
+			expect(helper.argv).toContain('-DANSWER=42');
+			await expect(compiler.compile({ ...request, sources: ['helper.c'] })).rejects.toThrow(
+				'macro definitions require ordinary source'
+			);
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it('enforces Linux NAME_MAX and PATH_MAX in UTF-8 bytes for project files', async () => {
 		const compiler = await createCrossGccCompiler(bundle().options);
 		try {
+			const prefix = ('子'.repeat(85) + '/').repeat(15);
+			for (const last of ['子'.repeat(85), '子'.repeat(85) + '/a']) {
+				const path = prefix + last;
+				const request = { code: '', files: [{ path, contents: '' }] };
+				if (new TextEncoder().encode(path).length === 4095)
+					expect((await compiler.compile(request)).exitCode).toBe(0);
+				else await expect(compiler.compile(request)).rejects.toThrow('relative path');
+			}
 			for (const unit of ['a'.repeat(255), '子'.repeat(85)]) {
 				expect(
 					(
@@ -2257,6 +2297,7 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			);
 			const precompiled = await compiler.precompileHeader({
 				optimization: '2',
+				includePaths: ['includes', '.'],
 				defines: ['ONLINE_JUDGE=1']
 			});
 			expect(precompiled).toMatchObject({ exitCode: 0, bytes: 4 });
@@ -2264,7 +2305,7 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			expect(precompiled.stages[0].argv.slice(-5)).toEqual([
 				`/sysroot/${header}`,
 				'-o',
-				'/workspace/stdc++.h.s',
+				'/tmp/stdc++.h.s',
 				'--output-pch',
 				'/pch/bits/stdc++.h.gch'
 			]);
@@ -2274,6 +2315,7 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			await compiler.compile({
 				code,
 				traceIncludes: true,
+				includePaths: ['includes', '.'],
 				defines: ['ONLINE_JUDGE=1'],
 				files: [{ path: 'b.cpp', contents: code }],
 				sources: ['b.cpp']
@@ -2292,7 +2334,7 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 				expect(new TextDecoder().decode(call.pchCandidate)).toBe('gpch');
 			}
 			for (const request of [
-				{ code },
+				{ code, defines: ['ONLINE_JUDGE=1'] },
 				{ code, optimization: '0' as const },
 				{ code, standard: 'gnu++17' },
 				{ code, cpu: 'avx2' as const },

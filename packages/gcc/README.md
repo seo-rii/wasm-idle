@@ -775,7 +775,7 @@ the request, including `avx2`; source target pragmas/attributes can override it.
 
 Parsing GNU `bits/stdc++.h` takes most of a typical C++ compilation. When
 `manifest.capabilities.precompiledHeaders` is true, `precompileHeader()` lets the real
-`cc1plus` precompile that header for one C++ profile (`standard`, `optimization`, `cpu` and `defines`,
+`cc1plus` precompile that header for one C++ profile (`standard`, `optimization`, `cpu`, `defines` and ordered `includePaths`,
 with the same defaults as `compile()`):
 
 ```ts
@@ -785,7 +785,9 @@ const result = await compiler.compile({ code: '#include <bits/stdc++.h>\n...' })
 
 The compiler retains one PCH and replaces it on the next call. Later C++ units whose
 front-end flags are identical get `-isystem /pch` first on their include path, as the
-stage `argv` shows. GCC itself decides whether to load it: a PCH is used only when
+stage `argv` shows. Project `-I` directories take precedence. With `includePaths`, warm-up
+records GCC's lookups in empty project directories. If a project file changes a lookup,
+the frontend parses the headers from the current workspace. GCC itself decides whether to load it: a PCH is used only when
 `#include <bits/stdc++.h>` comes before any C/C++ token and the macros and target
 options match. Otherwise GCC parses the header normally. Pass `traceIncludes: true` to
 `compile()` for GCC’s include trace in `result.stderr`. A line beginning with

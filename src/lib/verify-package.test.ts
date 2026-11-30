@@ -186,7 +186,7 @@ describe('package install budgets', () => {
 			Object.fromEntries(scenarios.map((scenario) => [scenario.name, scenario.budget]))
 		).toEqual({
 			'wasm-idle root install': {
-				maxBytes: 7670784,
+				maxBytes: 7671808,
 				maxFiles: 877,
 				maxPackages: 6
 			},
@@ -211,12 +211,12 @@ describe('package install budgets', () => {
 				maxPackages: 25
 			},
 			'@wasm-idle/lsp install': {
-				maxBytes: 5905408,
+				maxBytes: 5907456,
 				maxFiles: 1050,
 				maxPackages: 10
 			},
 			'all public packages/adapters aggregate': {
-				maxBytes: 43453440,
+				maxBytes: 43457536,
 				maxFiles: 3506,
 				maxPackages: 70
 			}

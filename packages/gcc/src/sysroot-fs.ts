@@ -1,4 +1,5 @@
 import type { GccFileSystem, GccFileSystemNode } from './module-loader.js';
+import { gccLinuxPathTooLong } from './plan.js';
 
 /** Verified sysroot entries. Files are views of the extracted archive bytes. */
 export type GccSysrootDirectory = Map<string, GccSysrootDirectory | Uint8Array>;
@@ -24,6 +25,7 @@ export function requireGccDirectoryTraversal(fs: GccFileSystem) {
 	const lookup = fs.lookupPath?.bind(fs);
 	if (!lookup) return;
 	fs.lookupPath = (path, options) => {
+		if (path && gccLinuxPathTooLong(path)) throw new fs.ErrnoError(37); // ENAMETOOLONG
 		if (path?.includes('/.')) {
 			for (const dot of path.matchAll(/\/\.{1,2}(?=\/|$)/g)) {
 				if (!dot.index) continue;
@@ -41,6 +43,38 @@ export function requireGccDirectoryTraversal(fs: GccFileSystem) {
 		}
 		return lookup(path, options);
 	};
+}
+
+// The warm-up workspace contains only empty project include directories. Record the actual
+// header and directory probes, including failed __has_include queries, so a later project
+// can use the PCH only if those names still resolve the same way.
+export function watchGccPchWorkspace(fs: GccFileSystem, paths: Map<string, number>) {
+	const lookup = fs.lookupPath!.bind(fs);
+	fs.lookupPath = (path, options) => {
+		if (options?.parent || !path || (path.startsWith('/') && !path.startsWith('/workspace/')))
+			return lookup(path, options);
+		try {
+			const result = lookup(path, options);
+			paths.set(path, result.node?.mode ?? 0);
+			return result;
+		} catch (error) {
+			paths.set(path, 0);
+			throw error;
+		}
+	};
+}
+
+export function matchesGccPchWorkspace(fs: GccFileSystem, paths: ReadonlyMap<string, number>) {
+	for (const [path, expected] of paths) {
+		let mode = 0;
+		try {
+			mode = fs.lookupPath!(path, { follow: true }).node?.mode ?? 0;
+		} catch (error) {
+			if (!(error instanceof fs.ErrnoError)) throw error;
+		}
+		if (mode !== expected) return false;
+	}
+	return true;
 }
 
 /**
