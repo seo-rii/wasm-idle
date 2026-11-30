@@ -2120,6 +2120,8 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			expect(cc[2].argv).not.toContain('-I');
 			const dirs = cc[0].argv.flatMap((arg, i, argv) => (arg === '-I' ? [argv[i + 1]] : []));
 			expect(dirs).toEqual(['/workspace/includes', '/workspace']);
+			for (const stage of result.stages.filter(({ tool }) => tool === 'as'))
+				expect(stage.argv.slice(1, 5)).toEqual(['-I', '/workspace/includes', '-I', '/workspace']);
 			expect(result.stages.at(-1)!.argv).toContain('-lstdc++');
 			for (const unit of [
 				{ path: 'x.cpp', language: 'rust' },

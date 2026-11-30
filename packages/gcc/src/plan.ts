@@ -350,7 +350,7 @@ export function gccCompilePlan(
 			const object = `/tmp/${stem}.o`;
 			stages.push({
 				tool: 'as',
-				argv: ['--64', '-o', object, assembly],
+				argv: ['--64', ...includePaths.flatMap((dir) => ['-I', dir]), '-o', object, assembly],
 				output: object
 			});
 			objects.push(object);
