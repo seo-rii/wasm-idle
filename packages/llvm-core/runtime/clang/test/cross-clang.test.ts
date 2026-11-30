@@ -146,7 +146,9 @@ describe('compile-only x86-64 Clang host', () => {
 			launchedArgv.push([...this.args]);
 			return start.call(this, instance);
 		});
-		const fixture = bundle(), directory = process.env.WASM_IDLE_CLANG_HOST_FIXTURE_DIR!;
+		// The driver recognizes an explicit GCC installation from its crtbegin.o.
+		const fixture = bundle({ archivePath: 'usr/lib/gcc/x86_64-linux-gnu/14/crtbegin.o' });
+		const directory = process.env.WASM_IDLE_CLANG_HOST_FIXTURE_DIR!;
 		for (const [name, sha256] of [
 			['clang', 'e0b548b70e13ad9620c1f47a1ef3f552b74cea586866ef1d8dcc0558c87f50e3'],
 			['lld', '3da2fc3d37702d3d56bce834672912334e36d245efaf97fbdda7e4b5e810134a']
@@ -178,7 +180,7 @@ describe('compile-only x86-64 Clang host', () => {
 			const result = compiler.compile({ code: 'int main() {}', cpu: 'x86-64-v3', optimization: '3' });
 			expect(result.exitCode).toBe(0); expect(result.stdout).toBe('compiler stdout\n');
 			expect(result.artifact).toMatchObject({ target: 'x86_64-unknown-linux-gnu', format: 'elf-executable', cpu: 'x86-64-v3', fileName: 'program.elf', bytes: elf() });
-			expect(result.argv).toEqual(expect.arrayContaining(['--target=x86_64-unknown-linux-gnu', '-march=x86-64-v3', '-O3', '--driver-mode=g++', '-stdlib=libstdc++', '-static', '-fno-pie', '--ld-path=/bin/ld.lld']));
+			expect(result.argv).toEqual(expect.arrayContaining(['--target=x86_64-unknown-linux-gnu', '--gcc-install-dir=/sysroot/usr/lib/gcc/x86_64-linux-gnu/14', '-march=x86-64-v3', '-O3', '--driver-mode=g++', '-stdlib=libstdc++', '-static', '-fno-pie', '--ld-path=/bin/ld.lld']));
 			expect(result.argv).not.toContain('-latomic');
 			expect(compiler.identity.sysrootSha256).toBe(fixture.manifest.assets.sysroot.sha256);
 			expect(preparedCalls).toBeGreaterThanOrEqual(2);
@@ -513,6 +515,11 @@ describe('compile-only x86-64 Clang host', () => {
 
 	it('rejects incompatible manifests and returns an immutable independent snapshot', () => {
 		const { manifest } = bundle(), parsed = parseCrossClangManifest(manifest);
+		const gccInstallation = '/sysroot/usr/lib/gcc/x86_64-linux-gnu/14';
+		expect(parsed.gccInstallation).toBe(gccInstallation);
+		expect(parseCrossClangManifest({ ...manifest, gccInstallation }).gccInstallation).toBe(gccInstallation);
+		expect(() => parseCrossClangManifest({ ...manifest, gccInstallation: '/sysroot/usr/lib/gcc/x86_64-linux-gnu/16' })).toThrow('GCC installation');
+		expect(() => parseCrossClangManifest({ ...manifest, gnu: { ...manifest.gnu, gccVersion: '../16' } })).toThrow('GCC version');
 		manifest.assets.clang.sha256 = '0'.repeat(64);
 		expect(parsed.assets.clang.sha256).not.toBe(manifest.assets.clang.sha256);
 		expect(Object.isFrozen(parsed.assets.clang)).toBe(true);

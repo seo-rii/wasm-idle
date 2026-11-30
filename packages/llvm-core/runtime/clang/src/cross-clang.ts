@@ -19,6 +19,7 @@ export interface CrossClangManifest {
 	readonly target: 'x86_64-unknown-linux-gnu';
 	readonly sysrootPath: '/sysroot';
 	readonly gccToolchain: '/sysroot/usr';
+	readonly gccInstallation: string;
 	readonly resourceDir: string;
 	readonly compilerPath: '/bin/clang';
 	readonly linkerPath: '/bin/ld.lld';
@@ -196,9 +197,13 @@ export function parseCrossClangManifest(value: unknown): CrossClangManifest {
 		distribution: text(inputGnu.distribution, 'distribution'), source: text(inputGnu.source, 'GNU source'),
 		licenses: Object.freeze(inputGnu.licenses.map(value => text(value, 'GNU license')))
 	});
+	if (!/^\d+(?:\.\d+){0,2}$/u.test(gnu.gccVersion)) throw new Error('Invalid cross Clang GCC version');
+	// Older v1 manifests identify this directory only by their GNU version.
+	const gccInstallation = `/sysroot/usr/lib/gcc/x86_64-linux-gnu/${gnu.gccVersion}`;
+	if (root.gccInstallation !== undefined && root.gccInstallation !== gccInstallation) throw new Error('Invalid cross Clang GCC installation');
 	const status = record(root.qualification, 'qualification').status;
 	if (status !== 'unverified' && status !== 'verified') throw new Error('Invalid cross Clang qualification status');
-	return Object.freeze({ ...fixedManifest, resourceDir, assets: Object.freeze(assets),
+	return Object.freeze({ ...fixedManifest, gccInstallation, resourceDir, assets: Object.freeze(assets),
 		cpuProfiles: Object.freeze(['x86-64', 'x86-64-v3'] as const), gnu, qualification: Object.freeze({ status }) });
 }
 
@@ -274,7 +279,7 @@ function compilePlan(request: CrossClangCompileRequest, manifest: CrossClangMani
 		files.push({ path, contents });
 	}
 	const argv = [manifest.compilerPath, `--target=${target}`, `--sysroot=${manifest.sysrootPath}`,
-		`--gcc-toolchain=${manifest.gccToolchain}`, `-resource-dir=${manifest.resourceDir}`,
+		`--gcc-install-dir=${manifest.gccInstallation}`, `-resource-dir=${manifest.resourceDir}`,
 		`-march=${cpu}`, `-O${optimization}`, `-std=${standard}`, '-fno-pie', '-fdiagnostics-color=never',
 		'-x', language === 'c' ? 'c' : 'c++'];
 	if (language === 'cpp') argv.push('--driver-mode=g++', '-stdlib=libstdc++');
@@ -359,7 +364,7 @@ export async function createCrossClangCompiler(options: CreateCrossClangCompiler
 		}
 	});
 	if (!seen.size) throw new Error('Cross Clang sysroot is empty');
-	const gcc = `usr/lib/gcc/x86_64-linux-gnu/${manifest.gnu.gccVersion}`;
+	const gcc = manifest.gccInstallation.slice(manifest.sysrootPath.length + 1);
 	const commonLibraries: string[] = [];
 	if (seen.has(`${gcc}/libatomic.a`)) commonLibraries.push('-latomic');
 	if (seen.has('usr/lib/x86_64-linux-gnu/libresolv.a') || seen.has('lib/x86_64-linux-gnu/libresolv.a')) commonLibraries.push('-lresolv');
