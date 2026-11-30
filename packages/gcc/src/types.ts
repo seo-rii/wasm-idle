@@ -79,7 +79,7 @@ export interface CrossGccCompileRequest {
 /** The C++ profile a precompiled header serves; defaults match compile(). */
 export type CrossGccPrecompileRequest = Pick<
 	CrossGccCompileRequest,
-	'cpu' | 'optimization' | 'standard' | 'defines'
+	'cpu' | 'optimization' | 'standard' | 'defines' | 'includePaths'
 >;
 
 export interface CrossGccIdentity {

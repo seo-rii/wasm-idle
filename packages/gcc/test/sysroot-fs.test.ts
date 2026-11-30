@@ -3,6 +3,8 @@ import type { GccFileSystem, GccFileSystemNode } from '../src/module-loader.js';
 import {
 	gccSysrootTree,
 	mountGccSysroot,
+	matchesGccPchWorkspace,
+	watchGccPchWorkspace,
 	requireGccDirectoryTraversal
 } from '../src/sysroot-fs.js';
 
@@ -72,7 +74,9 @@ it('preserves Emscripten lookup errors and checks the type of intermediate dot c
 	requireGccDirectoryTraversal(fs as unknown as GccFileSystem);
 	const prefix = ('子'.repeat(85) + '/').repeat(15);
 	expect(() => fs.lookupPath(prefix + 'x'.repeat(255))).not.toThrow();
-	expect(() => fs.lookupPath(prefix + 'x'.repeat(254) + '/y')).toThrow(expect.objectContaining({ errno: 37 }));
+	expect(() => fs.lookupPath(prefix + 'x'.repeat(254) + '/y')).toThrow(
+		expect.objectContaining({ errno: 37 })
+	);
 	expect(() => fs.lookupPath('missing/../file')).toThrow(expect.objectContaining({ errno: 44 }));
 	expect(() => fs.lookupPath('file/./sibling')).toThrow(expect.objectContaining({ errno: 54 }));
 	expect(() => fs.lookupPath('missing/')).toThrow(expect.objectContaining({ errno: 44 }));
@@ -85,6 +89,33 @@ it('preserves Emscripten lookup errors and checks the type of intermediate dot c
 		['dir', { follow: true }],
 		['dir/../file', options]
 	]);
+});
+
+it('invalidates a prepared header when a project changes a header or directory lookup', () => {
+	const entries = new Map([['/workspace/include', 0o40755]]);
+	const fs = {
+		ErrnoError,
+		lookupPath(path: string) {
+			const mode = entries.get(path);
+			if (!mode) throw new ErrnoError(44);
+			return { path, node: { mode } };
+		}
+	} as GccFileSystem;
+	const lookup = fs.lookupPath!;
+	const probes = new Map<string, number>();
+	watchGccPchWorkspace(fs, probes);
+	fs.lookupPath!('/workspace/include');
+	expect(() => fs.lookupPath!('/workspace/include/vector')).toThrow();
+	expect(() => fs.lookupPath!('/sysroot/system.h')).toThrow();
+	expect(probes.has('/sysroot/system.h')).toBe(false);
+	fs.lookupPath = lookup;
+	entries.set('/workspace/include/other.h', 0o100644);
+	expect(matchesGccPchWorkspace(fs, probes)).toBe(true);
+	entries.set('/workspace/include/vector', 0o100644);
+	expect(matchesGccPchWorkspace(fs, probes)).toBe(false);
+	entries.delete('/workspace/include/vector');
+	entries.delete('/workspace/include');
+	expect(matchesGccPchWorkspace(fs, probes)).toBe(false);
 });
 
 describe('read-only GCC sysroot mount', () => {

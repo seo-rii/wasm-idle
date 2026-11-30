@@ -192,8 +192,12 @@ export function gccCompileInputs(
 		return gccRelativePath(unit, linux);
 	});
 	if (
-		request.preprocessed && definitions.length &&
-		!(linux && request.sources?.some((unit) => typeof unit === 'object' && unit.preprocessed === false))
+		request.preprocessed &&
+		definitions.length &&
+		!(
+			linux &&
+			request.sources?.some((unit) => typeof unit === 'object' && unit.preprocessed === false)
+		)
 	)
 		throw new Error('GCC macro definitions require ordinary source, not preprocessed input');
 	if (new Set(sources).size !== sources.length) throw new Error('Duplicate GCC translation unit');
@@ -358,7 +362,13 @@ export function gccCompilePlan(
 			const object = `/tmp/${stem}.o`;
 			stages.push({
 				tool: 'as',
-				argv: ['--64', ...includePaths.flatMap((dir) => ['-I', dir]), '-o', object, assembly],
+				argv: [
+					'--64',
+					...includePaths.flatMap((dir) => ['-I', dir]),
+					'-o',
+					object,
+					assembly
+				],
 				output: object
 			});
 			objects.push(object);
@@ -416,6 +426,7 @@ export function gccCompilePlan(
 		emit,
 		fileName: stages.at(-1)!.output.split('/').at(-1)!,
 		// A precompiled header is valid only for these exact front-end flags.
-		frontEndFlags
+		frontEndFlags,
+		includePaths
 	};
 }
