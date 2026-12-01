@@ -309,6 +309,13 @@ export class TraceDebugAdapter implements DebugAdapter {
 				return;
 			if (event.callStack) this.#updateFrames(event.callStack);
 			if (event.scopes) this.#setScopes(event.frameId ?? this.#pause.frameId, event.scopes);
+			if (event.callStack || event.scopes) {
+				this.#events.emit({
+					type: 'dap',
+					event: 'invalidated',
+					body: { areas: ['stacks', 'variables'], threadId: traceThread.id }
+				});
+			}
 			return;
 		}
 		if (event.type === 'pause') {

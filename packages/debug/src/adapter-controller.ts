@@ -66,6 +66,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 
 	let sessionGeneration = 0;
 	let stoppedGeneration = 0;
+	let frameRequestGeneration = 0;
 	let requestSequence = 0;
 	const breakpointRequestTokens = new Map<string, number>();
 	const variableRequestTokens = new Map<number, number>();
@@ -238,25 +239,40 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		return variables;
 	}
 
-	async function loadScopesForFrame(frameId: number, sessionToken: number, stopToken: number) {
+	async function loadScopesForFrame(
+		frameId: number,
+		sessionToken: number,
+		stopToken: number,
+		frameRequest = frameRequestGeneration
+	) {
 		const scopes = await adapter.scopes(frameId);
-		if (!isCurrentStop(sessionToken, stopToken)) return;
+		if (!isCurrentStop(sessionToken, stopToken) || frameRequest !== frameRequestGeneration)
+			return;
 		scopesStore.set(scopes);
 		variablesByReferenceStore.set(new Map());
 		variableRequestTokens.clear();
 	}
 
-	async function loadFramesForThread(threadId: number, sessionToken: number, stopToken: number) {
+	async function loadFramesForThread(
+		threadId: number,
+		sessionToken: number,
+		stopToken: number,
+		preferredFrameId: number | null = null
+	) {
+		const frameRequest = ++frameRequestGeneration;
 		const frames = await adapter.stackTrace(threadId);
-		if (!isCurrentStop(sessionToken, stopToken)) return;
+		if (!isCurrentStop(sessionToken, stopToken) || frameRequest !== frameRequestGeneration)
+			return;
 		framesStore.set(frames);
-		const selectedFrameId = frames[0]?.id ?? null;
+		const selectedFrameId = frames.some((frame) => frame.id === preferredFrameId)
+			? preferredFrameId
+			: (frames[0]?.id ?? null);
 		selectedFrameIdStore.set(selectedFrameId);
 		scopesStore.set([]);
 		variablesByReferenceStore.set(new Map());
 		variableRequestTokens.clear();
 		if (selectedFrameId !== null) {
-			await loadScopesForFrame(selectedFrameId, sessionToken, stopToken);
+			await loadScopesForFrame(selectedFrameId, sessionToken, stopToken, frameRequest);
 		}
 	}
 
@@ -298,6 +314,21 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 	}
 
 	function handleAdapterEvent(event: DebugAdapterEvent) {
+		if (adapter.kind === 'trace' && event.type === 'dap' && event.event === 'invalidated') {
+			const threadId = get(selectedThreadIdStore);
+			if (threadId === null || get(stoppedReasonStore) === null) return;
+			const sessionToken = sessionGeneration;
+			const stopToken = stoppedGeneration;
+			void loadFramesForThread(
+				threadId,
+				sessionToken,
+				stopToken,
+				get(selectedFrameIdStore)
+			).catch((error: unknown) => {
+				if (isCurrentStop(sessionToken, stopToken)) recordError(error);
+			});
+			return;
+		}
 		if (event.type === 'stopped') {
 			handleStopped(event);
 			return;

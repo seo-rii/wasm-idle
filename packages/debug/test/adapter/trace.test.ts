@@ -7,7 +7,62 @@ import {
 	type DebugAdapterEvent
 } from '../../src/adapter/index.js';
 
+import { createAdapterDebugSessionController } from '../../src/adapter-controller.js';
+
 describe('TraceDebugAdapter', () => {
+	it('refreshes the controller on deferred details while keeping its selected frame', async () => {
+		let completeCommand!: () => void;
+		const command = new Promise<void>((resolve) => {
+			completeCommand = resolve;
+		});
+		const adapter = createTraceDebugAdapter({
+			control: { debugCommand: () => command, setBreakpoints: vi.fn(), stop: vi.fn() },
+			launch: vi.fn()
+		});
+		const controller = createAdapterDebugSessionController(adapter);
+		const callStack = [
+			{ id: 2, functionName: 'leaf', line: 3 },
+			{ id: 1, functionName: 'parent', line: 2 }
+		];
+		adapter.handleEvent({
+			type: 'pause',
+			stopId: 5,
+			line: 3,
+			reason: 'entry',
+			locals: [],
+			callStack
+		});
+		await vi.waitFor(() => expect(controller.frames).toHaveLength(2));
+		const selected = controller.frames[1].id;
+		await controller.selectFrame(selected);
+		adapter.handleEvent({
+			type: 'pauseDetails',
+			stopId: 5,
+			frameId: 1,
+			callStack: [...callStack, { id: 3, functionName: 'main', line: 1 }],
+			scopes: [
+				{
+					name: 'Locals',
+					variablesReference: 0,
+					expensive: false,
+					variables: [{ name: 'n', value: '3' }]
+				}
+			]
+		});
+		await vi.waitFor(() => {
+			expect(controller.frames).toHaveLength(3);
+			expect(controller.scopes.map((scope) => scope.name)).toEqual(['Locals']);
+		});
+		expect(controller.selectedFrameId).toBe(selected);
+		expect(controller.stoppedReason).toBe('entry');
+		const continuing = controller.continue();
+		adapter.handleEvent({ type: 'pauseDetails', stopId: 5, callStack });
+		completeCommand();
+		await continuing;
+		expect(controller.stoppedReason).toBeNull();
+		controller.dispose();
+	});
+
 	it('forwards diagnostic output without terminating or clearing the current stop', async () => {
 		const adapter = createTraceDebugAdapter({
 			control: {
