@@ -48,6 +48,17 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('GCC Worker ownership and cancellation', () => {
+	it('forwards opt-in x86 tool loading to the compiler Worker', async () => {
+		const compiler = await createCrossGccWorker({ ...options, lazyTools: true });
+		try {
+			expect(FixtureWorker.instances[0].messages[0]).toMatchObject({
+				type: 'initialize',
+				options: { lazyTools: true, target: 'x86_64-linux-gnu' }
+			});
+		} finally {
+			compiler.dispose();
+		}
+	});
 	it.each([ArrayBuffer, SharedArrayBuffer])(
 		'sends only the requested bytes of a %p workspace view',
 		async (BufferType) => {

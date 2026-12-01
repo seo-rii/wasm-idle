@@ -2288,9 +2288,14 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		} finally {
 			unsupported.dispose();
 		}
-		const compiler = await createCrossGccCompiler(
-			bundle(header, '16.2.0', { precompiledHeaders: true }).options
-		);
+		const fixture = bundle(header, '16.2.0', { precompiledHeaders: true });
+		const initializing = new AbortController();
+		const compiler = await createCrossGccCompiler({
+			...fixture.options,
+			lazyTools: true,
+			signal: initializing.signal
+		});
+		initializing.abort();
 		try {
 			await expect(compiler.precompileHeader({ code: '' } as never)).rejects.toThrow(
 				'Unsupported GCC precompiled header option'
@@ -2300,6 +2305,12 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 				includePaths: ['includes', '.'],
 				defines: ['ONLINE_JUDGE=1']
 			});
+			expect(
+				vi
+					.mocked(fixture.options.fetchImpl)
+					.mock.calls.map(([url]) => String(url).split('/').pop())
+					.sort()
+			).toEqual(['cc1plus.mjs', 'cc1plus.wasm', 'gcc-toolchain.v1.json', 'sysroot.tar']);
 			expect(precompiled).toMatchObject({ exitCode: 0, bytes: 4 });
 			expect(precompiled.stages.map((stage) => stage.tool)).toEqual(['cc1plus']);
 			expect(precompiled.stages[0].argv.slice(-5)).toEqual([
@@ -2349,6 +2360,96 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		} finally {
 			compiler.dispose();
 		}
+	});
+
+	it('loads only the tools in an x86 plan and reuses them across mixed-language builds', async () => {
+		const fixture = bundle();
+		const initializing = new AbortController();
+		const compiler = await createCrossGccCompiler({
+			...fixture.options,
+			lazyTools: true,
+			signal: initializing.signal
+		});
+		const fetches = () =>
+			vi
+				.mocked(fixture.options.fetchImpl)
+				.mock.calls.map(([url]) => new URL(String(url)).pathname.split('/').pop());
+		try {
+			expect(fetches()).toEqual(['gcc-toolchain.v1.json', 'sysroot.tar']);
+			await compiler.compile({ code: '', language: 'c', emit: 'assembly' });
+			expect(fetches().slice(2).sort()).toEqual(['cc1.mjs', 'cc1.wasm']);
+			initializing.abort(); // Only creation owned this signal; future tool loads belong to the compiler.
+			await compiler.compile({ code: '', language: 'c' });
+			expect(fetches().slice(4).sort()).toEqual(['as.mjs', 'as.wasm', 'ld.mjs', 'ld.wasm']);
+			const request = {
+				code: '',
+				language: 'c' as const,
+				files: [{ path: 'other.cpp', contents: '' }],
+				sources: [{ path: 'other.cpp', language: 'cpp' as const }]
+			};
+			const result = await compiler.compile(request);
+			expect(result.stages.map((stage) => stage.tool)).toEqual([
+				'cc1',
+				'as',
+				'cc1plus',
+				'as',
+				'ld'
+			]);
+			await compiler.compile(request);
+			expect(fetches().slice(8).sort()).toEqual(['cc1plus.mjs', 'cc1plus.wasm']);
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it('verifies all tools in a deferred build before executing loaders and retries failed downloads', async () => {
+		const fixture = bundle();
+		const compiler = await createCrossGccCompiler({ ...fixture.options, lazyTools: true });
+		const loader = vi.mocked(loadGccModuleFactory);
+		loader.mockClear();
+		try {
+			const bytes = fixture.files.get('ld.wasm')!;
+			bytes[0] ^= 1;
+			await expect(compiler.compile({ code: '', language: 'cpp' })).rejects.toThrow(
+				'SHA-256 mismatch'
+			);
+			expect(loader).not.toHaveBeenCalled();
+			bytes[0] ^= 1;
+			expect((await compiler.compile({ code: '', language: 'cpp' })).exitCode).toBe(0);
+			expect(loader).toHaveBeenCalledTimes(3);
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it('holds the compiler reservation during lazy loading and aborts an in-flight download on dispose', async () => {
+		const fixture = bundle();
+		let notify!: (signal: AbortSignal) => void;
+		const downloading = new Promise<AbortSignal>((resolve) => {
+			notify = resolve;
+		});
+		const compiler = await createCrossGccCompiler({
+			...fixture.options,
+			lazyTools: true,
+			fetchImpl: (url, init) => {
+				if (!String(url).endsWith('cc1.wasm')) return fixture.options.fetchImpl(url, init);
+				const signal = init!.signal!;
+				notify(signal);
+				return new Promise((_, reject) =>
+					signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+				);
+			}
+		});
+		const pending = compiler.compile({ code: '', language: 'c', emit: 'assembly' });
+		const signal = await downloading;
+		try {
+			await expect(compiler.compile({ code: '' })).rejects.toThrow('busy');
+		} finally {
+			compiler.dispose();
+		}
+		await expect(pending).rejects.toThrow('disposed');
+		expect(signal.aborted).toBe(true);
+		expect(host.calls).toHaveLength(0);
 	});
 
 	it('verifies manifest and every asset before executing any imported loader', async () => {

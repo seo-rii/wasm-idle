@@ -45,6 +45,8 @@ export interface CreateCrossGccCompilerOptions {
 	readonly signal?: AbortSignal;
 	/** Limit per asset and for the expanded GNU sysroot. Default: 512 MiB. */
 	readonly maxAssetBytes?: number;
+	/** Load and verify x86 tools when first needed. The default verifies the whole bundle during initialization. */
+	readonly lazyTools?: boolean;
 }
 
 /** Select a per-file profile for a translation unit in an x86 executable. */

@@ -152,22 +152,40 @@ export async function createGccCompiler(
 	for (const asset of Object.values(manifest.assets))
 		if (asset.bytes > maxAssetBytes)
 			throw new Error('GCC asset exceeds the configured byte limit');
-	const assets = new Map<CrossGccAssetName, Uint8Array<ArrayBuffer>>();
-	await Promise.all(
-		(Object.keys(manifest.assets) as CrossGccAssetName[]).map(async (name) => {
-			const receipt = manifestAssets[name]!,
-				url = new URL(receipt.path, manifestUrl).href;
-			const bytes = await readBuffer(url, undefined, receipt.bytes, signal, fetchImpl);
-			await waitForRuntimeAssetOperation(
-				verifyRuntimeAssetIntegrity({ asset: url, bytes, expected: receipt }),
-				signal
+	const lazyTools = manifest.target === 'x86_64-linux-gnu' && options.lazyTools === true;
+	async function readAssets(names: readonly CrossGccAssetName[], parent: AbortSignal) {
+		const batch = new AbortController();
+		const downloadSignal = AbortSignal.any([parent, batch.signal]);
+		try {
+			return new Map(
+				await Promise.all(
+					names.map(async (name) => {
+						const receipt = manifestAssets[name]!;
+						const url = new URL(receipt.path, manifestUrl).href;
+						const bytes = await readBuffer(
+							url,
+							undefined,
+							receipt.bytes,
+							downloadSignal,
+							fetchImpl
+						);
+						await waitForRuntimeAssetOperation(
+							verifyRuntimeAssetIntegrity({ asset: url, bytes, expected: receipt }),
+							downloadSignal
+						);
+						return [name, bytes] as const;
+					})
+				)
 			);
-			assets.set(name, bytes);
-		})
-	).catch((error: unknown) => {
-		controller.abort(error);
-		throw error;
-	});
+		} catch (error) {
+			batch.abort(error);
+			throw error;
+		}
+	}
+	const assets = await readAssets(
+		lazyTools ? ['sysroot'] : (Object.keys(manifest.assets) as CrossGccAssetName[]),
+		signal
+	);
 	signal.throwIfAborted();
 	const sysroot = new Map<string, Uint8Array>(),
 		directories = new Set<string>();
@@ -250,6 +268,7 @@ export async function createGccCompiler(
 		active = false;
 	function dispose() {
 		disposed = true;
+		if (lazyTools) controller.abort(new Error('GCC compiler is disposed'));
 		for (const entry of factories.values()) entry.revoke();
 		factories.clear();
 		assets.clear();
@@ -326,9 +345,13 @@ export async function createGccCompiler(
 		stdModulesFiles = files;
 		return files;
 	}
-	try {
-		for (const tool of tools) {
-			signal?.throwIfAborted();
+	async function prepareTools(
+		required: readonly CrossGccTool[],
+		assets: ReadonlyMap<CrossGccAssetName, Uint8Array<ArrayBuffer>>,
+		signal: AbortSignal
+	) {
+		for (const tool of required) {
+			signal.throwIfAborted();
 			const bytes = assets.get(`${tool}Wasm`)!;
 			if (bytes[0] !== 0 || bytes[1] !== 97 || bytes[2] !== 115 || bytes[3] !== 109)
 				throw new Error(`GCC ${tool} host asset is not WebAssembly`);
@@ -338,10 +361,17 @@ export async function createGccCompiler(
 			} else {
 				const wasm = await WebAssembly.compile(bytes);
 				const loader = await loadGccModuleFactory(assets.get(`${tool}Js`)!);
+				if (signal.aborted) {
+					loader.revoke();
+					signal.throwIfAborted();
+				}
 				factories.set(tool, { ...loader, wasm });
 			}
 		}
 		signal.throwIfAborted();
+	}
+	try {
+		if (!lazyTools) await prepareTools(tools, assets, signal);
 		assets.clear();
 	} catch (error) {
 		dispose();
@@ -432,6 +462,19 @@ export async function createGccCompiler(
 			else stderr += value;
 		};
 		try {
+			if (lazyTools) {
+				const missing = [...new Set(stages.map((stage) => stage.tool))].filter(
+					(tool) => !factories.has(tool)
+				);
+				if (missing.length) {
+					const names = missing.flatMap<CrossGccAssetName>((tool) => [
+						`${tool}Js`,
+						`${tool}Wasm`
+					]);
+					const assets = await readAssets(names, controller.signal);
+					await prepareTools(missing, assets, controller.signal);
+				}
+			}
 			const moduleFiles = stdModulesEnabled ? await loadStdModules() : undefined;
 			if (linkInputs.length && manifest.target === 'wasm32-wasi')
 				linkedInputs = await validateWasiGccLinkInputs(
