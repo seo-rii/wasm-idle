@@ -3,6 +3,25 @@ import { describe, expect, it, vi } from 'vitest';
 import { createGraphqlWorkerService, type LspDocumentContext } from '../src/index.js';
 
 describe('createGraphqlWorkerService', () => {
+	it.each(['constructor', 'toString', '__proto__'])(
+		'does not describe %s as a keyword',
+		async (name) => {
+			const service = createGraphqlWorkerService();
+			const doc = {
+				uri: 'file:///q.graphql',
+				languageId: 'graphql',
+				version: 1,
+				text: '{ ' + name + ' }'
+			};
+			const ctx = {
+				documents: new Map(),
+				reportProgress: vi.fn(),
+				publishDiagnostics: vi.fn()
+			};
+			expect(await service.hover?.(doc, { line: 0, character: 3 }, ctx)).toBeNull();
+		}
+	);
+
 	it('selects only parsed declarations at their actual name positions', async () => {
 		const text = [
 			'"""',
