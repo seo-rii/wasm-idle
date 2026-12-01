@@ -119,7 +119,7 @@ function collectSetupSql(activePath: string, workspaceFiles: SandboxWorkspaceFil
 		if (!normalizedPath.toLowerCase().endsWith('.sql')) continue;
 		setupSql.push({ path: normalizedPath, content: file.content });
 	}
-	return setupSql.sort((left, right) => left.path.localeCompare(right.path));
+	return setupSql.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
 }
 
 /** Frame one simple-query protocol message; the server runs the script exactly as written. */

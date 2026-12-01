@@ -188,7 +188,7 @@ async function registerWorkspaceFiles(
 		if (!hasStdinFile) await db.registerFileText('stdin.txt', stdin);
 		await db.registerFileBuffer('/dev/stdin', encoder.encode(stdin));
 	}
-	return setupSql.sort((left, right) => left.path.localeCompare(right.path));
+	return setupSql.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
 }
 
 self.onmessage = async (event: { data: any }) => {
