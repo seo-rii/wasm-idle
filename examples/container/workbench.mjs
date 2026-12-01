@@ -11,7 +11,7 @@ export function mountContainerWorkbench(element, client, options = {}) {
     <div class="grid">
       <section aria-labelledby="files-heading"><h2 id="files-heading">Published files</h2>
         <form id="directory-form" class="row"><input id="directory" aria-label="Directory" value="/workspace"><button>Open</button></form>
-        <ul id="files" aria-label="Workspace files"></ul><output id="file-status" role="status"></output>
+        <ul id="files" aria-label="Workspace files"></ul><button id="more-files" hidden>Show more files</button><output id="file-status" role="status"></output>
       </section>
       <section aria-labelledby="editor-heading"><h2 id="editor-heading">File editor</h2>
         <div class="row"><input id="file-path" aria-label="File path" value="/workspace/main.c" readonly><button id="reload">Reload and discard buffer</button></div>
@@ -102,6 +102,8 @@ export function mountContainerWorkbench(element, client, options = {}) {
     } catch (error) { if (!disposed) status('editor-status', `${errorText(error)}. Existing buffer was preserved. Binary files can be exported in a workspace backup.`, true); }
     finally { editorBusy = false; editorControls(); }
   };
+  let showMoreFiles;
+  listen('more-files', 'click', () => showMoreFiles?.());
   const listFiles = async () => {
     if (disposed || disconnected) return;
     const path = node('directory').value;
@@ -113,13 +115,19 @@ export function mountContainerWorkbench(element, client, options = {}) {
         const item = document.createElement('li'), button = document.createElement('button');
         button.textContent = '../'; button.dataset.path = path.slice(0, path.lastIndexOf('/')) || '/workspace'; button.dataset.type = 'directory'; item.append(button); node('files').append(item);
       }
-      for (const entry of entries.slice(0, 128)) {
-        const item = document.createElement('li'), button = document.createElement('button');
-        button.textContent = entry.name + (entry.type === 'directory' ? '/' : '');
-        button.dataset.path = `${path.replace(/\/$/u, '')}/${entry.name}`; button.dataset.type = entry.type;
-        item.append(button); node('files').append(item);
-      }
-      status('file-status', `${entries.length} entries${entries.length > 128 ? '; first 128 shown' : ''}.`);
+      let shown = 0;
+      showMoreFiles = () => {
+        for (const entry of entries.slice(shown, shown + 128)) {
+          const item = document.createElement('li'), button = document.createElement('button');
+          button.textContent = entry.name + (entry.type === 'directory' ? '/' : '');
+          button.dataset.path = `${path.replace(/\/$/u, '')}/${entry.name}`; button.dataset.type = entry.type;
+          item.append(button); node('files').append(item);
+          shown++;
+        }
+        node('more-files').hidden = shown >= entries.length;
+        status('file-status', shown < entries.length ? `${shown} of ${entries.length} entries shown.` : `${entries.length} entries.`);
+      };
+      showMoreFiles();
     } catch (error) { if (!disposed) status('file-status', errorText(error), true); }
   };
   listen('files', 'click', event => {

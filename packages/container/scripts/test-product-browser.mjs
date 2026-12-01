@@ -234,6 +234,19 @@ try {
     defaultPage.on('pageerror', error => errors.push(error.message));
     defaultPage.on('console', message => { if (message.type() === 'error' && /Content Security Policy|Refused to/iu.test(message.text())) errors.push(message.text()); });
     await defaultPage.goto(`${defaultExample.origin}/?workspace=production-owner-smoke`); await ready(defaultPage);
+    await defaultPage.evaluate(async () => {
+      const { client } = await (await import('/main.mjs')).application;
+      await client.fs.mkdir('/workspace/many');
+      for (let index = 0; index < 129; index++) {
+        await client.fs.writeFile('/workspace/many/f' + String(index).padStart(3, '0'), new Uint8Array([65]));
+      }
+    });
+    await defaultPage.locator('#directory').fill('/workspace/many');
+    await defaultPage.locator('#directory-form button').click();
+    await defaultPage.locator('#more-files').click();
+    await defaultPage.getByRole('button', { name: 'f128', exact: true }).click();
+    await defaultPage.waitForFunction(() => document.querySelector('#file-path').value.endsWith('/f128'));
+    assert.equal(await defaultPage.locator('#more-files').isHidden(), true);
     await defaultPage.locator('#start').click(); await defaultPage.waitForFunction(() => document.querySelector('#terminal-status').textContent.startsWith('Running process'));
     await defaultPage.locator('#input').fill('normal owner entry\n'); await defaultPage.locator('#send').click(); await defaultPage.locator('#eof').click();
     await defaultPage.waitForFunction(() => document.querySelector('#terminal-status').textContent.includes('exited; exit 0'));
