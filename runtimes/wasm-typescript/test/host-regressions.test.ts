@@ -88,6 +88,25 @@ fs.writeFileSync('existing/new','ok'); console.log(fs.readFileSync('existing/new
 	expect(output).toBe('ENOENT\nENOTDIR\nEISDIR\nok\n');
 });
 
+it('distinguish the filename zero from descriptor zero', async () => {
+	const output = await run(
+		`const fs = require('node:fs');
+console.log(fs.readFileSync('0','utf8'), fs.readFileSync(0,'utf8'));`,
+		{
+			files: [{ path: '0', content: 'file' }],
+			stdin: (() => {
+				let value: string | null = 'input';
+				return () => {
+					const text = value;
+					value = null;
+					return text;
+				};
+			})()
+		}
+	);
+	expect(output).toBe('file input\n');
+});
+
 it('keeps the empty filename distinct from the current directory', async () => {
 	const output = await run(`const fs = require('node:fs');
 console.log(fs.existsSync(''), fs.existsSync('.'));
@@ -114,4 +133,15 @@ console.log(fs.readFileSync('made', 'utf8'));`,
 		}
 	);
 	expect(output).toBe('ENOENT\nENOTDIR\nENOTDIR\nEISDIR\nfalse\nok\n');
+});
+
+it('never writes or lists the filename zero through the stdin descriptor', async () => {
+	const output = await run(
+		`const fs = require('node:fs');
+try { fs.writeFileSync(0, 'bad'); } catch (error) { console.log(error.code); }
+console.log(fs.readFileSync('0', 'utf8'));
+try { fs.readdirSync(0); } catch (error) { console.log(error.code); }`,
+		{ files: [{ path: '0', content: 'unchanged' }] }
+	);
+	expect(output).toBe('EBADF\nunchanged\nERR_INVALID_ARG_TYPE\n');
 });

@@ -385,7 +385,7 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 
 	function lookup(pathLike: string | number | URL) {
 		const rawPath = toFileString(pathLike);
-		if (rawPath === '0' || rawPath === '/dev/stdin' || rawPath === 'dev/stdin') {
+		if (pathLike === 0 || rawPath === '/dev/stdin' || rawPath === 'dev/stdin') {
 			return readAllStdin();
 		}
 		const normalized = resolvePath('/', rawPath);
@@ -400,7 +400,7 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 
 	function readLineSync(pathLike: string | number | URL = 0) {
 		const rawPath = toFileString(pathLike);
-		if (rawPath !== '0' && rawPath !== '/dev/stdin' && rawPath !== 'dev/stdin') {
+		if (pathLike !== 0 && rawPath !== '/dev/stdin' && rawPath !== 'dev/stdin') {
 			throw makeNodeError('EINVAL', 'read', rawPath);
 		}
 		return readStdinLine();
@@ -412,6 +412,7 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		encodingOption?: EncodingOption
 	) {
 		const rawPath = toFileString(pathLike);
+		if (pathLike === 0) throw makeNodeError('EBADF', 'write', rawPath);
 		const path = rawPath.replaceAll('\\', '/');
 		const parts = path.split('/').filter(Boolean);
 		const name = parts.pop();
@@ -459,6 +460,10 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 
 	function readdirSync(pathLike: string | number | URL) {
 		const rawPath = toFileString(pathLike);
+		if (typeof pathLike === 'number')
+			throw Object.assign(new TypeError('Directory paths must be strings or URLs'), {
+				code: 'ERR_INVALID_ARG_TYPE'
+			});
 		const normalized = resolvePath('/', rawPath);
 		const prefix = normalized === '/' ? '/' : `${normalized.replace(/\/$/, '')}/`;
 		if (!directories.has(normalized)) {
