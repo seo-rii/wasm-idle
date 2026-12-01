@@ -202,7 +202,7 @@ export function createTypeScriptWorkerService(
 	const locationForSpan = (fileName: string, textSpan: ts.TextSpan) => {
 		const source = sourceTextForFileName(fileName) ?? '';
 		return {
-			uri: pathToUri(normalizePath(fileName)),
+			uri: documentForFileName(fileName)?.uri ?? pathToUri(normalizePath(fileName)),
 			range: {
 				start: positionAt(source, textSpan.start),
 				end: positionAt(source, textSpan.start + textSpan.length)
