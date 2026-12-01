@@ -128,8 +128,11 @@ export async function runWasmIdleInNode(options: NodeRunOptions): Promise<NodeRu
 			options.executionOptions || {},
 			options.progress
 		);
-		if (options.stdin !== undefined) {
-			sandbox.write?.(options.stdin);
+		let runOptions = options.executionOptions || {};
+		if (options.stdin !== undefined && !sandbox.write) {
+			runOptions = { ...runOptions, stdin: options.stdin };
+		} else if (options.stdin !== undefined && sandbox.write) {
+			sandbox.write(options.stdin);
 			sandbox.eof?.();
 		}
 		const result = await sandbox.run(
@@ -138,7 +141,7 @@ export async function runWasmIdleInNode(options: NodeRunOptions): Promise<NodeRu
 			options.log ?? false,
 			options.progress,
 			options.args || [],
-			options.executionOptions || {}
+			runOptions
 		);
 		outcome = {
 			ok: result !== false,
