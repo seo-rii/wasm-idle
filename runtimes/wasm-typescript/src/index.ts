@@ -412,7 +412,23 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		encodingOption?: EncodingOption
 	) {
 		const rawPath = toFileString(pathLike);
-		const normalized = resolvePath('/', rawPath);
+		const path = rawPath.replaceAll('\\', '/');
+		const parts = path.split('/').filter(Boolean);
+		const name = parts.pop();
+		let parent = '/';
+		// A component must exist as a directory even when followed by "..".
+		for (const part of parts) {
+			if (part === '..') parent = dirname(parent);
+			else if (part !== '.') parent = parent === '/' ? '/' + part : parent + '/' + part;
+			if (!directories.has(parent)) {
+				throw makeNodeError(files.has(parent) ? 'ENOTDIR' : 'ENOENT', 'open', rawPath);
+			}
+		}
+		if (!name || name === '.' || name === '..' || path.endsWith('/')) {
+			throw makeNodeError('EISDIR', 'open', rawPath);
+		}
+		const normalized = parent === '/' ? '/' + name : parent + '/' + name;
+		if (directories.has(normalized)) throw makeNodeError('EISDIR', 'open', rawPath);
 		const encoding = resolveEncoding(encodingOption) || 'utf8';
 		files.set(
 			normalized,
