@@ -78,7 +78,7 @@ function normalizeWorkspacePath(path: string) {
 
 function loadWorkspaceFiles(
 	db: Database,
-	workspaceFiles: { path: string; content: string }[],
+	workspaceFiles: { path: string; content: string | Uint8Array }[],
 	activePath: string
 ) {
 	const normalizedActivePath = normalizeWorkspacePath(activePath);
@@ -86,7 +86,10 @@ function loadWorkspaceFiles(
 		const normalizedPath = normalizeWorkspacePath(file.path);
 		if (!normalizedPath || !normalizedPath.toLowerCase().endsWith('.sql')) continue;
 		if (normalizedPath === normalizedActivePath) continue;
-		db.exec(file.content);
+		const sql = typeof file.content === 'string'
+			? file.content
+			: new TextDecoder('utf-8', { fatal: true }).decode(file.content);
+		db.exec(sql);
 	}
 }
 

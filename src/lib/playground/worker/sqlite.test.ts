@@ -125,6 +125,20 @@ SELECT 'factorial_plus_bonus=' || 27 AS result;`,
 		15000
 	);
 
+	it('runs UTF-8 workspace setup supplied as bytes', async () => {
+		await loadWorker();
+		await (globalThis as any).self.onmessage({
+			data: {
+				code: 'SELECT n FROM example;',
+				workspaceFiles: [{
+					path: 'setup.sql',
+					content: new TextEncoder().encode("CREATE TABLE example AS SELECT '한글' AS n;")
+				}]
+			}
+		});
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ output: 'n\n한글\n' });
+	});
+
 	it('reports ready after every workspace setup query and before the main query', async () => {
 		const exec = vi.fn(() => []);
 		const close = vi.fn();
