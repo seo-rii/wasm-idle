@@ -161,6 +161,13 @@ console.log(fs.existsSync(new URL('file:///a%2Fb')),fs.existsSync(new URL('https
 	expect(output).toBe('space\nfalse false\n');
 });
 
+it('initialize builtin imports before executable statements', async () => {
+	const output = await run(`'use strict';
+console.log(basename('/dir/a'), this === undefined);
+import { basename } from 'node:path';`);
+	expect(output).toBe('a true\n');
+});
+
 it('keeps the empty filename distinct from the current directory', async () => {
 	const output = await run(`const fs = require('node:fs');
 console.log(fs.existsSync(''), fs.existsSync('.'));
