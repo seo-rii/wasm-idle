@@ -41,6 +41,9 @@
 				font: 14px/1.5 monospace;
 				tab-size: 2;
 			}
+			#stdin {
+				min-height: 4rem;
+			}
 			.profiles {
 				display: flex;
 				flex-wrap: wrap;
@@ -82,7 +85,8 @@
 		<h1>GCC · Linux x86-64 compiler</h1>
 		<p>
 			Compile C and C++ with GNU GCC in a browser Worker. Download assembly, an ELF object, or
-			a static Linux executable. Run downloaded executables separately on Linux x86-64.
+			a static Linux executable. Run the executable here in a fresh Linux guest or download
+			it.
 		</p>
 		<p class="muted">
 			Compiler host: WebAssembly / Emscripten. Output target: Linux x86-64. This example
@@ -181,6 +185,18 @@ int main() {
 		</form>
 		<p id="status" role="status">Ready to load a verified GCC bundle.</p>
 		<pre id="diagnostics" aria-label="Compiler diagnostics" hidden></pre>
+		<section id="execution" aria-label="Run the compiled executable" hidden>
+			<label for="stdin">Standard input</label>
+			<textarea id="stdin" rows="3" spellcheck="false">5 10 20 30 40 50</textarea>
+			<button id="run" type="button" disabled>Run compiled executable</button>
+			<p id="run-status" role="status"></p>
+			<div id="output" hidden>
+				<h2>Standard output</h2>
+				<pre id="stdout" aria-label="Standard output"></pre>
+				<h2>Standard error</h2>
+				<pre id="stderr" aria-label="Standard error"></pre>
+			</div>
+		</section>
 		<p class="muted">
 			GCC pragmas and intrinsic headers are passed unchanged to GCC. The API supports multiple
 			translation units for executable output and precompiled headers on supported bundles.

@@ -16,6 +16,8 @@ runtimes/wasm-clang/artifacts/
 /static/wasm-phpantom-lsp/
 /static/wasm-forth-lsp/
 **/.svelte-kit/
+/examples/gcc-cross/public/unkernel/
+/examples/gcc-cross/.unkernel-*/
 static/.cache/
 static/clang/bin/
 static/clangd/

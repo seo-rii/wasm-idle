@@ -861,7 +861,7 @@ cancellation. Consecutive compilations reuse the verified Worker while the manif
 match. Cancelling the active request terminates that Worker. Cross-origin bundles need CORS.
 Locally, serve `.cache/gcc-bundle/`
 and use `/.cache/gcc-bundle/gcc-toolchain.v1.json` at the server's HTTP origin.
-This opt-in example leaves the main playground's Clang Run path unchanged.
+[Run the ELF in a browser](https://github.com/seo-rii/wasm-idle/tree/main/examples/gcc-cross).
 
 Build the shared core and GCC host before running the following checks. The real
 Chromium qualification loads their emitted package modules and Worker entry.
