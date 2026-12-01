@@ -75,6 +75,7 @@ describe('createGraphqlWorkerService', () => {
 			},
 			ctx
 		);
+		expect(service.workspaceDiagnostics).toBe(true);
 		const diagnose = (path: string, text: string) =>
 			service.diagnostics?.(
 				{

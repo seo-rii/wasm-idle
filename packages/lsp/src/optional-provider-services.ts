@@ -20,7 +20,7 @@ const createDeferredWorkerService = (
 		name,
 		async initialize(options: unknown, context: LspDocumentContext) {
 			const service = await getService();
-			Object.assign(deferred, service);
+			Object.defineProperties(deferred, Object.getOwnPropertyDescriptors(service));
 			await service.initialize?.(options, context);
 		},
 		diagnostics: (...args: unknown[]) => call('diagnostics', args),
