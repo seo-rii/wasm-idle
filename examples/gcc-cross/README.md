@@ -116,9 +116,9 @@ mkdir -p "$work/host-debs" "$work/target-debs" "$work/host" "$work/target"
 (cd "$work/target-debs" && apt download libc6-dev:amd64 libstdc++-12-dev:amd64 linux-libc-dev:amd64)
 for deb in "$work"/host-debs/*.deb; do dpkg-deb -x "$deb" "$work/host"; done
 for deb in "$work"/target-debs/*.deb; do dpkg-deb -x "$deb" "$work/target"; done
-python3 scripts/prepare-gcc-snapshot-fixture.py "$work/host/usr" "$work/target" "$work/fixture"
-
 node scripts/prepare-gcc-cross-unkernel.mjs
+python3 scripts/prepare-gcc-snapshot-fixture.py "$work/host/usr" "$work/target" "$work/fixture" \
+  --kernel examples/gcc-cross/public/unkernel/sdk/dist/unkernel.wasm
 curl -fL https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/debian.erofs \
   -o "$work/debian.erofs"
 pnpm exec playwright-core install chromium
@@ -129,15 +129,20 @@ The verifier checks the pinned guest image, serves the fixture on loopback, and
 compares fresh and restored assembly byte for byte in Chromium. It also checks
 compiler diagnostics and restores a source over 150 KiB after a rejected input. It
 checks that the browser loads the kernel only once across capture and restores. It
-prints the kernel request count, encoded snapshot size and timings for both paths. These times
-assume the fixture and snapshot are already in browser memory.
+prints the kernel path, encoded response bytes, request count, snapshot size and
+timings for both paths. Restore timings start with the snapshot in browser memory.
 
 The browser API lives in `isolated-compiler.mjs`. Pass the pinned unkernel web
 SDK, the guest options from the verifier (including read-only `/tool` and
 `/sysroot` mounts), and a namespace-scope C++ prefix to
-`createIsolatedCppCompiler({ sdk, guestOptions, prefix })`. Keep those assets and
-settings fixed while the handle is in use. Create a new handle when changing
-them or the prefix. Values already expanded in the prefix, such as `__TIME__`,
-retain their values at capture. The example uses `-std=gnu++20 -O2 -S`. It packages the
-frontend and headers only. The snapshot stays in memory for the lifetime of the
+`createIsolatedCppCompiler({ sdk, guestOptions, prefix })`. To use the smaller
+kernel, serve the fixture's `kernel.wasm.gz` and set `guestOptions.kernel` to its
+URL. The packer verifies the original kernel against the pinned SDK before gzip
+compression. The SDK can open the gzip file directly on a static host. Fixtures
+prepared without `--kernel` use the bundled Wasm file in the verifier.
+
+Keep the guest assets and settings fixed while the handle is in use. Create a
+new handle when changing them or the prefix. Values already expanded in the
+prefix, such as `__TIME__`, retain their values at capture. The toolchain includes
+the frontend and headers for `-std=gnu++20 -O2 -S`. The snapshot stays in memory for the lifetime of the
 handle, and the regular example downloads none of these optional compiler assets.

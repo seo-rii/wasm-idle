@@ -2,12 +2,17 @@
 """Pack a Debian 12 ARM64-hosted x86-64 G++ and its headers for the snapshot probe."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
 import shutil
 import tempfile
 from pathlib import Path
+
+# dist/unkernel.wasm in the SDK archive pinned by prepare-gcc-cross-unkernel.mjs.
+KERNEL_BYTES = 12_692_003
+KERNEL_SHA256 = "a0a4efd7c0d321fab7fb1d287659550586fc7aad0cd41c645fe0e3f090ba12ab"
 
 
 def sdk_file(path, root):
@@ -61,11 +66,19 @@ def main():
     parser.add_argument("host_usr", type=Path, help="usr directory of the unpacked ARM64 cross toolchain")
     parser.add_argument("sysroot", type=Path, help="root of the unpacked Debian amd64 target")
     parser.add_argument("output", type=Path, help="new directory for compiler.index and compiler.payload")
+    parser.add_argument("--kernel", type=Path, help="add kernel.wasm.gz from the pinned SDK's unkernel.wasm")
     args = parser.parse_args()
 
     if os.path.lexists(args.output):
         parser.error(f"Output already exists: {args.output}")
+    kernel = None
+    if args.kernel is not None:
+        with args.kernel.open("rb") as stream:
+            kernel = stream.read(KERNEL_BYTES + 1)
+        if len(kernel) != KERNEL_BYTES or hashlib.sha256(kernel).hexdigest() != KERNEL_SHA256:
+            parser.error(f"Kernel does not match the pinned SDK: {args.kernel}")
     files = list(fixture_files(args.host_usr.resolve(strict=True), args.sysroot.resolve(strict=True)))
+    outputs = ["compiler.index", "compiler.payload"]
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as scratch:
         stage = Path(scratch) / "fixture"
@@ -78,8 +91,13 @@ def main():
                     shutil.copyfileobj(stream, payload)
                 index.append([mount, name, offset, payload.tell() - offset, mode])
         (stage / "compiler.index").write_text(json.dumps(index, separators=(",", ":")), encoding="utf-8")
+        if kernel is not None:
+            with (stage / "kernel.wasm.gz").open("wb") as raw:
+                with gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=raw, mtime=0) as gz:
+                    gz.write(kernel)
+            outputs.append("kernel.wasm.gz")
         stage.rename(args.output)
-    for name in ("compiler.index", "compiler.payload"):
+    for name in outputs:
         sha = hashlib.sha256()
         with (args.output / name).open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,7 @@ if (args.includes('--help') || args.length !== 2) {
 	process.exit(args.includes('--help') ? 0 : 1);
 }
 const fixture = await realpath(args[0]);
+const hasCompressedKernel = (await readdir(fixture)).includes('kernel.wasm.gz');
 const disk = await realpath(args[1]);
 const hash = createHash('sha256');
 for await (const chunk of createReadStream(disk)) hash.update(chunk);
@@ -39,6 +40,12 @@ try {
 		['isolated-compiler.mjs', path.join(example, 'isolated-compiler.mjs')]
 	]) {
 		await symlink(await realpath(file), path.join(publicDir, url));
+	}
+	if (hasCompressedKernel) {
+		await symlink(
+			await realpath(path.join(fixture, 'kernel.wasm.gz')),
+			path.join(publicDir, 'kernel.wasm.gz')
+		);
 	}
 	await writeFile(
 		path.join(publicDir, 'index.html'),
@@ -65,7 +72,7 @@ try {
 	const page = await browser.newPage();
 	await page.goto(`http://127.0.0.1:${address.port}/`);
 	timer = setTimeout(() => void page.close().catch(() => {}), 240_000);
-	const result = await page.evaluate(async () => {
+	const result = await page.evaluate(async (hasCompressedKernel) => {
 		const sdk = await import('/sdk/web.mjs');
 		const { createIsolatedCppCompiler, compileFreshCpp } =
 			await import('/isolated-compiler.mjs');
@@ -90,6 +97,9 @@ try {
 			sdk,
 			prefix: '#include <array>\nusing A = std::array<int, 1>;\n',
 			guestOptions: {
+				kernel: hasCompressedKernel
+					? new URL('/kernel.wasm.gz', location.href)
+					: sdk.bundledKernelUrl,
 				worker: false,
 				cpus: 1,
 				memoryMiB: 384,
@@ -120,13 +130,13 @@ try {
 				if (!rejected) throw new Error('Invalid C++ was accepted');
 			}
 		}
-		const kernelRequests = performance.getEntriesByName(
-			sdk.bundledKernelUrl.href,
-			'resource'
-		).length;
-		if (kernelRequests !== 1)
+		const kernelUrl = options.guestOptions.kernel.href;
+		const kernelLoads = performance
+			.getEntriesByType('resource')
+			.filter(({ name }) => name === kernelUrl || name === sdk.bundledKernelUrl.href);
+		if (kernelLoads.length !== 1 || kernelLoads[0].name !== kernelUrl)
 			throw new Error(
-				`Expected one kernel load across capture and restores, got ${kernelRequests}`
+				`Expected one load of ${kernelUrl} across capture and restores, got ${kernelLoads.map(({ name }) => name)}`
 			);
 
 		const runs = [];
@@ -142,8 +152,14 @@ try {
 				throw new Error(`Unexpected assembly compiling input ${value}`);
 			runs.push({ value, freshMs, restoredMs });
 		}
-		return { snapshotBytes: compiler.snapshotBytes, kernelRequests, runs };
-	});
+		return {
+			snapshotBytes: compiler.snapshotBytes,
+			kernelRequests: kernelLoads.length,
+			kernelPath: new URL(kernelUrl).pathname,
+			kernelEncodedBytes: kernelLoads[0].encodedBodySize,
+			runs
+		};
+	}, hasCompressedKernel);
 	console.log(JSON.stringify({ chromium: browser.version(), ...result }, null, 2));
 } finally {
 	clearTimeout(timer);
