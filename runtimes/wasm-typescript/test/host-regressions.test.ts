@@ -55,3 +55,27 @@ console.log(fs.statSync('b').size, fs.statSync('u').size);`,
 	);
 	expect(output).toBe('2 3\n');
 });
+
+it('expose virtual directories in metadata and listings', async () => {
+	const output = await run(
+		`const fs = require('node:fs');
+console.log(fs.readdirSync('.').join(','), fs.readdirSync('dir').join(','));
+console.log(fs.existsSync('dir/sub'), fs.statSync('dir').isDirectory());`,
+		{
+			files: [
+				{ path: 'a', content: '' },
+				{ path: 'dir/sub/x', content: '' }
+			]
+		}
+	);
+	expect(output).toBe('a,dir sub\ntrue true\n');
+});
+
+it('keeps the empty filename distinct from the current directory', async () => {
+	const output = await run(`const fs = require('node:fs');
+console.log(fs.existsSync(''), fs.existsSync('.'));
+for (const operation of [() => fs.statSync(''), () => fs.readdirSync(''), () => fs.readFileSync('')]) {
+  try { operation(); } catch (error) { console.log(error.code); }
+}`);
+	expect(output).toBe('false true\nENOENT\nENOENT\nENOENT\n');
+});

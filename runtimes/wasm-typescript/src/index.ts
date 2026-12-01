@@ -299,6 +299,7 @@ function resolveEncoding(option: EncodingOption): BufferEncoding | null {
 }
 
 function toFileString(value: string | number | URL) {
+	if (value === '') throw makeNodeError('ENOENT', 'open', value);
 	if (typeof value === 'number') return String(value);
 	if (value instanceof URL) return value.pathname;
 	return String(value);
@@ -325,6 +326,14 @@ function encodeFileResult(value: string | Uint8Array, encoding: BufferEncoding |
 
 function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 	const files = createVirtualFileMap(options.files);
+	const directories = new Set(['/']);
+	for (const file of files.keys()) {
+		let parent = dirname(file);
+		while (!directories.has(parent)) {
+			directories.add(parent);
+			parent = dirname(parent);
+		}
+	}
 	let stdinCache: string | null = null;
 	let stdinRemainder = '';
 	let stdinReachedEof = false;
@@ -381,6 +390,7 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		}
 		const normalized = resolvePath('/', rawPath);
 		if (files.has(normalized)) return files.get(normalized)!;
+		if (directories.has(normalized)) throw makeNodeError('EISDIR', 'read', rawPath);
 		throw makeNodeError('ENOENT', 'open', rawPath);
 	}
 
@@ -412,6 +422,7 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 
 	function existsSync(pathLike: string | number | URL) {
 		try {
+			if (directories.has(resolvePath('/', toFileString(pathLike)))) return true;
 			lookup(pathLike);
 			return true;
 		} catch {
@@ -420,10 +431,11 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 	}
 
 	function statSync(pathLike: string | number | URL) {
-		const content = lookup(pathLike);
+		const directory = directories.has(resolvePath('/', toFileString(pathLike)));
+		const content = directory ? '' : lookup(pathLike);
 		return {
-			isFile: () => true,
-			isDirectory: () => false,
+			isFile: () => !directory,
+			isDirectory: () => directory,
 			isSymbolicLink: () => false,
 			size: typeof content === 'string' ? Buffer.byteLength(content) : content.byteLength
 		};
@@ -433,15 +445,14 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		const rawPath = toFileString(pathLike);
 		const normalized = resolvePath('/', rawPath);
 		const prefix = normalized === '/' ? '/' : `${normalized.replace(/\/$/, '')}/`;
+		if (!directories.has(normalized)) {
+			throw makeNodeError(files.has(normalized) ? 'ENOTDIR' : 'ENOENT', 'scandir', rawPath);
+		}
 		const names = new Set<string>();
 		for (const key of files.keys()) {
 			if (!key.startsWith(prefix)) continue;
 			const rest = key.slice(prefix.length);
-			if (!rest || rest.includes('/')) continue;
-			names.add(rest);
-		}
-		if (!names.size && normalized !== '.' && normalized !== '/') {
-			throw makeNodeError('ENOENT', 'scandir', rawPath);
+			if (rest) names.add(rest.split('/', 1)[0]!);
 		}
 		return [...names].sort();
 	}
