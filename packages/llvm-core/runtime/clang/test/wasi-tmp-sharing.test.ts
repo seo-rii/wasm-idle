@@ -110,6 +110,24 @@ describe('shared WASI temporary directory', () => {
 		}
 	);
 
+	it('reports the actual parent inode below nested guest directories', () => {
+		const host = createBrowserWasiHost({ files: [{ path: 'a/b/c/x', contents: 'x' }] });
+		const root = host.fds[4];
+		expect(root.path_create_directory('a/new')).toBe(wasi.ERRNO_SUCCESS);
+		expect(root.path_create_directory('a/new/deep')).toBe(wasi.ERRNO_SUCCESS);
+		for (const [path, parent] of [
+			['a/new', 'a'],
+			['a/new/deep', 'a/new'],
+			['a/b', 'a'],
+			['a/b/c', 'a/b']
+		]) {
+			const directory = root.path_open(0, path, wasi.OFLAGS_DIRECTORY, 0n, 0n, 0).fd_obj!;
+			expect(directory.fd_readdir_single(1n).dirent!.d_ino).toBe(
+				root.path_filestat_get(0, parent).filestat!.ino
+			);
+		}
+	});
+
 	it('reports the shared tmp inode as the parent of supplied nested directories', () => {
 		const host = createBrowserWasiHost({
 			files: [{ path: 'tmp/nested/input.txt', contents: 'input' }]

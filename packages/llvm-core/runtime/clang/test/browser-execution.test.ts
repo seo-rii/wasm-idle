@@ -29,12 +29,14 @@ vi.mock('@bjorn3/browser_wasi_shim', () => {
 	}
 
 	class PreopenDirectory {
+		dir: Directory;
 		path: string;
 		contents: Map<string, unknown>;
 
 		constructor(path: string, contents: Map<string, unknown>) {
 			this.path = path;
 			this.contents = contents;
+			this.dir = new Directory(contents);
 		}
 	}
 
