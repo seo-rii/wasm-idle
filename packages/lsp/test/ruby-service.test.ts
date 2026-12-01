@@ -347,6 +347,37 @@ describe('createRubyWorkerService', () => {
 		expect(revokeObjectUrl).toHaveBeenNthCalledWith(2, goodModuleUrl);
 	});
 
+	it('selects a method name even when it is also part of the declaration keyword', async () => {
+		const symbols = await createRubyWorkerService().documentSymbols?.(
+			{ ...document, text: '\n  def f; end' },
+			context()
+		);
+		expect(symbols?.[0]?.selectionRange).toEqual({
+			start: { line: 1, character: 6 },
+			end: { line: 1, character: 7 }
+		});
+	});
+
+	it.each(['\n', '\r', '\r\n'])(
+		'positions declarations after blank lines with %j',
+		async (eol) => {
+			const service = createRubyWorkerService();
+			const symbols = await service.documentSymbols?.(
+				{ ...document, text: ['', '', '  class Book', '  end'].join(eol) },
+				context()
+			);
+			expect(symbols).toEqual([
+				expect.objectContaining({
+					name: 'Book',
+					selectionRange: {
+						start: { line: 2, character: 8 },
+						end: { line: 2, character: 12 }
+					}
+				})
+			]);
+		}
+	);
+
 	it('uses an injected checker and exposes Ruby editor features', async () => {
 		const check = vi.fn(() => [
 			{
