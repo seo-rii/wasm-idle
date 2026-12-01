@@ -861,7 +861,33 @@ cancellation. Consecutive compilations reuse the verified Worker while the manif
 match. Cancelling the active request terminates that Worker. Cross-origin bundles need CORS.
 Locally, serve `.cache/gcc-bundle/`
 and use `/.cache/gcc-bundle/gcc-toolchain.v1.json` at the server's HTTP origin.
-This opt-in example leaves the main playground's Clang Run path unchanged.
+To run the compiled executable in the browser, prepare the example's runtime assets once
+before starting Vite (or before building the static example):
+
+```sh
+node scripts/prepare-gcc-cross-unkernel.mjs
+```
+
+Compile with **Static ELF executable**, enter standard input, and choose **Run compiled
+executable**. Each run boots a fresh [unkernel](https://github.com/pithings/unkernel)
+guest with one CPU and 384 MiB of memory. Alpine 3.24.4 runs the x86-64 ELF with QEMU
+11.0.3. Files created by one run disappear when its Worker terminates. The guest receives
+the ELF and input for the run and has no external network, persistent disk, or host directory
+mounts. The page displays stdout, stderr, and the exit status or signal. **Cancel** stops
+the active run and preserves the compiled download.
+
+The preparation script uses Node 24 or newer and `tar`. It verifies the size and SHA-256
+of each pinned download. For offline preparation, pass `--from DIRECTORY` with local
+files named `sdk.tgz`, `alpine.erofs`, and `qemu-x86_64.apk`. The prepared files go under
+`examples/gcc-cross/public/unkernel/`. Serve these files from the same origin as the
+example, with the isolation headers in its Vite config. Compiler bundles on another
+origin must allow CORS. Compilation and download work independently of these runtime
+assets. The runner allows 64 KiB of UTF-8 stdin and 1 MiB on each output stream. It terminates
+a run after 60 seconds, including guest startup. To exercise the form in Chromium with a real producer bundle, run:
+
+```sh
+node scripts/verify-gcc-cross-unkernel.mjs /path/to/gcc-toolchain.v1.json
+```
 
 Build the shared core and GCC host before running the following checks. The real
 Chromium qualification loads their emitted package modules and Worker entry.

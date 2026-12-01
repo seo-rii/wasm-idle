@@ -1,7 +1,7 @@
 import { createCrossGccWorker } from '@wasm-idle/gcc';
 
 const element = (id) => document.getElementById(id);
-let activeController, downloadUrl, compiler, loadedUrl, loadedDigest;
+let executable, activeController, downloadUrl, compiler, loadedUrl, loadedDigest;
 
 function releaseCompiler() {
 	compiler?.dispose();
@@ -9,11 +9,58 @@ function releaseCompiler() {
 }
 
 function clearDownload() {
+	executable = undefined;
+	element('execution').hidden = true;
+	element('run').disabled = true;
+	clearRunOutput();
 	if (downloadUrl) URL.revokeObjectURL(downloadUrl);
 	downloadUrl = undefined;
 	element('download').hidden = true;
 	element('download').removeAttribute('href');
 }
+
+function clearRunOutput() {
+	for (const id of ['run-status', 'stdout', 'stderr']) element(id).textContent = '';
+	element('output').hidden = true;
+}
+
+element('run').addEventListener('click', async () => {
+	if (activeController || !executable) return;
+	const controller = new AbortController();
+	const program = executable;
+	const input = element('stdin').value;
+	activeController = controller;
+	element('run').disabled = true;
+	element('compile').disabled = true;
+	element('cancel').disabled = false;
+	clearRunOutput();
+	element('run-status').textContent = 'Starting a fresh Linux guest…';
+	try {
+		const { runElf } = await import('./run-elf.js');
+		const result = await runElf(program, input, {
+			signal: controller.signal,
+			onStarted: () => {
+				element('run-status').textContent = 'Running the executable…';
+			}
+		});
+		element('stdout').textContent = result.stdout;
+		element('stderr').textContent = result.stderr;
+		element('output').hidden = false;
+		element('run-status').textContent =
+			result.exitCode === null
+				? `Terminated by signal ${result.signal}.`
+				: `Exited with code ${result.exitCode}.`;
+	} catch (error) {
+		element('run-status').textContent = controller.signal.aborted
+			? 'Execution cancelled.'
+			: `Execution failed: ${error?.message || error}`;
+	} finally {
+		activeController = undefined;
+		element('run').disabled = !executable;
+		element('compile').disabled = false;
+		element('cancel').disabled = true;
+	}
+});
 
 element('cancel').addEventListener('click', () => activeController?.abort());
 element('form').addEventListener('submit', async (event) => {
@@ -77,6 +124,11 @@ element('form').addEventListener('submit', async (event) => {
 		download.download = artifact.fileName;
 		download.textContent = `Download ${artifact.fileName}`;
 		download.hidden = false;
+		if (artifact.format === 'elf-executable') {
+			executable = artifact.bytes;
+			element('execution').hidden = false;
+			element('run').disabled = false;
+		}
 		element('status').textContent =
 			`${artifact.format} · ${artifact.bytes.length.toLocaleString()} bytes · ${((performance.now() - started) / 1000).toFixed(1)} seconds including bundle loading.`;
 	} catch (error) {
