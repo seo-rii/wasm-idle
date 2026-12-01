@@ -105,7 +105,7 @@ const oneCharacterRange = (text: string, offset: number): LspRange => {
 
 const yamlDiagnostics = (document: LspDocument): LspDiagnostic[] => {
 	const lineCounter = new LineCounter();
-	const documents = parseAllDocuments(document.text, { lineCounter });
+	const documents = parseAllDocuments(document.text.replace(/\r(?!\n)/gu, '\n'), { lineCounter });
 	const diagnostics =
 		'empty' in documents
 			? [...documents.errors, ...documents.warnings]
