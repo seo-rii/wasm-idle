@@ -90,3 +90,51 @@ statistics, exception unwinding, dynamic-input AVX2/FMA and GCC pragma push/pop 
 assembly/disassembly checks, Worker cancellation, failed-output isolation and native
 stdin/stdout. It records manifest, suite and output identities with stage measurements.
 Keep its real-build report separate from the synthetic fixture test report.
+
+## Optional isolated C++ compiler snapshot
+
+Use this experiment when each C++ request needs its own guest. The browser boots
+Debian once and runs GCC 12 until its C++ frontend has read a trusted header prefix
+and is waiting for the request body. It captures the guest at that point. Each
+`compile(body)` restores that same in-memory snapshot in a new guest, supplies the
+body, returns x86-64 assembly, and stops the guest. The regular example continues to
+use its Wasm GCC Worker for compilation.
+
+Prepare a Debian 12 (Bookworm) package tree for the compiler and another for the
+target headers. On a machine with Bookworm arm64 and amd64 APT indexes, run the
+following from the repository root. The two directories keep host and target files
+with overlapping paths separate.
+
+```sh
+work=$(mktemp -d)
+mkdir -p "$work/host-debs" "$work/target-debs" "$work/host" "$work/target"
+(cd "$work/host-debs" && apt download g++-12-x86-64-linux-gnu:arm64 \
+  libgcc-12-dev-amd64-cross libisl23:arm64 libmpc3:arm64 libmpfr6:arm64 \
+  libgmp10:arm64 libzstd1:arm64)
+(cd "$work/target-debs" && apt download libc6-dev:amd64 libstdc++-12-dev:amd64 linux-libc-dev:amd64)
+for deb in "$work"/host-debs/*.deb; do dpkg-deb -x "$deb" "$work/host"; done
+for deb in "$work"/target-debs/*.deb; do dpkg-deb -x "$deb" "$work/target"; done
+python3 scripts/prepare-gcc-snapshot-fixture.py "$work/host/usr" "$work/target" "$work/fixture"
+
+node scripts/prepare-gcc-cross-unkernel.mjs
+curl -fL https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/debian.erofs \
+  -o "$work/debian.erofs"
+pnpm exec playwright-core install chromium
+node scripts/verify-gcc-cross-snapshot.mjs "$work/fixture" "$work/debian.erofs"
+```
+
+The verifier checks the pinned guest image, serves the fixture on loopback, and
+compares fresh and restored assembly byte for byte in Chromium. It also checks
+compiler diagnostics and restores a source over 150 KiB after a rejected input. It prints
+the encoded snapshot size in bytes and elapsed times for both paths. These times
+assume the fixture and snapshot are already in browser memory.
+
+The browser API lives in `isolated-compiler.mjs`. Pass the pinned unkernel web
+SDK, the guest options from the verifier (including read-only `/tool` and
+`/sysroot` mounts), and a namespace-scope C++ prefix to
+`createIsolatedCppCompiler({ sdk, guestOptions, prefix })`. Keep those assets and
+settings fixed while the handle is in use. Create a new handle when changing
+them or the prefix. Values already expanded in the prefix, such as `__TIME__`,
+retain their values at capture. The example uses `-std=gnu++20 -O2 -S`. It packages the
+frontend and headers only. The snapshot stays in memory for the lifetime of the
+handle, and the regular example downloads none of these optional compiler assets.
