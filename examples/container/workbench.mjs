@@ -210,7 +210,11 @@ export function mountContainerWorkbench(element, client, options = {}) {
         status('terminal-status', `${result.reason}; exit ${result.code ?? 'none'}. Reload the page to open a new owner session.`, result.reason !== 'exited');
         void refresh(); void listFiles();
       }, error => { if (!disposed) { terminalControls(false); status('terminal-status', errorText(error), true); } });
-    } catch (error) { if (!disposed) status('terminal-status', errorText(error), true); if (session) await session.dispose().catch(() => {}); }
+    } catch (error) {
+      if (session) await session.dispose().catch(() => {});
+      else started = false;
+      if (!disposed) { terminalControls(false); status('terminal-status', errorText(error), true); }
+    }
   });
   listen('send', 'click', async () => {
     if (!terminal || inputClosed || inputSending || disposed || disconnected) return;
