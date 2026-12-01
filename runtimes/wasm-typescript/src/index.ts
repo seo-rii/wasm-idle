@@ -376,11 +376,14 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		}
 	}
 
+	function isStdin(pathLike: string | number | URL) {
+		const path = toFileString(pathLike);
+		return pathLike === 0 || path === '/dev/stdin' || path === 'dev/stdin';
+	}
+
 	function lookup(pathLike: string | number | URL) {
 		const rawPath = toFileString(pathLike);
-		if (pathLike === 0 || rawPath === '/dev/stdin' || rawPath === 'dev/stdin') {
-			return readAllStdin();
-		}
+		if (isStdin(pathLike)) return readAllStdin();
 		const normalized = resolvePath('/', rawPath);
 		if (files.has(normalized)) return files.get(normalized)!;
 		if (directories.has(normalized)) throw makeNodeError('EISDIR', 'read', rawPath);
@@ -393,7 +396,7 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 
 	function readLineSync(pathLike: string | number | URL = 0) {
 		const rawPath = toFileString(pathLike);
-		if (pathLike !== 0 && rawPath !== '/dev/stdin' && rawPath !== 'dev/stdin') {
+		if (!isStdin(pathLike)) {
 			throw makeNodeError('EINVAL', 'read', rawPath);
 		}
 		return readStdinLine();
@@ -432,19 +435,19 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 
 	function existsSync(pathLike: string | number | URL) {
 		try {
-			if (directories.has(resolvePath('/', toFileString(pathLike)))) return true;
-			lookup(pathLike);
-			return true;
+			const normalized = resolvePath('/', toFileString(pathLike));
+			return isStdin(pathLike) || directories.has(normalized) || files.has(normalized);
 		} catch {
 			return false;
 		}
 	}
 
 	function statSync(pathLike: string | number | URL) {
-		const directory = directories.has(resolvePath('/', toFileString(pathLike)));
-		const content = directory ? '' : lookup(pathLike);
+		const stdin = isStdin(pathLike);
+		const directory = !stdin && directories.has(resolvePath('/', toFileString(pathLike)));
+		const content = directory || stdin ? '' : lookup(pathLike);
 		return {
-			isFile: () => !directory,
+			isFile: () => !directory && !stdin,
 			isDirectory: () => directory,
 			isSymbolicLink: () => false,
 			size: typeof content === 'string' ? Buffer.byteLength(content) : content.byteLength

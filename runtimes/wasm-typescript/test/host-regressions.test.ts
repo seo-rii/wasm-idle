@@ -121,6 +121,19 @@ console.log(JSON.stringify([fs.readLineSync(0),fs.readFileSync(0,'utf8'),fs.read
 	expect(output).toBe('["one","two","",""]\n');
 });
 
+it('inspect stdin metadata without reading input', async () => {
+	const output = await run(
+		`const fs = require('node:fs');
+console.log(fs.existsSync('/dev/stdin'), fs.statSync('/dev/stdin').size, fs.statSync(0).isFile());`,
+		{
+			stdin: () => {
+				throw new Error('Unexpected input read');
+			}
+		}
+	);
+	expect(output).toBe('true 0 false\n');
+});
+
 it('keeps the empty filename distinct from the current directory', async () => {
 	const output = await run(`const fs = require('node:fs');
 console.log(fs.existsSync(''), fs.existsSync('.'));
@@ -158,4 +171,13 @@ try { fs.readdirSync(0); } catch (error) { console.log(error.code); }`,
 		{ files: [{ path: '0', content: 'unchanged' }] }
 	);
 	expect(output).toBe('EBADF\nunchanged\nERR_INVALID_ARG_TYPE\n');
+});
+
+it('keeps stdin metadata separate from a directory named zero', async () => {
+	const output = await run(
+		`const fs = require('node:fs');
+console.log(fs.statSync(0).isDirectory(), fs.statSync('0').isDirectory(), fs.readdirSync('0'));`,
+		{ files: [{ path: '0/file', content: '' }] }
+	);
+	expect(output).toBe('false true ["file"]\n');
 });
