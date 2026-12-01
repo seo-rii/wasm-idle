@@ -192,14 +192,11 @@ class MemoryFileFd extends OpenFile {
 		);
 	}
 	override fd_pwrite(data: Uint8Array, offset: bigint) {
+		const error = this.writeError() || (offset < 0n ? wasi.ERRNO_INVAL : 0);
+		if (error || !data.length) return { ret: error, nwritten: 0 };
 		const end = offset + BigInt(data.length);
-		const ret =
-			this.writeError() ||
-			(offset < 0n
-				? wasi.ERRNO_INVAL
-				: this.budget.resize(this.file, end > this.file.size ? end : this.file.size));
+		const ret = this.budget.resize(this.file, end > this.file.size ? end : this.file.size);
 		if (ret) return { ret, nwritten: 0 };
-		if (!data.length) return { ret: 0, nwritten: 0 };
 		const before = this.file.data.length;
 		const result = super.fd_pwrite(data, offset);
 		this.budget.bytes += this.file.data.length - before;
