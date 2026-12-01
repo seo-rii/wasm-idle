@@ -27,6 +27,13 @@ export interface ReactWasmIdleHost {
 	dispose: () => Promise<void>;
 }
 
+function bindingOptionsKey(options: PlaygroundBindingOptions): string {
+	return JSON.stringify([options.persistentCache, options.prewarm, options.trustProfile], (_key, value) => {
+		if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+		return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
+	});
+}
+
 export function useWasmIdlePlayground(
 	runtimeAssets: SandboxRuntimeAssets,
 	loadSandbox: SandboxLoader,
@@ -58,7 +65,7 @@ export function useWasmIdlePlayground(
 		// Key on values so inline asset and option literals do not replace the binding every render.
 		[
 			assetsKey,
-			JSON.stringify([options.persistentCache, options.prewarm, options.trustProfile]),
+			bindingOptionsKey(options),
 			generation
 		]
 	);
