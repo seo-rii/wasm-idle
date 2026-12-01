@@ -142,7 +142,7 @@ function lineAndColumn(source: string, position: number) {
 	const before = Array.from(source)
 		.slice(0, position - 1)
 		.join('');
-	const lines = before.split('\n');
+	const lines = before.split(/\r\n|[\r\n]/u);
 	return { lineNumber: lines.length, columnNumber: lines[lines.length - 1].length + 1 };
 }
 

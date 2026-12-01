@@ -109,6 +109,13 @@ COPY (SELECT 1 AS a, 'x' AS b) TO STDOUT;`);
 		expect(messages).toContainEqual({ output: 'NOTICE:  hello 42\n1\tx\n' });
 	});
 
+	it.each(['\r', '\r\n', '\n'])('locates errors after the %j line ending', async (eol) => {
+		const messages = await run('SELECT 1;' + eol + 'SELECT missing;');
+		expect(messages).toContainEqual({
+			diagnostic: expect.objectContaining({ lineNumber: 2, columnNumber: 8 })
+		});
+	});
+
 	it('keeps earlier output and reports server errors with source positions', async () => {
 		const messages = await run(`SELECT 1 AS ok;
 SELECT missing_column
