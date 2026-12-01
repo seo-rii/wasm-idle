@@ -181,6 +181,13 @@ console.log('ready');`);
 	expect(output).toBe('ready\n');
 });
 
+it('honor integer and JSON console format specifiers', async () => {
+	const output = await run(
+		`console.log('%i %f %j', '12x', '0.25f', 'abc'); console.log('%%'); console.log('%i', '0x20');`
+	);
+	expect(output).toBe('12 0.25 "abc"\n%%\n32\n');
+});
+
 it('keeps the empty filename distinct from the current directory', async () => {
 	const output = await run(`const fs = require('node:fs');
 console.log(fs.existsSync(''), fs.existsSync('.'));

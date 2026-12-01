@@ -553,14 +553,29 @@ function inspectValue(value: unknown): string {
 
 function formatConsoleArgs(args: unknown[]) {
 	if (!args.length) return '';
+	if (args.length === 1 && typeof args[0] === 'string') return args[0];
 	if (typeof args[0] !== 'string') return args.map(inspectValue).join(' ');
 	let index = 1;
 	const first = args[0].replace(/%[sdifoOj%]/g, (match) => {
 		if (match === '%%') return '%';
 		if (index >= args.length) return match;
 		const value = args[index++];
-		if (match === '%d' || match === '%i') return String(Number(value));
-		if (match === '%f') return String(Number(value));
+		if (match === '%d')
+			return typeof value === 'bigint'
+				? `${value}n`
+				: String(typeof value === 'symbol' ? NaN : Number(value));
+		if (match === '%i')
+			return typeof value === 'bigint' ? `${value}n` : String(parseInt(String(value)));
+		if (match === '%f') return String(parseFloat(String(value)));
+		if (match === '%j') {
+			try {
+				return String(JSON.stringify(value));
+			} catch (error) {
+				if (error instanceof TypeError && /circular|cyclic/iu.test(error.message))
+					return '[Circular]';
+				throw error;
+			}
+		}
 		return inspectValue(value);
 	});
 	return [first, ...args.slice(index).map(inspectValue)].join(' ');
