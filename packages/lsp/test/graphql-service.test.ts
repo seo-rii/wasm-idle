@@ -79,6 +79,24 @@ describe('createGraphqlWorkerService', () => {
 		expect(await diagnose('schema.graphql', 'type Query { root: String }')).toEqual([]);
 	});
 
+	it.each(['\r', '\n', '\r\n'])('finds words on the second line with %j', async (separator) => {
+		const service = createGraphqlWorkerService();
+		const document = {
+			uri: 'file:///q.graphql',
+			version: 1,
+			languageId: 'graphql',
+			text: '# comment' + separator + 'query Q {x}'
+		};
+		const context = {
+			documents: new Map(),
+			publishDiagnostics: vi.fn(),
+			reportProgress: vi.fn()
+		};
+		expect(await service.hover?.(document, { line: 1, character: 2 }, context)).toMatchObject({
+			contents: { value: expect.stringContaining('Defines a read operation') }
+		});
+	});
+
 	it('uses the GraphQL parser and schema validator for diagnostics', async () => {
 		const service = createGraphqlWorkerService();
 		const context: LspDocumentContext = {
