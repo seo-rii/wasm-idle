@@ -184,6 +184,10 @@ const verifyRubyWorkerAssets = async (options: RubyWorkerOptions) => {
 	await verifyRubyRuntimePreflightPayload(options.runtimePreflight);
 };
 
+function rubyStringLiteral(value: string) {
+	return "'" + value.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+}
+
 async function loadRubyWasmChecker(options: RubyWorkerOptions): Promise<RubySyntaxChecker> {
 	const payload = options.runtimePreflight;
 	const moduleSource = rewriteVerifiedRubyRuntimeModule(payload);
@@ -244,9 +248,7 @@ async function loadRubyWasmChecker(options: RubyWorkerOptions): Promise<RubySynt
 			});
 			try {
 				vm.eval(
-					`RubyVM::InstructionSequence.compile(${JSON.stringify(code)}, ${JSON.stringify(
-						fileName
-					)}, ${JSON.stringify(fileName)}, 1)`
+					`RubyVM::InstructionSequence.compile(${rubyStringLiteral(code)}, ${rubyStringLiteral(fileName)}, ${rubyStringLiteral(fileName)}, 1)`
 				);
 				return [];
 			} catch (error) {
