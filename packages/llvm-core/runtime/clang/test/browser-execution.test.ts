@@ -96,6 +96,16 @@ afterEach(() => {
 });
 
 describe('browser execution', () => {
+	it('preserves an initial U+FEFF across output chunks', async () => {
+		const { createBrowserWasiHost } = await import('../src/browser-execution.js');
+		const host = createBrowserWasiHost();
+		for (const fd of [host.stdout, host.stderr]) {
+			fd.fd_write(Uint8Array.of(0xef, 0xbb));
+			fd.fd_write(Uint8Array.of(0xbf, 0x58));
+			expect(fd.getText()).toBe('\uFEFFX');
+		}
+	});
+
 	it('uses the requested program name when building a WASI host', async () => {
 		const { createBrowserWasiHost } = await import('../src/browser-execution.js');
 
@@ -166,14 +176,4 @@ describe('browser execution', () => {
 			stderr: ''
 		});
 	});
-});
-
-it('preserves an initial U+FEFF across output chunks', async () => {
-	const { createBrowserWasiHost } = await import('../src/browser-execution.js');
-	const host = createBrowserWasiHost();
-	for (const fd of [host.stdout, host.stderr]) {
-		fd.fd_write(Uint8Array.of(0xef, 0xbb));
-		fd.fd_write(Uint8Array.of(0xbf, 0x58));
-		expect(fd.getText()).toBe('\uFEFFX');
-	}
 });
