@@ -71,6 +71,7 @@ export class TraceDebugAdapter implements DebugAdapter {
 	readonly #capabilities: DebugCapabilities;
 	#source: DebugSource | null;
 	#active = false;
+	#launchGeneration = 0;
 	#frames: DebugStackFrame[] = [];
 	#framesById = new Map<number, DebugStackFrame>();
 	#scopeReferenceByFrameId = new Map<number, number>();
@@ -120,17 +121,21 @@ export class TraceDebugAdapter implements DebugAdapter {
 	async launch(config: DebugLaunchConfig) {
 		this.#clearPauseState();
 		if (config.source) this.#source = cloneDebugSource(config.source);
-		this.#active = true;
+		const generation = ++this.#launchGeneration;
 		try {
 			await this.#options.launch(config);
+			if (generation === this.#launchGeneration) this.#active = true;
 		} catch (error) {
-			this.#active = false;
-			this.#clearPauseState();
+			if (generation === this.#launchGeneration) {
+				this.#active = false;
+				this.#clearPauseState();
+			}
 			throw error;
 		}
 	}
 
 	async disconnect(_options: DebugDisconnectOptions = {}) {
+		this.#launchGeneration++;
 		await this.#options.control.stop();
 		this.#active = false;
 		this.#clearPauseState();
@@ -302,6 +307,7 @@ export class TraceDebugAdapter implements DebugAdapter {
 			return;
 		}
 
+		if (event.type === 'stop') this.#launchGeneration++;
 		this.#active = false;
 		this.#clearPauseState();
 		this.#events.emit({ type: 'terminated' });

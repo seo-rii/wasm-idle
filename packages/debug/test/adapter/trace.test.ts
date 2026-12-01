@@ -130,6 +130,23 @@ describe('TraceDebugAdapter', () => {
 		);
 	});
 
+	it('waits for launch readiness and ignores a superseded launch failure', async () => {
+		let failFirst!: (error: Error) => void;
+		const pending = new Promise<void>((_, reject) => {
+			failFirst = reject;
+		});
+		const adapter = createTraceDebugAdapter({
+			control: { debugCommand: vi.fn(), setBreakpoints: vi.fn(), stop: vi.fn() },
+			launch: vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(undefined)
+		});
+		const first = adapter.launch({});
+		expect(await adapter.threads()).toEqual([]);
+		await adapter.launch({});
+		failFirst(new Error('first failed'));
+		await expect(first).rejects.toThrow('first failed');
+		expect(await adapter.threads()).toHaveLength(1);
+	});
+
 	it('keeps a target terminated if it stops before launch resolves', async () => {
 		const launch = vi.fn(async () => {
 			adapter.handleEvent({ type: 'stop' });
