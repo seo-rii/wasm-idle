@@ -313,11 +313,7 @@ function makeNodeError(code: string, syscall: string, path: string): Error & { c
 function createVirtualFileMap(files: BrowserTypeScriptVirtualFile[] = []) {
 	const map = new Map<string, string | Uint8Array>();
 	for (const file of files) {
-		const normalized = normalizePath(file.path);
-		map.set(normalized, file.content);
-		if (!normalized.startsWith('/')) {
-			map.set(`/${normalized}`, file.content);
-		}
+		map.set(resolvePath('/', file.path), file.content);
 	}
 	return map;
 }
@@ -329,7 +325,6 @@ function encodeFileResult(value: string | Uint8Array, encoding: BufferEncoding |
 
 function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 	const files = createVirtualFileMap(options.files);
-	const writes = new Map<string, string | Uint8Array>();
 	let stdinCache: string | null = null;
 	let stdinRemainder = '';
 	let stdinReachedEof = false;
@@ -384,11 +379,8 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		if (rawPath === '0' || rawPath === '/dev/stdin' || rawPath === 'dev/stdin') {
 			return readAllStdin();
 		}
-		const normalized = normalizePath(rawPath);
-		if (writes.has(normalized)) return writes.get(normalized)!;
+		const normalized = resolvePath('/', rawPath);
 		if (files.has(normalized)) return files.get(normalized)!;
-		if (!normalized.startsWith('/') && files.has(`/${normalized}`))
-			return files.get(`/${normalized}`)!;
 		throw makeNodeError('ENOENT', 'open', rawPath);
 	}
 
@@ -410,9 +402,9 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		encodingOption?: EncodingOption
 	) {
 		const rawPath = toFileString(pathLike);
-		const normalized = normalizePath(rawPath);
+		const normalized = resolvePath('/', rawPath);
 		const encoding = resolveEncoding(encodingOption) || 'utf8';
-		writes.set(
+		files.set(
 			normalized,
 			typeof data === 'string' ? Buffer.from(data, encoding) : Buffer.from(data)
 		);
@@ -439,10 +431,10 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 
 	function readdirSync(pathLike: string | number | URL) {
 		const rawPath = toFileString(pathLike);
-		const normalized = normalizePath(rawPath);
+		const normalized = resolvePath('/', rawPath);
 		const prefix = normalized === '/' ? '/' : `${normalized.replace(/\/$/, '')}/`;
 		const names = new Set<string>();
-		for (const key of [...files.keys(), ...writes.keys()]) {
+		for (const key of files.keys()) {
 			if (!key.startsWith(prefix)) continue;
 			const rest = key.slice(prefix.length);
 			if (!rest || rest.includes('/')) continue;
