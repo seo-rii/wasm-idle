@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SQUIRREL_PROFILE } from '../squirrelProfile';
 import { WASI_INTERPRETERS } from '../wasiInterpreters';
 
 let profile = WASI_INTERPRETERS.BRAINFUCK;
@@ -14,7 +15,7 @@ beforeEach(() => {
 });
 
 async function loadInterpreter(id: string) {
-	profile = WASI_INTERPRETERS[id];
+	profile = id === SQUIRREL_PROFILE.id ? SQUIRREL_PROFILE : WASI_INTERPRETERS[id];
 	const bytes = await readFile(`static/${profile.folder}/${profile.fileName}`);
 	vi.stubGlobal(
 		'fetch',
@@ -498,4 +499,18 @@ describe('original lci LOLCODE 1.3 WASI interpreter', () => {
 		expect(invalid.output.length).toBeGreaterThan(0);
 		expect((await run(echo, 'recovered\n')).output).toBe('recovered\n');
 	});
+});
+
+it('preserves binary workspace bytes read by Squirrel in binary mode', async () => {
+	await loadInterpreter('SQUIRREL');
+	const result = await run(
+		` local f = file("/payload.bin", "rb"); print(f.len()); for (local i = 0; i < f.len(); ++i) { print(":" + f.readn('b')); }`,
+		'',
+		{
+			workspaceFiles: [
+				{ path: 'payload.bin', content: new Uint8Array([0, 1, 127, 128, 255]) }
+			]
+		}
+	);
+	expect(result).toEqual({ output: '5:0:1:127:128:255', error: undefined, completed: true });
 });
