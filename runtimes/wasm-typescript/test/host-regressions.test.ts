@@ -249,3 +249,13 @@ console.log(fs.readFileSync(new URL('file:///dir/name'), 'utf8'));`,
 	);
 	expect(output).toBe('false\nTypeError\nfalse\nTypeError\nintact\n');
 });
+
+it('preserves signed zero and propagates guest JSON errors while formatting', async () => {
+	const output = await run(`console.log('%d %i %f', -0, '-0', '-0');
+const cycle = {}; cycle.self = cycle;
+console.log('%j', cycle);
+try {
+	console.log('%j', {toJSON() { throw new TypeError('cyclic value'); }});
+} catch (error) { console.log(error.message); }`);
+	expect(output).toBe('-0 -0 -0\n[Circular]\ncyclic value\n');
+});
