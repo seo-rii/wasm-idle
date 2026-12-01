@@ -72,6 +72,7 @@ export class TraceDebugAdapter implements DebugAdapter {
 	#source: DebugSource | null;
 	#active = false;
 	#unsubscribe?: () => void;
+	#pendingDisconnect?: object;
 	#frames: DebugStackFrame[] = [];
 	#framesById = new Map<number, DebugStackFrame>();
 	#scopeReferenceByFrameId = new Map<number, number>();
@@ -129,6 +130,11 @@ export class TraceDebugAdapter implements DebugAdapter {
 	}
 
 	async launch(config: DebugLaunchConfig) {
+		if (this.#pendingDisconnect) {
+			this.#pendingDisconnect = undefined;
+			this.#unsubscribe?.();
+			this.#unsubscribe = undefined;
+		}
 		this.#subscribe();
 		this.#clearPauseState();
 		if (config.source) this.#source = cloneDebugSource(config.source);
@@ -137,14 +143,19 @@ export class TraceDebugAdapter implements DebugAdapter {
 	}
 
 	async disconnect(_options: DebugDisconnectOptions = {}) {
+		const request = {};
+		this.#pendingDisconnect = request;
 		try {
 			await this.#options.control.stop();
 		} finally {
-			this.#active = false;
-			this.#clearPauseState();
-			const unsubscribe = this.#unsubscribe;
-			this.#unsubscribe = undefined;
-			unsubscribe?.();
+			if (this.#pendingDisconnect === request) {
+				this.#pendingDisconnect = undefined;
+				this.#active = false;
+				this.#clearPauseState();
+				const unsubscribe = this.#unsubscribe;
+				this.#unsubscribe = undefined;
+				unsubscribe?.();
+			}
 		}
 	}
 
