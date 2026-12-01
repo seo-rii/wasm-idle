@@ -2,7 +2,8 @@ import type {
 	DebugCommand,
 	DebugFrame,
 	DebugScope as RuntimeScope,
-	DebugSessionEvent
+	DebugSessionEvent,
+	DebugVariable as RuntimeVariable
 } from '@wasm-idle/core';
 
 import { createDebugAdapterEventChannel } from './event-channel.js';
@@ -34,6 +35,11 @@ type MaybePromise<T> = T | Promise<T>;
 export interface TraceDebugControl {
 	debugCommand(command: DebugCommand): MaybePromise<void>;
 	setBreakpoints(lines: number[]): MaybePromise<void>;
+	debugVariables?(
+		reference: number,
+		start?: number,
+		count?: number
+	): MaybePromise<RuntimeVariable[]>;
 	debugEvaluate?(expression: string): MaybePromise<string>;
 	stop(): MaybePromise<void>;
 }
@@ -81,7 +87,12 @@ export class TraceDebugAdapter implements DebugAdapter {
 	#pause?: Extract<DebugSessionEvent, { type: 'pause' }>;
 	#frameHandlesByRuntimeId = new Map<number, number>();
 	#scopesByFrameId = new Map<number, DebugScope[]>();
-	#variablesByReference = new Map<number, DebugVariable[]>();
+	#pendingScopes = new Map<number, RuntimeScope[]>();
+	#variablesByReference = new Map<
+		number,
+		{ variables: RuntimeVariable[]; runtimeReference?: number }
+	>();
+	#childHandles = new Map<number, number>();
 	#nextFrameId = 1;
 	#nextVariablesReference = 1;
 
@@ -204,9 +215,30 @@ export class TraceDebugAdapter implements DebugAdapter {
 		assertPositiveInteger(variablesReference, 'variablesReference');
 		assertNonNegativeInteger(start, 'start');
 		if (count !== undefined) assertNonNegativeInteger(count, 'count');
-		const variables = this.#variablesByReference.get(variablesReference) || [];
-		const end = count === undefined ? undefined : start + count;
-		return variables.slice(start, end).map((variable) => ({ ...variable }));
+		const entry = this.#variablesByReference.get(variablesReference);
+		if (!entry) return [];
+		let page: RuntimeVariable[];
+		if (entry.runtimeReference && this.#options.control.debugVariables) {
+			page = await this.#options.control.debugVariables(entry.runtimeReference, start, count);
+			if (entry !== this.#variablesByReference.get(variablesReference)) return [];
+		} else {
+			const end = count === undefined ? undefined : start + count;
+			page = entry.variables.slice(start, end);
+		}
+		return page.map<DebugVariable>(
+			({ presentationHint: _hint, variablesReference: runtimeReference, ...fields }) => {
+				let handle = 0;
+				if (runtimeReference && this.#options.control.debugVariables) {
+					handle =
+						this.#childHandles.get(runtimeReference) ?? this.#nextVariablesReference++;
+					this.#childHandles.set(runtimeReference, handle);
+					if (!this.#variablesByReference.has(handle)) {
+						this.#variablesByReference.set(handle, { variables: [], runtimeReference });
+					}
+				}
+				return { ...fields, variablesReference: handle };
+			}
+		);
 	}
 
 	async readMemory(
@@ -319,7 +351,7 @@ export class TraceDebugAdapter implements DebugAdapter {
 				? event.callStack
 				: [{ id: event.frameId, functionName: '<trace>', line: event.line }]
 		);
-		if (event.scopes) {
+		if (event.scopes?.length) {
 			this.#setScopes(event.frameId, event.scopes);
 		} else if (event.locals.length) {
 			this.#setScopes(undefined, [
@@ -361,6 +393,12 @@ export class TraceDebugAdapter implements DebugAdapter {
 			this.#framesById.set(id, result);
 			return result;
 		});
+		for (const [runtimeId, scopes] of this.#pendingScopes) {
+			if (this.#frameHandlesByRuntimeId.has(runtimeId)) {
+				this.#pendingScopes.delete(runtimeId);
+				this.#setScopes(runtimeId, scopes);
+			}
+		}
 		for (const previous of previousFrames) {
 			if (this.#framesById.has(previous.id)) continue;
 			for (const scope of this.#scopesByFrameId.get(previous.id) ?? []) {
@@ -375,22 +413,25 @@ export class TraceDebugAdapter implements DebugAdapter {
 			runtimeFrameId === undefined
 				? this.#frames[0]?.id
 				: this.#frameHandlesByRuntimeId.get(runtimeFrameId);
-		if (frameId === undefined) return;
+		if (frameId === undefined) {
+			if (runtimeFrameId !== undefined) this.#pendingScopes.set(runtimeFrameId, scopes);
+			return;
+		}
 		const previous = this.#scopesByFrameId.get(frameId) ?? [];
 		const unused = new Set(previous);
 		const next = scopes.map<DebugScope>((scope) => {
 			const old = previous.find((entry) => unused.has(entry) && entry.name === scope.name);
 			if (old) unused.delete(old);
 			const variablesReference = old?.variablesReference ?? this.#nextVariablesReference++;
-			this.#variablesByReference.set(
-				variablesReference,
-				scope.variables.map(({ name, value, type }) => ({
-					name,
-					value,
-					...(type ? { type } : {}),
-					variablesReference: 0
-				}))
-			);
+			const count = (scope.namedVariables ?? 0) + (scope.indexedVariables ?? 0);
+			const lazy =
+				scope.variablesReference > 0 &&
+				this.#options.control.debugVariables !== undefined &&
+				(!scope.variables.length || count > scope.variables.length);
+			this.#variablesByReference.set(variablesReference, {
+				variables: scope.variables,
+				...(lazy ? { runtimeReference: scope.variablesReference } : {})
+			});
 			const hint = scope.presentationHint;
 			return {
 				name: scope.name,
@@ -401,7 +442,9 @@ export class TraceDebugAdapter implements DebugAdapter {
 					? { presentationHint: hint }
 					: {}),
 				variablesReference,
-				namedVariables: scope.namedVariables ?? scope.variables.length,
+				...(scope.namedVariables !== undefined || !lazy
+					? { namedVariables: scope.namedVariables ?? scope.variables.length }
+					: {}),
 				...(scope.indexedVariables !== undefined
 					? { indexedVariables: scope.indexedVariables }
 					: {}),
@@ -418,7 +461,9 @@ export class TraceDebugAdapter implements DebugAdapter {
 		this.#pause = undefined;
 		this.#frameHandlesByRuntimeId.clear();
 		this.#scopesByFrameId.clear();
+		this.#pendingScopes.clear();
 		this.#variablesByReference.clear();
+		this.#childHandles.clear();
 	}
 }
 
