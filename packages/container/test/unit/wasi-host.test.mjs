@@ -240,3 +240,11 @@ test('vectored stdio does not hide fatal host failures after accepted bytes', ()
     assert.equal(calls, 2);
   }, new MemoryFileSystem(), stdio);
 });
+
+test('the WASI realtime clock preserves host milliseconds exactly', t => {
+  t.mock.method(Date, 'now', () => 1700000000001);
+  hostTest((w, memory) => {
+    assert.equal(w.clock_time_get(0, 1n, 0), 0);
+    assert.equal(new DataView(memory.buffer).getBigUint64(0, true), 1700000000001000000n);
+  });
+});
