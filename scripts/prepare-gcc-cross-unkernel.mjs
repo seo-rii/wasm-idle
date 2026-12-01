@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -65,10 +65,12 @@ async function readAsset({ name, url, size, sha256 }) {
 	return bytes;
 }
 
-const publicDir = fileURLToPath(new URL('../examples/gcc-cross/public/', import.meta.url));
+const exampleDir = fileURLToPath(new URL('../examples/gcc-cross/', import.meta.url));
+const publicDir = path.join(exampleDir, 'public');
 const destination = path.join(publicDir, 'unkernel');
 await mkdir(publicDir, { recursive: true });
-const stage = await mkdtemp(path.join(publicDir, '.unkernel-'));
+const stage = await mkdtemp(path.join(exampleDir, '.unkernel-'));
+const directoryMode = 0o777 & ~process.umask();
 try {
 	for (const asset of assets) {
 		const bytes = await readAsset(asset);
@@ -91,6 +93,8 @@ try {
 			await writeFile(path.join(stage, asset.name), bytes);
 		}
 	}
+	// mkdtemp creates a private directory. Apply the installer's umask before publishing it.
+	await chmod(stage, directoryMode);
 	try {
 		await rename(stage, destination);
 	} catch (error) {
@@ -107,6 +111,11 @@ try {
 					`Existing ${path.join(destination, name)} differs from the pinned asset`
 				);
 			}
+		}
+		// Older installations published mkdtemp's owner-only mode.
+		const installed = await lstat(destination);
+		if (installed.isDirectory() && (installed.mode & 0o7777) === 0o700) {
+			await chmod(destination, directoryMode);
 		}
 	}
 	console.log(`Prepared unkernel ${version} at ${destination}`);

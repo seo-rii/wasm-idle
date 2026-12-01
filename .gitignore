@@ -17,7 +17,7 @@ runtimes/wasm-clang/artifacts/
 /static/wasm-forth-lsp/
 **/.svelte-kit/
 /examples/gcc-cross/public/unkernel/
-/examples/gcc-cross/public/.unkernel-*/
+/examples/gcc-cross/.unkernel-*/
 static/.cache/
 static/clang/bin/
 static/clangd/
