@@ -161,7 +161,7 @@ export function createFortranWorkerService(
 		documentSymbols(document: LspDocument) {
 			const symbols = [];
 			const pattern =
-				/^\s*(program|module|subroutine|function)\s+([A-Za-z_][A-Za-z0-9_]*)/gimu;
+				/^[ \t]*(?:(?:pure|impure|elemental|recursive|module|integer|real|complex|logical|character|double[ \t]+precision|type|class)(?:[ \t]*\([^)\r\n]*\)|\*\d+)?[ \t]+)*(program|module(?![ \t]+procedure\b)|subroutine|function)[ \t]+([A-Za-z_][A-Za-z0-9_]*)/gimu;
 			for (const match of document.text.matchAll(pattern)) {
 				const offset = match.index || 0;
 				const before = document.text.slice(0, offset);
