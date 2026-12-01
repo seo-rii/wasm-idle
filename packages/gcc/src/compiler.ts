@@ -197,13 +197,15 @@ export async function createGccCompiler(
 		const absolute = `/sysroot/${normalized}`;
 		if (sysroot.has(absolute) || (!isDirectory && directories.has(absolute)))
 			throw new Error('Duplicate or conflicting GCC sysroot entry');
-		const parts = absolute.split('/');
-		parts.pop();
-		while (parts.length > 1) {
-			const parent = parts.join('/');
+		for (
+			let end = absolute.lastIndexOf('/');
+			end > 0;
+			end = absolute.lastIndexOf('/', end - 1)
+		) {
+			const parent = absolute.slice(0, end);
+			if (directories.has(parent)) break;
 			if (sysroot.has(parent)) throw new Error('GCC sysroot file/directory collision');
 			directories.add(parent);
-			parts.pop();
 		}
 		if (isDirectory) directories.add(absolute);
 		return absolute;

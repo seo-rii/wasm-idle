@@ -2494,6 +2494,34 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		}
 	});
 
+	it.each([
+		['usr/include/stdio.h', 'usr/include/stdio.h', /duplicate/i],
+		['usr/include', 'usr/include/stdio.h', /collision/i],
+		['usr/include/stdio.h', 'usr', /conflicting/i]
+	] as const)(
+		'rejects conflicting sysroot entries %s followed by %s',
+		async (first, second, error) => {
+			const fixture = bundle();
+			const archive = new Uint8Array(3072);
+			archive.set(tar(first).subarray(0, 1024));
+			archive.set(tar(second), 1024);
+			fixture.files.set('sysroot.tar', archive);
+			Object.assign(fixture.manifest.assets.sysroot, {
+				bytes: archive.length,
+				sha256: hash(archive)
+			});
+			const manifest = encoder.encode(JSON.stringify(fixture.manifest));
+			fixture.files.set('gcc-toolchain.v1.json', manifest);
+			await expect(
+				createCrossGccCompiler({
+					...fixture.options,
+					manifestSha256: hash(manifest),
+					lazyTools: true
+				})
+			).rejects.toThrow(error);
+		}
+	);
+
 	it('verifies the original x86 sysroot receipt before extracting a gzip archive', async () => {
 		const fixture = bundle();
 		const tar = fixture.files.get('sysroot.tar')!;
