@@ -423,7 +423,7 @@ export function createSqlWorkerService(
 					!file.encoding &&
 					(dialect === 'duckdb' ? /\.(sql|duckdb)$/iu : /\.sql$/iu).test(file.path)
 			);
-			if (dialect === 'duckdb') setupFiles.sort((a, b) => a.path.localeCompare(b.path));
+			if (dialect === 'duckdb') setupFiles.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 			const key = JSON.stringify([dialect, uri, workspaceFiles ?? [text, setupFiles]]);
 			if (cached?.key === key) return cached.result;
 			const result = pending.then(async () => {

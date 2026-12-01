@@ -134,6 +134,16 @@ FROM (SELECT 1) AS t;`);
 		});
 	});
 
+	it('runs SQL setup files in locale-independent path order', async () => {
+		const messages = await run('SELECT n FROM example;', {
+			workspaceFiles: [
+				{ path: 'ä.sql', content: 'INSERT INTO example VALUES (42);' },
+				{ path: 'z.sql', content: 'CREATE TABLE example (n int);' }
+			]
+		});
+		expect(messages).toContainEqual({ output: 'n\n42\n' });
+	});
+
 	it('runs other workspace .sql files before the active script', async () => {
 		const messages = await run('SELECT name FROM people ORDER BY name;', {
 			workspaceFiles: [
