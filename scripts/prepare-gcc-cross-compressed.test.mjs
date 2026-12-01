@@ -69,10 +69,10 @@ test('publishes an alternate x86 manifest only after checking the pinned source 
 	assert.equal(alternate.qualification.sourceManifestSha256, digest(manifest));
 	assert.equal(alternate.provenance, 'fixture');
 	for (const [role, receipt] of Object.entries(assets)) {
-		const name = role.endsWith('Wasm') ? receipt.path + '.gz' : receipt.path;
+		const compressed = role === 'sysroot' || role.endsWith('Wasm');
+		const name = compressed ? receipt.path + '.gz' : receipt.path;
 		assert.deepEqual(alternate.assets[role], { ...receipt, path: name });
-		if (role.endsWith('Wasm'))
-			assert.deepEqual(gunzipSync(await readFile(path.join(dir, name))), source);
+		if (compressed) assert.deepEqual(gunzipSync(await readFile(path.join(dir, name))), source);
 	}
 	assert.equal(await readFile(input, 'utf8'), manifest);
 	await writeFile(path.join(dir, 'cc1.wasm.gz'), 'existing');

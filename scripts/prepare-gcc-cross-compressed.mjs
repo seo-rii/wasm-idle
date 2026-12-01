@@ -65,7 +65,7 @@ try {
 		assert.equal(receipt?.path, name, `Expected original ${role} path`);
 		assert(Number.isSafeInteger(receipt.bytes) && receipt.bytes >= 8, `Invalid ${role} size`);
 		const bytes = await readBundleFile(directory, receipt);
-		if (!role.endsWith('Wasm')) continue;
+		if (role !== 'sysroot' && !role.endsWith('Wasm')) continue;
 		const gzip = gzipSync(bytes, { level: 9 });
 		if (gzip.length >= bytes.length) continue;
 		const target = name + '.gz';

@@ -2494,20 +2494,39 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		}
 	});
 
-	it('restricts compressed paths to the matching x86 Wasm tool', () => {
+	it('verifies the original x86 sysroot receipt before extracting a gzip archive', async () => {
+		const fixture = bundle();
+		const tar = fixture.files.get('sysroot.tar')!;
+		const receipt = fixture.manifest.assets.sysroot;
+		receipt.path = 'sysroot.tar.gz';
+		const manifest = encoder.encode(JSON.stringify(fixture.manifest));
+		fixture.files.set('gcc-toolchain.v1.json', manifest);
+		fixture.files.delete('sysroot.tar');
+		const options = { ...fixture.options, manifestSha256: hash(manifest), lazyTools: true };
+		fixture.files.set(receipt.path, gzipSync(new Uint8Array(tar.length)));
+		await expect(createCrossGccCompiler(options)).rejects.toThrow(/SHA-256/);
+		fixture.files.set(receipt.path, gzipSync(tar));
+		const compiler = await createCrossGccCompiler(options);
+		expect(compiler.identity.sysrootSha256).toBe(receipt.sha256);
+		compiler.dispose();
+	});
+
+	it('restricts compressed paths to matching x86 Wasm tools and sysroot', () => {
 		for (const [role, path] of [
 			['cc1Wasm', '../cc1.wasm.gz'],
 			['cc1Wasm', 'cc1plus.wasm.gz'],
 			['cc1Js', 'cc1.mjs.gz'],
-			['sysroot', 'sysroot.tar.gz']
+			['sysroot', '../sysroot.tar.gz']
 		]) {
 			const { manifest } = bundle();
 			manifest.assets[role].path = path;
 			expect(() => parseCrossGccManifest(manifest)).toThrow();
 		}
-		const { manifest } = wasiBundle();
-		manifest.assets.cc1Wasm.path = 'cc1.wasm.gz';
-		expect(() => parseWasiGccManifest(manifest)).toThrow();
+		for (const role of ['cc1Wasm', 'sysroot']) {
+			const { manifest } = wasiBundle();
+			manifest.assets[role].path += '.gz';
+			expect(() => parseWasiGccManifest(manifest)).toThrow();
+		}
 	});
 
 	it('verifies manifest and every asset before executing any imported loader', async () => {
