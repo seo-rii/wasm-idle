@@ -17,9 +17,7 @@ self.onmessage = async event => {
     const id = event.data.workspaceId;
     if (!/^[a-zA-Z0-9._-]{1,100}$/u.test(id)) throw new Error('Invalid workspace identifier');
     workspace = await openPersistentWorkspace({ id, maxBytes: 256 * 1024 * 1024, maxInodes: 16384 });
-    try { workspace.fs.stat('/workspace/main.c'); }
-    catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+    if (workspace.inspect().committedGeneration === null) {
       workspace.fs.writeFile('/workspace/main.c', new TextEncoder().encode('#include <stdio.h>\nint main(void) { puts("hello"); return 0; }\n'));
     }
     profile = await createBashProfile({ config, sdk, workspace });
