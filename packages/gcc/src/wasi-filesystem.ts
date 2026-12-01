@@ -398,6 +398,7 @@ class MemoryDirectoryFd extends OpenDirectory {
 		const found = this.locate(path);
 		if (found.ret) return found.ret;
 		if (!found.entry) return wasi.ERRNO_NOENT;
+		if (directory && /(?:^|\/)\.(?:\/*)$/u.test(path)) return wasi.ERRNO_INVAL;
 		if (!found.name) return wasi.ERRNO_NOTCAPABLE;
 		if (directory && !(found.entry instanceof Directory)) return wasi.ERRNO_NOTDIR;
 		if (!directory && found.entry instanceof Directory) return wasi.ERRNO_ISDIR;
