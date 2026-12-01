@@ -149,11 +149,11 @@ test('host command handler runs the routed command with shell argv, environment 
     const stdout = writer(), stderr = writer();
     const status = await handler({
       path: '/opt/host/bin/probe', argv: ['probe', 'roundtrip', 'space arg', '한글', ''], cwd: '/workspace',
-      env: [encode('A=1'), encode('EMPTY='), encode('KO=값')], stdin: reader(new Uint8Array()), stdout, stderr
+      env: [encode('A=1'), encode('EMPTY='), encode('KO=값'), encode('\uFEFFMODE=1'), encode('MODE=2')], stdin: reader(new Uint8Array()), stdout, stderr
     });
     assert.equal(status, 0);
     assert.deepEqual(decode(stdout.bytes).split('\0'), ['probe', 'roundtrip', 'space arg', '한글', '', '']);
-    assert.deepEqual(decode(stderr.bytes).split('\0').filter(Boolean).sort(), ['A=1', 'EMPTY=', 'KO=값']);
+    assert.deepEqual(decode(stderr.bytes).split('\0').filter(Boolean).sort(), ['A=1', 'EMPTY=', 'KO=값', 'MODE=2', '\uFEFFMODE=1']);
     assert.equal(decode(c.fs.readFile('/workspace/out.bin')), 'saved');
     const exit = await handler({ path: '/opt/host/bin/probe', argv: ['probe', 'exit'], cwd: '/workspace', env: [], stdin: null, stdout: writer(), stderr: writer() });
     assert.equal(exit, 23);
