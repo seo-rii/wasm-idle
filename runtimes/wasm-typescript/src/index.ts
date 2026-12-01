@@ -241,7 +241,8 @@ function normalizePath(value: string) {
 	for (const part of normalized.split('/')) {
 		if (!part || part === '.') continue;
 		if (part === '..') {
-			parts.pop();
+			if (parts.length && parts.at(-1) !== '..') parts.pop();
+			else if (!absolute) parts.push('..');
 			continue;
 		}
 		parts.push(part);

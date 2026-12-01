@@ -1,21 +1,21 @@
 {
   "format": "wasm-typescript-runtime-build-v2",
-  "fingerprint": "31cb82fe9ff9585c",
+  "fingerprint": "71e8f8659408012e",
   "producer": {
     "format": "wasm-typescript-producer-build-v1",
     "additionalArtifacts": {
       "javascript.js": {
-        "bytes": 159813,
-        "sha256": "1f84bf5e28eeb02ac6e3eb1eedcc24d4b85ae2d5af754faa45e78827f3fae40a"
+        "bytes": 159855,
+        "sha256": "21c1bc20523fce387b976d7c59f71c5617648d1d534229f4adaae717704554ad"
       },
       "coffeescript.js": {
-        "bytes": 550429,
-        "sha256": "beb70b35da19fe44bd434b83d200e15cda51769c3dfda3faed6f40588c08759e"
+        "bytes": 550471,
+        "sha256": "fdb53738e15fbfb3e2a34ce4368e2ff05bfc5e98332c2954390a099e602cd034"
       }
     },
     "source": {
       "format": "wasm-typescript-source-inputs-v1",
-      "sha256": "87445de0b6867da3bc29401518e243a408a34195a1b1a5398a229ddba67ff2ac",
+      "sha256": "282c6741aa2d779eb1d82f028e5b91793a002ab0142899101fa8deeedf3000a2",
       "files": [
         {
           "path": "package.json",
@@ -54,8 +54,8 @@
         },
         {
           "path": "src/index.ts",
-          "bytes": 19848,
-          "sha256": "f6b515315c0a5ad2f5de5289cef632d516bb421cfc31ce4c53c45ea13fd4bbf2"
+          "bytes": 19932,
+          "sha256": "e84474f9bacc607ad1dd2be729f8a5c62fbb978299d6450b3e002c77615a66f8"
         },
         {
           "path": "tsconfig.json",
@@ -74,22 +74,22 @@
     },
     "artifact": {
       "path": "index.js",
-      "bytes": 3893210,
-      "sha256": "e70ca771f78ebb4069997d094df2e35cd4c82d6e11b410199e74afca3e799d0c"
+      "bytes": 3893252,
+      "sha256": "b910640942d4805edb3f2e10726d0a0b97808fb7511f27142a50711e06d52003"
     }
   },
   "assets": {
     "index.js": {
-      "bytes": 3893210,
-      "sha256": "e70ca771f78ebb4069997d094df2e35cd4c82d6e11b410199e74afca3e799d0c"
+      "bytes": 3893252,
+      "sha256": "b910640942d4805edb3f2e10726d0a0b97808fb7511f27142a50711e06d52003"
     },
     "javascript.js": {
-      "bytes": 159813,
-      "sha256": "1f84bf5e28eeb02ac6e3eb1eedcc24d4b85ae2d5af754faa45e78827f3fae40a"
+      "bytes": 159855,
+      "sha256": "21c1bc20523fce387b976d7c59f71c5617648d1d534229f4adaae717704554ad"
     },
     "coffeescript.js": {
-      "bytes": 550429,
-      "sha256": "beb70b35da19fe44bd434b83d200e15cda51769c3dfda3faed6f40588c08759e"
+      "bytes": 550471,
+      "sha256": "fdb53738e15fbfb3e2a34ce4368e2ff05bfc5e98332c2954390a099e602cd034"
     }
   }
 }
