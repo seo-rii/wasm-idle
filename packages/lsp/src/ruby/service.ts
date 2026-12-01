@@ -271,13 +271,19 @@ async function loadRubyWasmChecker(options: RubyWorkerOptions): Promise<RubySynt
 					vm.eval(`require 'prism'
 require 'json'
 
-range = ->(loc) {
-  {
-    start: { line: loc.start_line - 1, character: loc.start_code_units_column(Encoding::UTF_16LE) },
-    end: { line: loc.end_line - 1, character: loc.end_code_units_column(Encoding::UTF_16LE) }
-  }
+source = ${rubyStringLiteral(code)}
+# Prism locations are byte offsets. LSP counts all three line endings and UTF-16 columns.
+line_starts = [0]
+source.b.scan(/\\r\\n?|\\n/) { line_starts << Regexp.last_match.end(0) }
+position = ->(offset) {
+  line = (line_starts.bsearch_index { |start| start > offset } || line_starts.length) - 1
+  column = source.byteslice(line_starts[line]...offset).encode(Encoding::UTF_16LE).bytesize / 2
+  { line: line, character: column }
 }
-nodes = [Prism.parse(${rubyStringLiteral(code)}).value]
+range = ->(loc) {
+  { start: position.call(loc.start_offset), end: position.call(loc.end_offset) }
+}
+nodes = [Prism.parse(source).value]
 symbols = []
 until nodes.empty?
   node = nodes.pop

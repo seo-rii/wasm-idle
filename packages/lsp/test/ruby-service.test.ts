@@ -140,6 +140,36 @@ describe('createRubyWorkerService', () => {
 				}
 			}
 		]);
+		for (const eol of ['\r', '\r\n', '\n']) {
+			const text = ['', '', '  class Book;', "  '🍋'; def f = 1;", '  end'].join(eol);
+			const symbols = await service.documentSymbols?.({ ...document, text }, context());
+			expect(symbols).toMatchObject([
+				{
+					name: 'Book',
+					selectionRange: {
+						start: { line: 2, character: 8 },
+						end: { line: 2, character: 12 }
+					}
+				},
+				{
+					name: 'f',
+					selectionRange: {
+						start: { line: 3, character: 12 },
+						end: { line: 3, character: 13 }
+					}
+				}
+			]);
+		}
+		const commented = await service.documentSymbols?.(
+			{
+				...document,
+				text: '# comment\rclass Hidden; end\nclass Visible; end'
+			},
+			context()
+		);
+		expect(commented).toMatchObject([
+			{ name: 'Visible', selectionRange: { start: { line: 2, character: 6 } } }
+		]);
 	}, 30_000);
 	it('re-verifies transferred bytes and imports only a fixed-sentinel Blob module without fetching', async () => {
 		const config = fixture('verified-runtime');
