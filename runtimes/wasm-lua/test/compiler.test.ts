@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { compileLua, executeBrowserLuaArtifact } from '../src/index';
 
 describe('wasm-lua browser runtime', () => {
+	it('preserves the reported line for a filename containing a colon', async () => {
+		const fileName = 'src/unit:one.lua';
+		const result = await compileLua({ code: 'local a=1\nlocal b=2\nlocal =', fileName });
+		expect(result.diagnostics[0]).toMatchObject({ fileName, lineNumber: 3 });
+	});
+
 	it('compiles and executes Lua source through wasmoon', async () => {
 		const compileResult = await compileLua({
 			code: `

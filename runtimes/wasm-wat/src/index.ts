@@ -89,7 +89,7 @@ export async function compileWat(
 	} catch (error) {
 		const rawMessage = error instanceof Error ? error.message : String(error);
 		const cleanMessage = rawMessage.replace(/^parseWat failed:\n?/u, '').trim();
-		const match = /([^:\n]+):(\d+):(\d+):\s*(error|warning):\s*([\s\S]*)/u.exec(cleanMessage);
+		const match = /^([^\n]+?):(\d+):(\d+):\s*(error|warning):\s*([\s\S]*)/mu.exec(cleanMessage);
 		const diagnostic: BrowserWatDiagnostic = {
 			fileName: match?.[1] || fileName,
 			lineNumber: Number(match?.[2] || 1),
