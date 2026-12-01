@@ -146,6 +146,21 @@ console.log(path.resolve('a'),path.resolve(),path.resolve('a','/b','../c'));`);
 	expect(output).toBe('/a / /c\n');
 });
 
+it('decode file URLs before virtual filesystem lookup', async () => {
+	const output = await run(
+		`const fs = require('node:fs');
+console.log(fs.readFileSync(new URL('file:///a%20b'),'utf8'));
+console.log(fs.existsSync(new URL('file:///a%2Fb')),fs.existsSync(new URL('https://example.org/a%20b')));`,
+		{
+			files: [
+				{ path: 'a b', content: 'space' },
+				{ path: 'a/b', content: 'nested' }
+			]
+		}
+	);
+	expect(output).toBe('space\nfalse false\n');
+});
+
 it('keeps the empty filename distinct from the current directory', async () => {
 	const output = await run(`const fs = require('node:fs');
 console.log(fs.existsSync(''), fs.existsSync('.'));
@@ -192,4 +207,18 @@ console.log(fs.statSync(0).isDirectory(), fs.statSync('0').isDirectory(), fs.rea
 		{ files: [{ path: '0/file', content: '' }] }
 	);
 	expect(output).toBe('false true ["file"]\n');
+});
+
+it('rejects encoded separators before normalizing virtual file paths', async () => {
+	const output = await run(
+		`const fs = require('node:fs');
+for (const path of ['dir%2fname', 'dir%5Cname']) {
+ const url = new URL('file:///' + path);
+ console.log(fs.existsSync(url));
+ try { fs.writeFileSync(url, 'wrong'); } catch (error) { console.log(error.name); }
+}
+console.log(fs.readFileSync(new URL('file:///dir/name'), 'utf8'));`,
+		{ files: [{ path: 'dir/name', content: 'intact' }] }
+	);
+	expect(output).toBe('false\nTypeError\nfalse\nTypeError\nintact\n');
 });

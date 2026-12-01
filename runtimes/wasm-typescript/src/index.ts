@@ -302,7 +302,12 @@ function resolveEncoding(option: EncodingOption): BufferEncoding | null {
 function toFileString(value: string | number | URL) {
 	if (value === '') throw makeNodeError('ENOENT', 'open', value);
 	if (typeof value === 'number') return String(value);
-	if (value instanceof URL) return value.pathname;
+	if (value instanceof URL) {
+		if (value.protocol !== 'file:') throw new TypeError('Expected a file: URL');
+		if (value.hostname || /%(?:2f|5c)/iu.test(value.pathname))
+			throw new TypeError('Invalid local file URL');
+		return decodeURIComponent(value.pathname);
+	}
 	return String(value);
 }
 
