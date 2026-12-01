@@ -1,4 +1,9 @@
-import type { DebugCommand, DebugSessionEvent } from '@wasm-idle/core';
+import type {
+	DebugCommand,
+	DebugFrame,
+	DebugScope as RuntimeScope,
+	DebugSessionEvent
+} from '@wasm-idle/core';
 
 import { createDebugAdapterEventChannel } from './event-channel.js';
 import { cloneDebugSource, sameDebugSource, validateBreakpointLines } from './source.js';
@@ -73,7 +78,9 @@ export class TraceDebugAdapter implements DebugAdapter {
 	#active = false;
 	#frames: DebugStackFrame[] = [];
 	#framesById = new Map<number, DebugStackFrame>();
-	#scopeReferenceByFrameId = new Map<number, number>();
+	#pause?: Extract<DebugSessionEvent, { type: 'pause' }>;
+	#frameHandlesByRuntimeId = new Map<number, number>();
+	#scopesByFrameId = new Map<number, DebugScope[]>();
 	#variablesByReference = new Map<number, DebugVariable[]>();
 	#nextFrameId = 1;
 	#nextVariablesReference = 1;
@@ -190,19 +197,7 @@ export class TraceDebugAdapter implements DebugAdapter {
 
 	async scopes(frameId: number) {
 		assertPositiveInteger(frameId, 'frameId');
-		if (!this.#framesById.has(frameId)) return [];
-		const variablesReference = this.#scopeReferenceByFrameId.get(frameId);
-		if (!variablesReference) return [];
-		const variables = this.#variablesByReference.get(variablesReference) || [];
-		return [
-			{
-				name: 'Locals',
-				presentationHint: 'locals',
-				variablesReference,
-				namedVariables: variables.length,
-				expensive: false
-			}
-		] satisfies DebugScope[];
+		return (this.#scopesByFrameId.get(frameId) ?? []).map((scope) => ({ ...scope }));
 	}
 
 	async variables(variablesReference: number, start = 0, count?: number) {
@@ -273,7 +268,17 @@ export class TraceDebugAdapter implements DebugAdapter {
 			});
 			return;
 		}
-		if (event.type === 'pauseDetails') return;
+		if (event.type === 'pauseDetails') {
+			if (
+				!this.#pause ||
+				this.#pause.stopId !== event.stopId ||
+				(event.sessionId !== undefined && this.#pause.sessionId !== event.sessionId)
+			)
+				return;
+			if (event.callStack) this.#updateFrames(event.callStack);
+			if (event.scopes) this.#setScopes(event.frameId ?? this.#pause.frameId, event.scopes);
+			return;
+		}
 		if (event.type === 'pause') {
 			this.#active = true;
 			this.#populatePauseState(event);
@@ -308,40 +313,111 @@ export class TraceDebugAdapter implements DebugAdapter {
 
 	#populatePauseState(event: Extract<DebugSessionEvent, { type: 'pause' }>) {
 		this.#clearPauseState();
-		const variables = event.locals.map<DebugVariable>((variable) => ({
-			name: variable.name,
-			value: variable.value,
-			variablesReference: 0
-		}));
-		const variablesReference = variables.length ? this.#nextVariablesReference++ : 0;
-		if (variablesReference) this.#variablesByReference.set(variablesReference, variables);
+		this.#pause = event;
+		this.#updateFrames(
+			event.callStack.length
+				? event.callStack
+				: [{ id: event.frameId, functionName: '<trace>', line: event.line }]
+		);
+		if (event.scopes) {
+			this.#setScopes(event.frameId, event.scopes);
+		} else if (event.locals.length) {
+			this.#setScopes(undefined, [
+				{
+					name: 'Locals',
+					presentationHint: 'locals',
+					variablesReference: 0,
+					expensive: false,
+					variables: event.locals
+				}
+			]);
+		}
+	}
 
-		const source = this.#source ? cloneDebugSource(this.#source) : undefined;
-		const traceFrames = event.callStack.length
-			? event.callStack
-			: [{ functionName: '<trace>', line: event.line }];
+	#updateFrames(traceFrames: DebugFrame[]) {
+		const previousHandles = this.#frameHandlesByRuntimeId;
+		const previousFrames = this.#frames;
+		const identified = new Set(previousHandles.values());
+		this.#frameHandlesByRuntimeId = new Map();
+		this.#framesById.clear();
 		this.#frames = traceFrames.map((frame, index) => {
-			const path = frame.sourcePath ?? (index === 0 ? event.sourcePath : undefined);
-			const frameSource = path && source?.path !== path ? { path } : source;
-			const debugFrame: DebugStackFrame = {
-				id: this.#nextFrameId++,
+			const runtimeId = frame.id ?? (index === 0 ? this.#pause?.frameId : undefined);
+			const previous = previousFrames[index]?.id;
+			const id =
+				(runtimeId === undefined ? undefined : previousHandles.get(runtimeId)) ??
+				(previous !== undefined && !identified.has(previous)
+					? previous
+					: this.#nextFrameId++);
+			if (runtimeId !== undefined) this.#frameHandlesByRuntimeId.set(runtimeId, id);
+			const path = frame.sourcePath ?? (index === 0 ? this.#pause?.sourcePath : undefined);
+			const source = path && this.#source?.path !== path ? { path } : this.#source;
+			const result: DebugStackFrame = {
+				id,
 				name: frame.functionName,
-				...(frameSource ? { source: cloneDebugSource(frameSource) } : {}),
+				...(source ? { source: cloneDebugSource(source) } : {}),
 				line: frame.line,
 				column: frame.column ?? 1
 			};
-			this.#framesById.set(debugFrame.id, debugFrame);
-			if (index === 0 && variablesReference) {
-				this.#scopeReferenceByFrameId.set(debugFrame.id, variablesReference);
-			}
-			return debugFrame;
+			this.#framesById.set(id, result);
+			return result;
 		});
+		for (const previous of previousFrames) {
+			if (this.#framesById.has(previous.id)) continue;
+			for (const scope of this.#scopesByFrameId.get(previous.id) ?? []) {
+				this.#variablesByReference.delete(scope.variablesReference);
+			}
+			this.#scopesByFrameId.delete(previous.id);
+		}
+	}
+
+	#setScopes(runtimeFrameId: number | undefined, scopes: RuntimeScope[]) {
+		const frameId =
+			runtimeFrameId === undefined
+				? this.#frames[0]?.id
+				: this.#frameHandlesByRuntimeId.get(runtimeFrameId);
+		if (frameId === undefined) return;
+		const previous = this.#scopesByFrameId.get(frameId) ?? [];
+		const unused = new Set(previous);
+		const next = scopes.map<DebugScope>((scope) => {
+			const old = previous.find((entry) => unused.has(entry) && entry.name === scope.name);
+			if (old) unused.delete(old);
+			const variablesReference = old?.variablesReference ?? this.#nextVariablesReference++;
+			this.#variablesByReference.set(
+				variablesReference,
+				scope.variables.map(({ name, value, type }) => ({
+					name,
+					value,
+					...(type ? { type } : {}),
+					variablesReference: 0
+				}))
+			);
+			const hint = scope.presentationHint;
+			return {
+				name: scope.name,
+				...(hint === 'locals' ||
+				hint === 'arguments' ||
+				hint === 'registers' ||
+				hint === 'returnValue'
+					? { presentationHint: hint }
+					: {}),
+				variablesReference,
+				namedVariables: scope.namedVariables ?? scope.variables.length,
+				...(scope.indexedVariables !== undefined
+					? { indexedVariables: scope.indexedVariables }
+					: {}),
+				expensive: scope.expensive
+			};
+		});
+		for (const old of unused) this.#variablesByReference.delete(old.variablesReference);
+		this.#scopesByFrameId.set(frameId, next);
 	}
 
 	#clearPauseState() {
 		this.#frames = [];
 		this.#framesById.clear();
-		this.#scopeReferenceByFrameId.clear();
+		this.#pause = undefined;
+		this.#frameHandlesByRuntimeId.clear();
+		this.#scopesByFrameId.clear();
 		this.#variablesByReference.clear();
 	}
 }

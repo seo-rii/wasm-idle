@@ -269,6 +269,61 @@ describe('TraceDebugAdapter', () => {
 		expect(events.at(-1)).toEqual({ type: 'terminated' });
 	});
 
+	it('enriches only the current stop and retains handles for unchanged frames and scopes', async () => {
+		const adapter = createTraceDebugAdapter({
+			control: { debugCommand: vi.fn(), setBreakpoints: vi.fn(), stop: vi.fn() },
+			launch: vi.fn()
+		});
+		const pause = {
+			type: 'pause',
+			sessionId: 'run',
+			stopId: 2,
+			frameId: 40,
+			line: 2,
+			reason: 'entry',
+			callStack: [{ id: 40, functionName: 'leaf', line: 2 }],
+			locals: [{ name: 'i', value: '1' }]
+		} as const;
+		adapter.handleEvent({
+			...pause,
+			callStack: [...pause.callStack],
+			locals: [...pause.locals]
+		});
+		const [top] = await adapter.stackTrace(1);
+		const [initialScope] = await adapter.scopes(top.id);
+		const details = {
+			type: 'pauseDetails',
+			sessionId: 'run',
+			stopId: 2,
+			frameId: 80,
+			callStack: [...pause.callStack, { id: 80, functionName: 'caller', line: 5 }],
+			scopes: [
+				{
+					name: 'Arguments',
+					variablesReference: 3,
+					expensive: false,
+					variables: [{ name: 'n', value: '6' }]
+				}
+			]
+		} satisfies DebugSessionEvent;
+		adapter.handleEvent({ ...details, stopId: 1 });
+		adapter.handleEvent({ ...details, sessionId: 'another-run' });
+		expect(await adapter.stackTrace(1)).toEqual([top]);
+		adapter.handleEvent(details);
+		const frames = await adapter.stackTrace(1);
+		expect(frames).toMatchObject([top, { name: 'caller' }]);
+		expect(await adapter.scopes(top.id)).toEqual([initialScope]);
+		const [callerScope] = await adapter.scopes(frames[1].id);
+		expect(callerScope.name).toBe('Arguments');
+		expect(await adapter.variables(callerScope.variablesReference)).toMatchObject([
+			{ name: 'n', value: '6' }
+		]);
+		adapter.handleEvent({ type: 'resume', command: 'continue' });
+		adapter.handleEvent(details);
+		expect(await adapter.variables(callerScope.variablesReference)).toEqual([]);
+		expect(await adapter.stackTrace(1)).toEqual([]);
+	});
+
 	it('accepts an injected trace event subscription', () => {
 		let sendEvent: ((event: DebugSessionEvent) => void) | undefined;
 		const adapter = createTraceDebugAdapter({
