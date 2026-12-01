@@ -551,16 +551,49 @@ function inspectValue(value: unknown): string {
 	}
 }
 
+let circularJsonMessage: string | undefined;
+
+function formatJson(value: unknown): string {
+	try {
+		return String(JSON.stringify(value));
+	} catch (error) {
+		if (!(error instanceof TypeError)) throw error;
+		// Engines use different messages for cycles. Compare the native first
+		// line so unrelated errors thrown by a guest's toJSON still propagate.
+		if (circularJsonMessage === undefined) {
+			const cycle: unknown[] = [];
+			cycle.push(cycle);
+			try {
+				JSON.stringify(cycle);
+			} catch (nativeError) {
+				if (nativeError instanceof TypeError) {
+					circularJsonMessage = nativeError.message.split('\n', 1)[0];
+				}
+			}
+		}
+		if (error.message.split('\n', 1)[0] === circularJsonMessage) return '[Circular]';
+		throw error;
+	}
+}
+
 function formatConsoleArgs(args: unknown[]) {
 	if (!args.length) return '';
+	if (args.length === 1 && typeof args[0] === 'string') return args[0];
 	if (typeof args[0] !== 'string') return args.map(inspectValue).join(' ');
 	let index = 1;
 	const first = args[0].replace(/%[sdifoOj%]/g, (match) => {
 		if (match === '%%') return '%';
 		if (index >= args.length) return match;
 		const value = args[index++];
-		if (match === '%d' || match === '%i') return String(Number(value));
-		if (match === '%f') return String(Number(value));
+		if (match === '%d' || match === '%i' || match === '%f') {
+			if (match !== '%f' && typeof value === 'bigint') return `${value}n`;
+			let number: number;
+			if (match === '%i') number = parseInt(String(value));
+			else if (match === '%f') number = parseFloat(String(value));
+			else number = typeof value === 'symbol' ? NaN : Number(value);
+			return Object.is(number, -0) ? '-0' : String(number);
+		}
+		if (match === '%j') return formatJson(value);
 		return inspectValue(value);
 	});
 	return [first, ...args.slice(index).map(inspectValue)].join(' ');

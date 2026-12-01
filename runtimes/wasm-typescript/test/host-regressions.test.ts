@@ -181,6 +181,13 @@ console.log('ready');`);
 	expect(output).toBe('ready\n');
 });
 
+it('honor integer and JSON console format specifiers', async () => {
+	const output = await run(
+		`console.log('%i %f %j', '12x', '0.25f', 'abc'); console.log('%%'); console.log('%i', '0x20');`
+	);
+	expect(output).toBe('12 0.25 "abc"\n%%\n32\n');
+});
+
 it('keeps the empty filename distinct from the current directory', async () => {
 	const output = await run(`const fs = require('node:fs');
 console.log(fs.existsSync(''), fs.existsSync('.'));
@@ -241,4 +248,14 @@ console.log(fs.readFileSync(new URL('file:///dir/name'), 'utf8'));`,
 		{ files: [{ path: 'dir/name', content: 'intact' }] }
 	);
 	expect(output).toBe('false\nTypeError\nfalse\nTypeError\nintact\n');
+});
+
+it('preserves signed zero and propagates guest JSON errors while formatting', async () => {
+	const output = await run(`console.log('%d %i %f', -0, '-0', '-0');
+const cycle = {}; cycle.self = cycle;
+console.log('%j', cycle);
+try {
+	console.log('%j', {toJSON() { throw new TypeError('cyclic value'); }});
+} catch (error) { console.log(error.message); }`);
+	expect(output).toBe('-0 -0 -0\n[Circular]\ncyclic value\n');
 });
