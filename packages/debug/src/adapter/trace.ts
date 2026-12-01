@@ -82,6 +82,9 @@ export class TraceDebugAdapter implements DebugAdapter {
 	readonly #capabilities: DebugCapabilities;
 	#source: DebugSource | null;
 	#active = false;
+	#launchGeneration = 0;
+	#unsubscribe?: () => void;
+	#pendingDisconnect?: object;
 	#frames: DebugStackFrame[] = [];
 	#framesById = new Map<number, DebugStackFrame>();
 	#pause?: Extract<DebugSessionEvent, { type: 'pause' }>;
@@ -122,9 +125,19 @@ export class TraceDebugAdapter implements DebugAdapter {
 			supportsRestart: false,
 			supportsTerminate: true
 		});
-		options.subscribe?.((event) => {
-			this.handleEvent(event);
+		this.#subscribe();
+	}
+
+	#subscribe() {
+		if (this.#unsubscribe || !this.#options.subscribe) return;
+		let listening = true;
+		const unsubscribe = this.#options.subscribe((event) => {
+			if (listening) this.handleEvent(event);
 		});
+		this.#unsubscribe = () => {
+			listening = false;
+			unsubscribe?.();
+		};
 	}
 
 	get capabilities() {
@@ -136,16 +149,43 @@ export class TraceDebugAdapter implements DebugAdapter {
 	}
 
 	async launch(config: DebugLaunchConfig) {
+		if (this.#pendingDisconnect) {
+			this.#pendingDisconnect = undefined;
+			this.#unsubscribe?.();
+			this.#unsubscribe = undefined;
+		}
+		this.#subscribe();
 		this.#clearPauseState();
 		if (config.source) this.#source = cloneDebugSource(config.source);
-		await this.#options.launch(config);
-		this.#active = true;
+		const generation = ++this.#launchGeneration;
+		try {
+			await this.#options.launch(config);
+			if (generation === this.#launchGeneration) this.#active = true;
+		} catch (error) {
+			if (generation === this.#launchGeneration) {
+				this.#active = false;
+				this.#clearPauseState();
+			}
+			throw error;
+		}
 	}
 
 	async disconnect(_options: DebugDisconnectOptions = {}) {
-		await this.#options.control.stop();
-		this.#active = false;
-		this.#clearPauseState();
+		this.#launchGeneration++;
+		const request = {};
+		this.#pendingDisconnect = request;
+		try {
+			await this.#options.control.stop();
+		} finally {
+			if (this.#pendingDisconnect === request) {
+				this.#pendingDisconnect = undefined;
+				this.#active = false;
+				this.#clearPauseState();
+				const unsubscribe = this.#unsubscribe;
+				this.#unsubscribe = undefined;
+				unsubscribe?.();
+			}
+		}
 	}
 
 	async setBreakpoints(source: DebugSource, lines: number[]) {
@@ -280,7 +320,7 @@ export class TraceDebugAdapter implements DebugAdapter {
 			}
 		}
 		return {
-			result: await evaluate(expression),
+			result: await evaluate.call(this.#options.control, expression),
 			variablesReference: 0
 		};
 	}
@@ -340,6 +380,17 @@ export class TraceDebugAdapter implements DebugAdapter {
 			return;
 		}
 
+		if (event.type === 'breakpoints') {
+			for (const breakpoint of event.breakpoints) {
+				this.#events.emit({
+					type: 'breakpoint',
+					reason: 'changed',
+					breakpoint: { ...breakpoint, source: { path: event.sourcePath } }
+				});
+			}
+			return;
+		}
+		this.#launchGeneration++;
 		this.#active = false;
 		this.#clearPauseState();
 		this.#events.emit({ type: 'terminated' });

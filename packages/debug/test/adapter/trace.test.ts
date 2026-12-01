@@ -63,6 +63,55 @@ describe('TraceDebugAdapter', () => {
 		controller.dispose();
 	});
 
+	it('keeps the replacement subscription when an earlier disconnect completes', async () => {
+		let complete!: () => void;
+		const stopping = new Promise<void>((resolve) => {
+			complete = resolve;
+		});
+		const listeners: ((event: DebugSessionEvent) => void)[] = [];
+		const unsubscribe = vi.fn();
+		const adapter = createTraceDebugAdapter({
+			subscribe(listener) {
+				listeners.push(listener);
+				return unsubscribe;
+			},
+			control: { debugCommand: vi.fn(), setBreakpoints: vi.fn(), stop: () => stopping },
+			launch: vi.fn()
+		});
+		const disconnect = adapter.disconnect();
+		await adapter.launch({});
+		listeners[0]({ type: 'stop' });
+		complete();
+		await disconnect;
+		expect(unsubscribe).toHaveBeenCalledTimes(1);
+		expect(await adapter.threads()).toHaveLength(1);
+		listeners[1]({ type: 'stop' });
+		expect(await adapter.threads()).toEqual([]);
+	});
+
+	it('detaches a disconnected adapter and subscribes again on relaunch', async () => {
+		let send!: (event: DebugSessionEvent) => void;
+		const unsubscribe = vi.fn();
+		const adapter = createTraceDebugAdapter({
+			subscribe(listener) {
+				send = listener;
+				return unsubscribe;
+			},
+			control: { debugCommand: vi.fn(), setBreakpoints: vi.fn(), stop: vi.fn() },
+			launch: vi.fn()
+		});
+		const old = send;
+		await adapter.disconnect();
+		old({ type: 'pause', line: 1, reason: 'entry', locals: [], callStack: [] });
+		expect(unsubscribe).toHaveBeenCalledOnce();
+		expect(await adapter.threads()).toEqual([]);
+		await adapter.launch({});
+		old({ type: 'stop' });
+		expect(await adapter.threads()).toHaveLength(1);
+		send({ type: 'stop' });
+		expect(await adapter.threads()).toEqual([]);
+	});
+
 	it('forwards diagnostic output without terminating or clearing the current stop', async () => {
 		const adapter = createTraceDebugAdapter({
 			control: {
@@ -110,6 +159,26 @@ describe('TraceDebugAdapter', () => {
 		await expect(adapter.variables(scopes[0].variablesReference)).resolves.toEqual([
 			{ name: 'x', value: '42', variablesReference: 0 }
 		]);
+	});
+
+	it('retains the paused stack while publishing breakpoint changes', async () => {
+		const adapter = createTraceDebugAdapter({
+			control: { debugCommand: vi.fn(), setBreakpoints: vi.fn(), stop: vi.fn() },
+			launch: vi.fn()
+		});
+		adapter.handleEvent({ type: 'pause', line: 1, reason: 'step', callStack: [], locals: [] });
+		const frames = await adapter.stackTrace(1);
+		const listener = vi.fn();
+		adapter.onEvent(listener);
+		const breakpoint = { requestedLine: 1, line: 2, verified: true };
+		adapter.handleEvent({ type: 'breakpoints', sourcePath: 'a.c', breakpoints: [breakpoint] });
+		expect(listener).toHaveBeenCalledExactlyOnceWith({
+			type: 'breakpoint',
+			reason: 'changed',
+			breakpoint: { ...breakpoint, source: { path: 'a.c' } }
+		});
+		expect(await adapter.stackTrace(1)).toEqual(frames);
+		expect(await adapter.threads()).toHaveLength(1);
 	});
 
 	it('reports trace limitations and maps launch, breakpoint, command, and stop calls', async () => {
@@ -183,6 +252,38 @@ describe('TraceDebugAdapter', () => {
 		await expect(adapter.setDataBreakpoints([])).rejects.toBeInstanceOf(
 			UnsupportedDebugOperationError
 		);
+	});
+
+	it('waits for launch readiness and ignores a superseded launch failure', async () => {
+		let failFirst!: (error: Error) => void;
+		const pending = new Promise<void>((_, reject) => {
+			failFirst = reject;
+		});
+		const adapter = createTraceDebugAdapter({
+			control: { debugCommand: vi.fn(), setBreakpoints: vi.fn(), stop: vi.fn() },
+			launch: vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(undefined)
+		});
+		const first = adapter.launch({});
+		expect(await adapter.threads()).toEqual([]);
+		await adapter.launch({});
+		failFirst(new Error('first failed'));
+		await expect(first).rejects.toThrow('first failed');
+		expect(await adapter.threads()).toHaveLength(1);
+	});
+
+	it('keeps a target terminated if it stops before launch resolves', async () => {
+		const launch = vi.fn(async () => {
+			adapter.handleEvent({ type: 'stop' });
+		});
+		const adapter = createTraceDebugAdapter({
+			control: { debugCommand: vi.fn(), setBreakpoints: vi.fn(), stop: vi.fn() },
+			launch
+		});
+		await adapter.launch({});
+		expect(await adapter.threads()).toEqual([]);
+		launch.mockRejectedValueOnce(new Error('launch failed'));
+		await expect(adapter.launch({})).rejects.toThrow('launch failed');
+		expect(await adapter.threads()).toEqual([]);
 	});
 
 	it('marks breakpoints in a second source as unverified without replacing trace breakpoints', async () => {
