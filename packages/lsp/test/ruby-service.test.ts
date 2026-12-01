@@ -271,6 +271,26 @@ describe('createRubyWorkerService', () => {
 		expect(revokeObjectUrl).toHaveBeenNthCalledWith(2, goodModuleUrl);
 	});
 
+	it.each(['\n', '\r', '\r\n'])(
+		'positions declarations after blank lines with %j',
+		async (eol) => {
+			const service = createRubyWorkerService();
+			const symbols = await service.documentSymbols?.(
+				{ ...document, text: ['', '', '  class Book', '  end'].join(eol) },
+				context()
+			);
+			expect(symbols).toEqual([
+				expect.objectContaining({
+					name: 'Book',
+					selectionRange: {
+						start: { line: 2, character: 8 },
+						end: { line: 2, character: 12 }
+					}
+				})
+			]);
+		}
+	);
+
 	it('uses an injected checker and exposes Ruby editor features', async () => {
 		const check = vi.fn(() => [
 			{

@@ -1,4 +1,5 @@
 import {
+	positionAt,
 	type LspDiagnostic,
 	type LspDocument,
 	type LspPosition,
@@ -352,12 +353,10 @@ export function createRubyWorkerService(
 		},
 		documentSymbols(document) {
 			const symbols = [];
-			const pattern = /^\s*(class|module|def)\s+([A-Za-z_][A-Za-z0-9_:!?=]*)/gmu;
+			const pattern = /^[ \t]*(class|module|def)[ \t]+([A-Za-z_][A-Za-z0-9_:!?=]*)/gmu;
 			for (const match of document.text.matchAll(pattern)) {
 				const offset = match.index || 0;
-				const before = document.text.slice(0, offset);
-				const line = before.split('\n').length - 1;
-				const character = offset - before.lastIndexOf('\n') - 1;
+				const { line, character } = positionAt(document.text, offset);
 				symbols.push({
 					name: match[2],
 					kind: match[1] === 'def' ? 12 : 5,
