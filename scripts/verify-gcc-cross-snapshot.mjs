@@ -28,7 +28,7 @@ assert.equal(
 
 const example = fileURLToPath(new URL('../examples/gcc-cross/', import.meta.url));
 const root = await mkdtemp(path.join(os.tmpdir(), 'gcc-isolated-compilation-'));
-let server, browser, timer;
+let server, browser, timer, timedOutStep;
 try {
 	const publicDir = path.join(root, 'dist');
 	await mkdir(publicDir);
@@ -70,8 +70,16 @@ try {
 		executablePath: await resolveChromiumExecutable(process.env.WASM_IDLE_CHROMIUM_EXECUTABLE)
 	});
 	const page = await browser.newPage();
+	function startStep(label) {
+		clearTimeout(timer);
+		timer = setTimeout(() => {
+			timedOutStep = label;
+			void page.close().catch(() => {});
+		}, 240_000);
+	}
+	await page.exposeFunction('startVerificationStep', startStep);
+	startStep('loading the fixture');
 	await page.goto(`http://127.0.0.1:${address.port}/`);
-	timer = setTimeout(() => void page.close().catch(() => {}), 240_000);
 	const result = await page.evaluate(async (hasCompressedKernel) => {
 		const sdk = await import('/sdk/web.mjs');
 		const { createIsolatedCppCompiler, compileFreshCpp } =
@@ -110,16 +118,19 @@ try {
 				}
 			}
 		};
+		await globalThis.startVerificationStep('capturing the compiler');
 		const compiler = await createIsolatedCppCompiler(options);
 		const restoredCases = [];
 		for (const value of [17, 43]) {
 			const padding = value === 43 ? '/*' + 'x'.repeat(150 * 1024) + '*/\n' : '';
 			const body = padding + `extern "C" int value(){ A a{${value}}; return a[0]; }\n`;
+			await globalThis.startVerificationStep(`restoring input ${value}`);
 			const start = performance.now();
 			const restored = await compiler.compile(body);
 			const restoredMs = Math.round(performance.now() - start);
 			restoredCases.push({ value, body, restored, restoredMs });
 			if (restoredCases.length === 1) {
+				await globalThis.startVerificationStep('checking compiler diagnostics');
 				let rejected = false;
 				try {
 					await compiler.compile('#error snapshot_recovery_test\n');
@@ -141,6 +152,7 @@ try {
 
 		const runs = [];
 		for (const { value, body, restored, restoredMs } of restoredCases) {
+			await globalThis.startVerificationStep(`compiling input ${value} in a fresh guest`);
 			const start = performance.now();
 			const fresh = await compileFreshCpp(options, body);
 			const freshMs = Math.round(performance.now() - start);
@@ -161,6 +173,10 @@ try {
 		};
 	}, hasCompressedKernel);
 	console.log(JSON.stringify({ chromium: browser.version(), ...result }, null, 2));
+} catch (error) {
+	if (timedOutStep)
+		throw new Error(`Snapshot check timed out while ${timedOutStep}`, { cause: error });
+	throw error;
 } finally {
 	clearTimeout(timer);
 	await browser?.close();
