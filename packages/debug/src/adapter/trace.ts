@@ -264,7 +264,7 @@ export class TraceDebugAdapter implements DebugAdapter {
 			}
 		}
 		return {
-			result: await evaluate(expression),
+			result: await evaluate.call(this.#options.control, expression),
 			variablesReference: 0
 		};
 	}
