@@ -222,6 +222,7 @@ export function createBrowserWasiHost(options: BrowserExecutionOptions = {}): Br
 		}
 	}
 	const rootDirectory = new Directory(new Map());
+	const directories: { parent: Directory; name: string; child: Directory }[] = [];
 	for (const file of files) {
 		const segments = file.path.slice(1).split('/');
 		let directory = rootDirectory;
@@ -233,9 +234,15 @@ export function createBrowserWasiHost(options: BrowserExecutionOptions = {}): Br
 			}
 			const nextDirectory = new Directory(new Map());
 			directory.contents.set(segment, nextDirectory);
+			directories.push({ parent: directory, name: segment, child: nextDirectory });
 			directory = nextDirectory;
 		}
 		directory.contents.set(segments.at(-1)!, new File(toStandaloneBytes(file.contents)));
+	}
+	// The shim attaches parent inodes in the Directory constructor. Finalize
+	// descendants first so deeper directories point to the installed parents.
+	for (const { parent, name, child } of directories.reverse()) {
+		parent.contents.set(name, new Directory(child.contents));
 	}
 	const existingTmpDirectory = rootDirectory.contents.get('tmp');
 	const tmpPreopen = new PreopenDirectory(

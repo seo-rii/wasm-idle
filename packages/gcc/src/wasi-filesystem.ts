@@ -220,7 +220,8 @@ class MemoryDirectoryFd extends OpenDirectory {
 		private readonly budget: Budget,
 		private readonly readOnly: boolean,
 		private readonly absolutePath: string,
-		private readonly preopen = false
+		private readonly preopen = false,
+		private readonly parentInode = dir.parent_ino()
 	) {
 		super(dir);
 	}
@@ -248,7 +249,9 @@ class MemoryDirectoryFd extends OpenDirectory {
 	override fd_readdir_single(cookie: bigint) {
 		if (this.closed) return { ret: wasi.ERRNO_BADF, dirent: null };
 		// Wasm i64 arguments arrive signed; Preview 1 directory cookies are u64.
-		return super.fd_readdir_single(BigInt.asUintN(64, cookie));
+		const result = super.fd_readdir_single(BigInt.asUintN(64, cookie));
+		if (cookie === 1n && result.dirent) result.dirent.d_ino = this.parentInode;
+		return result;
 	}
 	private locate(path: string) {
 		const fail = (ret: number) => ({
@@ -371,7 +374,14 @@ class MemoryDirectoryFd extends OpenDirectory {
 			this.budget.open(entry);
 			return {
 				ret: 0,
-				fd_obj: new MemoryDirectoryFd(entry, this.budget, this.readOnly, found.absolute)
+				fd_obj: new MemoryDirectoryFd(
+					entry,
+					this.budget,
+					this.readOnly,
+					found.absolute,
+					false,
+					found.name ? found.parent!.ino : this.parentInode
+				)
 			};
 		}
 		if (!(entry instanceof File)) return failure(wasi.ERRNO_NOTSUP);

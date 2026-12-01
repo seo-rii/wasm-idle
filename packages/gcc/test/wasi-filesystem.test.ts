@@ -604,3 +604,15 @@ describe('GCC WASI memory filesystem', () => {
 		).toThrow();
 	});
 });
+
+it('reports parent identity through preloaded and newly created nested directory fds', () => {
+	const [root] = createGccWasiFilesystem([{ path: '/work', directories: ['a/b'] }]).fds;
+	const a = open(root, 'a', wasi.OFLAGS_DIRECTORY, 0n);
+	expect(a.path_create_directory('new')).toBe(0);
+	for (const name of ['b', 'new']) {
+		const child = open(a, name, wasi.OFLAGS_DIRECTORY, 0n);
+		expect(child.fd_readdir_single(1n).dirent!.d_ino).toBe(a.fd_filestat_get().filestat!.ino);
+		const same = open(child, '.', wasi.OFLAGS_DIRECTORY, 0n);
+		expect(same.fd_readdir_single(1n).dirent!.d_ino).toBe(a.fd_filestat_get().filestat!.ino);
+	}
+});
