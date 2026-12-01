@@ -107,6 +107,20 @@ console.log(fs.readFileSync('0','utf8'), fs.readFileSync(0,'utf8'));`,
 	expect(output).toBe('file input\n');
 });
 
+it('keep consumed stdin at EOF', async () => {
+	const output = await run(
+		`const fs = require('node:fs');
+console.log(JSON.stringify([fs.readLineSync(0),fs.readFileSync(0,'utf8'),fs.readFileSync(0,'utf8'),fs.readLineSync(0)]));`,
+		{
+			stdin: (() => {
+				const chunks = ['one\ntwo'];
+				return () => chunks.shift() ?? null;
+			})()
+		}
+	);
+	expect(output).toBe('["one","two","",""]\n');
+});
+
 it('keeps the empty filename distinct from the current directory', async () => {
 	const output = await run(`const fs = require('node:fs');
 console.log(fs.existsSync(''), fs.existsSync('.'));
