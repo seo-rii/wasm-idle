@@ -71,6 +71,23 @@ console.log(fs.existsSync('dir/sub'), fs.statSync('dir').isDirectory());`,
 	expect(output).toBe('a,dir sub\ntrue true\n');
 });
 
+it('reject writes below missing virtual directories', async () => {
+	const output = await run(
+		`const fs = require('node:fs');
+for (const name of ['missing/x', 'file/x', 'existing']) {
+  try { fs.writeFileSync(name, 'x'); } catch (error) { console.log(error.code); }
+}
+fs.writeFileSync('existing/new','ok'); console.log(fs.readFileSync('existing/new','utf8'));`,
+		{
+			files: [
+				{ path: 'file', content: '' },
+				{ path: 'existing/a', content: '' }
+			]
+		}
+	);
+	expect(output).toBe('ENOENT\nENOTDIR\nEISDIR\nok\n');
+});
+
 it('keeps the empty filename distinct from the current directory', async () => {
 	const output = await run(`const fs = require('node:fs');
 console.log(fs.existsSync(''), fs.existsSync('.'));
@@ -78,4 +95,23 @@ for (const operation of [() => fs.statSync(''), () => fs.readdirSync(''), () => 
   try { operation(); } catch (error) { console.log(error.code); }
 }`);
 	expect(output).toBe('false true\nENOENT\nENOENT\nENOENT\n');
+});
+
+it('checks write path components before reducing dot segments', async () => {
+	const output = await run(
+		`const fs = require('node:fs');
+for (const path of ['missing/../made', 'file/../made', 'file/child/made', 'made/']) {
+ try { fs.writeFileSync(path, 'unexpected'); } catch (error) { console.log(error.code); }
+}
+console.log(fs.existsSync('made'));
+fs.writeFileSync('dir/../made', 'ok');
+console.log(fs.readFileSync('made', 'utf8'));`,
+		{
+			files: [
+				{ path: 'file', content: '' },
+				{ path: 'dir/seed', content: '' }
+			]
+		}
+	);
+	expect(output).toBe('ENOENT\nENOTDIR\nENOTDIR\nEISDIR\nfalse\nok\n');
 });
