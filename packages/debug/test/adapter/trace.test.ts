@@ -208,6 +208,28 @@ describe('TraceDebugAdapter', () => {
 		expect(setBreakpoints).not.toHaveBeenCalled();
 	});
 
+	it('exposes the source and column reported by individual frames', async () => {
+		const adapter = createTraceDebugAdapter({
+			control: { debugCommand: vi.fn(), setBreakpoints: vi.fn(), stop: vi.fn() },
+			launch: vi.fn(),
+			source: { path: '/main.py' }
+		});
+		adapter.handleEvent({
+			type: 'pause',
+			line: 2,
+			reason: 'step',
+			locals: [],
+			callStack: [
+				{ functionName: 'fn', sourcePath: '/util.py', line: 2, column: 5 },
+				{ functionName: 'main', line: 8 }
+			]
+		});
+		expect(await adapter.stackTrace(1)).toMatchObject([
+			{ source: { path: '/util.py' }, line: 2, column: 5 },
+			{ source: { path: '/main.py' }, line: 8, column: 1 }
+		]);
+	});
+
 	it('adapts flat pause state to thread, frame, scope, and lazy variable requests', async () => {
 		const adapter = createTraceDebugAdapter({
 			control: {
