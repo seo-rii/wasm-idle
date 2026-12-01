@@ -57,6 +57,26 @@ describe('TraceDebugAdapter', () => {
 		]);
 	});
 
+	it('retains the paused stack while publishing breakpoint changes', async () => {
+		const adapter = createTraceDebugAdapter({
+			control: { debugCommand: vi.fn(), setBreakpoints: vi.fn(), stop: vi.fn() },
+			launch: vi.fn()
+		});
+		adapter.handleEvent({ type: 'pause', line: 1, reason: 'step', callStack: [], locals: [] });
+		const frames = await adapter.stackTrace(1);
+		const listener = vi.fn();
+		adapter.onEvent(listener);
+		const breakpoint = { requestedLine: 1, line: 2, verified: true };
+		adapter.handleEvent({ type: 'breakpoints', sourcePath: 'a.c', breakpoints: [breakpoint] });
+		expect(listener).toHaveBeenCalledExactlyOnceWith({
+			type: 'breakpoint',
+			reason: 'changed',
+			breakpoint: { ...breakpoint, source: { path: 'a.c' } }
+		});
+		expect(await adapter.stackTrace(1)).toEqual(frames);
+		expect(await adapter.threads()).toHaveLength(1);
+	});
+
 	it('reports trace limitations and maps launch, breakpoint, command, and stop calls', async () => {
 		const debugCommand = vi.fn(async (_command: DebugCommand) => undefined);
 		const setBreakpoints = vi.fn(async (_lines: number[]) => undefined);

@@ -296,6 +296,16 @@ export class TraceDebugAdapter implements DebugAdapter {
 			return;
 		}
 
+		if (event.type === 'breakpoints') {
+			for (const breakpoint of event.breakpoints) {
+				this.#events.emit({
+					type: 'breakpoint',
+					reason: 'changed',
+					breakpoint: { ...breakpoint, source: { path: event.sourcePath } }
+				});
+			}
+			return;
+		}
 		this.#active = false;
 		this.#clearPauseState();
 		this.#events.emit({ type: 'terminated' });
