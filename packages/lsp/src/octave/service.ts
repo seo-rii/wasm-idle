@@ -119,6 +119,20 @@ const symbol = (text: string, name: string, offset: number, length: number) => {
 	};
 };
 
+function octaveOutlineSource(text: string) {
+	const closers: string[] = [];
+	return text.replace(/^[^\r\n]+/gmu, (line) => {
+		const delimiter = line.trim();
+		if (delimiter === '%{' || delimiter === '#{') {
+			closers.push(delimiter[0] + '}');
+		} else if (closers.length && delimiter === closers.at(-1)) {
+			closers.pop();
+			return ' '.repeat(line.length);
+		}
+		return closers.length ? ' '.repeat(line.length) : line;
+	});
+}
+
 export function createOctaveWorkerService(
 	runDiagnostics?: RunOctaveDiagnostics
 ): WorkerLanguageService {
@@ -195,15 +209,16 @@ export function createOctaveWorkerService(
 		},
 		documentSymbols(document) {
 			const symbols = [];
+			const source = octaveOutlineSource(document.text);
 			const functionPattern =
 				/^\s*function(?:\s+(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_]*)\s*=\s*)?\s*([A-Za-z_][A-Za-z0-9_]*)/gmu;
-			for (const match of document.text.matchAll(functionPattern)) {
+			for (const match of source.matchAll(functionPattern)) {
 				const name = match[1];
 				const nameOffset = (match.index || 0) + match[0].lastIndexOf(name);
 				symbols.push(symbol(document.text, name, nameOffset, name.length));
 			}
 			const classPattern = /^\s*classdef\s+([A-Za-z_][A-Za-z0-9_]*)/gmu;
-			for (const match of document.text.matchAll(classPattern)) {
+			for (const match of source.matchAll(classPattern)) {
 				const name = match[1];
 				const nameOffset = (match.index || 0) + match[0].lastIndexOf(name);
 				symbols.push({
