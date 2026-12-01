@@ -187,7 +187,7 @@ export async function runGccWasiArtifact(
 	const start = performance.now();
 	const exitCode = wasi.start(instance as unknown as Parameters<WASI['start']>[0]);
 	function decode(chunks: Uint8Array[]) {
-		const decoder = new TextDecoder();
+		const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 		return (
 			chunks.map((chunk) => decoder.decode(chunk, { stream: true })).join('') +
 			decoder.decode()
