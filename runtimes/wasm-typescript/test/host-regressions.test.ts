@@ -175,6 +175,12 @@ console.log(basename('/dir/a'), require);`);
 	expect(output).toBe('a guest\n');
 });
 
+it('accept first-line hashbangs in browser guest scripts', async () => {
+	const output = await run(`#!/usr/bin/env node
+console.log('ready');`);
+	expect(output).toBe('ready\n');
+});
+
 it('keeps the empty filename distinct from the current directory', async () => {
 	const output = await run(`const fs = require('node:fs');
 console.log(fs.existsSync(''), fs.existsSync('.'));
