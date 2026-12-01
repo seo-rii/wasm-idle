@@ -48,3 +48,8 @@ test('ambiguous trees and unsupported tar profiles fail explicitly', () => {
     assert.throws(() => extractTarPackage(tar(items)), { code: 'INVALID_DISTRIBUTION' });
   }
 });
+
+test('USTAR preserves distinct UTF-8 names with and without a leading U+FEFF', () => {
+  const entries = extractTarPackage(tar([['readme', 'a'], ['\uFEFFreadme', 'b']]));
+  assert.deepEqual(entries.map(entry => entry.path), ['readme', '\uFEFFreadme']);
+});
