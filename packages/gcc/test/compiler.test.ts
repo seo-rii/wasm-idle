@@ -32,6 +32,7 @@ const host = vi.hoisted(() => ({
 		tool: string;
 		argv: string[];
 		files: Map<string, Uint8Array>;
+		mkdirs: string[];
 		mtimes: Map<string, number>;
 		pchCandidate?: Uint8Array;
 	}[],
@@ -74,6 +75,7 @@ vi.mock('../src/module-loader.js', () => ({
 				throw host.failure;
 			}
 			const files = new Map<string, Uint8Array>();
+			const mkdirs: string[] = [];
 			const mtimes = new Map<string, number>();
 			const pchDirectory = '/pch/bits/stdc++.h.gch';
 			const pchPath = pchDirectory + '/cached';
@@ -92,6 +94,7 @@ vi.mock('../src/module-loader.js', () => ({
 				HEAPU8: new Uint8Array((instance!.exports.memory as WebAssembly.Memory).buffer),
 				FS: {
 					mkdirTree(path: string) {
+						mkdirs.push(path);
 						if (path === pchDirectory) hasPchDirectory = true;
 					},
 					lookupPath() {
@@ -153,7 +156,7 @@ vi.mock('../src/module-loader.js', () => ({
 						dir.stream_ops.close?.();
 						expect(files.has(pchPath)).toBe(false);
 					}
-					host.calls.push({ tool, argv, files, mtimes, pchCandidate });
+					host.calls.push({ tool, argv, files, mkdirs, mtimes, pchCandidate });
 					const bmi = files.get('/gcc-std-modules/std.gcm');
 					if (bmi) {
 						host.bmiReads.push(Uint8Array.from(bmi));
@@ -1844,6 +1847,7 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 					{ path: 'lib/helper.cpp', contents: helper },
 					{ path: 'other.cpp', contents: 'int other() { return 3; }' },
 					{ path: 'lib/local.h', contents: '#define LOCAL 4' },
+					{ path: 'lib/detail/config.h', contents: '' },
 					{ path: 'unselected.cpp', contents: '!not selected for compilation' }
 				],
 				sources: ['other.cpp', 'lib/helper.cpp']
@@ -1891,6 +1895,10 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			for (const object of ['program.o', 'program.1.o', 'program.2.o'])
 				expect(link.files.get(`/tmp/${object}`)).toEqual(elf(1));
 			expect(new Set(host.calls.map((call) => call.files)).size).toBe(7);
+			for (const { mkdirs } of host.calls) {
+				for (const dir of ['/workspace', '/tmp', '/workspace/lib', '/workspace/lib/detail'])
+					expect(mkdirs.filter((path) => path === dir)).toHaveLength(1);
+			}
 		} finally {
 			compiler.dispose();
 		}

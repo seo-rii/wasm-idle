@@ -413,6 +413,9 @@ export async function createGccCompiler(
 		active = true;
 		const workspaceTime = Date.now();
 		const workspace = new Map(files.map((file) => [file.path, file.contents]));
+		// Intermediate files live directly in /tmp (x86) or /workspace (WASI).
+		const workspaceDirs = new Set(['/workspace', '/tmp']);
+		for (const { path } of files) workspaceDirs.add(path.slice(0, path.lastIndexOf('/')));
 		const results: CrossGccStageResult[] = [];
 		const coverageNotes: WasiGccCoverageNote[] = [];
 		let coverageNotesBytes = 0;
@@ -577,8 +580,7 @@ export async function createGccCompiler(
 					!(module.HEAPU8 instanceof Uint8Array)
 				)
 					throw new Error(`GCC ${stage.tool} has an incompatible Emscripten interface`);
-				module.FS.mkdirTree('/workspace');
-				module.FS.mkdirTree('/tmp');
+				for (const dir of workspaceDirs) module.FS.mkdirTree(dir);
 				if (stage.output === pchPath) module.FS.mkdirTree(`${pchDirectory}/bits`);
 				mountGccSysroot(module.FS, sysrootTree, '/sysroot', sysrootTime);
 				for (const [path, bytes] of workspace) {
@@ -591,7 +593,6 @@ export async function createGccCompiler(
 							});
 						if (!stage.argv.includes(path)) continue;
 					}
-					module.FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
 					// The x86 plan owns private snapshots of user files and prior stage
 					// outputs. Its tools only write to distinct, reserved output paths.
 					// Keep all inputs visible for #include, .include and .incbin.
