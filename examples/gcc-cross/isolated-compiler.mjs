@@ -91,7 +91,7 @@ cat /tmp/demo.s
 export async function createIsolatedCppCompiler(options) {
 	const unit = translationUnit(options.prefix);
 	const { sdk } = options;
-	const { bytes, session } = await withGuest(options, undefined, async (vm, signal) => {
+	const { bytes, session, kernel } = await withGuest(options, undefined, async (vm, signal) => {
 		await shell(vm, signal, 'cat >/tmp/unit.cpp', [], unit);
 		const pty = await vm.spawn('/bin/sh', ['-c', startCompiler, 'sh', ...compilerArgs], {
 			env,
@@ -106,13 +106,18 @@ export async function createIsolatedCppCompiler(options) {
 				bytes = sdk.encodeSnapshot(snapshot);
 			}
 		});
-		return { bytes, session: pty.sessionId };
+		return { bytes, session: pty.sessionId, kernel: vm.module };
 	});
+	// Inline guests expose their compiled kernel. Each restore instantiates it with fresh memory.
+	const restoreOptions = {
+		sdk,
+		guestOptions: { ...options.guestOptions, kernel: kernel ?? options.guestOptions.kernel }
+	};
 	return {
 		snapshotBytes: bytes.byteLength,
 		async compile(body) {
 			if (typeof body !== 'string') throw new TypeError('Expected a C++ body string');
-			return withGuest(options, sdk.decodeSnapshot(bytes), async (vm, signal) => {
+			return withGuest(restoreOptions, sdk.decodeSnapshot(bytes), async (vm, signal) => {
 				const pty = await vm.attach(session);
 				pty.ended.catch(() => {});
 				return shell(vm, signal, finishCompiler, [], body);

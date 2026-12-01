@@ -97,7 +97,9 @@ Use this experiment when each C++ request needs its own guest. The browser boots
 Debian once and runs GCC 12 until its C++ frontend has read a trusted header prefix
 and is waiting for the request body. It captures the guest at that point. Each
 `compile(body)` restores that same in-memory snapshot in a new guest, supplies the
-body, returns x86-64 assembly, and stops the guest. The regular example continues to
+body, returns x86-64 assembly, and stops the guest. With `worker: false` the handle
+keeps the compiled kernel module from capture. Restores reuse that module with
+independent guest memory. The regular example continues to
 use its Wasm GCC Worker for compilation.
 
 Prepare a Debian 12 (Bookworm) package tree for the compiler and another for the
@@ -125,8 +127,9 @@ node scripts/verify-gcc-cross-snapshot.mjs "$work/fixture" "$work/debian.erofs"
 
 The verifier checks the pinned guest image, serves the fixture on loopback, and
 compares fresh and restored assembly byte for byte in Chromium. It also checks
-compiler diagnostics and restores a source over 150 KiB after a rejected input. It prints
-the encoded snapshot size in bytes and elapsed times for both paths. These times
+compiler diagnostics and restores a source over 150 KiB after a rejected input. It
+checks that the browser loads the kernel only once across capture and restores. It
+prints the kernel request count, encoded snapshot size and timings for both paths. These times
 assume the fixture and snapshot are already in browser memory.
 
 The browser API lives in `isolated-compiler.mjs`. Pass the pinned unkernel web

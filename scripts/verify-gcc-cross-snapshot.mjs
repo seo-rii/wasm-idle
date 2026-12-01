@@ -101,27 +101,15 @@ try {
 			}
 		};
 		const compiler = await createIsolatedCppCompiler(options);
-		const runs = [];
+		const restoredCases = [];
 		for (const value of [17, 43]) {
 			const padding = value === 43 ? '/*' + 'x'.repeat(150 * 1024) + '*/\n' : '';
 			const body = padding + `extern "C" int value(){ A a{${value}}; return a[0]; }\n`;
 			const start = performance.now();
-			const fresh = await compileFreshCpp(options, body);
-			const restoredAt = performance.now();
 			const restored = await compiler.compile(body);
-			const end = performance.now();
-			if (
-				fresh !== restored ||
-				!restored.includes('value:') ||
-				!new RegExp('movl\\s+\\$' + value + ',\\s*%eax').test(restored)
-			)
-				throw new Error(`Unexpected assembly compiling input ${value}`);
-			runs.push({
-				value,
-				freshMs: Math.round(restoredAt - start),
-				restoredMs: Math.round(end - restoredAt)
-			});
-			if (runs.length === 1) {
+			const restoredMs = Math.round(performance.now() - start);
+			restoredCases.push({ value, body, restored, restoredMs });
+			if (restoredCases.length === 1) {
 				let rejected = false;
 				try {
 					await compiler.compile('#error snapshot_recovery_test\n');
@@ -132,7 +120,29 @@ try {
 				if (!rejected) throw new Error('Invalid C++ was accepted');
 			}
 		}
-		return { snapshotBytes: compiler.snapshotBytes, runs };
+		const kernelRequests = performance.getEntriesByName(
+			sdk.bundledKernelUrl.href,
+			'resource'
+		).length;
+		if (kernelRequests !== 1)
+			throw new Error(
+				`Expected one kernel load across capture and restores, got ${kernelRequests}`
+			);
+
+		const runs = [];
+		for (const { value, body, restored, restoredMs } of restoredCases) {
+			const start = performance.now();
+			const fresh = await compileFreshCpp(options, body);
+			const freshMs = Math.round(performance.now() - start);
+			if (
+				fresh !== restored ||
+				!restored.includes('value:') ||
+				!new RegExp('movl\\s+\\$' + value + ',\\s*%eax').test(restored)
+			)
+				throw new Error(`Unexpected assembly compiling input ${value}`);
+			runs.push({ value, freshMs, restoredMs });
+		}
+		return { snapshotBytes: compiler.snapshotBytes, kernelRequests, runs };
 	});
 	console.log(JSON.stringify({ chromium: browser.version(), ...result }, null, 2));
 } finally {
