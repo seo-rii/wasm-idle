@@ -173,8 +173,8 @@ export function createGraphqlWorkerService(): WorkerLanguageService {
 		},
 		hover(document, position) {
 			const word = wordAt(document.text, position);
+			if (!Object.hasOwn(GRAPHQL_HOVER, word)) return null;
 			const description = GRAPHQL_HOVER[word];
-			if (!description) return null;
 			return {
 				contents: {
 					kind: 'markdown',
