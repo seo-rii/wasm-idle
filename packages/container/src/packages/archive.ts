@@ -21,7 +21,7 @@ export function extractTarPackage(input: Uint8Array, options: TarPackageLimits =
   if (!(input instanceof Uint8Array) || input.length > limits.maxArchiveBytes || input.length < 1024 || input.length % 512 !== 0 ||
     typeof SharedArrayBuffer === 'function' && input.buffer instanceof SharedArrayBuffer) invalid('Invalid bounded non-shared tar input');
   const bytes = input;
-  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const field = (offset: number, length: number): string => {
     const view = bytes.subarray(offset, offset + length), end = view.indexOf(0);
     if (end >= 0 && view.subarray(end).some(byte => byte !== 0)) invalid('Nonzero data after tar field terminator');
