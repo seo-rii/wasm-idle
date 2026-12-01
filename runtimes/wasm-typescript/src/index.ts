@@ -334,7 +334,6 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 			parent = dirname(parent);
 		}
 	}
-	let stdinCache: string | null = null;
 	let stdinRemainder = '';
 	let stdinReachedEof = false;
 
@@ -349,7 +348,6 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 	}
 
 	function readAllStdin() {
-		if (stdinCache !== null) return stdinCache;
 		let result = stdinRemainder;
 		stdinRemainder = '';
 		for (;;) {
@@ -357,15 +355,10 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 			if (chunk == null) break;
 			result += chunk;
 		}
-		stdinCache = result;
-		return stdinCache;
+		return result;
 	}
 
 	function readStdinLine() {
-		if (stdinCache !== null) {
-			stdinRemainder = stdinCache;
-			stdinCache = null;
-		}
 		for (;;) {
 			const newlineIndex = stdinRemainder.indexOf('\n');
 			if (newlineIndex !== -1) {
