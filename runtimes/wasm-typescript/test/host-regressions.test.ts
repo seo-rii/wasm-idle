@@ -41,3 +41,17 @@ console.log(fs.readFileSync('dir/x', 'utf8'));`,
 	);
 	expect(output).toBe('new\nagain\n');
 });
+
+it('report the byte length of virtual binary files', async () => {
+	const output = await run(
+		`const fs = require('node:fs');
+console.log(fs.statSync('b').size, fs.statSync('u').size);`,
+		{
+			files: [
+				{ path: 'b', content: Uint8Array.from([255, 0]) },
+				{ path: 'u', content: '한' }
+			]
+		}
+	);
+	expect(output).toBe('2 3\n');
+});
