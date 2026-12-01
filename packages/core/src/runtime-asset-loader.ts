@@ -219,7 +219,7 @@ async function readResponseBytes(
 			);
 		}
 		progress?.set?.(1);
-		return bytes;
+		return bytes.slice();
 	}
 
 	const abortSignal = signal;
@@ -470,7 +470,7 @@ async function readGzipResponse(
 		const result = await decompressGzip(source, assetUrl, maxOutputBytes, signal);
 		throwIfRuntimeAssetAborted(signal);
 		progress?.set?.(1);
-		return result;
+		return result === source ? source.slice() : result;
 	}
 
 	const reader = response.body.getReader();
@@ -668,8 +668,6 @@ async function unzipFirstFile(
 	throw new Error('No entry found');
 }
 
-// The cached bytes remain private. Compilation can borrow this immutable view;
-// public readBuffer callers must still receive their own mutable copy.
 const readBufferInternal = async (
 	name: string,
 	progress?: ProgressSink,
@@ -766,7 +764,7 @@ const readBufferInternal = async (
 	return data;
 };
 
-/** Binary caches are scoped to the fetch function identity; cancellable loads remain uncached. */
+/** Return private bytes with an exact-sized backing buffer. */
 export const readBuffer = async (
 	name: string,
 	progress?: ProgressSink,
@@ -776,6 +774,9 @@ export const readBuffer = async (
 ) => {
 	const data = await readBufferInternal(name, progress, maxOutputBytes, signal, fetchImpl);
 	throwIfRuntimeAssetAborted(signal);
+	const buffer = data.buffer;
+	if (signal && buffer instanceof ArrayBuffer && data.byteLength === buffer.byteLength)
+		return new Uint8Array(buffer);
 	return Uint8Array.from(data);
 };
 
