@@ -126,6 +126,7 @@ function rewriteNodeBuiltinImports(
 } {
 	// Parse the native async body while accepting the builtin imports that this
 	// runner lowers. Source ranges leave comments, strings and templates untouched.
+	if (code.startsWith('#!')) code = '//' + code.slice(2);
 	const parsed = parseGuestBody(code);
 	let javascript = '';
 	const imports: string[] = [];
