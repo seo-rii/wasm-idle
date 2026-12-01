@@ -109,6 +109,11 @@ COPY (SELECT 1 AS a, 'x' AS b) TO STDOUT;`);
 		expect(messages).toContainEqual({ output: 'NOTICE:  hello 42\n1\tx\n' });
 	});
 
+	it('preserves a leading U+FEFF in each COPY data row', async () => {
+		const messages = await run("COPY (SELECT chr(65279) || 'abc' FROM generate_series(1,2)) TO STDOUT");
+		expect(messages).toContainEqual({ output: '\uFEFFabc\n\uFEFFabc\n' });
+	});
+
 	it('keeps earlier output and reports server errors with source positions', async () => {
 		const messages = await run(`SELECT 1 AS ok;
 SELECT missing_column

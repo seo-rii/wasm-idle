@@ -10,7 +10,7 @@ let networkFetch: typeof fetch | undefined;
 declare var self: any;
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 interface PostgresqlProtocolMessage {
 	name: string;
