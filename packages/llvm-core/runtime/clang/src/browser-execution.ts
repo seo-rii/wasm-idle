@@ -282,6 +282,18 @@ export async function executeBrowserClangArtifact(
 		programName: options.programName || artifact.fileName
 	});
 	const wasiInstance = new WASI(host.args, host.envEntries, host.fds, { debug: false });
+	// Preview 1 allocates argv in encoded bytes, including each trailing NUL.
+	const encoder = new TextEncoder();
+	wasiInstance.wasiImport.args_sizes_get = (argc: number, size: number) => {
+		const view = new DataView(wasiInstance.inst.exports.memory.buffer);
+		view.setUint32(argc, host.args.length, true);
+		view.setUint32(
+			size,
+			host.args.reduce((sum, arg) => sum + encoder.encode(arg).length + 1, 0),
+			true
+		);
+		return wasi.ERRNO_SUCCESS;
+	};
 	const bytes =
 		artifact.bytes instanceof Uint8Array
 			? new Uint8Array(artifact.bytes)
