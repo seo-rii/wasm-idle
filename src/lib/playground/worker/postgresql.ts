@@ -154,9 +154,9 @@ function formatServerMessage(message: PostgresqlProtocolMessage) {
 }
 
 /**
- * Converts the backend's protocol replies into terminal text in server order. Rows use the
- * server's own text representation, matching the tab-separated SQLite/DuckDB output.
- */
+	* Converts the backend's protocol replies into terminal text in server order. Rows use the
+	* server's own text representation, matching the tab-separated SQLite/DuckDB output.
+	*/
 function renderMessages(messages: PostgresqlProtocolMessage[]) {
 	const chunks: string[] = [];
 	let error: PostgresqlProtocolMessage | null = null;
@@ -224,7 +224,11 @@ self.onmessage = async (event: { data: any }) => {
 		try {
 			const normalizedActivePath = normalizeWorkspacePath(activePath || 'main.sql');
 			for (const setup of collectSetupSql(normalizedActivePath, workspaceFiles)) {
-				await db.exec(setup.content);
+				try {
+					await db.exec(setup.content);
+				} catch (error) {
+					throw new Error(`${setup.path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+				}
 			}
 			// PGlite exposes caller-provided bytes as the server-side file /dev/blob, so
 			// `COPY ... FROM '/dev/blob'` and `pg_read_file('/dev/blob')` read program stdin.
