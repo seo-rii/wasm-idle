@@ -278,7 +278,13 @@ export class MemoryFileSystem {
     if (!node || !this.nodes.has(node) || !node.linked || node.version !== version || node.command) return false;
     this.writable(node);
     const mode = node.mode | ((node.mode & 0o444) >> 2);
-    if (mode !== node.mode) { node.mode = mode; this.changed(node); this.notifyFile(node); }
+    if (mode !== node.mode) {
+      node.mode = mode;
+      node.ctimeMs = Date.now();
+      this.invalidateVersion(node);
+      this.advanceGeneration();
+      this.notifyFile(node);
+    }
     return true;
   }
 

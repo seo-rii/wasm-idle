@@ -710,3 +710,15 @@ test('rename preserves the modification time of the moved inode and requires a d
   assert.equal(fs.stat('renamed').mtimeMs, 456);
   assert.equal(fs.stat('renamed/moved').mtimeMs, 123);
 });
+
+test('granting execute permission preserves file contents and mtime', () => {
+  const fs = new MemoryFileSystem();
+  fs.writeFile('out', bytes('program'));
+  fs.setTimes('out', { mtimeMs: 1000 });
+  const version = fs.captureFileVersion('out');
+  assert.equal(fs.grantExecutable(version), true);
+  assert.equal(fs.stat('out').mode, 0o755);
+  assert.equal(fs.stat('out').mtimeMs, 1000);
+  assert.equal(text(fs.readFile('out')), 'program');
+  assert.equal(fs.grantExecutable(version), false);
+});
