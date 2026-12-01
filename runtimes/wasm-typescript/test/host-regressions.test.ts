@@ -20,3 +20,12 @@ fs.writeFileSync('file', 'ff00', 'hex');
 console.log(fs.readFileSync('file').toString('hex'));`);
 	expect(output).toBe('ff00\n');
 });
+
+it('snapshot byte arrays during synchronous writes', async () => {
+	const output = await run(`const fs = require('node:fs');
+const source = Uint8Array.from([0, 65, 0]).subarray(1, 2);
+fs.writeFileSync('file', source);
+source[0] = 90;
+console.log(fs.readFileSync('file', 'utf8'));`);
+	expect(output).toBe('A\n');
+});
