@@ -131,3 +131,17 @@ test('failed namespace changes leave descriptor and file-version paths intact', 
     assert.equal(fs.readFileVersion(version).path, '/workspace/tree/nested/data');
   } finally { fs.close(directory); }
 });
+
+test('recursive absolute mkdir starts at its nested capability root', () => {
+  const fs = new MemoryFileSystem(), root = '/workspace/project';
+  fs.mkdir(root);
+  const options = { root, recursive: true };
+  fs.mkdir(root, options);
+  fs.mkdir(root + '/a/b', options);
+  fs.mkdir('relative/child', options);
+  assert.equal(fs.stat(root + '/a/b').type, 'directory');
+  assert.equal(fs.stat(root + '/relative/child').type, 'directory');
+  for (const outside of ['/workspace', '/workspace/project2/dir', root + '/../other']) {
+    assert.throws(() => fs.mkdir(outside, options), { code: 'EACCES' });
+  }
+});

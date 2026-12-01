@@ -602,7 +602,14 @@ export class MemoryFileSystem {
     if (options.recursive) {
       checkPath(path);
       const parts = components(path);
-      let prefix = path.startsWith('/') ? '' : '.';
+      let prefix = '.';
+      if (path.startsWith('/')) {
+        const { root } = this.context(options);
+        const floor = components(root);
+        if (floor.some((name, index) => name !== parts[index])) throw new FsError('EACCES', 'Path is outside the directory capability');
+        parts.splice(0, floor.length);
+        prefix = root === '/' ? '' : root;
+      }
       for (const part of parts) {
         prefix += `/${part}`;
         try {
