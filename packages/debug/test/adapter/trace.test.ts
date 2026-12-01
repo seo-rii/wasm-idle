@@ -247,6 +247,20 @@ describe('TraceDebugAdapter', () => {
 		expect(events.at(-1)).toEqual({ type: 'terminated' });
 	});
 
+	it('preserves the receiver of class-backed evaluation controls', async () => {
+		class Control {
+			#value = '42';
+			debugCommand = vi.fn();
+			setBreakpoints = vi.fn();
+			stop = vi.fn();
+			debugEvaluate() {
+				return this.#value;
+			}
+		}
+		const adapter = createTraceDebugAdapter({ control: new Control(), launch: vi.fn() });
+		await expect(adapter.evaluate('x')).resolves.toMatchObject({ result: '42' });
+	});
+
 	it('accepts an injected trace event subscription', () => {
 		let sendEvent: ((event: DebugSessionEvent) => void) | undefined;
 		const adapter = createTraceDebugAdapter({
