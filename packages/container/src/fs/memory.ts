@@ -242,12 +242,12 @@ export class MemoryFileSystem {
   }
 
   private changed(...nodes: Inode[]): void {
-    this.advanceGeneration();
     const now = Date.now();
     for (const node of nodes) {
       node.mtimeMs = node.ctimeMs = now;
       this.invalidateVersion(node);
     }
+    this.advanceGeneration();
   }
 
   private invalidateVersion(node: Inode, descendants = false): void {
@@ -439,8 +439,8 @@ export class MemoryFileSystem {
     if (values.atimeMs !== undefined) node.atimeMs = values.atimeMs === 'now' ? now : values.atimeMs;
     if (values.mtimeMs !== undefined) node.mtimeMs = values.mtimeMs === 'now' ? now : values.mtimeMs;
     node.ctimeMs = now;
-    this.advanceGeneration();
     this.invalidateVersion(node);
+    this.advanceGeneration();
     this.notifyFile(node);
   }
 
@@ -721,10 +721,10 @@ export class MemoryFileSystem {
     }
     source.node.children.delete(source.name);
     this.attach(destination.node, destination.name, node);
-    this.changed(source.node, destination.node);
     // The inode's name changed, but its contents and modification time did not.
-    node.ctimeMs = source.node.ctimeMs;
+    node.ctimeMs = Date.now();
     this.invalidateVersion(node, true);
+    this.changed(source.node, destination.node);
     this.notify({ kind: 'rename', path: `${destination.path === '/' ? '' : destination.path}/${destination.name}`, previousPath: sourcePath, inode: node.inode });
   }
 

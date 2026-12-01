@@ -710,3 +710,17 @@ test('rename preserves the modification time of the moved inode and requires a d
   assert.equal(fs.stat('renamed').mtimeMs, 456);
   assert.equal(fs.stat('renamed/moved').mtimeMs, 123);
 });
+
+test('synchronous generation snapshots include the published write metadata', () => {
+  const fs = new MemoryFileSystem();
+  fs.writeFile('entry', bytes('before'));
+  fs.setTimes('entry', { mtimeMs: 123 });
+  let snapshot, version;
+  fs.onGenerationChange(() => {
+    snapshot = fs.exportSnapshot();
+    version = fs.captureFileVersion('entry');
+  });
+  fs.writeFile('entry', bytes('after'));
+  assert.deepEqual(snapshot, fs.exportSnapshot());
+  assert.equal(version, fs.captureFileVersion('entry'));
+});
