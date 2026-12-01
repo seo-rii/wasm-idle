@@ -147,7 +147,16 @@ describe('createRubyWorkerService', () => {
 			tag: 'verified-runtime',
 			compiledModule
 		});
-		expect(state.evaluated).toContain('RubyVM::InstructionSequence.compile');
+		const interpolated = 'def greet(name)\n  puts "#{name}"\nend';
+		await service.diagnostics?.(
+			{ ...document, uri: 'file:///workspace/#{file}.rb', text: interpolated },
+			context()
+		);
+		expect(state.evaluated).toBe(
+			"RubyVM::InstructionSequence.compile('" +
+				interpolated +
+				"', '#{file}.rb', '#{file}.rb', 1)"
+		);
 	});
 
 	it('rejects invalid preflight bytes before compiling or evaluating runtime code', async () => {
