@@ -72,6 +72,8 @@ export class TraceDebugAdapter implements DebugAdapter {
 	#source: DebugSource | null;
 	#active = false;
 	#launchGeneration = 0;
+	#unsubscribe?: () => void;
+	#pendingDisconnect?: object;
 	#frames: DebugStackFrame[] = [];
 	#framesById = new Map<number, DebugStackFrame>();
 	#scopeReferenceByFrameId = new Map<number, number>();
@@ -105,9 +107,19 @@ export class TraceDebugAdapter implements DebugAdapter {
 			supportsRestart: false,
 			supportsTerminate: true
 		});
-		options.subscribe?.((event) => {
-			this.handleEvent(event);
+		this.#subscribe();
+	}
+
+	#subscribe() {
+		if (this.#unsubscribe || !this.#options.subscribe) return;
+		let listening = true;
+		const unsubscribe = this.#options.subscribe((event) => {
+			if (listening) this.handleEvent(event);
 		});
+		this.#unsubscribe = () => {
+			listening = false;
+			unsubscribe?.();
+		};
 	}
 
 	get capabilities() {
@@ -119,6 +131,12 @@ export class TraceDebugAdapter implements DebugAdapter {
 	}
 
 	async launch(config: DebugLaunchConfig) {
+		if (this.#pendingDisconnect) {
+			this.#pendingDisconnect = undefined;
+			this.#unsubscribe?.();
+			this.#unsubscribe = undefined;
+		}
+		this.#subscribe();
 		this.#clearPauseState();
 		if (config.source) this.#source = cloneDebugSource(config.source);
 		const generation = ++this.#launchGeneration;
@@ -136,9 +154,20 @@ export class TraceDebugAdapter implements DebugAdapter {
 
 	async disconnect(_options: DebugDisconnectOptions = {}) {
 		this.#launchGeneration++;
-		await this.#options.control.stop();
-		this.#active = false;
-		this.#clearPauseState();
+		const request = {};
+		this.#pendingDisconnect = request;
+		try {
+			await this.#options.control.stop();
+		} finally {
+			if (this.#pendingDisconnect === request) {
+				this.#pendingDisconnect = undefined;
+				this.#active = false;
+				this.#clearPauseState();
+				const unsubscribe = this.#unsubscribe;
+				this.#unsubscribe = undefined;
+				unsubscribe?.();
+			}
+		}
 	}
 
 	async setBreakpoints(source: DebugSource, lines: number[]) {
