@@ -108,10 +108,11 @@ try {
   await page.evaluate(() => globalThis.__resumeWorkbenchWrite());
   await page.waitForFunction(() => !document.querySelector('#input').disabled && document.querySelector('#input').value === '');
   checks.push('UI-15: a pending real stdin write freezes input and Send while EOF, interrupt and Stop remain available; acceptance clears only the frozen submitted text');
-  const remainingInput = '<img src=x onerror="globalThis.injected=true">\n한글\u0000' + 'z'.repeat(40000), input = pausedInput + remainingInput;
+  const endMarker = '[end of echoed input]';
+  const remainingInput = '<img src=x onerror="globalThis.injected=true">\n한글\u0000' + 'z'.repeat(40000) + endMarker, input = pausedInput + remainingInput;
   await page.locator('#input').fill(remainingInput); await page.locator('#send').click();
-  await page.waitForFunction(() => document.querySelector('#stdout').textContent.endsWith('z'.repeat(1024)));
-  assert.equal((await page.locator('#stdout').textContent()).length, 32768);
+  await page.waitForFunction(marker => document.querySelector('#stdout').textContent.endsWith(marker), endMarker);
+  assert.equal(await page.locator('#stdout').textContent(), input.slice(-32768));
   assert.equal(await page.locator('#stdout img').count(), 0); assert.equal(await page.evaluate(() => globalThis.injected), undefined);
   assert.equal(await page.locator('#stderr').textContent(), '');
   await page.locator('#eof').click(); await page.waitForFunction(() => document.querySelector('#terminal-status').textContent.includes('exited; exit 0'));
