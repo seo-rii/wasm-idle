@@ -357,19 +357,17 @@ export function createRubyWorkerService(
 			for (const match of document.text.matchAll(pattern)) {
 				const offset = match.index || 0;
 				const { line, character } = positionAt(document.text, offset);
+				const end = character + match[0].length;
 				symbols.push({
 					name: match[2],
 					kind: match[1] === 'def' ? 12 : 5,
 					range: {
 						start: { line, character },
-						end: { line, character: character + match[0].length }
+						end: { line, character: end }
 					},
 					selectionRange: {
-						start: { line, character: character + match[0].indexOf(match[2]) },
-						end: {
-							line,
-							character: character + match[0].indexOf(match[2]) + match[2].length
-						}
+						start: { line, character: end - match[2].length },
+						end: { line, character: end }
 					}
 				});
 			}

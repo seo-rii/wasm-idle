@@ -271,6 +271,17 @@ describe('createRubyWorkerService', () => {
 		expect(revokeObjectUrl).toHaveBeenNthCalledWith(2, goodModuleUrl);
 	});
 
+	it('selects a method name even when it is also part of the declaration keyword', async () => {
+		const symbols = await createRubyWorkerService().documentSymbols?.(
+			{ ...document, text: '\n  def f; end' },
+			context()
+		);
+		expect(symbols?.[0]?.selectionRange).toEqual({
+			start: { line: 1, character: 6 },
+			end: { line: 1, character: 7 }
+		});
+	});
+
 	it.each(['\n', '\r', '\r\n'])(
 		'positions declarations after blank lines with %j',
 		async (eol) => {
