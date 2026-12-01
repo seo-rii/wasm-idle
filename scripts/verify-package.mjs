@@ -86,7 +86,8 @@ export const scenarios = [
 		// Checking directory traversal in the Clang host adds 1,705 installed bytes.
 		// The x86 Clang working file and shared ELF check bring the root install to 7,670,047 bytes / 877 files.
 		// The packed x86 SDKs bring this install to 7,672,107 bytes.
-		budget: { maxBytes: 7672832, maxFiles: 877, maxPackages: 6 },
+		// The worker and WASI fixes measure 7,673,354 bytes in the pinned root install.
+		budget: { maxBytes: 7673856, maxFiles: 877, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',
 			'java-parser',
@@ -420,7 +421,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Add 384 KiB for the reviewed SIMD integration to the Java install limit.
 		// Cross Clang directory lookup and read-only tool files bring the LSP install to 5,898,407 bytes.
 		// The x86 working file and ELF changes bring this install to 5,905,321 bytes.
-		budget: { maxBytes: 5907456, maxFiles: 1050, maxPackages: 10 },
+		// The Ruby outline and language-service fixes measure 5,910,057 bytes in the pinned LSP install.
+		budget: { maxBytes: 5910528, maxFiles: 1050, maxPackages: 10 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/debug',
@@ -516,7 +518,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// GCC workspace preflight and dialect support measure 43,441,502 bytes in CI.
 		// The combined Clang, GCC and shared ELF changes add 11,084 bytes and four files.
 		// Round the 43,452,678-byte aggregate to the next KiB.
-		budget: { maxBytes: 43457536, maxFiles: 3506, maxPackages: 70 },
+		// The combined worker, WASI, debugger, and language-service fixes measure 43,477,051 bytes.
+		budget: { maxBytes: 43478016, maxFiles: 3506, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
