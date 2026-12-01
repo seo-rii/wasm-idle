@@ -27,9 +27,7 @@ export async function serveFixtureOwner(port, settings = {}) {
   let workspace, save, container;
   try {
     workspace = await openPersistentWorkspace({ id, maxBytes: 16 * 1024 * 1024, maxInodes: 2048, ...(settings.fault ? { fault: settings.fault } : {}) });
-    try { workspace.fs.stat('/workspace/main.c'); }
-    catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+    if (workspace.inspect().committedGeneration === null) {
       workspace.fs.writeFile('/workspace/main.c', new TextEncoder().encode('#include <stdio.h>\nint main(void) { puts("hello"); return 0; }\n'));
     }
     const adapter = createLiveWasiAdapter({ workerFactory: () => new Worker(new URL('./live-worker.mjs', import.meta.url), { type: 'module', name: 'container-workbench-wasi' }) });

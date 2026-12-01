@@ -241,6 +241,21 @@ try {
     assert.equal(await defaultPage.locator('#stdout').textContent(), 'normal owner entry\n');
     await defaultPage.locator('#close').click(); await defaultPage.waitForFunction(() => document.querySelector('#connection-status').textContent.startsWith('Owner closed'));
     assert.equal(defaultExample.requests.filter(path => path.startsWith('/assets/')).length, 1);
+    await defaultPage.reload();
+    await defaultPage.evaluate(async () => {
+      const { client, view } = await (await import('/main.mjs')).application;
+      await client.fs.unlink('/workspace/main.c');
+      await client.flush();
+      await view.dispose();
+    });
+    await defaultPage.reload();
+    const restoredFiles = await defaultPage.evaluate(async () => {
+      const { client, view } = await (await import('/main.mjs')).application;
+      const entries = await client.fs.readdir('/workspace');
+      await view.dispose();
+      return entries.map(entry => entry.name);
+    });
+    assert(!restoredFiles.includes('main.c'), 'A saved deletion must survive reopening');
     await defaultPage.close();
   } finally { await defaultExample.close(); }
   checks.push('UI-13: the normal shipped owner entry also runs the real guest and acknowledges clean disposal without test fault hooks');
