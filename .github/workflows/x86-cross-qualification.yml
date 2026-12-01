@@ -3,6 +3,9 @@ name: Linux x86-64 cross compilation
 on:
     pull_request:
         paths:
+            - 'examples/gcc-cross/**'
+            - 'scripts/prepare-gcc-cross-unkernel.mjs'
+            - 'scripts/verify-gcc-cross-unkernel.mjs'
             - 'packages/core/**'
             - 'packages/gcc/**'
             - 'packages/llvm-core/**'
@@ -84,6 +87,10 @@ jobs:
             - name: Qualify the supported GCC 13 bundle in Chromium and Linux
               run: |
                   node scripts/verify-x86-cross-gcc.mjs --runtime-libraries "$RUNNER_TEMP/bundles/gcc13/gcc-toolchain.v1.json" x86-producer/producer/gcc-browser/qualification "$RUNNER_TEMP/x86-results/gcc13"
+            - name: Run the compiled GCC executable in the browser guest
+              run: |
+                  node scripts/prepare-gcc-cross-unkernel.mjs
+                  node scripts/verify-gcc-cross-unkernel.mjs "$RUNNER_TEMP/bundles/gcc/gcc-toolchain.v1.json"
             - name: Keep qualification reports
               if: always()
               uses: actions/upload-artifact@v4
