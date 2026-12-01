@@ -131,6 +131,7 @@ class BufferedExecutionInput {
 	}
 
 	read(size: number) {
+		if (size === 0) return new Uint8Array(0);
 		while (this.currentOffset >= this.currentChunk.length) {
 			const nextChunk = this.readInput?.();
 			if (nextChunk == null) {

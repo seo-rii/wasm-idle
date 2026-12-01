@@ -169,3 +169,13 @@ describe('browser execution', () => {
 		});
 	});
 });
+
+it('does not request interactive input for a zero-length read', async () => {
+	const { createBrowserWasiHost } = await import('../src/browser-execution.js');
+	const stdin = vi.fn(() => 'abc');
+	const [input] = createBrowserWasiHost({ stdin }).fds;
+	expect(input.fd_read(0).data).toHaveLength(0);
+	expect(stdin).not.toHaveBeenCalled();
+	expect(input.fd_read(1).data).toEqual(Uint8Array.of(97));
+	expect(stdin).toHaveBeenCalledOnce();
+});
