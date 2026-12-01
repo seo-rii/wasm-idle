@@ -102,15 +102,17 @@ export function mountContainerWorkbench(element, client, options = {}) {
     } catch (error) { if (!disposed) status('editor-status', `${errorText(error)}. Existing buffer was preserved. Binary files can be exported in a workspace backup.`, true); }
     finally { editorBusy = false; editorControls(); }
   };
-  let showMoreFiles;
+  let showMoreFiles, listing = 0;
   listen('more-files', 'click', () => showMoreFiles?.());
   const listFiles = async () => {
     if (disposed || disconnected) return;
-    const path = node('directory').value;
+    const path = node('directory').value, request = ++listing;
+    showMoreFiles = undefined;
+    node('more-files').hidden = true;
+    node('files').replaceChildren();
     try {
       const entries = await client.fs.readdir(path);
-      if (disposed || disconnected) return;
-      node('files').replaceChildren();
+      if (disposed || disconnected || request !== listing) return;
       if (path !== '/workspace') {
         const item = document.createElement('li'), button = document.createElement('button');
         button.textContent = '../'; button.dataset.path = path.slice(0, path.lastIndexOf('/')) || '/workspace'; button.dataset.type = 'directory'; item.append(button); node('files').append(item);
@@ -128,7 +130,7 @@ export function mountContainerWorkbench(element, client, options = {}) {
         status('file-status', shown < entries.length ? `${shown} of ${entries.length} entries shown.` : `${entries.length} entries.`);
       };
       showMoreFiles();
-    } catch (error) { if (!disposed) status('file-status', errorText(error), true); }
+    } catch (error) { if (!disposed && !disconnected && request === listing) status('file-status', errorText(error), true); }
   };
   listen('files', 'click', event => {
     const button = event.target.closest('button[data-path]');

@@ -247,6 +247,14 @@ try {
     });
     await defaultPage.locator('#directory').fill('/workspace/many');
     await defaultPage.locator('#directory-form button').click();
+    await defaultPage.waitForSelector('#more-files:visible');
+    await defaultPage.locator('#directory').fill('/workspace/missing');
+    await defaultPage.locator('#directory-form button').click();
+    await defaultPage.waitForFunction(() => document.querySelector('#file-status').dataset.state === 'error');
+    assert.equal(await defaultPage.locator('#more-files').isHidden(), true);
+    assert.equal(await defaultPage.locator('#files button').count(), 0);
+    await defaultPage.locator('#directory').fill('/workspace/many');
+    await defaultPage.locator('#directory-form button').click();
     await defaultPage.locator('#more-files').click();
     await defaultPage.getByRole('button', { name: 'f128', exact: true }).click();
     await defaultPage.waitForFunction(() => document.querySelector('#file-path').value.endsWith('/f128'));
