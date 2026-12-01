@@ -604,3 +604,13 @@ describe('GCC WASI memory filesystem', () => {
 		).toThrow();
 	});
 });
+
+it('retains directories when the final rmdir component is dot', () => {
+	const [root] = createGccWasiFilesystem([{ path: '/work', directories: ['empty'] }]).fds;
+	for (const path of ['empty/.', 'empty/./', '.', './']) {
+		expect(root.path_remove_directory(path)).toBe(wasi.ERRNO_INVAL);
+	}
+	expect(root.path_filestat_get(0, 'empty').ret).toBe(0);
+	expect(root.path_remove_directory('missing/.')).toBe(wasi.ERRNO_NOENT);
+	expect(root.path_remove_directory('empty/')).toBe(0);
+});
