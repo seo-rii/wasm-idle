@@ -32,12 +32,6 @@ const normalizePath = (value: string) => {
 	return normalized.startsWith('/') ? normalized : `/${normalized}`;
 };
 
-const basename = (value: string) => {
-	const normalized = value.replaceAll('\\', '/');
-	const index = normalized.lastIndexOf('/');
-	return index === -1 ? normalized : normalized.slice(index + 1);
-};
-
 const displayParts = (parts: readonly ts.SymbolDisplayPart[] | undefined) =>
 	ts.displayPartsToString(parts ? [...parts] : undefined);
 
@@ -143,7 +137,7 @@ export function createTypeScriptWorkerService(
 	const sourceTextForFileName = (fileName: string) =>
 		documentForFileName(fileName)?.text ??
 		extraLibs[normalizePath(fileName)] ??
-		libFiles[basename(fileName)];
+		libFiles[normalizePath(fileName).slice(1)];
 
 	const host: ts.LanguageServiceHost = {
 		getCompilationSettings: () => compilerOptions,
@@ -175,8 +169,8 @@ export function createTypeScriptWorkerService(
 		getDefaultLibFileName: () => '/lib.es2022.full.d.ts',
 		fileExists: (fileName) =>
 			!!documentForFileName(fileName) ||
-			normalizePath(fileName) in extraLibs ||
-			basename(fileName) in libFiles,
+			Object.hasOwn(extraLibs, normalizePath(fileName)) ||
+			Object.hasOwn(libFiles, normalizePath(fileName).slice(1)),
 		readFile: sourceTextForFileName,
 		readDirectory: () => [],
 		directoryExists: () => true,
