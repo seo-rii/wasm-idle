@@ -119,6 +119,7 @@ function rewriteNodeBuiltinImports(code: string, fileName: string) {
 	// runner lowers. Source ranges leave comments, strings and templates untouched.
 	const parsed = parseGuestBody(code);
 	let javascript = '';
+	const imports: string[] = [];
 	let offset = 0;
 	for (const node of parsed.statements) {
 		const start = node.start - parsed.offset;
@@ -138,7 +139,8 @@ function rewriteNodeBuiltinImports(code: string, fileName: string) {
 					return `const { ${JSON.stringify(imported)}: ${binding.local.name} } = ${requireCall};`;
 				});
 				javascript += code.slice(offset, start);
-				javascript += statements.length ? statements.join(' ') : `${requireCall};`;
+				imports.push(...(statements.length ? statements : [`${requireCall};`]));
+				javascript += ';';
 				// Keep the following source's line numbers stable after multiline imports.
 				javascript += '\n'.repeat(
 					(code.slice(start, end).match(/\r\n|[\n\r\u2028\u2029]/g) || []).length
@@ -159,7 +161,17 @@ function rewriteNodeBuiltinImports(code: string, fileName: string) {
 			};
 		}
 	}
-	return { javascript: javascript + code.slice(offset), diagnostic: undefined };
+	javascript += code.slice(offset);
+	if (imports.length) {
+		let insertion = 0;
+		for (const statement of parsed.statements) {
+			if (statement.type !== 'ExpressionStatement' || !('directive' in statement)) break;
+			insertion = statement.end - parsed.offset;
+		}
+		javascript =
+			javascript.slice(0, insertion) + ';' + imports.join(' ') + javascript.slice(insertion);
+	}
+	return { javascript, diagnostic: undefined };
 }
 
 function normalizeSwcError(error: unknown, fileName: string) {
