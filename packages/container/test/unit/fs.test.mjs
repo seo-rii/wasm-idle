@@ -710,3 +710,22 @@ test('rename preserves the modification time of the moved inode and requires a d
   assert.equal(fs.stat('renamed').mtimeMs, 456);
   assert.equal(fs.stat('renamed/moved').mtimeMs, 123);
 });
+
+test('an open inode records the status change when its last name is removed', t => {
+  t.mock.method(Date, 'now', () => 1000);
+  for (const operation of ['unlink', 'replace', 'rmdir']) {
+    const fs = new MemoryFileSystem();
+    if (operation === 'rmdir') fs.mkdir('entry');
+    else fs.writeFile('entry', bytes('original'));
+    const fd = fs.open('entry');
+    const before = fs.fstat(fd);
+    Date.now.mock.mockImplementation(() => before.ctimeMs + 10);
+    if (operation === 'unlink') fs.unlink('entry');
+    else if (operation === 'rmdir') fs.rmdir('entry');
+    else { fs.writeFile('next', bytes('replacement')); fs.rename('next', 'entry'); }
+    assert.equal(fs.fstat(fd).nlink, 0);
+    assert.equal(fs.fstat(fd).ctimeMs, before.ctimeMs + 10);
+    assert.equal(fs.fstat(fd).mtimeMs, before.mtimeMs);
+    fs.close(fd);
+  }
+});
