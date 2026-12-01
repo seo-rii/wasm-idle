@@ -29,6 +29,8 @@ export interface BrowserTypeScriptArtifact {
 	source: string;
 	language: BrowserTypeScriptLanguage;
 	fileName: string;
+	/** Private loader parameter used by lowered imports when the guest binds require. */
+	importRequireParameter?: string;
 }
 
 export interface BrowserTypeScriptCompileResult {
@@ -114,12 +116,22 @@ function createDiagnostic(
 	return diagnostic;
 }
 
-function rewriteNodeBuiltinImports(code: string, fileName: string) {
+function rewriteNodeBuiltinImports(
+	code: string,
+	fileName: string
+): {
+	javascript: string;
+	diagnostic: BrowserTypeScriptDiagnostic | undefined;
+	importRequireParameter?: string;
+} {
 	// Parse the native async body while accepting the builtin imports that this
 	// runner lowers. Source ranges leave comments, strings and templates untouched.
 	const parsed = parseGuestBody(code);
 	let javascript = '';
 	const imports: string[] = [];
+	const requireParameter = parsed.statements.some((node) => node.type === 'ImportDeclaration')
+		? executionParameterNames(code, ['require'], parsed)[0]!
+		: 'require';
 	let offset = 0;
 	for (const node of parsed.statements) {
 		const start = node.start - parsed.offset;
@@ -127,7 +139,7 @@ function rewriteNodeBuiltinImports(code: string, fileName: string) {
 		if (node.type === 'ImportDeclaration') {
 			const specifier = String(node.source.value);
 			if (NODE_BUILTIN_SPECIFIERS.has(specifier)) {
-				const requireCall = `require(${JSON.stringify(specifier)})`;
+				const requireCall = `${requireParameter}(${JSON.stringify(specifier)})`;
 				const statements = node.specifiers.map((binding) => {
 					if (binding.type !== 'ImportSpecifier') {
 						return `const ${binding.local.name} = ${requireCall};`;
@@ -171,7 +183,11 @@ function rewriteNodeBuiltinImports(code: string, fileName: string) {
 		javascript =
 			javascript.slice(0, insertion) + ';' + imports.join(' ') + javascript.slice(insertion);
 	}
-	return { javascript, diagnostic: undefined };
+	return {
+		javascript,
+		diagnostic: undefined,
+		...(requireParameter !== 'require' ? { importRequireParameter: requireParameter } : {})
+	};
 }
 
 function normalizeSwcError(error: unknown, fileName: string) {
@@ -214,10 +230,11 @@ export async function compileTypeScript(
 				: language === 'coffeescript'
 					? compileCoffeeScript(request.code, fileName)
 					: request.code;
-		const { javascript, diagnostic: unsupportedModuleSyntax } = rewriteNodeBuiltinImports(
-			stripped,
-			fileName
-		);
+		const {
+			javascript,
+			importRequireParameter,
+			diagnostic: unsupportedModuleSyntax
+		} = rewriteNodeBuiltinImports(stripped, fileName);
 		const diagnostics = unsupportedModuleSyntax ? [unsupportedModuleSyntax] : [];
 		const success = diagnostics.length === 0;
 		const result: BrowserTypeScriptCompileResult = {
@@ -230,6 +247,7 @@ export async function compileTypeScript(
 			result.artifact = {
 				javascript,
 				source: request.code,
+				...(importRequireParameter ? { importRequireParameter } : {}),
 				language,
 				fileName
 			};
@@ -626,7 +644,7 @@ export async function executeBrowserTypeScriptArtifact(
 
 	try {
 		const injectedParameters = [
-			'require',
+			artifact.importRequireParameter ?? 'require',
 			'module',
 			'exports',
 			'process',

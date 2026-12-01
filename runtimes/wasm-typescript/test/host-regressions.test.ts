@@ -168,6 +168,13 @@ import { basename } from 'node:path';`);
 	expect(output).toBe('a true\n');
 });
 
+it('isolate lowered imports from guest require declarations', async () => {
+	const output = await run(`import {basename} from 'node:path';
+const require = 'guest';
+console.log(basename('/dir/a'), require);`);
+	expect(output).toBe('a guest\n');
+});
+
 it('keeps the empty filename distinct from the current directory', async () => {
 	const output = await run(`const fs = require('node:fs');
 console.log(fs.existsSync(''), fs.existsSync('.'));
