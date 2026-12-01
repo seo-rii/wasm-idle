@@ -29,3 +29,15 @@ source[0] = 90;
 console.log(fs.readFileSync('file', 'utf8'));`);
 	expect(output).toBe('A\n');
 });
+
+it('unify absolute and relative virtual file identities', async () => {
+	const output = await run(
+		`const fs = require('node:fs');
+fs.writeFileSync('dir/x', 'new');
+console.log(fs.readFileSync('/dir/x', 'utf8'));
+fs.writeFileSync('/dir/x', 'again');
+console.log(fs.readFileSync('dir/x', 'utf8'));`,
+		{ files: [{ path: 'dir/x', content: 'old' }] }
+	);
+	expect(output).toBe('new\nagain\n');
+});
