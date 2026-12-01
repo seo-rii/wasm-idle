@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const coreMocks = vi.hoisted(() => ({
@@ -104,6 +106,41 @@ afterEach(() => {
 });
 
 describe('createRubyWorkerService', () => {
+	it('builds outlines from Ruby syntax nodes and reports UTF-16 selections', async () => {
+		const assets = new URL('../../../static/wasm-ruby/', import.meta.url);
+		const moduleUrl = new URL('runtime.mjs', assets);
+		const payload = {
+			...createPayload(),
+			moduleJavaScriptBytes: Uint8Array.from(readFileSync(moduleUrl)),
+			wasmBytes: Uint8Array.from(
+				gunzipSync(readFileSync(new URL(RUBY_RUNTIME_ASSET_PATH + '.gz', assets)))
+			)
+		};
+		vi.spyOn(URL, 'createObjectURL').mockReturnValue(moduleUrl.href);
+		const service = createRubyWorkerService();
+		await service.initialize?.({ runtimePreflight: payload }, context());
+		const text = [
+			'class Example',
+			'  note = <<~TEXT',
+			'    class Fake',
+			'    def phantom',
+			'  TEXT',
+			"  '🍋'; def self.total = 1",
+			'end'
+		].join('\n');
+		const symbols = await service.documentSymbols?.({ ...document, text }, context());
+		expect(symbols).toMatchObject([
+			{ name: 'Example', kind: 5 },
+			{
+				name: 'self.total',
+				kind: 12,
+				selectionRange: {
+					start: { line: 5, character: 17 },
+					end: { line: 5, character: 22 }
+				}
+			}
+		]);
+	}, 30_000);
 	it('re-verifies transferred bytes and imports only a fixed-sentinel Blob module without fetching', async () => {
 		const config = fixture('verified-runtime');
 		const payload = config.runtimePreflight;
