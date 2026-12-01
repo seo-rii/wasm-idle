@@ -281,7 +281,7 @@ self.onmessage = async (event: { data: any }) => {
 						label: `${language === 'coffeescript' ? 'CoffeeScript' : language === 'typescript' ? 'TypeScript' : 'JavaScript'} program started`
 					}
 				}),
-			files: workspaceFiles,
+			files: [...workspaceFiles, { path: activePath, content: code }],
 			activePath,
 			stdin: () => {
 				if (hasInitialStdin) {

@@ -132,6 +132,7 @@ describe('TypeScript worker', () => {
 			code: 'const value: number = 1;',
 			buffer: new SharedArrayBuffer(1024),
 			args: ['one'],
+			workspaceFiles: [{ path: 'other.txt', content: 'sibling' }],
 			language: 'typescript',
 			activePath: 'main.ts',
 			log: true
@@ -184,6 +185,10 @@ describe('TypeScript worker', () => {
 		expect((globalThis as any).__lastCompileOptions.language).toBe('typescript');
 		expect((globalThis as any).__lastCompileOptions.fileName).toBe('main.ts');
 		expect((globalThis as any).__lastExecution.options.args).toEqual(['one']);
+		expect((globalThis as any).__lastExecution.options.files).toEqual([
+			{ path: 'other.txt', content: 'sibling' },
+			{ path: request.activePath, content: request.code }
+		]);
 		expect((globalThis as any).__lastExecution.options.env).toEqual({ USER: 'jungol' });
 		expect((globalThis as any).__factoryCalls).toBe(1);
 		expect(createdModuleBlobs).toHaveLength(1);
