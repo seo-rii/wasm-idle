@@ -71,6 +71,7 @@ export class TraceDebugAdapter implements DebugAdapter {
 	readonly #capabilities: DebugCapabilities;
 	#source: DebugSource | null;
 	#active = false;
+	#launchGeneration = 0;
 	#unsubscribe?: () => void;
 	#pendingDisconnect?: object;
 	#frames: DebugStackFrame[] = [];
@@ -138,11 +139,21 @@ export class TraceDebugAdapter implements DebugAdapter {
 		this.#subscribe();
 		this.#clearPauseState();
 		if (config.source) this.#source = cloneDebugSource(config.source);
-		await this.#options.launch(config);
-		this.#active = true;
+		const generation = ++this.#launchGeneration;
+		try {
+			await this.#options.launch(config);
+			if (generation === this.#launchGeneration) this.#active = true;
+		} catch (error) {
+			if (generation === this.#launchGeneration) {
+				this.#active = false;
+				this.#clearPauseState();
+			}
+			throw error;
+		}
 	}
 
 	async disconnect(_options: DebugDisconnectOptions = {}) {
+		this.#launchGeneration++;
 		const request = {};
 		this.#pendingDisconnect = request;
 		try {
@@ -282,7 +293,7 @@ export class TraceDebugAdapter implements DebugAdapter {
 			}
 		}
 		return {
-			result: await evaluate(expression),
+			result: await evaluate.call(this.#options.control, expression),
 			variablesReference: 0
 		};
 	}
@@ -325,6 +336,17 @@ export class TraceDebugAdapter implements DebugAdapter {
 			return;
 		}
 
+		if (event.type === 'breakpoints') {
+			for (const breakpoint of event.breakpoints) {
+				this.#events.emit({
+					type: 'breakpoint',
+					reason: 'changed',
+					breakpoint: { ...breakpoint, source: { path: event.sourcePath } }
+				});
+			}
+			return;
+		}
+		this.#launchGeneration++;
 		this.#active = false;
 		this.#clearPauseState();
 		this.#events.emit({ type: 'terminated' });
@@ -350,12 +372,14 @@ export class TraceDebugAdapter implements DebugAdapter {
 			? event.callStack
 			: [{ functionName: '<trace>', line: event.line }];
 		this.#frames = traceFrames.map((frame, index) => {
+			const path = frame.sourcePath ?? (index === 0 ? event.sourcePath : undefined);
+			const frameSource = path && source?.path !== path ? { path } : source;
 			const debugFrame: DebugStackFrame = {
 				id: this.#nextFrameId++,
 				name: frame.functionName,
-				...(source ? { source: cloneDebugSource(source) } : {}),
+				...(frameSource ? { source: cloneDebugSource(frameSource) } : {}),
 				line: frame.line,
-				column: 1
+				column: frame.column ?? 1
 			};
 			this.#framesById.set(debugFrame.id, debugFrame);
 			if (index === 0 && variablesReference) {
