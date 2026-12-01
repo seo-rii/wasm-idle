@@ -39,6 +39,21 @@ read-only mount. Enable HTTP compression for the extensionless `unkernel/qemu-x8
 file as well as JavaScript and Wasm for smaller transfers. Use the isolation
 headers in the Vite configuration. Cross-origin compiler bundles must allow CORS.
 
+For static hosts that serve the compiler Wasm uncompressed, prepare gzip
+representations in the unpacked GCC bundle directory.
+
+```sh
+node scripts/prepare-gcc-cross-compressed.mjs /path/to/gcc-toolchain.v1.json "$TRUSTED_SHA256"
+```
+
+The command verifies the original runtime files, writes smaller `.wasm.gz` files
+alongside them, then prints the SHA-256 and path of `gcc-toolchain.gzip.v1.json`.
+Use that manifest URL and its printed digest in the example. The Worker checks
+the decoded bytes against the original size and SHA-256 for each tool, including
+on hosts that serve gzip without a `Content-Encoding` header. The alternate
+manifest records the original qualification and has its own unverified status.
+Hosts already serving Wasm with HTTP compression can keep the original manifest.
+
 To exercise the form in Chromium with a real producer bundle, run the browser check
 after preparing the guest assets.
 

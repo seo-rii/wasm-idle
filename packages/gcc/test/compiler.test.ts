@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
+import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCrossGccCompiler, createGccCompiler } from '../src/compiler.js';
 import {
 	gccExceptionRuntimePaths,
 	gccTlsRuntimePaths,
-	parseCrossGccManifest
+	parseCrossGccManifest,
+	parseWasiGccManifest
 } from '../src/manifest.js';
 import { loadGccModuleFactory } from '../src/module-loader.js';
 import * as wasiLinker from '../src/wasi-linker.js';
@@ -2462,6 +2464,50 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		await expect(pending).rejects.toThrow('disposed');
 		expect(signal.aborted).toBe(true);
 		expect(host.calls).toHaveLength(0);
+	});
+
+	it('loads gzip x86 Wasm tools using their original byte counts and digests', async () => {
+		const fixture = bundle();
+		// Keep the fixture's exported memory and append a compressible custom section.
+		const module = Uint8Array.from([...wasm, 0, 64, 0, ...new Uint8Array(63)]);
+		const receipt = { path: 'cc1plus.wasm.gz', bytes: module.length, sha256: hash(module) };
+		fixture.manifest.assets.cc1plusWasm = receipt;
+		const manifest = encoder.encode(JSON.stringify(fixture.manifest));
+		fixture.files.set('gcc-toolchain.v1.json', manifest);
+		fixture.files.set(receipt.path, gzipSync(module));
+		fixture.files.delete('cc1plus.wasm');
+		const compiler = await createCrossGccCompiler({
+			...fixture.options,
+			manifestSha256: hash(manifest),
+			lazyTools: true
+		});
+		try {
+			const changed = module.slice();
+			changed[changed.length - 1] = 1;
+			fixture.files.set(receipt.path, gzipSync(changed));
+			const request = { language: 'cpp', code: 'int value;', emit: 'assembly' } as const;
+			await expect(compiler.compile(request)).rejects.toThrow(/SHA-256|digest/i);
+			fixture.files.set(receipt.path, gzipSync(module));
+			expect((await compiler.compile(request)).exitCode).toBe(0);
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it('restricts compressed paths to the matching x86 Wasm tool', () => {
+		for (const [role, path] of [
+			['cc1Wasm', '../cc1.wasm.gz'],
+			['cc1Wasm', 'cc1plus.wasm.gz'],
+			['cc1Js', 'cc1.mjs.gz'],
+			['sysroot', 'sysroot.tar.gz']
+		]) {
+			const { manifest } = bundle();
+			manifest.assets[role].path = path;
+			expect(() => parseCrossGccManifest(manifest)).toThrow();
+		}
+		const { manifest } = wasiBundle();
+		manifest.assets.cc1Wasm.path = 'cc1.wasm.gz';
+		expect(() => parseWasiGccManifest(manifest)).toThrow();
 	});
 
 	it('verifies manifest and every asset before executing any imported loader', async () => {
