@@ -71,6 +71,7 @@ export class TraceDebugAdapter implements DebugAdapter {
 	readonly #capabilities: DebugCapabilities;
 	#source: DebugSource | null;
 	#active = false;
+	#unsubscribe?: () => void;
 	#frames: DebugStackFrame[] = [];
 	#framesById = new Map<number, DebugStackFrame>();
 	#scopeReferenceByFrameId = new Map<number, number>();
@@ -104,9 +105,19 @@ export class TraceDebugAdapter implements DebugAdapter {
 			supportsRestart: false,
 			supportsTerminate: true
 		});
-		options.subscribe?.((event) => {
-			this.handleEvent(event);
+		this.#subscribe();
+	}
+
+	#subscribe() {
+		if (this.#unsubscribe || !this.#options.subscribe) return;
+		let listening = true;
+		const unsubscribe = this.#options.subscribe((event) => {
+			if (listening) this.handleEvent(event);
 		});
+		this.#unsubscribe = () => {
+			listening = false;
+			unsubscribe?.();
+		};
 	}
 
 	get capabilities() {
@@ -118,6 +129,7 @@ export class TraceDebugAdapter implements DebugAdapter {
 	}
 
 	async launch(config: DebugLaunchConfig) {
+		this.#subscribe();
 		this.#clearPauseState();
 		if (config.source) this.#source = cloneDebugSource(config.source);
 		await this.#options.launch(config);
@@ -125,9 +137,15 @@ export class TraceDebugAdapter implements DebugAdapter {
 	}
 
 	async disconnect(_options: DebugDisconnectOptions = {}) {
-		await this.#options.control.stop();
-		this.#active = false;
-		this.#clearPauseState();
+		try {
+			await this.#options.control.stop();
+		} finally {
+			this.#active = false;
+			this.#clearPauseState();
+			const unsubscribe = this.#unsubscribe;
+			this.#unsubscribe = undefined;
+			unsubscribe?.();
+		}
 	}
 
 	async setBreakpoints(source: DebugSource, lines: number[]) {

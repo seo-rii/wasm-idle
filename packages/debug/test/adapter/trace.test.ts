@@ -8,6 +8,28 @@ import {
 } from '../../src/adapter/index.js';
 
 describe('TraceDebugAdapter', () => {
+	it('detaches a disconnected adapter and subscribes again on relaunch', async () => {
+		let send!: (event: DebugSessionEvent) => void;
+		const unsubscribe = vi.fn();
+		const adapter = createTraceDebugAdapter({
+			subscribe(listener) {
+				send = listener;
+				return unsubscribe;
+			},
+			control: { debugCommand: vi.fn(), setBreakpoints: vi.fn(), stop: vi.fn() },
+			launch: vi.fn()
+		});
+		const old = send;
+		await adapter.disconnect();
+		old({ type: 'pause', line: 1, reason: 'entry', locals: [], callStack: [] });
+		expect(unsubscribe).toHaveBeenCalledOnce();
+		expect(await adapter.threads()).toEqual([]);
+		await adapter.launch({});
+		old({ type: 'stop' });
+		expect(await adapter.threads()).toHaveLength(1);
+		send({ type: 'stop' });
+		expect(await adapter.threads()).toEqual([]);
+	});
 	it('forwards diagnostic output without terminating or clearing the current stop', async () => {
 		const adapter = createTraceDebugAdapter({
 			control: {
