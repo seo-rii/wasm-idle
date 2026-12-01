@@ -197,6 +197,8 @@ function decodeWasmBytes(source: string) {
 	let bytes: Uint8Array;
 	try {
 		bytes =
+			!prefixedBase64 &&
+			!dataUrlMatch &&
 			/^(?:0x)?[0-9a-f]+$/iu.test(candidate) &&
 			candidate.replace(/^0x/iu, '').length % 2 === 0
 				? decodeHex(candidate)
