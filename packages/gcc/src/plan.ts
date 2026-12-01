@@ -223,16 +223,19 @@ export function gccCompileInputs(
 		const path = gccRelativePath(file.path, linux);
 		if (reserved.has(path.split('/')[0])) throw new Error('GCC input/output path is reserved');
 		if (paths.has(path)) throw new Error('Duplicate GCC workspace file');
-		for (const existing of paths) {
-			if (existing.startsWith(`${path}/`) || path.startsWith(`${existing}/`))
-				throw new Error('GCC workspace file/directory collision');
-		}
 		paths.add(path);
 		const contents =
 			typeof file.contents === 'string'
 				? encoder.encode(file.contents)
 				: Uint8Array.from(file.contents);
 		files.push({ path: `/workspace/${path}`, contents });
+	}
+	// Appending '/' makes a file sort immediately before its descendants, even
+	// when sibling names contain punctuation that sorts before the separator.
+	const ordered = Array.from(paths, (path) => path + '/').sort();
+	for (let i = 1; i < ordered.length; ++i) {
+		if (ordered[i].startsWith(ordered[i - 1]))
+			throw new Error('GCC workspace file/directory collision');
 	}
 	for (const source of sources) {
 		if (!paths.has(source)) throw new Error(`Missing GCC translation unit: ${source}`);

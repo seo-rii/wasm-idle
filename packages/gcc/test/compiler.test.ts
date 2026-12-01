@@ -2271,6 +2271,10 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 				},
 				{
 					code: '',
+					files: ['a/b/c', 'a.h', 'a'].map((path) => ({ path, contents: '' }))
+				},
+				{
+					code: '',
 					files: [
 						{ path: 'a', contents: '' },
 						{ path: 'a', contents: '' }
