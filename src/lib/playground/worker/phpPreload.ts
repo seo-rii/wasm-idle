@@ -19,6 +19,13 @@ if (!defined('STDIN')) {
     define('STDIN', fopen('php://input', 'rb'));
 }
 
+if (!\defined('STDOUT')) {
+    \define('STDOUT', \fopen('php://output', 'wb'));
+}
+if (!\defined('STDERR')) {
+    \define('STDERR', \fopen('php://stderr', 'wb'));
+}
+
 /** php-wasm's request body is fixed before execution. Read terminal data only
  * when PHP actually consumes the input stream, including from required files. */
 final class TerminalInput {
