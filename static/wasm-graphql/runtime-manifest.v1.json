@@ -15,8 +15,8 @@
   },
   "artifacts": {
     "runner-worker.js": {
-      "bytes": 192663,
-      "sha256": "15494f113ac35b9c204d5238a958611547cf886fb28f55260a44673a5e8ba6fd"
+      "bytes": 192722,
+      "sha256": "22d2114692d959fcec9738644ef93feb16f1188371b4683372aec2ce6556bc61"
     },
     "LICENSE.txt": {
       "bytes": 1072,
