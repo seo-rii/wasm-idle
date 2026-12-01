@@ -140,6 +140,12 @@ console.log(path.normalize('../lib/x'),path.join('a','../../b'),path.normalize('
 	expect(output).toBe('../lib/x ../b ../../.. /a\n');
 });
 
+it('resolve relative paths from the runtime working directory', async () => {
+	const output = await run(`const path = require('node:path');
+console.log(path.resolve('a'),path.resolve(),path.resolve('a','/b','../c'));`);
+	expect(output).toBe('/a / /c\n');
+});
+
 it('keeps the empty filename distinct from the current directory', async () => {
 	const output = await run(`const fs = require('node:fs');
 console.log(fs.existsSync(''), fs.existsSync('.'));

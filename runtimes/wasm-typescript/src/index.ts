@@ -272,13 +272,13 @@ function extname(value: string) {
 }
 
 function resolvePath(...values: string[]) {
-	let result = '';
+	let result = '/';
 	for (const value of values) {
 		if (!value) continue;
 		if (value.startsWith('/')) result = value;
-		else result = result ? `${result}/${value}` : value;
+		else result = `${result}/${value}`;
 	}
-	return normalizePath(result || '/');
+	return normalizePath(result);
 }
 
 function joinPath(...values: string[]) {
