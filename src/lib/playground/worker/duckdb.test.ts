@@ -284,6 +284,18 @@ describe('DuckDB worker', () => {
 		});
 	});
 
+	it('distinguishes negative zero from positive zero in floating point columns', async () => {
+		duckdbMock.query.mockResolvedValue({
+			numCols: 1,
+			numRows: 2,
+			schema: { fields: [{ name: 'n', type: { typeId: 3 } }] },
+			getChildAt: () => ({ get: (row: number) => [-0, 0][row] })
+		});
+		await loadWorker();
+		await (globalThis as any).self.onmessage({ data: { code: 'SELECT n' } });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ output: 'n\n-0.0\n0\n' });
+	});
+
 	it('renders timestamps from exact Arrow ticks across the epoch, preserving null and infinity', async () => {
 		const columns = [
 			[1_770_091_506_654_321_000n, 1_770_091_506_654_321_001n, -1n, 0n, 0n],

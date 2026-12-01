@@ -108,6 +108,7 @@ function stringifyCell(value: unknown, type: ArrowFieldType) {
 	if (value instanceof Uint8Array) {
 		return `x'${Array.from(value, (byte) => byte.toString(16).padStart(2, '0')).join('')}'`;
 	}
+	if (Object.is(value, -0)) return '-0.0';
 	return String(value);
 }
 
