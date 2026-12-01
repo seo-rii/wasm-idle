@@ -191,3 +191,38 @@ describe('shared WASI temporary directory', () => {
 		}
 	);
 });
+
+it('sizes WASI argv by the encoded byte count including NULs', async () => {
+	const body = [0, ...i32(0), ...i32(4), 0x10, 0, 0x1a, 0x0b];
+	const guest = Uint8Array.from([
+		0,
+		97,
+		115,
+		109,
+		1,
+		0,
+		0,
+		0,
+		...section(1, [2, 0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 0, 0]),
+		...section(2, [1, ...string('wasi_snapshot_preview1'), ...string('args_sizes_get'), 0, 0]),
+		...section(3, [1, 1]),
+		...section(5, [1, 0, 1]),
+		...section(7, [2, ...string('memory'), 2, 0, ...string('_start'), 0, 1]),
+		...section(10, [1, ...unsigned(body.length), ...body])
+	]);
+	let instance: { current: WebAssembly.Instance | null } | undefined;
+	await executeBrowserClangArtifact(
+		{ bytes: guest, fileName: 'main.wasm', target: 'wasm32-wasi', format: 'wasi-core-wasm' },
+		{
+			args: ['한글', ''],
+			extraImports: (context) => {
+				instance = context.instance;
+				return {};
+			}
+		}
+	);
+	const memory = instance!.current!.exports.memory as WebAssembly.Memory;
+	const view = new DataView(memory.buffer);
+	expect(view.getUint32(0, true)).toBe(3);
+	expect(view.getUint32(4, true)).toBe(18);
+});
