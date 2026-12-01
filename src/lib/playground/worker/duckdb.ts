@@ -162,18 +162,16 @@ async function registerWorkspaceFiles(
 	stdin: unknown
 ) {
 	const setupSql: { path: string; content: string }[] = [];
-	const files = workspaceFiles.length
-		? workspaceFiles
-		: [{ path: activePath || 'main.duckdb', content: code }];
-	let hasStdinFile = false;
-	for (const file of files) {
+	await db.registerFileText(activePath, code);
+	let hasStdinFile = activePath === 'stdin.txt';
+	for (const file of workspaceFiles) {
 		if (!file || typeof file.path !== 'string') continue;
 		const normalizedPath = normalizeWorkspacePath(file.path);
-		if (!normalizedPath) continue;
-		const content = normalizedPath === activePath ? code : file.content;
+		if (!normalizedPath || normalizedPath === activePath) continue;
+		const content = file.content;
 		if (typeof content === 'string') {
 			await db.registerFileText(normalizedPath, content);
-			if (isSqlPath(normalizedPath) && normalizedPath !== activePath) {
+			if (isSqlPath(normalizedPath)) {
 				setupSql.push({ path: normalizedPath, content });
 			}
 		} else if (content instanceof Uint8Array) {

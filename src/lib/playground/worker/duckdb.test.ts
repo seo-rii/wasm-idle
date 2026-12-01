@@ -231,6 +231,7 @@ describe('DuckDB worker', () => {
 				data: { code: 'SELECT 1', workspaceFiles: files, stdin: 'stdin' }
 			});
 		await run(workspaceFiles);
+		expect(duckdbMock.db.registerFileText).toHaveBeenCalledWith('main.duckdb', 'SELECT 1');
 		const firstRegistration = duckdbMock.db.registerFileBuffer.mock.invocationCallOrder[0];
 		expect(duckdbMock.db.dropFiles.mock.invocationCallOrder[0]).toBeLessThan(firstRegistration);
 		expect(duckdbMock.db.registerFileBuffer).toHaveBeenCalledWith('parts/table.parquet', bytes);
