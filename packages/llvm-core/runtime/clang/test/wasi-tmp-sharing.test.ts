@@ -113,7 +113,11 @@ describe('shared WASI temporary directory', () => {
 	it('reports the actual parent inode below nested guest directories', () => {
 		const host = createBrowserWasiHost({ files: [{ path: 'a/b/c/x', contents: 'x' }] });
 		const root = host.fds[4];
+		expect(root.path_create_directory('a/new')).toBe(wasi.ERRNO_SUCCESS);
+		expect(root.path_create_directory('a/new/deep')).toBe(wasi.ERRNO_SUCCESS);
 		for (const [path, parent] of [
+			['a/new', 'a'],
+			['a/new/deep', 'a/new'],
 			['a/b', 'a'],
 			['a/b/c', 'a/b']
 		]) {

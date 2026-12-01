@@ -179,6 +179,25 @@ class StdinFd extends Fd {
 	}
 }
 
+// The shim sets parent identity only for entries present during construction.
+// Its WASI mkdir and rename paths subsequently insert through contents.set.
+class WasiDirectoryContents extends Map<string, Inode> {
+	constructor(private readonly owner: Directory) {
+		super();
+	}
+	override set(name: string, entry: Inode): this {
+		if (entry instanceof Directory) {
+			entry.parent_ino = () => this.owner.ino;
+			if (!(entry.contents instanceof WasiDirectoryContents)) {
+				const contents = new WasiDirectoryContents(entry);
+				for (const [key, child] of entry.contents) contents.set(key, child);
+				entry.contents = contents;
+			}
+		}
+		return super.set(name, entry);
+	}
+}
+
 export function createBrowserWasiHost(options: BrowserExecutionOptions = {}): BrowserWasiHost {
 	const files = (options.files || []).map((file) => ({
 		...file,
@@ -221,8 +240,11 @@ export function createBrowserWasiHost(options: BrowserExecutionOptions = {}): Br
 			}
 		}
 	}
-	const rootDirectory = new Directory(new Map());
-	const directories: { parent: Directory; name: string; child: Directory }[] = [];
+	const rootPreopen = new PreopenDirectory('/', new Map());
+	const rootDirectory = rootPreopen.dir;
+	rootDirectory.contents = new WasiDirectoryContents(rootDirectory);
+	const tmpPreopen = new PreopenDirectory('/tmp', new Map());
+	rootDirectory.contents.set('tmp', tmpPreopen.dir);
 	for (const file of files) {
 		const segments = file.path.slice(1).split('/');
 		let directory = rootDirectory;
@@ -234,24 +256,10 @@ export function createBrowserWasiHost(options: BrowserExecutionOptions = {}): Br
 			}
 			const nextDirectory = new Directory(new Map());
 			directory.contents.set(segment, nextDirectory);
-			directories.push({ parent: directory, name: segment, child: nextDirectory });
 			directory = nextDirectory;
 		}
 		directory.contents.set(segments.at(-1)!, new File(toStandaloneBytes(file.contents)));
 	}
-	// The shim attaches parent inodes in the Directory constructor. Finalize
-	// descendants first so deeper directories point to the installed parents.
-	for (const { parent, name, child } of directories.reverse()) {
-		parent.contents.set(name, new Directory(child.contents));
-	}
-	const existingTmpDirectory = rootDirectory.contents.get('tmp');
-	const tmpPreopen = new PreopenDirectory(
-		'/tmp',
-		existingTmpDirectory instanceof Directory ? existingTmpDirectory.contents : new Map()
-	);
-	// PreopenDirectory creates a Directory around its entries. Install that same node
-	// under root so both routes share its inode and nested directories' parent identity.
-	rootDirectory.contents.set('tmp', tmpPreopen.dir);
 	const stdin = new BufferedExecutionInput(options.stdin);
 	const stdout = new CaptureFd(options.stdout);
 	const stderr = new CaptureFd(options.stderr);
@@ -265,13 +273,7 @@ export function createBrowserWasiHost(options: BrowserExecutionOptions = {}): Br
 		rootDirectory,
 		stdout,
 		stderr,
-		fds: [
-			new StdinFd(stdin),
-			stdout,
-			stderr,
-			tmpPreopen,
-			new PreopenDirectory('/', rootDirectory.contents)
-		]
+		fds: [new StdinFd(stdin), stdout, stderr, tmpPreopen, rootPreopen]
 	};
 }
 
