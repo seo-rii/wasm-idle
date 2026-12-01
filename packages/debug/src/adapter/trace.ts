@@ -120,8 +120,14 @@ export class TraceDebugAdapter implements DebugAdapter {
 	async launch(config: DebugLaunchConfig) {
 		this.#clearPauseState();
 		if (config.source) this.#source = cloneDebugSource(config.source);
-		await this.#options.launch(config);
 		this.#active = true;
+		try {
+			await this.#options.launch(config);
+		} catch (error) {
+			this.#active = false;
+			this.#clearPauseState();
+			throw error;
+		}
 	}
 
 	async disconnect(_options: DebugDisconnectOptions = {}) {

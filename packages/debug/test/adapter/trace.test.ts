@@ -130,6 +130,21 @@ describe('TraceDebugAdapter', () => {
 		);
 	});
 
+	it('keeps a target terminated if it stops before launch resolves', async () => {
+		const launch = vi.fn(async () => {
+			adapter.handleEvent({ type: 'stop' });
+		});
+		const adapter = createTraceDebugAdapter({
+			control: { debugCommand: vi.fn(), setBreakpoints: vi.fn(), stop: vi.fn() },
+			launch
+		});
+		await adapter.launch({});
+		expect(await adapter.threads()).toEqual([]);
+		launch.mockRejectedValueOnce(new Error('launch failed'));
+		await expect(adapter.launch({})).rejects.toThrow('launch failed');
+		expect(await adapter.threads()).toEqual([]);
+	});
+
 	it('marks breakpoints in a second source as unverified without replacing trace breakpoints', async () => {
 		const setBreakpoints = vi.fn(async (_lines: number[]) => undefined);
 		const adapter = createTraceDebugAdapter({
