@@ -7,7 +7,62 @@ import {
 	type DebugAdapterEvent
 } from '../../src/adapter/index.js';
 
+import { createAdapterDebugSessionController } from '../../src/adapter-controller.js';
+
 describe('TraceDebugAdapter', () => {
+	it('refreshes the controller on deferred details while keeping its selected frame', async () => {
+		let completeCommand!: () => void;
+		const command = new Promise<void>((resolve) => {
+			completeCommand = resolve;
+		});
+		const adapter = createTraceDebugAdapter({
+			control: { debugCommand: () => command, setBreakpoints: vi.fn(), stop: vi.fn() },
+			launch: vi.fn()
+		});
+		const controller = createAdapterDebugSessionController(adapter);
+		const callStack = [
+			{ id: 2, functionName: 'leaf', line: 3 },
+			{ id: 1, functionName: 'parent', line: 2 }
+		];
+		adapter.handleEvent({
+			type: 'pause',
+			stopId: 5,
+			line: 3,
+			reason: 'entry',
+			locals: [],
+			callStack
+		});
+		await vi.waitFor(() => expect(controller.frames).toHaveLength(2));
+		const selected = controller.frames[1].id;
+		await controller.selectFrame(selected);
+		adapter.handleEvent({
+			type: 'pauseDetails',
+			stopId: 5,
+			frameId: 1,
+			callStack: [...callStack, { id: 3, functionName: 'main', line: 1 }],
+			scopes: [
+				{
+					name: 'Locals',
+					variablesReference: 0,
+					expensive: false,
+					variables: [{ name: 'n', value: '3' }]
+				}
+			]
+		});
+		await vi.waitFor(() => {
+			expect(controller.frames).toHaveLength(3);
+			expect(controller.scopes.map((scope) => scope.name)).toEqual(['Locals']);
+		});
+		expect(controller.selectedFrameId).toBe(selected);
+		expect(controller.stoppedReason).toBe('entry');
+		const continuing = controller.continue();
+		adapter.handleEvent({ type: 'pauseDetails', stopId: 5, callStack });
+		completeCommand();
+		await continuing;
+		expect(controller.stoppedReason).toBeNull();
+		controller.dispose();
+	});
+
 	it('keeps the replacement subscription when an earlier disconnect completes', async () => {
 		let complete!: () => void;
 		const stopping = new Promise<void>((resolve) => {
@@ -56,6 +111,7 @@ describe('TraceDebugAdapter', () => {
 		send({ type: 'stop' });
 		expect(await adapter.threads()).toEqual([]);
 	});
+
 	it('forwards diagnostic output without terminating or clearing the current stop', async () => {
 		const adapter = createTraceDebugAdapter({
 			control: {
@@ -367,6 +423,129 @@ describe('TraceDebugAdapter', () => {
 		adapter.handleEvent({ type: 'stop' });
 		await expect(adapter.threads()).resolves.toEqual([]);
 		expect(events.at(-1)).toEqual({ type: 'terminated' });
+	});
+
+	it('enriches only the current stop and retains handles for unchanged frames and scopes', async () => {
+		const adapter = createTraceDebugAdapter({
+			control: { debugCommand: vi.fn(), setBreakpoints: vi.fn(), stop: vi.fn() },
+			launch: vi.fn()
+		});
+		const pause = {
+			type: 'pause',
+			sessionId: 'run',
+			stopId: 2,
+			frameId: 40,
+			line: 2,
+			reason: 'entry',
+			callStack: [{ id: 40, functionName: 'leaf', line: 2 }],
+			locals: [{ name: 'i', value: '1' }]
+		} as const;
+		adapter.handleEvent({
+			...pause,
+			callStack: [...pause.callStack],
+			locals: [...pause.locals]
+		});
+		const [top] = await adapter.stackTrace(1);
+		const [initialScope] = await adapter.scopes(top.id);
+		const details = {
+			type: 'pauseDetails',
+			sessionId: 'run',
+			stopId: 2,
+			frameId: 80,
+			callStack: [...pause.callStack, { id: 80, functionName: 'caller', line: 5 }],
+			scopes: [
+				{
+					name: 'Arguments',
+					variablesReference: 3,
+					expensive: false,
+					variables: [{ name: 'n', value: '6' }]
+				}
+			]
+		} satisfies DebugSessionEvent;
+		adapter.handleEvent({ ...details, stopId: 1 });
+		adapter.handleEvent({ ...details, sessionId: 'another-run' });
+		expect(await adapter.stackTrace(1)).toEqual([top]);
+		adapter.handleEvent({ ...details, callStack: undefined });
+		adapter.handleEvent({ ...details, scopes: undefined });
+		const frames = await adapter.stackTrace(1);
+		expect(frames).toMatchObject([top, { name: 'caller' }]);
+		expect(await adapter.scopes(top.id)).toEqual([initialScope]);
+		const [callerScope] = await adapter.scopes(frames[1].id);
+		expect(callerScope.name).toBe('Arguments');
+		expect(await adapter.variables(callerScope.variablesReference)).toMatchObject([
+			{ name: 'n', value: '6' }
+		]);
+		adapter.handleEvent({ type: 'resume', command: 'continue' });
+		adapter.handleEvent(details);
+		expect(await adapter.variables(callerScope.variablesReference)).toEqual([]);
+		expect(await adapter.stackTrace(1)).toEqual([]);
+	});
+
+	it('loads paged runtime scope and child values only within their stop', async () => {
+		let finish!: (
+			rows: Array<{ name: string; value: string; variablesReference?: number }>
+		) => void;
+		const debugVariables = vi.fn(async (reference: number, start?: number, _count?: number) => {
+			if (reference === 42 && start === 1)
+				return [{ name: 'list', value: '[]', variablesReference: 50 }];
+			if (reference === 50) return [{ name: '0', value: 'a' }];
+			return new Promise<Array<{ name: string; value: string; variablesReference?: number }>>(
+				(resolve) => {
+					finish = resolve;
+				}
+			);
+		});
+		const adapter = createTraceDebugAdapter({
+			control: {
+				debugCommand: vi.fn(),
+				setBreakpoints: vi.fn(),
+				stop: vi.fn(),
+				debugVariables
+			},
+			launch: vi.fn()
+		});
+		adapter.handleEvent({
+			type: 'pause',
+			stopId: 2,
+			line: 2,
+			reason: 'entry',
+			callStack: [],
+			locals: [{ name: 'old', value: '1' }],
+			scopes: []
+		});
+		const [frame] = await adapter.stackTrace(1);
+		const [initial] = await adapter.scopes(frame.id);
+		expect(await adapter.variables(initial.variablesReference)).toMatchObject([
+			{ name: 'old' }
+		]);
+		adapter.handleEvent({
+			type: 'pauseDetails',
+			stopId: 2,
+			scopes: [
+				{
+					name: 'Locals',
+					variablesReference: 42,
+					namedVariables: 3,
+					variables: [],
+					expensive: false
+				}
+			]
+		});
+		const [scope] = await adapter.scopes(frame.id);
+		expect(scope.variablesReference).toBe(initial.variablesReference);
+		const [child] = await adapter.variables(scope.variablesReference, 1, 1);
+		expect(await adapter.variables(child.variablesReference, 0, 1)).toMatchObject([
+			{ name: '0', value: 'a' }
+		]);
+		expect(debugVariables.mock.calls).toEqual([
+			[42, 1, 1],
+			[50, 0, 1]
+		]);
+		const stale = adapter.variables(scope.variablesReference);
+		adapter.handleEvent({ type: 'resume', command: 'continue' });
+		finish([{ name: 'old', value: '{}', variablesReference: 88 }]);
+		expect(await stale).toEqual([]);
+		expect(await adapter.variables(child.variablesReference)).toEqual([]);
 	});
 
 	it('accepts an injected trace event subscription', () => {
