@@ -134,6 +134,12 @@ console.log(fs.existsSync('/dev/stdin'), fs.statSync('/dev/stdin').size, fs.stat
 	expect(output).toBe('true 0 false\n');
 });
 
+it('retain unresolved parent components in relative paths', async () => {
+	const output = await run(`const path = require('node:path');
+console.log(path.normalize('../lib/x'),path.join('a','../../b'),path.normalize('../../..'),path.normalize('/../../a'));`);
+	expect(output).toBe('../lib/x ../b ../../.. /a\n');
+});
+
 it('keeps the empty filename distinct from the current directory', async () => {
 	const output = await run(`const fs = require('node:fs');
 console.log(fs.existsSync(''), fs.existsSync('.'));
