@@ -420,12 +420,12 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 	}
 
 	function statSync(pathLike: string | number | URL) {
-		lookup(pathLike);
+		const content = lookup(pathLike);
 		return {
 			isFile: () => true,
 			isDirectory: () => false,
 			isSymbolicLink: () => false,
-			size: Buffer.byteLength(String(lookup(pathLike)))
+			size: typeof content === 'string' ? Buffer.byteLength(content) : content.byteLength
 		};
 	}
 
