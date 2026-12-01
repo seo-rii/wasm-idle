@@ -175,7 +175,8 @@ export function createWasmWorkerService(): WorkerLanguageService {
 			};
 		},
 		async documentSymbols(document) {
-			const module = await moduleFor(document.text);
+			const module = await moduleFor(document.text).catch(() => null);
+			if (!module) return [];
 			const range = fullDocumentRange(document.text);
 			const selectionRange = {
 				start: range.start,
