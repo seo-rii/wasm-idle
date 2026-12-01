@@ -5,6 +5,7 @@ export const PHP_STDIN_MESSAGE = 'wasm-idle:php:stdin';
 export const PHP_PRELOAD = String.raw`<?php
 namespace WasmIdle\Runtime;
 
+\chdir('/workspace');
 $argv = json_decode($_SERVER['WASM_IDLE_ARGV'], true, flags: JSON_THROW_ON_ERROR);
 $argc = count($argv);
 $_SERVER['argv'] = $argv;
