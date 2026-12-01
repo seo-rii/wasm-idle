@@ -234,6 +234,10 @@ try {
     defaultPage.on('pageerror', error => errors.push(error.message));
     defaultPage.on('console', message => { if (message.type() === 'error' && /Content Security Policy|Refused to/iu.test(message.text())) errors.push(message.text()); });
     await defaultPage.goto(`${defaultExample.origin}/?workspace=production-owner-smoke`); await ready(defaultPage);
+    await defaultPage.locator('#start').click(); await defaultPage.waitForFunction(() => document.querySelector('#terminal-status').textContent.startsWith('Running process'));
+    await defaultPage.locator('#input').fill('normal owner entry\n'); await defaultPage.locator('#send').click(); await defaultPage.locator('#eof').click();
+    await defaultPage.waitForFunction(() => document.querySelector('#terminal-status').textContent.includes('exited; exit 0'));
+    assert.equal(await defaultPage.locator('#stdout').textContent(), 'normal owner entry\n');
     await defaultPage.evaluate(async () => {
       const { client } = await (await import('/main.mjs')).application;
       await client.fs.mkdir('/workspace/many');
@@ -247,10 +251,6 @@ try {
     await defaultPage.getByRole('button', { name: 'f128', exact: true }).click();
     await defaultPage.waitForFunction(() => document.querySelector('#file-path').value.endsWith('/f128'));
     assert.equal(await defaultPage.locator('#more-files').isHidden(), true);
-    await defaultPage.locator('#start').click(); await defaultPage.waitForFunction(() => document.querySelector('#terminal-status').textContent.startsWith('Running process'));
-    await defaultPage.locator('#input').fill('normal owner entry\n'); await defaultPage.locator('#send').click(); await defaultPage.locator('#eof').click();
-    await defaultPage.waitForFunction(() => document.querySelector('#terminal-status').textContent.includes('exited; exit 0'));
-    assert.equal(await defaultPage.locator('#stdout').textContent(), 'normal owner entry\n');
     await defaultPage.locator('#close').click(); await defaultPage.waitForFunction(() => document.querySelector('#connection-status').textContent.startsWith('Owner closed'));
     assert.equal(defaultExample.requests.filter(path => path.startsWith('/assets/')).length, 1);
     await defaultPage.close();
