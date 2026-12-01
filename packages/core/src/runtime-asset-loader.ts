@@ -683,11 +683,11 @@ const readBufferInternal = async (
 	throwIfRuntimeAssetAborted(signal);
 	const { provider, cache } = resolveAssetProvider(fetchImpl);
 	const bufferStore = cache.buffers;
-	const cacheKey = `${name}\0${maxOutputBytes}`;
+	const resolvedUrl = resolveRuntimeAssetUrl(name);
+	const cacheKey = `${resolvedUrl.href}\0${maxOutputBytes}`;
 	let pending = signal ? undefined : bufferStore.get(cacheKey);
 	if (!pending) {
 		pending = (async () => {
-			const resolvedUrl = resolveRuntimeAssetUrl(name);
 			const requestInit: RequestInit = {
 				credentials: 'omit',
 				redirect: 'error',
@@ -791,12 +791,13 @@ export async function compile(
 	throwIfRuntimeAssetAborted(signal);
 	const { provider, cache } = resolveAssetProvider(fetchImpl);
 	const store = cache.modules;
-	const cacheKey = `${filename}\0${maxOutputBytes}`;
+	const resolvedUrl = resolveRuntimeAssetUrl(filename);
+	const cacheKey = `${resolvedUrl.href}\0${maxOutputBytes}`;
 	const cached = signal ? undefined : store.get(cacheKey);
 	if (cached) return cached;
 	let pending = (async () => {
 		const bytes = await readBufferInternal(
-			filename,
+			resolvedUrl.href,
 			progress,
 			maxOutputBytes,
 			signal,
