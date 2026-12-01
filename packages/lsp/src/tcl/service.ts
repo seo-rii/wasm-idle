@@ -256,7 +256,7 @@ export function createTclWorkerService(runDiagnostics?: RunTclDiagnostics): Work
 		},
 		documentSymbols(document) {
 			const symbols = [];
-			const pattern = /^\s*proc\s+([A-Za-z_][A-Za-z0-9_:.-]*)\s+\{/gmu;
+			const pattern = /^[ \t]*proc[ \t]+([A-Za-z_][A-Za-z0-9_:.-]*)(?=[ \t]+[^\s;])/gmu;
 			for (const match of document.text.matchAll(pattern)) {
 				const name = match[1];
 				const nameOffset = (match.index || 0) + match[0].lastIndexOf(name);
