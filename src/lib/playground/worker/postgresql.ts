@@ -24,7 +24,7 @@ interface PostgresqlProtocolMessage {
 }
 
 interface PGliteInstance {
-	exec(query: string): Promise<unknown>;
+	exec(query: string, options?: { blob: Blob }): Promise<unknown>;
 	execProtocol(
 		message: Uint8Array,
 		options?: { throwOnError?: boolean }
@@ -154,9 +154,9 @@ function formatServerMessage(message: PostgresqlProtocolMessage) {
 }
 
 /**
- * Converts the backend's protocol replies into terminal text in server order. Rows use the
- * server's own text representation, matching the tab-separated SQLite/DuckDB output.
- */
+	* Converts the backend's protocol replies into terminal text in server order. Rows use the
+	* server's own text representation, matching the tab-separated SQLite/DuckDB output.
+	*/
 function renderMessages(messages: PostgresqlProtocolMessage[]) {
 	const chunks: string[] = [];
 	let error: PostgresqlProtocolMessage | null = null;
@@ -223,12 +223,13 @@ self.onmessage = async (event: { data: any }) => {
 		});
 		try {
 			const normalizedActivePath = normalizeWorkspacePath(activePath || 'main.sql');
+			const input = new Blob([typeof stdin === 'string' ? stdin : '']);
 			for (const setup of collectSetupSql(normalizedActivePath, workspaceFiles)) {
-				await db.exec(setup.content);
+				await db.exec(setup.content, { blob: input });
 			}
 			// PGlite exposes caller-provided bytes as the server-side file /dev/blob, so
 			// `COPY ... FROM '/dev/blob'` and `pg_read_file('/dev/blob')` read program stdin.
-			await db._handleBlob(new Blob([typeof stdin === 'string' ? stdin : '']));
+			await db._handleBlob(input);
 			postMessage({
 				progress: {
 					kind: 'ready',
