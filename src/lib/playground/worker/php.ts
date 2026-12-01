@@ -220,6 +220,11 @@ self.onmessage = async (event: { data: any }) => {
 					SCRIPT_NAME: `/${normalizedActivePath}`
 				}
 			});
+		} catch (error) {
+			// php-wasm includes the completed response on a nonzero process exit.
+			const failure = error as { response?: Awaited<ReturnType<PhpRuntime['run']>>; source?: string } | null;
+			if (failure?.source !== 'request' || !failure.response?.exitCode) throw error;
+			response = failure.response;
 		} finally {
 			await removeInputHandler?.();
 		}
