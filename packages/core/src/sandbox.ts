@@ -701,12 +701,14 @@ function bindRuntimeAssets(
 		// Only a fresh instance from binding.load() may be used after this point.
 		void dispose().catch(() => undefined);
 	};
-	const assertNotDisposed = () => {
+	let restarting = false;
+	const assertAvailable = () => {
 		if (disposed) {
 			throw new RuntimeConfigurationError('Cannot use a disposed sandbox', {
 				phase: 'dispose'
 			});
 		}
+		if (restarting) throw new BusyError('A sandbox restart is already active', { phase: 'startup' });
 	};
 	installBoundarySinks();
 	return new Proxy(sandbox, {
@@ -733,7 +735,7 @@ function bindRuntimeAssets(
 			}
 			if (prop === 'restart') {
 				return async () => {
-					assertNotDisposed();
+					assertAvailable();
 					if (operationState.active) {
 						throw new BusyError(
 							'Cannot restart a runtime while an operation is active',
@@ -742,9 +744,14 @@ function bindRuntimeAssets(
 							}
 						);
 					}
-					installBoundarySinks();
-					if (target.restart) await target.restart();
-					else await target.clear();
+					restarting = true;
+					try {
+						installBoundarySinks();
+						if (target.restart) await target.restart();
+						else await target.clear();
+					} finally {
+						restarting = false;
+					}
 				};
 			}
 			if (prop === 'load') {
@@ -755,7 +762,7 @@ function bindRuntimeAssets(
 					options: SandboxExecutionOptions = {},
 					progress?: SandboxProgress
 				) => {
-					assertNotDisposed();
+					assertAvailable();
 					const executionArgs = args.slice();
 					const snapshot = snapshotExecutionInputs(options);
 					const validated = validateSandboxExecutionOptions(
@@ -792,7 +799,7 @@ function bindRuntimeAssets(
 			const execute = target.execute;
 			if (prop === 'execute' && execute) {
 				return async (request: ExecutionRequest) => {
-					assertNotDisposed();
+					assertAvailable();
 					// Copy caller-owned values before validation and the asynchronous dispatch.
 					const snapshot = snapshotExecutionInputs(request);
 					const validated = validateSandboxExecutionOptions(
@@ -854,7 +861,7 @@ function bindRuntimeAssets(
 					args?: string[],
 					options: SandboxExecutionOptions = {}
 				) => {
-					assertNotDisposed();
+					assertAvailable();
 					const executionArgs = args?.slice();
 					const snapshot = snapshotExecutionInputs(options);
 					const validated = validateSandboxExecutionOptions(
