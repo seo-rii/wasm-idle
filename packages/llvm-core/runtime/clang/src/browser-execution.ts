@@ -76,7 +76,7 @@ function toStandaloneBytes(value: string | Uint8Array | ArrayBuffer) {
 
 export class CaptureFd extends Fd {
 	ino = Inode.issue_ino();
-	private readonly decoder = new TextDecoder();
+	private readonly decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	private readonly chunks: string[] = [];
 	private readonly output: ((chunk: string) => void) | undefined;
 

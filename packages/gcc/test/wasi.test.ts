@@ -1589,3 +1589,8 @@ describe('WASI runner and binary validation with hand-encoded Wasm fixtures', ()
 		});
 	});
 });
+
+it('returns leading U+FEFF from a guest stdout stream', async () => {
+	const result = await runGccWasiArtifact(artifact(), { stdin: '\uFEFFX' });
+	expect(result.stdout).toBe('\uFEFFX');
+});
