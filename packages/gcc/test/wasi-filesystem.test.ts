@@ -604,3 +604,15 @@ describe('GCC WASI memory filesystem', () => {
 		).toThrow();
 	});
 });
+
+it('does not reserve capacity for empty writes past the file quota', () => {
+	const [root] = createGccWasiFilesystem(
+		[{ path: '/work', files: [{ path: 'data', contents: 'abc' }] }],
+		{ maxFileBytes: 8 }
+	).fds;
+	const file = open(root, 'data');
+	expect(file.fd_pwrite(new Uint8Array(), 20n)).toEqual({ ret: 0, nwritten: 0 });
+	expect(file.fd_pwrite(new Uint8Array(), -1n).ret).toBe(wasi.ERRNO_INVAL);
+	expect(file.fd_pwrite(Uint8Array.of(1), 20n).ret).toBe(wasi.ERRNO_NOSPC);
+	expect(file.fd_filestat_get().filestat!.size).toBe(3n);
+});
