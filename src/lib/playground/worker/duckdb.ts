@@ -178,6 +178,12 @@ async function registerWorkspaceFiles(
 		} else if (content instanceof Uint8Array) {
 			// DuckDB transfers the backing buffer to its worker. Preserve other file views.
 			await db.registerFileBuffer(normalizedPath, content.slice());
+				if (isSqlPath(normalizedPath)) {
+					setupSql.push({
+						path: normalizedPath,
+						content: new TextDecoder('utf-8', { fatal: true }).decode(content)
+					});
+				}
 		} else {
 			continue;
 		}

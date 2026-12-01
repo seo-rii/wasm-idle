@@ -1,4 +1,4 @@
-import type { SandboxWorkspaceFile } from '$lib/playground/options';
+import type { WorkspaceFile } from '@wasm-idle/core';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
 import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
 import { createModuleAssetFetch } from './moduleAssetCache';
@@ -110,14 +110,17 @@ function normalizeWorkspacePath(path: string) {
 		.join('/');
 }
 
-function collectSetupSql(activePath: string, workspaceFiles: SandboxWorkspaceFile[]) {
+function collectSetupSql(activePath: string, workspaceFiles: WorkspaceFile[]) {
 	const setupSql: { path: string; content: string }[] = [];
 	for (const file of workspaceFiles) {
-		if (!file || typeof file.path !== 'string' || typeof file.content !== 'string') continue;
+		if (!file || typeof file.path !== 'string') continue;
 		const normalizedPath = normalizeWorkspacePath(file.path);
 		if (!normalizedPath || normalizedPath === activePath) continue;
 		if (!normalizedPath.toLowerCase().endsWith('.sql')) continue;
-		setupSql.push({ path: normalizedPath, content: file.content });
+		const content = typeof file.content === 'string'
+			? file.content
+			: new TextDecoder('utf-8', { fatal: true }).decode(file.content);
+		setupSql.push({ path: normalizedPath, content });
 	}
 	return setupSql.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
 }
@@ -154,9 +157,9 @@ function formatServerMessage(message: PostgresqlProtocolMessage) {
 }
 
 /**
- * Converts the backend's protocol replies into terminal text in server order. Rows use the
- * server's own text representation, matching the tab-separated SQLite/DuckDB output.
- */
+	* Converts the backend's protocol replies into terminal text in server order. Rows use the
+	* server's own text representation, matching the tab-separated SQLite/DuckDB output.
+	*/
 function renderMessages(messages: PostgresqlProtocolMessage[]) {
 	const chunks: string[] = [];
 	let error: PostgresqlProtocolMessage | null = null;
