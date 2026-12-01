@@ -146,6 +146,13 @@ FROM (SELECT 1) AS t;`);
 		expect(messages).toContainEqual({ output: 'name\nAda\n' });
 	});
 
+	it.each(['\r', '\r\n', '\n'])('locates errors after the %j line ending', async (eol) => {
+		const messages = await run('SELECT 1;' + eol + 'SELECT missing;');
+		expect(messages).toContainEqual({
+			diagnostic: expect.objectContaining({ lineNumber: 2, columnNumber: 8 })
+		});
+	});
+
 	it('acknowledges prepare requests without executing SQL', async () => {
 		const messages = await send({ code: 'SELECT 1/0;', prepare: true });
 		expect(messages).toEqual([{ results: true }]);
