@@ -412,10 +412,7 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		const rawPath = toFileString(pathLike);
 		const normalized = normalizePath(rawPath);
 		const encoding = resolveEncoding(encodingOption) || 'utf8';
-		writes.set(
-			normalized,
-			typeof data === 'string' ? Buffer.from(data, encoding).toString() : data
-		);
+		writes.set(normalized, typeof data === 'string' ? Buffer.from(data, encoding) : data);
 	}
 
 	function existsSync(pathLike: string | number | URL) {
