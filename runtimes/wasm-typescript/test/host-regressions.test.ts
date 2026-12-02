@@ -343,6 +343,17 @@ it('extract POSIX path components without resolving dot segments', async () => {
 	expect(result).toEqual({ stdout: 'a/.. ..  ""\n', stderr: '', exitCode: 0 });
 });
 
+it('preserve trailing separators in path.normalize and path.join', async () => {
+	const compiled = await compileTypeScript({
+		code: "const p=require('path');console.log(p.normalize('a//b/'),p.join('a','b/'));",
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {});
+	expect(result).toEqual({ stdout: 'a/b/ a/b/\n', stderr: '', exitCode: 0 });
+});
+
 it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
 	const compiled = await compileTypeScript({
 		language: 'javascript',

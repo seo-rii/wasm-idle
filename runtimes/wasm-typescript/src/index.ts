@@ -278,7 +278,8 @@ function normalizePath(value: string) {
 		}
 		parts.push(part);
 	}
-	return `${absolute ? '/' : ''}${parts.join('/')}` || (absolute ? '/' : '.');
+	const result = `${absolute ? '/' : ''}${parts.join('/')}` || (absolute ? '/' : '.');
+	return result !== '/' && normalized.endsWith('/') ? result + '/' : result;
 }
 
 function dirname(value: string) {
@@ -312,7 +313,7 @@ function resolvePath(...values: string[]) {
 		if (value.startsWith('/')) result = value;
 		else result = `${result}/${value}`;
 	}
-	return normalizePath(result);
+	return normalizePath(result).replace(/\/$/u, '') || '/';
 }
 
 function joinPath(...values: string[]) {
