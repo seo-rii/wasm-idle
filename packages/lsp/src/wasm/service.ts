@@ -168,7 +168,7 @@ export function createWasmWorkerService(): WorkerLanguageService {
 		hover(document, position) {
 			const word = wordAt(document.text, position).toLowerCase();
 			const description = WASM_HOVER[word];
-			if (!description) return null;
+			if (typeof description !== 'string') return null;
 			return {
 				contents: {
 					kind: 'markdown',

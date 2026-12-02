@@ -359,7 +359,7 @@ export function createPascalWorkerService(
 				(line.slice(0, character).match(/[A-Za-z_][A-Za-z0-9_]*$/u)?.[0] || '') +
 				(line.slice(character).match(/^[A-Za-z0-9_]*/u)?.[0] || '');
 			const description = PASCAL_HOVER[word.toLowerCase()];
-			if (!description) return null;
+			if (typeof description !== 'string') return null;
 			return {
 				contents: {
 					kind: 'markdown',
