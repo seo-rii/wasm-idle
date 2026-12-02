@@ -368,6 +368,31 @@ self.onmessage = async (event) => {
 					// C exit status reaches Emscripten. Record explicit guest exits
 					// before invoking Octave's real termination primitive.
 					const helperDirectory = runDirectory + '/functions';
+					// Octave's interactive readline and its file stream use different
+					// lookahead buffers for fd 0. Buffered jobs must consume one cursor.
+					if (typeof stdin === 'string') {
+						writeFile(FS, helperDirectory + '/input.m', `function value = input(prompt, mode)
+  if (nargin < 1 || nargin > 2 || ! ischar(prompt))
+    error("usage: input (prompt [, s])");
+  endif
+  if (nargin == 2 && ! strcmp(mode, 's'))
+    error("input: second argument must be 's'");
+  endif
+  fputs(stdout, prompt);
+  fflush(stdout);
+  line = fgetl(stdin);
+  if (! ischar(line))
+    error("input: reading user-input failed!");
+  elseif (nargin == 2)
+    value = line;
+  elseif (isempty(line) || all(isspace(line)))
+    value = [];
+  else
+    value = evalin('caller', line);
+  endif
+endfunction
+`);
+					}
 					for (const name of ['exit', 'quit']) {
 						writeFile(FS, helperDirectory + '/' + name + '.m', `function ${name}(varargin)
   value = 0;
