@@ -730,8 +730,20 @@ function bindRuntimeAssets(
 		if (restarting) throw new BusyError('A sandbox restart is already active', { phase: 'startup' });
 	};
 	installBoundarySinks();
-	return new Proxy(sandbox, {
-		get(target, prop) {
+	// Proxy methods wrap calls and therefore cannot shadow immutable own properties.
+	const descriptors = Object.getOwnPropertyDescriptors(sandbox);
+	const immutable = Object.values(descriptors).some(
+		(property) => !property.configurable && !property.writable && !property.set
+	);
+	const proxyTarget = immutable ? Object.create(Object.getPrototypeOf(sandbox)) : sandbox;
+	if (immutable) {
+		for (const key of Reflect.ownKeys(sandbox)) {
+			Object.defineProperty(proxyTarget, key, { ...Reflect.getOwnPropertyDescriptor(sandbox, key), configurable: true });
+		}
+	}
+	return new Proxy(proxyTarget, {
+		get(_target, prop) {
+			const target = sandbox;
 			if (prop === 'runtimeAssets') return runtimeAssets;
 			if (prop === 'trustProfile') return trustProfile;
 			if (prop === 'output') return outputSink;
@@ -917,7 +929,8 @@ function bindRuntimeAssets(
 			const value = Reflect.get(target, prop);
 			return typeof value === 'function' ? value.bind(target) : value;
 		},
-		set(target, prop, value) {
+		set(_target, prop, value) {
+			const target = sandbox;
 			if (prop === 'output') {
 				outputSink = typeof value === 'function' ? value : undefined;
 				installBoundarySinks();

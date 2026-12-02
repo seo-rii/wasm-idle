@@ -91,6 +91,16 @@ describe('playground binding lifecycle', () => {
 		expect(dispose).toHaveBeenCalledTimes(100);
 	});
 
+	it('runs and disposes a frozen adapter', async () => {
+		const adapter = Object.freeze(sandboxWithLifecycle());
+		const binding = createPlaygroundBinding('', async () => adapter);
+		const child = await binding.load('C');
+		await expect(child.run('', false)).resolves.toBe(true);
+		expect(adapter.run).toHaveBeenCalledOnce();
+		await binding.dispose();
+		expect(adapter.terminate).toHaveBeenCalledOnce();
+	});
+
 	it('allows prewarming again after the final consumer releases its language', async () => {
 		let idle!: () => void;
 		vi.stubGlobal('window', {
