@@ -70,7 +70,7 @@ function withPartialReads(readByte) {
 }
 
 function createOutput(stream, capture = () => {}) {
-	const decoder = new TextDecoder();
+	const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	const pending = [];
 	const emit = (text) => {
 		if (!text) return;
