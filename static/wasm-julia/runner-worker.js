@@ -678,12 +678,13 @@ function buildRunnerSource(code, stdin, activePath, streaming) {
 	const stdinSource = streaming ? 'open("/dev/stdin", "r")' : `IOBuffer(${juliaString(stdin)})`;
 	const stdinSetup = `import Base: readline, readlines, read, eachline
 const __wasm_idle_stdin = ${stdinSource}
-readline() = Base.readline(__wasm_idle_stdin)
-readline(::typeof(stdin)) = Base.readline(__wasm_idle_stdin)
+readline(; keep::Bool=false) = Base.readline(__wasm_idle_stdin; keep=keep)
+readline(::typeof(stdin); keep::Bool=false) = Base.readline(__wasm_idle_stdin; keep=keep)
 readlines() = Base.readlines(__wasm_idle_stdin)
 readlines(::typeof(stdin)) = Base.readlines(__wasm_idle_stdin)
 read() = Base.read(__wasm_idle_stdin, String)
 read(::typeof(stdin)) = Base.read(__wasm_idle_stdin)
+read(::typeof(stdin), n::Integer) = Base.read(__wasm_idle_stdin, n)
 read(::typeof(stdin), ::Type{String}) = Base.read(__wasm_idle_stdin, String)
 eachline() = Base.eachline(__wasm_idle_stdin)
 eachline(::typeof(stdin)) = Base.eachline(__wasm_idle_stdin)`;

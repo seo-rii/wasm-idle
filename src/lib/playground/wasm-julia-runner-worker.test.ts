@@ -315,6 +315,17 @@ describe('Julia runner worker', () => {
 		expect(messages.map((message) => message.output || '').join('')).toBe('\uFEFF\0🙂\uFFFD');
 	});
 
+	it('uses the shared input cursor for sized reads and keep-newline reads', async () => {
+		const messages = await runHarness(executionRequest());
+		const source = messages.find((message) => message.harnessRunnerSource)?.harnessRunnerSource;
+		expect(source).toContain(
+			'read(::typeof(stdin), n::Integer) = Base.read(__wasm_idle_stdin, n)'
+		);
+		expect(source).toContain(
+			'readline(::typeof(stdin); keep::Bool=false) = Base.readline(__wasm_idle_stdin; keep=keep)'
+		);
+	});
+
 	it('keeps the canonical graph, legacy aliases, full generated profile, and runner pin current', async () => {
 		const source = await readFile(workerSourceUrl, 'utf8');
 		const publishedWorker = await readFile(staticWorkerUrl, 'utf8');
