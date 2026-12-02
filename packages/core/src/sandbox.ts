@@ -674,8 +674,13 @@ function bindRuntimeAssets(
 		diagnosticSink?.(diagnostic);
 	};
 	const installBoundarySinks = (generation = operationState.generation) => {
-		sandbox.output = (data) => emitOutput(generation, data);
-		sandbox.oncompilerdiagnostic = (diagnostic) => emitDiagnostic(generation, diagnostic);
+		const extensible = Object.isExtensible(sandbox);
+		if (extensible || 'output' in sandbox) {
+			sandbox.output = (data) => emitOutput(generation, data);
+		}
+		if (extensible || 'oncompilerdiagnostic' in sandbox) {
+			sandbox.oncompilerdiagnostic = (diagnostic) => emitDiagnostic(generation, diagnostic);
+		}
 	};
 	const dispose = () => {
 		if (!disposePromise) {
@@ -956,21 +961,33 @@ export function createPlaygroundBinding(
 		return normalized;
 	};
 	const create = async (language: string) => {
-		const sandbox = bindRuntimeAssets(
-			await loadSandbox(language),
-			runtimeAssets,
-			trustProfile,
-			options.persistentCache,
-			() => {
-				sandboxes.delete(sandbox);
-				const cacheKey = claimedSandboxes.get(sandbox);
-				if (cacheKey === undefined) return;
-				claimedSandboxes.delete(sandbox);
-				const remaining = (claimedKeys.get(cacheKey) ?? 1) - 1;
-				if (remaining > 0) claimedKeys.set(cacheKey, remaining);
-				else claimedKeys.delete(cacheKey);
+		const adapter = await loadSandbox(language);
+		let sandbox: BoundSandbox;
+		try {
+			sandbox = bindRuntimeAssets(
+				adapter,
+				runtimeAssets,
+				trustProfile,
+				options.persistentCache,
+				() => {
+					sandboxes.delete(sandbox);
+					const cacheKey = claimedSandboxes.get(sandbox);
+					if (cacheKey === undefined) return;
+					claimedSandboxes.delete(sandbox);
+					const remaining = (claimedKeys.get(cacheKey) ?? 1) - 1;
+					if (remaining > 0) claimedKeys.set(cacheKey, remaining);
+					else claimedKeys.delete(cacheKey);
+				}
+			);
+		} catch (error) {
+			try {
+				if (adapter.dispose) await adapter.dispose();
+				else await adapter.terminate();
+			} catch (cleanupError) {
+				throw new AggregateError([error, cleanupError], 'Failed to bind and dispose sandbox', { cause: error });
 			}
-		);
+			throw error;
+		}
 		if (disposed) {
 			if (sandbox.dispose) await sandbox.dispose();
 			else await sandbox.terminate();
