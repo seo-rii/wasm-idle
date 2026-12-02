@@ -49,12 +49,17 @@ interface GoCompiler {
 const severityFor = (severity: GoCompilerDiagnostic['severity']): 1 | 2 | 3 =>
 	severity === 'warning' ? 2 : severity === 'other' ? 3 : 1;
 
-const diagnosticFor = (diagnostic: GoCompilerDiagnostic): LspDiagnostic => {
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const diagnosticFor = (diagnostic: GoCompilerDiagnostic, lines: string[]): LspDiagnostic => {
 	const line = Math.max(0, Number(diagnostic.lineNumber || 1) - 1);
-	const character = Math.max(0, Number(diagnostic.columnNumber || 1) - 1);
+	const bytes = encoder.encode(lines[line] ?? '');
+	const column = (oneBased: number) =>
+		decoder.decode(bytes.subarray(0, Math.max(0, oneBased - 1))).length;
+	const character = column(diagnostic.columnNumber ?? 1);
 	const endCharacter = Math.max(
 		character + 1,
-		Number(diagnostic.endColumnNumber || diagnostic.columnNumber || character + 2) - 1
+		column(diagnostic.endColumnNumber ?? diagnostic.columnNumber ?? 1)
 	);
 	return {
 		range: {
@@ -124,7 +129,10 @@ export function createGoWorkerService(): WorkerLanguageService {
 				}
 			});
 			lastKey = key;
-			lastDiagnostics = (result.diagnostics || []).map(diagnosticFor);
+			const lines = document.text.split(/\r\n|[\r\n]/u);
+			lastDiagnostics = (result.diagnostics || []).map((diagnostic) =>
+				diagnosticFor(diagnostic, lines)
+			);
 			if (!result.success && !lastDiagnostics.length) {
 				lastDiagnostics = [
 					{
