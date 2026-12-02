@@ -599,9 +599,11 @@ export async function createGccCompiler(
 						// GNU as has always resolved .include and .incbin from the workspace,
 						// including outputs of earlier units. Only its private FS gets these aliases.
 						if (stage.tool === 'as')
-							module.FS.writeFile('/workspace/' + path.slice('/tmp/'.length), bytes, {
-								canOwn: true
-							});
+							writeGccWorkspaceFile(
+								module.FS,
+								'/workspace/' + path.slice('/tmp/'.length),
+								bytes
+							);
 						if (!stage.argv.includes(path)) continue;
 					}
 					// The x86 plan owns private snapshots of user files and prior stage

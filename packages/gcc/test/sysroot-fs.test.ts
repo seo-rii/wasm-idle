@@ -58,6 +58,21 @@ describe('x86 workspace input creation', () => {
 		expect(fs.writeFile).not.toHaveBeenCalled();
 	});
 
+	it.each(['new', 'existing'])('keeps filesystem timestamps for a %s assembler alias', (kind) => {
+		const node = { atime: 9, mtime: 10, ctime: 11 };
+		const { fs, stream } = workspaceFs(node);
+		if (kind === 'existing')
+			fs.create.mockImplementationOnce(() => {
+				throw new ErrnoError(20);
+			});
+		writeGccWorkspaceFile(fs as unknown as GccFileSystem, path, bytes);
+		expect(node).toEqual({ atime: 9, mtime: 10, ctime: 11 });
+		expect(fs.utime).not.toHaveBeenCalled();
+		if (kind === 'existing')
+			expect(fs.writeFile).toHaveBeenCalledWith(path, bytes, { canOwn: true });
+		else expect(fs.write).toHaveBeenCalledWith(stream, bytes, 0, bytes.length, 0, true);
+	});
+
 	it('retains overwrite and symlink behavior only for pre-existing paths', () => {
 		const { fs, write } = workspaceFs({ ctime: 0 });
 		fs.create.mockImplementationOnce(() => {

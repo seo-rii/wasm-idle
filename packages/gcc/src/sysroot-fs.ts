@@ -27,7 +27,7 @@ export function writeGccWorkspaceFile(
 	fs: GccFileSystem,
 	path: string,
 	bytes: Uint8Array,
-	timestamp: number
+	timestamp?: number
 ) {
 	if (fs.create && fs.open && fs.write && fs.close) {
 		let node: GccFileSystemNode | undefined;
@@ -44,6 +44,7 @@ export function writeGccWorkspaceFile(
 			} finally {
 				fs.close(stream);
 			}
+			if (timestamp === undefined) return;
 			if (typeof node.atime === 'number' && typeof node.mtime === 'number')
 				node.atime = node.mtime = timestamp;
 			else fs.utime(path, timestamp, timestamp);
@@ -52,7 +53,7 @@ export function writeGccWorkspaceFile(
 	}
 	// Reduced FS interfaces and existing paths retain writeFile's overwrite semantics.
 	fs.writeFile(path, bytes, { canOwn: true });
-	fs.utime(path, timestamp, timestamp);
+	if (timestamp !== undefined) fs.utime(path, timestamp, timestamp);
 }
 
 // Emscripten 4 skips directory checks for dot components and trailing slashes.
