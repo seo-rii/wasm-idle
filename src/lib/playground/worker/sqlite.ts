@@ -154,8 +154,9 @@ self.onmessage = async (event: { data: any }) => {
 				while (statement.step()) {
 					values.push(statement.get(undefined, { useBigInt: true }));
 				}
-				if (values.length) {
-					postMessage({ output: formatResult({ columns: statement.getColumnNames(), values }) });
+				const columns = statement.getColumnNames();
+					if (columns.length) {
+					postMessage({ output: formatResult({ columns, values }) });
 				}
 			}
 			if (log) {
