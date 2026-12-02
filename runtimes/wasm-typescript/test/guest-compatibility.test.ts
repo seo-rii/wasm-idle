@@ -140,3 +140,68 @@ it("validate numeric Buffer write offsets before changing bytes", async () => {
 	const result = await run("const b=Buffer.alloc(8);for(const fn of ['writeUInt16LE','writeInt32BE','writeFloatLE']){try{b[fn](258,.75)}catch(e){console.log(e.code)}}console.log(b.toString('hex'));", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "ERR_OUT_OF_RANGE\nERR_OUT_OF_RANGE\nERR_OUT_OF_RANGE\n0000000000000000\n", exitCode: 0 });
 });
+
+it("preserve original stack columns when lowering builtin imports", async () => {
+	const result = await run("import {basename} from 'node:path'; throw new Error('position');", "lesson.mjs", {}, "javascript");
+	expect(result.stderr).toContain('lesson.mjs:1:43');
+});
+
+it("places the diagnostic after Hangul", async () => {
+	const result = await run("// overview\r\nconst s='한'; const n: = 2;", "lesson.ts", {}, "typescript");
+	expect(result.diagnostics[0]).toMatchObject({ lineNumber: 2, columnNumber: 23, endColumnNumber: 24 });
+});
+
+it("places the diagnostic after emoji", async () => {
+	const result = await run("// overview\r\nconst s='😀'; const n: = 2;", "lesson.ts", {}, "typescript");
+	expect(result.diagnostics[0]).toMatchObject({ lineNumber: 2, columnNumber: 24, endColumnNumber: 25 });
+});
+
+it("places the diagnostic after combining mark", async () => {
+	const result = await run("// overview\r\nconst s='é'; const n: = 2;", "lesson.ts", {}, "typescript");
+	expect(result.diagnostics[0]).toMatchObject({ lineNumber: 2, columnNumber: 24, endColumnNumber: 25 });
+});
+
+it("map CoffeeScript runtime stack frames back to source", async () => {
+	const result = await run("# source comment\n\nsquare = (x) -> x*x\n\nthrow new Error 'deliberate'", "lesson.coffee", {}, "coffeescript");
+	expect(result.stderr).toContain('lesson.coffee:5:7');
+});
+
+it("maps CoffeeScript callee and call site frames", async () => {
+	const result = await run("# note\n\nfail = ->\n  throw new Error 'inside'\n\nfail()", "lesson.coffee", {}, "coffeescript");
+	expect(result.stderr).toContain('lesson.coffee:4:9');
+	expect(result.stderr).toContain('lesson.coffee:6:1');
+});
+
+it("diagnose nested module declarations before guest execution", async () => {
+	const result = await run("if(false) {\n  import fs from 'node:fs';\n}", "lesson.mjs", {}, "javascript");
+	expect(result.diagnostics[0]).toMatchObject({ lineNumber: 2, columnNumber: 3 });
+});
+
+it("also rejects a nested export", async () => {
+	const result = await run("function f(){\n  export default 7;\n}", "lesson.cjs", {}, "javascript");
+	expect(result.diagnostics[0]).toMatchObject({ lineNumber: 2, columnNumber: 3 });
+});
+
+it("retains dynamic import expressions inside functions", async () => {
+	const result = await run("function f(){return import('node:fs')}console.log('compiled');", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "compiled\n", exitCode: 0 });
+});
+
+it('reads numeric open flags with the same create, exclusivity and truncation side effects as Node', async () => {
+	const code = `
+		const fs = require('node:fs');
+		const c = fs.constants;
+		fs.writeFileSync('note', 'ok');
+		for (const flag of [0, c.O_RDWR, c.O_APPEND | c.O_RDONLY]) {
+			console.log(await fs.promises.readFile('note', { encoding: 'utf8', flag }));
+		}
+		const create = c.O_CREAT | c.O_RDWR;
+		console.log(fs.readFileSync('new', { flag: create }).length, fs.existsSync('new'));
+		for (const flag of [create | c.O_EXCL, c.O_WRONLY | c.O_TRUNC, .5]) {
+			try { fs.readFileSync('note', { flag }); } catch (error) { console.log(error.code); }
+		}
+		console.log(fs.readFileSync('note').length);
+	`;
+	const result = await run(code, 'lesson.cjs', {});
+	expect(result).toMatchObject({ stdout: 'ok\nok\nok\n0 true\nEEXIST\nEBADF\nERR_OUT_OF_RANGE\n0\n', exitCode: 0 });
+});
