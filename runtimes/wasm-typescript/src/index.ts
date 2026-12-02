@@ -320,6 +320,7 @@ type EncodingOption =
 	| BufferEncoding
 	| {
 			encoding?: BufferEncoding | null;
+			flag?: string;
 	  }
 	| null
 	| undefined;
@@ -463,11 +464,25 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		}
 		const normalized = parent === '/' ? '/' + name : parent + '/' + name;
 		if (directories.has(normalized)) throw makeNodeError('EISDIR', 'open', rawPath);
+		const flag = typeof encodingOption === 'object' ? (encodingOption?.flag ?? 'w') : 'w';
+		const previous = files.get(normalized);
+		if (!/^(?:w[x]?|a[xs]?|[x]?[wa]|sa|r[s]?|sr)\+?$/.test(flag)) {
+			throw makeNodeError('ERR_INVALID_ARG_VALUE', 'open', rawPath);
+		}
+		if (previous !== undefined && flag.includes('x'))
+			throw makeNodeError('EEXIST', 'open', rawPath);
+		if (flag.includes('r') && previous === undefined)
+			throw makeNodeError('ENOENT', 'open', rawPath);
+		if (flag.includes('r') && !flag.includes('+'))
+			throw makeNodeError('EBADF', 'write', rawPath);
 		const encoding = resolveEncoding(encodingOption) || 'utf8';
-		files.set(
-			normalized,
-			typeof data === 'string' ? Buffer.from(data, encoding) : Buffer.from(data)
-		);
+		const bytes = typeof data === 'string' ? Buffer.from(data, encoding) : Buffer.from(data);
+		const existing =
+			previous === undefined ? undefined : (encodeFileResult(previous, null) as Buffer);
+		if (existing && flag.includes('a')) files.set(normalized, Buffer.concat([existing, bytes]));
+		else if (existing && flag.includes('r'))
+			files.set(normalized, Buffer.concat([bytes, existing.subarray(bytes.length)]));
+		else files.set(normalized, bytes);
 	}
 
 	function existsSync(pathLike: string | number | URL) {

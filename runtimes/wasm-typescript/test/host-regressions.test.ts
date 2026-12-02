@@ -259,3 +259,16 @@ try {
 } catch (error) { console.log(error.message); }`);
 	expect(output).toBe('-0 -0 -0\n[Circular]\ncyclic value\n');
 });
+
+it('honor open flags when writing virtual files', async () => {
+	const compiled = await compileTypeScript({
+		code: "const fs=require('fs');fs.writeFileSync('note.txt','B',{flag:'a'}); console.log(fs.readFileSync('note.txt','utf8')); try { fs.writeFileSync('note.txt','C',{flag:'wx'});console.log('replaced'); } catch(e){console.log(e.code)} console.log(fs.readFileSync('note.txt','utf8'));",
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {
+		files: [{ path: 'note.txt', content: 'A' }]
+	});
+	expect(result).toEqual({ stdout: 'AB\nEEXIST\nAB\n', stderr: '', exitCode: 0 });
+});
