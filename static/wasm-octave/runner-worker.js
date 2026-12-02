@@ -38,10 +38,6 @@ function basename(value) {
 	return value.split('/').pop() || value;
 }
 
-function octaveString(value) {
-	return `'${String(value).replaceAll("'", "''")}'`;
-}
-
 function mkdirp(FS, absolutePath) {
 	if (!absolutePath || absolutePath === '/') return;
 	FS.mkdirTree(absolutePath);
@@ -143,20 +139,6 @@ function createStdinReader(buffer, initialStdin, log) {
 	};
 }
 
-function buildRunnerSource(activePath, args, hasInjectedStdin) {
-	const normalizedActivePath = normalizePath(activePath) || 'main.m';
-	const argsSource = args.map(octaveString).join(', ');
-	return [
-		`__wasm_idle_argv__ = {${argsSource}};`,
-		hasInjectedStdin
-			? `stdin = fopen(${octaveString('/tmp/wasm-idle-stdin')}, 'r');`
-			: '',
-		`source(${octaveString(`/workspace/${normalizedActivePath}`)});`
-	]
-		.filter(Boolean)
-		.join('\n');
-}
-
 function outputLine(text) {
 	if (currentRun?.diagnose) return;
 	self.postMessage({ output: `${String(text)}\n` });
@@ -249,7 +231,6 @@ self.onmessage = async (event) => {
 		const filePaths = files
 			.map((file) => (typeof file === 'string' ? file : file.path))
 			.filter(Boolean);
-		const hasInjectedStdin = typeof stdin === 'string';
 		postProgress(8);
 
 		self.Module = {
@@ -257,8 +238,9 @@ self.onmessage = async (event) => {
 				'--no-gui',
 				'--quiet',
 				'--no-init-file',
-				'--eval',
-				buildRunnerSource(activePath, args, hasInjectedStdin)
+				'--',
+				'/workspace/' + (normalizePath(activePath) || 'main.m'),
+				...args
 			],
 			thisProgram: '/bin/octave-cli-10.3.0',
 			locateFile(fileName) {
@@ -301,9 +283,6 @@ self.onmessage = async (event) => {
 						const normalized = normalizePath(file.path);
 						if (!normalized) continue;
 						writeFile(FS, `/workspace/${normalized}`, file.content || '');
-					}
-					if (hasInjectedStdin) {
-						writeFile(FS, '/tmp/wasm-idle-stdin', stdin);
 					}
 					const normalizedActivePath = normalizePath(activePath) || 'main.m';
 					writeFile(FS, `/workspace/${normalizedActivePath}`, code || '');
