@@ -620,17 +620,18 @@ function mountWorkspaceFiles(module, files, activePath) {
 
 function createHostModule(runtimePreflight, code, args, stdinReader, activePath, workspaceFiles, settle) {
 	let exitStatus;
-	let stdoutBuffer = '';
-	let stderrBuffer = '';
+	const stdoutBuffer = [];
+	const stderrBuffer = [];
+	const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	const flushStdout = () => {
-		if (!stdoutBuffer) return;
-		postOutput(stdoutBuffer);
-		stdoutBuffer = '';
+		if (!stdoutBuffer.length) return;
+		postOutput(decoder.decode(Uint8Array.from(stdoutBuffer)));
+		stdoutBuffer.length = 0;
 	};
 	const flushStderr = () => {
-		if (!stderrBuffer) return;
-		postOutput(stderrBuffer);
-		stderrBuffer = '';
+		if (!stderrBuffer.length) return;
+		postOutput(decoder.decode(Uint8Array.from(stderrBuffer)));
+		stderrBuffer.length = 0;
 	};
 	const dataBuffer = runtimePreflight.dataBytes.slice().buffer;
 	const module = {
@@ -661,19 +662,19 @@ function createHostModule(runtimePreflight, code, args, stdinReader, activePath,
 		stdin: stdinReader,
 		stdout(codePoint) {
 			if (codePoint === null || codePoint === 10) {
-				if (codePoint === 10) stdoutBuffer += '\n';
+				if (codePoint === 10) stdoutBuffer.push(10);
 				flushStdout();
 				return;
 			}
-			stdoutBuffer += String.fromCharCode(codePoint);
+			stdoutBuffer.push(codePoint);
 		},
 		stderr(codePoint) {
 			if (codePoint === null || codePoint === 10) {
-				if (codePoint === 10) stderrBuffer += '\n';
+				if (codePoint === 10) stderrBuffer.push(10);
 				flushStderr();
 				return;
 			}
-			stderrBuffer += String.fromCharCode(codePoint);
+			stderrBuffer.push(codePoint);
 		},
 		onExit(status) {
 			exitStatus = status;
