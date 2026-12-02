@@ -431,7 +431,7 @@ export function createTypeScriptWorkerService(
 					indentSize: Number(options.tabSize || 2),
 					tabSize: Number(options.tabSize || 2),
 					convertTabsToSpaces: options.insertSpaces !== false,
-					newLineCharacter: '\n',
+					newLineCharacter: document.text.match(/\r\n|[\r\n]/u)?.[0] ?? '\n',
 					semicolons: ts.SemicolonPreference.Insert
 				})
 				.map((edit) => ({
