@@ -575,9 +575,8 @@ function createInputReader(stdin, channel) {
 }
 
 function createCharOutput(onOutput) {
-	const decoder = new TextDecoder();
+	const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	return (byte) => {
-		if (byte === 0) return;
 		const text = byte === null ? decoder.decode() : decoder.decode(Uint8Array.of(byte), { stream: true });
 		if (text) onOutput(text);
 	};
