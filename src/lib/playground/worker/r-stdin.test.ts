@@ -4,11 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const fixtureKey = '__wasm_idle_r_stdin_fixture';
 // The worker appends `webr.js` to its base URL; the trailing `//` turns that suffix into a comment.
 const webRModuleSource = `
-const fixture = globalThis[${JSON.stringify(fixtureKey)}];
+
 export const ChannelType = { PostMessage: 'post-message' };
 export class WebR {
 	constructor() {
-		return fixture.webR;
+		return globalThis[${JSON.stringify(fixtureKey)}].webR;
 	}
 }
 //`;
@@ -32,6 +32,8 @@ describe('R worker terminal stdin', () => {
 				FS: {
 					analyzePath: async () => ({ exists: true }),
 					mkdir: async () => {},
+					readFile: async () => new Uint8Array(),
+					unlink: async () => {},
 					writeFile
 				},
 				globalShelter: {
@@ -48,6 +50,14 @@ describe('R worker terminal stdin', () => {
 
 	afterEach(() => {
 		delete (globalThis as any)[fixtureKey];
+	});
+
+	it('forwards exact program bytes including blank lines and a final partial line', async () => {
+		const { FS } = (globalThis as any)[fixtureKey].webR;
+		FS.readFile = async () => new TextEncoder().encode('A\n\nC');
+		await send({ code: 'cat("A\\n\\nC")', stdin: '', buffer: new SharedArrayBuffer(4096) });
+		expect(postMessage).toHaveBeenCalledWith({ output: 'A\n\nC' });
+		expect(postMessage).toHaveBeenCalledWith({ results: true });
 	});
 
 	it('writes every terminal chunk received before EOF to the stdin file', async () => {

@@ -119,7 +119,7 @@ function readInitialStdin(code: string, initialStdin: unknown, log = true) {
 	}
 }
 
-function buildRunnerSource(activePath: string, args: string[]) {
+function buildRunnerSource(activePath: string, args: string[], outputPath: string) {
 	const argsSource = args.map(rString).join(', ');
 	return `
 .wasm_idle_stdin_path <- "/workspace/.stdin"
@@ -128,7 +128,19 @@ stdin <- function() file(.wasm_idle_stdin_path, open = "r")
 commandArgs <- function(trailingOnly = FALSE) {
   if (trailingOnly) .wasm_idle_args else c("R", .wasm_idle_args)
 }
-source(${rString(`/workspace/${normalizeWorkspacePath(activePath)}`)}, local = TRUE, echo = FALSE, print.eval = FALSE)
+(function() {
+  output <- base::file(${rString(outputPath)}, open = "wt")
+  originalDepth <- base::sink.number()
+  originalMessage <- base::getConnection(base::sink.number(type = "message"))
+  on.exit({
+    while (base::sink.number() > originalDepth) base::sink()
+    base::sink(originalMessage, type = "message")
+    base::close(output)
+  })
+  base::sink(output)
+  base::sink(output, type = "message")
+  source(${rString(`/workspace/${normalizeWorkspacePath(activePath)}`)}, local = TRUE, echo = FALSE, print.eval = FALSE)
+})()
 `;
 }
 
@@ -208,13 +220,25 @@ self.onmessage = async (event: { data: any }) => {
 				label: 'R program started'
 			}
 		});
-		const captured = await webR.globalShelter.captureR(buildRunnerSource(activePath, args), {
-			captureStreams: true,
-			captureConditions: true,
-			captureGraphics: false,
-			withAutoprint: false,
-			throwJsException: true
-		});
+		// WebR's console records omit line terminators, including the distinction
+		// between a completed line and a final partial write. Read the exact bytes.
+		const outputPath = `/tmp/wasm-idle-output-${crypto.randomUUID()}`;
+		let captured: Awaited<ReturnType<typeof webR.globalShelter.captureR>>;
+		try {
+			captured = await webR.globalShelter.captureR(buildRunnerSource(activePath, args, outputPath), {
+				captureStreams: true,
+				captureConditions: true,
+				captureGraphics: false,
+				withAutoprint: false,
+				throwJsException: true
+			});
+			const bytes = await webR.FS.readFile(outputPath);
+			if (bytes.length) {
+				postMessage({ output: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) });
+			}
+		} finally {
+			await webR.FS.unlink(outputPath).catch(() => undefined);
+		}
 		emitCapturedOutput(captured.output || []);
 		await webR.globalShelter.purge();
 		if (log) {
