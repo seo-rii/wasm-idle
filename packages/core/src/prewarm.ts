@@ -90,20 +90,23 @@ export function createRuntimePrewarmer<T extends PrewarmResource>(
 			const controller = new AbortController();
 			let resolve!: (resource: T | undefined) => void;
 			const result = new Promise<T | undefined>((done) => { resolve = done; });
+			const launch = () => {
+				if (next.started) return;
+				next.started = true;
+				if (controller.signal.aborted || disposed || (!next.taken && !environment.canStart())) {
+					resolve(undefined);
+					return;
+				}
+				// The factory must clean up a partially-created resource on rejection.
+				void Promise.resolve().then(() => create(key, controller.signal)).then(resolve, () => resolve(undefined));
+			};
 			const next: Slot<T> = {
 				key, controller, result, taken: false, started: false, cancelSchedule: () => {},
 				start() {
-					if (next.started) return;
-					next.started = true;
 					next.cancelSchedule();
-					void predecessor.then(() => {
-						if (controller.signal.aborted || disposed || (!next.taken && !environment.canStart())) {
-							resolve(undefined);
-							return;
-						}
-						// The factory must clean up a partially-created resource on rejection.
-						void Promise.resolve().then(() => create(key, controller.signal)).then(resolve, () => resolve(undefined));
-					});
+					// Only speculative work waits for a superseded slot's cleanup.
+					if (next.taken || controller.signal.aborted) launch();
+					else void predecessor.then(launch);
 				}
 			};
 			slot = next;
