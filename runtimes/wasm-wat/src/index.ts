@@ -1,4 +1,6 @@
 import wabtFactory from 'wabt';
+import { WASIProcExit } from '@bjorn3/browser_wasi_shim';
+import { createWatWasi } from './wasi.js';
 
 export type BrowserWatDiagnosticSeverity = 'error' | 'warning' | 'other';
 
@@ -41,6 +43,9 @@ export type BrowserWatCompilerFactory = () => Promise<BrowserWatCompiler>;
 
 export interface BrowserWatExecutionOptions {
 	imports?: WebAssembly.Imports;
+	/** Arguments and byte input for modules importing WASI Preview 1. */
+	args?: readonly string[];
+	readStdin?: (length: number) => Uint8Array;
 	onReady?: () => void;
 	stdout?: (chunk: string) => void;
 	stderr?: (chunk: string) => void;
@@ -164,15 +169,49 @@ export async function executeBrowserWatArtifact(
 		options.stderr?.(chunk);
 	};
 
+	const outputDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+	const errorDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+	const finish = (exitCode: number) => {
+		const tail = outputDecoder.decode(),
+			errorTail = errorDecoder.decode();
+		if (tail) stdout(tail);
+		if (errorTail) stderr(errorTail);
+		return { exitCode, stdout: stdoutChunks.join(''), stderr: stderrChunks.join('') };
+	};
+
 	try {
 		const wasmBytes =
 			artifact.wasm instanceof Uint8Array ? artifact.wasm : new Uint8Array(artifact.wasm);
 		const wasm = new Uint8Array(wasmBytes.byteLength);
 		wasm.set(wasmBytes);
 		const compiledModule = await WebAssembly.compile(wasm);
+		const imports = { ...options.imports };
+		const namespaces = new Set(
+			WebAssembly.Module.imports(compiledModule).map((entry) => entry.module)
+		);
+		const wantsWasi = ['wasi_snapshot_preview1', 'wasi_unstable'].some(
+			(name) => namespaces.has(name) && !imports[name]
+		);
+		const wasiHost = wantsWasi
+			? createWatWasi(
+					options.args ?? [],
+					options.readStdin ?? (() => new Uint8Array()),
+					(bytes) => {
+						const text = outputDecoder.decode(bytes, { stream: true });
+						if (text) stdout(text);
+					},
+					(bytes) => {
+						const text = errorDecoder.decode(bytes, { stream: true });
+						if (text) stderr(text);
+					}
+				)
+			: undefined;
+		if (wasiHost)
+			for (const name of ['wasi_snapshot_preview1', 'wasi_unstable'])
+				imports[name] ??= wasiHost.wasiImport;
 		// Instantiation executes the module start section, which may already read stdin.
 		options.onReady?.();
-		const instance = await WebAssembly.instantiate(compiledModule, options.imports || {});
+		const instance = await WebAssembly.instantiate(compiledModule, imports);
 		const exports = instance.exports;
 		const preferredExportName =
 			typeof exports._start === 'function' && exports._start.length === 0
@@ -182,6 +221,12 @@ export async function executeBrowserWatArtifact(
 					: '';
 		let printed = false;
 
+		if (wasiHost) {
+			if (typeof exports._start === 'function') {
+				return finish(wasiHost.start(instance as Parameters<typeof wasiHost.start>[0]));
+			}
+			wasiHost.initialize(instance as Parameters<typeof wasiHost.initialize>[0]);
+		}
 		if (preferredExportName) {
 			const value = numericResult((exports[preferredExportName] as () => unknown)());
 			if (value !== undefined) {
@@ -205,19 +250,12 @@ export async function executeBrowserWatArtifact(
 			stdout(exportNames ? `exports: ${exportNames}\n` : 'compiled WebAssembly module\n');
 		}
 
-		return {
-			exitCode: 0,
-			stdout: stdoutChunks.join(''),
-			stderr: stderrChunks.join('')
-		};
+		return finish(0);
 	} catch (error) {
+		if (error instanceof WASIProcExit) return finish(error.code);
 		const message = error instanceof Error ? error.message : String(error);
 		stderr(`${message}\n`);
-		return {
-			exitCode: 1,
-			stdout: stdoutChunks.join(''),
-			stderr: stderrChunks.join('')
-		};
+		return finish(1);
 	}
 }
 
