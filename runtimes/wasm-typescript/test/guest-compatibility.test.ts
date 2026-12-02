@@ -30,3 +30,8 @@ it("preserve byte path identities and reject invalid filesystem paths", async ()
 	const result = await run("const f=require('fs');for(const b of [254,255])f.writeFileSync(Buffer.from([b]),String(b));console.log(f.readFileSync(Buffer.from([254]),'utf8'),f.readFileSync(Buffer.from([255]),'utf8'));try{f.writeFileSync(null,'bad')}catch(e){console.log(e.code)}console.log(f.existsSync('null'));", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "254 255\nERR_INVALID_ARG_TYPE\nfalse\n", exitCode: 0 });
 });
+
+it("reject non-string arguments in POSIX path utilities", async () => {
+	const result = await run("const p=require('path');for(const fn of [p.normalize,p.join,p.resolve,p.dirname,p.basename,p.extname]){try{fn(null)}catch(e){console.log(e.code)}}", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "ERR_INVALID_ARG_TYPE\nERR_INVALID_ARG_TYPE\nERR_INVALID_ARG_TYPE\nERR_INVALID_ARG_TYPE\nERR_INVALID_ARG_TYPE\nERR_INVALID_ARG_TYPE\n", exitCode: 0 });
+});

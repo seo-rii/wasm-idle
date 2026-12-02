@@ -283,7 +283,13 @@ export async function compileTypeScript(
 	}
 }
 
+function requirePathString(value: unknown): asserts value is string {
+	if (typeof value !== 'string')
+		throw Object.assign(new TypeError('Path must be a string'), { code: 'ERR_INVALID_ARG_TYPE' });
+}
+
 function normalizePath(value: string) {
+	requirePathString(value);
 	const normalized = value;
 	const absolute = normalized.startsWith('/');
 	const parts: string[] = [];
@@ -301,6 +307,7 @@ function normalizePath(value: string) {
 }
 
 function dirname(value: string) {
+	requirePathString(value);
 	if (!value) return '.';
 	const trimmed = value.replace(/\/+$/u, '');
 	const index = trimmed.lastIndexOf('/');
@@ -310,6 +317,8 @@ function dirname(value: string) {
 }
 
 function basename(value: string, suffix?: string) {
+	requirePathString(value);
+	if (suffix !== undefined) requirePathString(suffix);
 	const trimmed = value.replace(/\/+$/u, '');
 	if (!trimmed && suffix && value !== suffix) return value;
 	const base = trimmed.slice(trimmed.lastIndexOf('/') + 1);
@@ -327,6 +336,7 @@ function extname(value: string) {
 function resolvePath(...values: string[]) {
 	let result = '/';
 	for (const value of values) {
+		requirePathString(value);
 		if (!value) continue;
 		if (value.startsWith('/')) result = value;
 		else result = `${result}/${value}`;
@@ -335,6 +345,7 @@ function resolvePath(...values: string[]) {
 }
 
 function joinPath(...values: string[]) {
+	values.forEach(requirePathString);
 	return normalizePath(values.filter(Boolean).join('/'));
 }
 
