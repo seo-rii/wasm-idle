@@ -48,6 +48,7 @@ export type BrowserLuaCompilerFactory = (
 
 export interface BrowserLuaExecutionOptions {
 	args?: string[];
+	workspaceFiles?: readonly { path: string; content: string | Uint8Array }[];
 	onReady?: () => void;
 	stdin?: () => string | null;
 	stdout?: (chunk: string) => void;
@@ -183,6 +184,17 @@ export async function executeBrowserLuaArtifact(
 
 	// Wasmoon stores its filesystem on the factory rather than the Lua state.
 	const factory = new LuaFactory(normalizeWasmUrl(options.wasmUrl));
+	const module = await factory.getLuaModule();
+	const fs = module.module.FS;
+	fs.mkdir('/workspace');
+	fs.chdir('/workspace');
+	for (const file of options.workspaceFiles ?? []) {
+		const parts = file.path.split('/');
+		if (parts.some((part) => !part || part === '.' || part === '..' || part.includes('\0'))) {
+			throw new Error('Invalid Lua workspace path: ' + file.path);
+		}
+		factory.mountFileSync(module, '/workspace/' + file.path, file.content);
+	}
 	const lua = await factory.createEngine();
 	const fs = (await factory.getLuaModule()).module.FS;
 	// The Wasmoon build exports the descriptor table, but not getStream().
