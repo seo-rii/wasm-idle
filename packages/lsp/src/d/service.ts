@@ -369,7 +369,7 @@ export function createDWorkerService(
 		documentSymbols(document) {
 			const symbols = [];
 			const pattern =
-				/^\s*(?:(?:public|private|protected|static|extern|export|final|override|nothrow|pure|@safe|@trusted|@nogc)\s+)*(?:(class|struct|interface|enum|union)\s+([A-Za-z_][A-Za-z0-9_]*)|(?:[A-Za-z_][A-Za-z0-9_.!\[\]]*\s+)+([A-Za-z_][A-Za-z0-9_]*)\s*\()/gmu;
+				/^[ \t]*(?!(?:return|throw|new|case|else|assert)\b)(?:(?:public|private|protected|static|extern|export|final|override|nothrow|pure|@safe|@trusted|@nogc)\s+)*(?:(class|struct|interface|enum|union)\s+([A-Za-z_][A-Za-z0-9_]*)|(?:[A-Za-z_][A-Za-z0-9_.!\[\]]*\s+)+([A-Za-z_][A-Za-z0-9_]*)\s*\()/gmu;
 			for (const match of document.text.matchAll(pattern)) {
 				const kind = match[1] ? 5 : 12;
 				const name = match[2] || match[3];
