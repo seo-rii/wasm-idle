@@ -695,6 +695,29 @@ describe('createAdapterDebugSessionController', () => {
 		expect(controller.error).toBeNull();
 	});
 
+	it('keeps the selected paused thread when only a different thread continues', async () => {
+		const adapter = new FakeDebugAdapter();
+		adapter.threadsHandler = async () => [
+			{ id: 1, name: 'main' },
+			{ id: 2, name: 'io' }
+		];
+		adapter.stackTraceHandler = async () => [{ id: 10, name: 'frame', line: 1, column: 1 }];
+		const controller = createAdapterDebugSessionController(adapter);
+		adapter.emit({
+			type: 'stopped',
+			threadId: 1,
+			reason: 'breakpoint',
+			allThreadsStopped: false
+		});
+		adapter.emit({ type: 'continued', threadId: 2, allThreadsContinued: false });
+		await vi.waitFor(() => expect(controller.selectedFrameId).toBe(10));
+		expect(controller.selectedThreadId).toBe(1);
+		expect(controller.stoppedReason).toBe('breakpoint');
+		adapter.emit({ type: 'continued', threadId: 2, allThreadsContinued: true });
+		expect(controller.frames).toEqual([]);
+		controller.dispose();
+	});
+
 	it('does not clear a newer stop when an older resume request resolves late', async () => {
 		const adapter = new FakeDebugAdapter();
 		adapter.threadsHandler = async () => [{ id: 1, name: 'main' }];

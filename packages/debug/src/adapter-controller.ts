@@ -38,6 +38,7 @@ function normalizeError(error: unknown) {
 export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 	const activeStore = writable(false);
 	const stoppedReasonStore = writable<string | null>(null);
+	let pendingStoppedThreadId: number | null = null;
 	const outputStore = writable<AdapterDebugOutput[]>([]);
 	const exitCodeStore = writable<number | null>(null);
 	const errorStore = writable<Error | null>(null);
@@ -80,6 +81,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 	}
 
 	function clearStoppedDetails(options: { preserveThreads?: boolean } = {}) {
+		pendingStoppedThreadId = null;
 		stoppedReasonStore.set(null);
 		if (!options.preserveThreads) {
 			threadsStore.set([]);
@@ -289,6 +291,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 			(threads.length === 0 || threads.some((thread) => thread.id === event.threadId))
 				? event.threadId
 				: (threads[0]?.id ?? null);
+		pendingStoppedThreadId = null;
 		selectedThreadIdStore.set(selectedThreadId);
 		if (selectedThreadId !== null) {
 			await loadFramesForThread(selectedThreadId, sessionToken, stopToken);
@@ -302,6 +305,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		stoppedReasonStore.set(event.reason);
 		errorStore.set(null);
 		threadsStore.set([]);
+		pendingStoppedThreadId = event.threadId ?? null;
 		selectedThreadIdStore.set(null);
 		framesStore.set([]);
 		selectedFrameIdStore.set(null);
@@ -334,6 +338,14 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 			return;
 		}
 		if (event.type === 'continued') {
+			const selected = get(selectedThreadIdStore) ?? pendingStoppedThreadId;
+			if (
+				event.allThreadsContinued === false &&
+				selected !== null &&
+				selected !== event.threadId &&
+				get(stoppedReasonStore) !== null
+			)
+				return;
 			stoppedGeneration += 1;
 			activeStore.set(true);
 			if (event.threadId > 0) selectedThreadIdStore.set(event.threadId);
