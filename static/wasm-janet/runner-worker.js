@@ -576,10 +576,19 @@ function createInputReader(stdin, channel) {
 
 function createCharOutput(onOutput) {
 	const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
-	return (byte) => {
-		const text = byte === null ? decoder.decode() : decoder.decode(Uint8Array.of(byte), { stream: true });
+	const bytes = [];
+	const flush = (end = false) => {
+		const text = decoder.decode(Uint8Array.from(bytes), { stream: !end });
+		bytes.length = 0;
 		if (text) onOutput(text);
 	};
+	const write = (byte) => {
+		if (byte === null) return flush(true);
+		bytes.push(byte);
+		if (byte === 10 || bytes.length >= 4096) flush();
+	};
+	write.flush = flush;
+	return write;
 }
 
 function postOutput(lines) {
@@ -604,6 +613,11 @@ async function executeJanetRequest(data, stderr) {
 		}
 		const writeStdout = createCharOutput((output) => self.postMessage({ output }));
 		const writeStderr = createCharOutput((message) => stderr.push(message));
+		const readInput = () => {
+			writeStdout.flush();
+			writeStderr.flush();
+			return readStdin();
+		};
 		const module = await createModule({
 			locateFile(path) {
 				if (path !== 'janet.wasm') {
@@ -613,8 +627,8 @@ async function executeJanetRequest(data, stderr) {
 			},
 			print: (message) => postOutput([String(message)]),
 			printErr: (message) => stderr.push(String(message)),
-			preRun: [(runtime) => runtime.FS.init(readStdin, writeStdout, writeStderr)],
-			stdin: readStdin,
+			preRun: [(runtime) => runtime.FS.init(readInput, writeStdout, writeStderr)],
+			stdin: readInput,
 			wasmBinary: Uint8Array.from(verified.wasmBytes)
 		});
 		requireClearModuleGlobal();
