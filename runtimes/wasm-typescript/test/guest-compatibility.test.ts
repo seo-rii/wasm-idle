@@ -90,3 +90,13 @@ it("provide stable namespace objects for builtin imports", async () => {
 	const result = await run("import * as fs from 'node:fs';import * as also from 'fs';console.log(typeof fs.default.readFileSync,Object.isExtensible(fs),fs===also);", "lesson.mjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "function false true\n", exitCode: 0 });
 });
+
+it("reject missing named imports from browser builtin modules", async () => {
+	const result = await run("console.log('never');import {readFielSync} from 'node:fs';", "lesson.mjs", {}, "javascript");
+	expect(result).toMatchObject({stdout: '', exitCode: 1, stderr: expect.stringContaining('readFielSync')});
+});
+
+it("links a renamed default binding", async () => {
+	const result = await run("import {default as fs} from 'node:fs';console.log(typeof fs.readFileSync)", "lesson.mjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "function\n", exitCode: 0 });
+});

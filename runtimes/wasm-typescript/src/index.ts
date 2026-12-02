@@ -153,7 +153,7 @@ function rewriteNodeBuiltinImports(
 						binding.imported.type === 'Identifier'
 							? binding.imported.name
 							: binding.imported.value;
-					return `const { ${JSON.stringify(imported)}: ${binding.local.name} } = ${requireCall};`;
+					return `const ${binding.local.name} = ${requireParameter}.binding(${JSON.stringify(specifier)}, ${JSON.stringify(imported)});`;
 				});
 				javascript += code.slice(offset, start);
 				imports.push(...(statements.length ? statements : [`${requireCall};`]));
@@ -1024,6 +1024,12 @@ function createRequire(options: GuestRuntimeOptions, requestExit: (code: number)
 			namespaces.set(exports, namespace);
 		}
 		return namespace;
+	};
+	requireBuiltin.binding = (specifier: string, key: string) => {
+		const namespace = requireBuiltin.namespace(specifier);
+		if (!Object.hasOwn(namespace, key))
+			throw new SyntaxError(`The requested module '${specifier}' does not provide an export named '${key}'`);
+		return namespace[key];
 	};
 	return {
 		require: requireBuiltin,
