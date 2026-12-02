@@ -309,7 +309,36 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		}
 	}
 
+	function refreshThreadList() {
+		const session = sessionGeneration;
+		const version = ++threadListVersion;
+		const exited = new Set<number>();
+		exitsDuringThreadRefresh = exited;
+		void adapter
+			.threads()
+			.then((threads) => {
+				if (isCurrentSession(session) && threadListVersion === version)
+					threadsStore.set(threads.filter((thread) => !exited.has(thread.id)));
+			})
+			.catch((error: unknown) => {
+				if (isCurrentSession(session) && threadListVersion === version) recordError(error);
+			})
+			.finally(() => {
+				if (exitsDuringThreadRefresh === exited) exitsDuringThreadRefresh = undefined;
+			});
+	}
+
 	function handleStopped(event: Extract<DebugAdapterEvent, { type: 'stopped' }>) {
+		const focused = get(selectedThreadIdStore) ?? pendingStoppedThreadId;
+		if (
+			event.preserveFocusHint &&
+			focused !== null &&
+			focused !== event.threadId &&
+			get(stoppedReasonStore) !== null
+		) {
+			refreshThreadList();
+			return;
+		}
 		const sessionToken = sessionGeneration;
 		const stopToken = ++stoppedGeneration;
 		activeStore.set(true);
@@ -386,23 +415,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 			return;
 		}
 		if (event.type === 'thread' && event.reason === 'started') {
-			const session = sessionGeneration;
-			const version = ++threadListVersion;
-			const exited = new Set<number>();
-			exitsDuringThreadRefresh = exited;
-			void adapter
-				.threads()
-				.then((threads) => {
-					if (isCurrentSession(session) && threadListVersion === version)
-						threadsStore.set(threads.filter((thread) => !exited.has(thread.id)));
-				})
-				.catch((error: unknown) => {
-					if (isCurrentSession(session) && threadListVersion === version)
-						recordError(error);
-				})
-				.finally(() => {
-					if (exitsDuringThreadRefresh === exited) exitsDuringThreadRefresh = undefined;
-				});
+			refreshThreadList();
 			return;
 		}
 		if (event.type === 'thread' && event.reason === 'exited') {
