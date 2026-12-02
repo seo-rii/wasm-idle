@@ -178,12 +178,19 @@ async function registerWorkspaceFiles(
 		} else if (content instanceof Uint8Array) {
 			// DuckDB transfers the backing buffer to its worker. Preserve other file views.
 			await db.registerFileBuffer(normalizedPath, content.slice());
-				if (isSqlPath(normalizedPath)) {
-					setupSql.push({
-						path: normalizedPath,
-						content: new TextDecoder('utf-8', { fatal: true }).decode(content)
-					});
+			if (isSqlPath(normalizedPath)) {
+				// .duckdb can also be a native database. Keep binary payloads mounted as files.
+				const isDatabasePath = normalizedPath.toLowerCase().endsWith('.duckdb');
+				if (isDatabasePath && content.includes(0)) continue;
+				let sql: string;
+				try {
+					sql = new TextDecoder('utf-8', { fatal: true }).decode(content);
+				} catch (error) {
+					if (isDatabasePath) continue;
+					throw error;
 				}
+				setupSql.push({ path: normalizedPath, content: sql });
+			}
 		} else {
 			continue;
 		}

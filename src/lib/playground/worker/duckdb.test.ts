@@ -337,6 +337,17 @@ describe('DuckDB worker', () => {
 		});
 	});
 
+	it('registers a native .duckdb file without running its binary header as SQL', async () => {
+		const bytes = Uint8Array.from([0, 0, 0, 0, 0, 0, 0, 0, 68, 85, 67, 75]);
+		await loadWorker();
+		await (globalThis as any).self.onmessage({
+			data: { code: 'SELECT 1', workspaceFiles: [{ path: 'library.duckdb', content: bytes }] }
+		});
+		expect(duckdbMock.db.registerFileBuffer).toHaveBeenCalledWith('library.duckdb', bytes);
+		expect(duckdbMock.query).toHaveBeenCalledTimes(1);
+		expect(duckdbMock.query).toHaveBeenCalledWith('SELECT 1');
+	});
+
 	it('does not report ready when a workspace setup query fails', async () => {
 		duckdbMock.query.mockRejectedValueOnce(new Error('bad duckdb setup'));
 
