@@ -7,7 +7,7 @@ function setup(resolve = vi.fn(async () => ({ value: '7' }))) {
 	let modelChange = () => {};
 	const model = {
 		uri: { toString: () => 'file:///main.cpp' },
-		getLineContent: () => 'items[2].value + other'
+		getLineContent: () => 'items[2].value + other + other'
 	};
 	const dispose = vi.fn();
 	const editor = {
@@ -86,6 +86,20 @@ describe('debugHoverExpression', () => {
 });
 
 describe('debug hover lifecycle', () => {
+	it('relocates the widget for the next occurrence of the same path', async () => {
+		vi.useFakeTimers();
+		const fixture = setup();
+		for (const column of [18, 20, 26]) {
+			fixture.move(column);
+			await vi.runAllTimersAsync();
+		}
+		expect(
+			fixture.editor.addContentWidget.mock.calls.map(
+				([widget]) => widget.getPosition().position.column
+			)
+		).toEqual([18, 26]);
+		fixture.hover.dispose();
+	});
 	it('keeps keyboard controls available after the pointer leaves', async () => {
 		vi.useFakeTimers();
 		const fixture = setup();
