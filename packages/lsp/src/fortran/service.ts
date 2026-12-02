@@ -110,8 +110,7 @@ export function createFortranWorkerService(
 	loadAnalyzer: LoadFortranAnalyzer = loadExternalAnalyzer
 ): WorkerLanguageService {
 	let analyzer: FortranAnalyzer | null = null;
-	let lastKey = '';
-	let lastDiagnostics: LspDiagnostic[] = [];
+	let cached: { key: string; diagnostics: Promise<LspDiagnostic[]> } | undefined;
 
 	return {
 		name: 'wasm-idle-fortran-lsp',
@@ -125,18 +124,22 @@ export function createFortranWorkerService(
 			const config = (options || {}) as FortranWorkerOptions;
 			context.reportProgress('load-fortran-analyzer');
 			analyzer = await loadAnalyzer(config);
+			cached = undefined;
 		},
 		async diagnostics(document) {
 			if (!analyzer) return [];
 			const key = `${document.uri}\n${document.text}`;
-			if (key === lastKey) return lastDiagnostics;
-			lastKey = key;
-			const diagnostics = await analyzer.analyze(
-				document.text,
-				document.uri.split('/').pop() || 'main.f90'
-			);
-			lastDiagnostics = diagnostics.map(diagnosticFor);
-			return lastDiagnostics;
+			if (cached?.key === key) return cached.diagnostics;
+			const diagnostics = Promise.resolve(
+				analyzer.analyze(document.text, document.uri.split('/').pop() || 'main.f90')
+			).then((result) => result.map(diagnosticFor));
+			cached = { key, diagnostics };
+			try {
+				return await diagnostics;
+			} catch (error) {
+				if (cached?.diagnostics === diagnostics) cached = undefined;
+				throw error;
+			}
 		},
 		completion() {
 			return {
@@ -180,6 +183,7 @@ export function createFortranWorkerService(
 			return symbols;
 		},
 		async dispose() {
+			cached = undefined;
 			await analyzer?.dispose?.();
 			analyzer = null;
 		}
