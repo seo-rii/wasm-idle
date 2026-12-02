@@ -22,8 +22,8 @@ export const BUNDLED_JANET_RUNTIME_PROFILE = {
 export const BUNDLED_JANET_RUNTIME_BUNDLE = Object.freeze({
 	profile: BUNDLED_JANET_RUNTIME_PROFILE,
 	workerReceipt: {
-		bytes: 21839,
-		sha256: 'a970c9954dc65fce99806f344855ec8893bab9ed032dfa0012b264b6abedff81'
+		bytes: 22260,
+		sha256: '8daa3f1ae3bd21805a7bcdc5c9f8ee10d4ff1b89d019fef4c7c6ffda3d0a39fd'
 	}
 });
 export const BUNDLED_JANET_MANIFEST_FINGERPRINT = BUNDLED_JANET_RUNTIME_PROFILE.manifestFingerprint;

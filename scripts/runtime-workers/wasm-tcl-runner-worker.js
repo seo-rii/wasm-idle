@@ -848,6 +848,20 @@ function tclUtf8Expression(value) {
 	return `[::encoding convertfrom utf-8 [::binary decode hex {${hex}}]]`;
 }
 
+function mountWorkspaceFiles(module, files, activePath) {
+	for (const { path, content } of files) {
+		if (path === activePath) continue;
+		const parts = path.split('/');
+		if (parts.some((part) => !part || part === '.' || part === '..' || part.includes('\0'))) {
+			throw new Error('Invalid workspace path: ' + path);
+		}
+		const name = parts.pop();
+		const directory = '/' + parts.join('/');
+		if (parts.length) module.FS_createPath('/', parts.join('/'), true, true);
+		module.FS_createDataFile(directory, name, typeof content === 'string' ? encoder.encode(content) : content, true, true);
+	}
+}
+
 function configureTclArguments(interp, activePath, args) {
 	const argv = args.map(tclUtf8Expression);
 	interp.Eval(
@@ -951,6 +965,7 @@ self.onmessage = async (event) => {
 		args = [],
 		stdin,
 		stdinChannel,
+		workspaceFiles = [],
 		activePath = 'main.tcl',
 		log
 	} = event.data || {};
@@ -972,6 +987,7 @@ self.onmessage = async (event) => {
 			...args
 		]);
 		runtime.module.arguments = [activePath, ...args];
+		mountWorkspaceFiles(runtime.module, workspaceFiles, activePath);
 		configureTclArguments(runtime.interp, activePath, args);
 		runtime.interp.stdout = (text) => output(normalizeOutput(String(text)));
 		runtime.interp.stderr = (text) => output(normalizeOutput(String(text)));

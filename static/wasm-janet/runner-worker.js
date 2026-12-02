@@ -624,6 +624,15 @@ async function executeJanetRequest(data, stderr) {
 			wasmBinary: Uint8Array.from(verified.wasmBytes)
 		});
 		requireClearModuleGlobal();
+		for (const { path, content } of data.workspaceFiles ?? []) {
+			if (path === activePath) continue;
+			const parts = path.split('/');
+			if (parts.some((part) => !part || part === '.' || part === '..' || part.includes('\0'))) {
+				throw new Error('Invalid workspace path: ' + path);
+			}
+			if (parts.length > 1) module.FS.mkdirTree('/' + parts.slice(0, -1).join('/'));
+			module.FS.writeFile('/' + path, content);
+		}
 		const sourcePath = `/${activePath || 'main.janet'}`;
 		module.FS.writeFile(sourcePath, String(code || ''));
 		const status = module.callMain([sourcePath]);

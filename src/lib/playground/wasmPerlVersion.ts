@@ -31,8 +31,8 @@ export const WASM_PERL_RUNTIME_PROFILE = {
 export const WASM_PERL_RUNTIME_BUNDLE = Object.freeze({
 	profile: WASM_PERL_RUNTIME_PROFILE,
 	workerReceipt: {
-		bytes: 24983,
-		sha256: '66b459b166a4f927fe1e689c5eae646cd21e9f911da12f93b30e057751e04623'
+		bytes: 26522,
+		sha256: '46ae078b76eada8759d9a86ed18924c66aed7d6a06d2771e36b440bcf77dbfc1'
 	}
 });
 export const WASM_PERL_ASSET_VERSION = WASM_PERL_RUNTIME_PROFILE.manifestFingerprint;
