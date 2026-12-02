@@ -27,7 +27,7 @@ interface PostgresqlProtocolMessage {
 }
 
 interface PGliteInstance {
-	exec(query: string, options?: { blob: Blob }): Promise<unknown>;
+	exec(query: string, options?: { blob: Blob; onNotice?: (notice: PostgresqlProtocolMessage) => void }): Promise<unknown>;
 	execProtocol(
 		message: Uint8Array,
 		options?: { throwOnError?: boolean }
@@ -247,7 +247,10 @@ self.onmessage = async (event: { data: any }) => {
 						typeof setup.content === 'string'
 							? setup.content
 							: new TextDecoder('utf-8', { fatal: true }).decode(setup.content);
-					await db.exec(sql, { blob: input });
+					await db.exec(sql, {
+						blob: input,
+						onNotice: notice => postMessage({ output: formatServerMessage(notice) + '\n' })
+					});
 				} catch (error) {
 					const position = Number((error as {position?: unknown} | null)?.position);
 					if (sql !== undefined && Number.isSafeInteger(position) && position > 0) {
