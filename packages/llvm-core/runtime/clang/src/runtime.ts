@@ -124,10 +124,10 @@ export type { ClangSourceLanguage } from '../../core/src/clang-profile.js';
 
 const sourceEncoder = new TextEncoder();
 
-function encodeSource(text: string) {
+function validatedSource(text: string) {
 	// TextEncoder would silently replace an unpaired UTF-16 surrogate.
 	if (/\p{Surrogate}/u.test(text)) throw new URIError('URI malformed');
-	return sourceEncoder.encode(text);
+	return text;
 }
 
 function maskDebugSyntax(line: string, startsInBlockComment: boolean) {
@@ -532,7 +532,7 @@ class Clang {
 			if (safePath.startsWith('include/') || safePath.startsWith('lib/clang/'))
 				this.workspaceOverridesSystemHeaders = true;
 			this.addWorkspaceDirectories(safePath, addedDirectories);
-			this.memfs.addFile(safePath, encodeSource(file.content));
+			this.memfs.addFile(safePath, sourceEncoder.encode(validatedSource(file.content)));
 		}
 	}
 
@@ -1508,7 +1508,7 @@ class Clang {
 		if (typeof options.transformSource === 'function') {
 			source = options.transformSource(source);
 		}
-		const code = encodeSource(source);
+		const code = validatedSource(source);
 
 		const needsCppSysroot = language !== 'C' || hasUnknownLanguageOverride(compileArgs);
 		await (needsCppSysroot ? this.ensureCppSysroot() : this.ready);
@@ -1517,7 +1517,7 @@ class Clang {
 		if (!options.sourceAlreadyMounted) {
 			this.addWorkspaceFiles(options.workspaceFiles, input);
 			this.addWorkspaceDirectories(input);
-			this.memfs.addFile(input, code);
+			this.memfs.addFile(input, sourceEncoder.encode(code));
 		}
 		this.memfs.addFile(obj, new Uint8Array(0));
 		const clang = await this.getModule(this.assetUrls.clang);

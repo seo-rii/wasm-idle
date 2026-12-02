@@ -129,6 +129,14 @@ describe('Clang compile/debug flow', () => {
 				workspaceFiles: [{ path: 'data.h', content: '\udfff' }]
 			})
 		).rejects.toThrow(URIError);
+		await expect(
+			clang.compile({
+				...options,
+				code: 'int main(void) {}',
+				sourceAlreadyMounted: true,
+				transformSource: () => '\ud800'
+			})
+		).rejects.toThrow(URIError);
 		expect(clang.run).not.toHaveBeenCalled();
 	});
 
@@ -1140,6 +1148,7 @@ int main() {
 	});
 
 	it('compiles sorted C and C++ workspace translation units into distinct objects', async () => {
+		const encode = vi.spyOn(TextEncoder.prototype, 'encode');
 		const compileSpy = vi.spyOn(Clang.prototype, 'compile');
 		vi.spyOn(WebAssembly, 'compile').mockResolvedValue({
 			id: 'multi-tu-module'
@@ -1191,6 +1200,9 @@ int main() {
 				})
 			]
 		]);
+		for (const [{ code }] of compileSpy.mock.calls) {
+			expect(encode.mock.calls.filter(([text]) => text === code)).toHaveLength(1);
+		}
 		expect(vi.mocked(clang.link)).toHaveBeenCalledWith(
 			[
 				'__wasm_idle_build/objects/0000.o',
