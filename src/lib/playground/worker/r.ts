@@ -129,7 +129,8 @@ function buildRunnerSource(activePath: string, outputPath: string) {
 (function() {
   input <- base::file(${rString(stdinPath)}, open = "r")
   on.exit(try(base::close(input), silent = TRUE), add = TRUE)
-  stdin <- function() input
+  guest <- base::new.env(parent = base::globalenv())
+  guest$stdin <- function() input
   output <- base::file(${rString(outputPath)}, open = "wt")
   originalDepth <- base::sink.number()
   originalMessage <- base::getConnection(base::sink.number(type = "message"))
@@ -140,7 +141,7 @@ function buildRunnerSource(activePath: string, outputPath: string) {
   }, add = TRUE)
   base::sink(output)
   base::sink(output, type = "message")
-  source(${rString(`/workspace/${normalizeWorkspacePath(activePath)}`)}, local = TRUE, echo = FALSE, print.eval = FALSE)
+  source(${rString(`/workspace/${normalizeWorkspacePath(activePath)}`)}, local = guest, echo = FALSE, print.eval = FALSE)
 })()
 `;
 }
