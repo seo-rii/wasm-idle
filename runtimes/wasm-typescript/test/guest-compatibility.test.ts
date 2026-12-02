@@ -110,3 +110,8 @@ it("uses undefined for module top-level this", async () => {
 	const result = await run("import path from 'path';console.log(this===undefined);", "lesson.mjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "true\n", exitCode: 0 });
 });
+
+it("preserve private receivers and optional chains in exit guards", async () => {
+	const result = await run("class Step{#then(){return 7}read(){return this.#then()}}const model=null;console.log(new Step().read(),model?.task.then(x=>x));if(false)process.exit(0);", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "7 undefined\n", exitCode: 0 });
+});

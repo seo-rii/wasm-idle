@@ -821,6 +821,19 @@ function createConsole(stdout: (chunk: string) => void, stderr: (chunk: string) 
 }
 
 // An exit unwinds guest handlers without entering their catch or finally bodies.
+// Wrapping the middle of a continuous optional chain makes later accesses
+// unconditional. Keep the native chain (including its argument evaluation).
+function hasOptionalReceiver(value: unknown): boolean {
+	while (value && typeof value === 'object') {
+		const node = value as { type?: string; optional?: boolean; object?: unknown; callee?: unknown };
+		if (node.optional) return true;
+		if (node.type === 'MemberExpression') value = node.object;
+		else if (node.type === 'CallExpression') value = node.callee;
+		else break;
+	}
+	return false;
+}
+
 function addExitGuards(code: string) {
 	if (!/\bexit\b/u.test(code)) return { code, parameter: '' };
 	let parsed: ReturnType<typeof parseGuestBody>;
@@ -850,7 +863,7 @@ function addExitGuards(code: string) {
 				object?: { type: string; start: number; end: number };
 				name?: string;
 				computed?: boolean;
-				property?: { name?: string; value?: unknown };
+				property?: { type?: string; name?: string; value?: unknown };
 			};
 			arguments?: { type: string; start: number; end: number }[];
 		};
@@ -886,7 +899,9 @@ function addExitGuards(code: string) {
 				if (
 					callee.type === 'MemberExpression' &&
 					callee.object &&
-					callee.object.type !== 'Super'
+					callee.object.type !== 'Super' &&
+					callee.property?.type !== 'PrivateIdentifier' &&
+					!hasOptionalReceiver(callee.object)
 				) {
 					edits.push({
 						at: callee.object.start - offset,
