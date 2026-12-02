@@ -174,6 +174,45 @@ const diagnosticFromMessage = (message: string): LspDiagnostic => {
 	};
 };
 
+/** Mask braced data words while leaving the bodies of script-taking commands visible. */
+function tclOutlineSource(text: string) {
+	const code = text.split('');
+	const frames: boolean[] = [];
+	let literalDepth = 0;
+	let commandStart = 0;
+	let quoted = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (literalDepth && ch !== '\n' && ch !== '\r') code[i] = ' ';
+		if (ch === '\\') {
+			if (literalDepth && i + 1 < text.length && !/[\r\n]/u.test(text[i + 1])) code[i + 1] = ' ';
+			i++;
+			continue;
+		}
+		if (!literalDepth && ch === '"') quoted = !quoted;
+		if (quoted) continue;
+		if (!literalDepth && ch === '#' && !text.slice(commandStart, i).trim()) {
+			while (i + 1 < text.length && !/[\r\n]/u.test(text[i + 1])) i++;
+			continue;
+		}
+		if (ch === '{') {
+			const prefix = text.slice(commandStart, i).trim();
+			// Tcl evaluates these braced arguments as scripts. A top-level brace in
+			// other commands (set, list, puts, ...) quotes literal data.
+			const isScript = !literalDepth &&
+				/^(?:(?:namespace\s+(?:eval|inscope)|(?:::)?oo::(?:class\s+create|define|objdefine))\s+\S+|proc\s+\S+\s+[\s\S]+|(?:if|elseif|while|foreach|for|catch|try|else|eval)\b[\s\S]*)$/u.test(prefix);
+			frames.push(isScript);
+			if (isScript) commandStart = i + 1;
+			else literalDepth++;
+		} else if (ch === '}' && frames.length) {
+			if (!frames.pop()) literalDepth--;
+		} else if (!literalDepth && (ch === '\n' || ch === '\r' || ch === ';')) {
+			commandStart = i + 1;
+		}
+	}
+	return code.join('');
+}
+
 export function createTclWorkerService(runDiagnostics?: RunTclDiagnostics): WorkerLanguageService {
 	const workerDiagnostics = createStaticWorkerDiagnostics<
 		TclWorkerOptions,
@@ -256,8 +295,9 @@ export function createTclWorkerService(runDiagnostics?: RunTclDiagnostics): Work
 		},
 		documentSymbols(document) {
 			const symbols = [];
+			const source = tclOutlineSource(document.text);
 			const pattern = /^\s*proc\s+([A-Za-z_][A-Za-z0-9_:.-]*)\s+\{/gmu;
-			for (const match of document.text.matchAll(pattern)) {
+			for (const match of source.matchAll(pattern)) {
 				const name = match[1];
 				const nameOffset = (match.index || 0) + match[0].lastIndexOf(name);
 				const start = positionAt(document.text, nameOffset);
