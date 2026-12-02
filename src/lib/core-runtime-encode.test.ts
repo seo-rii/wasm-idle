@@ -10,3 +10,11 @@ it('reads within the supplied view and preserves its backing store', () => {
 	expect(readUint8(view, 3, 0)).toHaveLength(0);
 	expect(() => readUint8(view, 1, 3)).toThrow(RangeError);
 });
+
+it('requires integral byte offsets and lengths', () => {
+	const view = Uint8Array.of(1, 2, 3).subarray(1);
+	for (const invalid of [NaN, Infinity, 0.5]) {
+		expect(() => readUint8(view, invalid, 1)).toThrow(RangeError);
+		expect(() => readUint8(view, 0, invalid)).toThrow(RangeError);
+	}
+});
