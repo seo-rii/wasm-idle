@@ -238,6 +238,14 @@ export function snapshotExecutionInputs<T extends SandboxExecutionOptions | Exec
 		const value = values[name];
 		if (Array.isArray(value)) values[name] = value.slice();
 	}
+	if (values.persistentCache) values.persistentCache = { ...values.persistentCache };
+	if (values.runtimeRequirements) {
+		const requirements = values.runtimeRequirements;
+		values.runtimeRequirements = {
+			...requirements,
+			...(requirements.networkUrls && { networkUrls: [...requirements.networkUrls] })
+		};
+	}
 	if (values.debugSteppingOptions)
 		values.debugSteppingOptions = { ...values.debugSteppingOptions };
 	if (values.env && typeof values.env === 'object' && !Array.isArray(values.env)) {

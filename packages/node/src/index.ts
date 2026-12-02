@@ -12,6 +12,7 @@ import {
 	type SandboxRuntimeAssets
 } from '@wasm-idle/core';
 import { pathToFileURL } from 'node:url';
+import { isUint8Array } from 'node:util/types';
 
 export interface NodeSandboxOptions {
 	language: string;
@@ -125,7 +126,7 @@ export async function runWasmIdleInNode(options: NodeRunOptions): Promise<NodeRu
 			workspaceLimits: execution.workspaceLimits && { ...execution.workspaceLimits },
 			workspaceFiles: execution.workspaceFiles?.map(file => ({
 				...file,
-				content: typeof file.content === 'string' ? file.content : Uint8Array.from(file.content)
+				content: isUint8Array(file.content) ? new Uint8Array(file.content) : file.content
 			}))
 		}
 	};
