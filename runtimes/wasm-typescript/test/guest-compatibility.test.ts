@@ -35,3 +35,8 @@ it("reject non-string arguments in POSIX path utilities", async () => {
 	const result = await run("const p=require('path');for(const fn of [p.normalize,p.join,p.resolve,p.dirname,p.basename,p.extname]){try{fn(null)}catch(e){console.log(e.code)}}", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "ERR_INVALID_ARG_TYPE\nERR_INVALID_ARG_TYPE\nERR_INVALID_ARG_TYPE\nERR_INVALID_ARG_TYPE\nERR_INVALID_ARG_TYPE\nERR_INVALID_ARG_TYPE\n", exitCode: 0 });
 });
+
+it("honor bigint and missing-entry options in virtual stat", async () => {
+	const result = await run("const f=require('fs');console.log(f.statSync('missing',{throwIfNoEntry:false}));f.writeFileSync('note','a');console.log(f.statSync('note',{bigint:true}).size+1n);", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "undefined\n2n\n", exitCode: 0 });
+});

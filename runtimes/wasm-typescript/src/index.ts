@@ -590,15 +590,29 @@ function createFsModule(options: GuestRuntimeOptions) {
 		}
 	}
 
-	function statSync(pathLike: FilePath) {
+	type StatOptions = { bigint?: boolean; throwIfNoEntry?: boolean };
+	function statSync(pathLike: FilePath, options?: StatOptions) {
+		if (typeof pathLike === 'number' && pathLike !== 0)
+			throw Object.assign(new TypeError('stat requires a file path'), { code: 'ERR_INVALID_ARG_TYPE' });
 		const stdin = isStdin(pathLike);
-		const directory = !stdin && directories.has(lookupPath(toFileString(pathLike), 'stat'));
-		const content = directory || stdin ? '' : lookup(pathLike);
+		let path: string;
+		try {
+			path = stdin ? '/dev/stdin' : lookupPath(toFileString(pathLike), 'stat');
+			if (!stdin && !directories.has(path) && !files.has(path))
+				throw makeNodeError('ENOENT', 'stat', toFileString(pathLike));
+		} catch (error) {
+			if (options?.throwIfNoEntry === false && (error as { code?: string }).code === 'ENOENT')
+				return undefined;
+			throw error;
+		}
+		const directory = !stdin && directories.has(path);
+		const content = files.get(path) ?? '';
+		const size = typeof content === 'string' ? Buffer.byteLength(content) : content.byteLength;
 		return {
 			isFile: () => !directory && !stdin,
 			isDirectory: () => directory,
 			isSymbolicLink: () => false,
-			size: typeof content === 'string' ? Buffer.byteLength(content) : content.byteLength
+			size: options?.bigint ? BigInt(size) : size
 		};
 	}
 
@@ -639,6 +653,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 	}
 
 	const promises = {
+		stat: async (pathLike: FilePath, options?: StatOptions) => statSync(pathLike, options),
 		readFile: async (pathLike: FilePath, encodingOption?: EncodingOption) =>
 			readFileSync(pathLike, encodingOption),
 		writeFile: async (
