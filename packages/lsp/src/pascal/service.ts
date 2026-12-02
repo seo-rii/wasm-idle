@@ -379,7 +379,8 @@ export function createPascalWorkerService(
 				symbols.push({
 					name,
 					kind:
-						match[1].toLowerCase() === 'function' || match[1].toLowerCase() === 'procedure'
+						match[1].toLowerCase() === 'function' ||
+						match[1].toLowerCase() === 'procedure'
 							? 12
 							: 2,
 					range: { start, end },

@@ -171,7 +171,10 @@ export function createFortranWorkerService(
 					name: match[2],
 					kind: match[1].toLowerCase() === 'module' ? 2 : 12,
 					range: { start: positionAt(document.text, offset), end },
-					selectionRange: { start: positionAt(document.text, endOffset - match[2].length), end }
+					selectionRange: {
+						start: positionAt(document.text, endOffset - match[2].length),
+						end
+					}
 				});
 			}
 			return symbols;

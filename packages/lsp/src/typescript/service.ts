@@ -397,15 +397,23 @@ export function createTypeScriptWorkerService(
 					range: {
 						start: positionAt(
 							document.text,
-							child.spans.length ? Math.min(...child.spans.map((span) => span.start)) : 0
+							child.spans.length
+								? Math.min(...child.spans.map((span) => span.start))
+								: 0
 						),
 						end: positionAt(
 							document.text,
-							child.spans.reduce((end, span) => Math.max(end, span.start + span.length), 0)
+							child.spans.reduce(
+								(end, span) => Math.max(end, span.start + span.length),
+								0
+							)
 						)
 					},
 					selectionRange: {
-						start: positionAt(document.text, child.nameSpan?.start || child.spans[0]?.start || 0),
+						start: positionAt(
+							document.text,
+							child.nameSpan?.start || child.spans[0]?.start || 0
+						),
 						end: positionAt(
 							document.text,
 							(child.nameSpan?.start || child.spans[0]?.start || 0) +

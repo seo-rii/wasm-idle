@@ -12,7 +12,9 @@ describe('workspace path normalization', () => {
 		const literal = 'dir\\x.c';
 		const files = ['main.c', 'dir/x.c', literal];
 		expect(resolveCompilerDiagnosticPath(literal, 'main.c', files)).toBe(literal);
-		expect(resolveCompilerDiagnosticPath('/workspace/' + literal, 'main.c', files)).toBe(literal);
+		expect(resolveCompilerDiagnosticPath('/workspace/' + literal, 'main.c', files)).toBe(
+			literal
+		);
 	});
 
 	it.each([

@@ -186,7 +186,8 @@ function tclOutlineSource(text: string) {
 		const ch = text[i];
 		if ((literalDepth || quoted) && ch !== '\n' && ch !== '\r') code[i] = ' ';
 		if (ch === '\\') {
-			if ((literalDepth || quoted) && i + 1 < text.length && !/[\r\n]/u.test(text[i + 1])) code[i + 1] = ' ';
+			if ((literalDepth || quoted) && i + 1 < text.length && !/[\r\n]/u.test(text[i + 1]))
+				code[i + 1] = ' ';
 			wordStart = false;
 			i++;
 			continue;
@@ -207,8 +208,11 @@ function tclOutlineSource(text: string) {
 			const prefix = literalDepth ? '' : text.slice(commandStart, i).trim();
 			// Tcl evaluates these braced arguments as scripts. A top-level brace in
 			// other commands (set, list, puts, ...) quotes literal data.
-			const isScript = !literalDepth &&
-				/^(?:(?:namespace\s+(?:eval|inscope)|(?:::)?oo::(?:class\s+create|define|objdefine))\s+\S+|proc\s+\S+\s+[\s\S]+|(?:if|elseif|while|foreach|for|catch|try|else|eval)\b[\s\S]*)$/u.test(prefix);
+			const isScript =
+				!literalDepth &&
+				/^(?:(?:namespace\s+(?:eval|inscope)|(?:::)?oo::(?:class\s+create|define|objdefine))\s+\S+|proc\s+\S+\s+[\s\S]+|(?:if|elseif|while|foreach|for|catch|try|else|eval)\b[\s\S]*)$/u.test(
+					prefix
+				);
 			frames.push(isScript);
 			if (isScript) {
 				commandStart = i + 1;

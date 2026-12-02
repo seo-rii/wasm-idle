@@ -192,7 +192,7 @@ function perlOutlineSource(text: string) {
 	if (!text.includes('<<')) return text;
 	// A shift expression such as 1<<SHIFT has no heredoc terminator. Do not
 	// hide the remainder of that document when the same token spelling occurs.
-	const endings = new Set(text.split(/\r\n|[\r\n]/u).map(line => line.trimStart()));
+	const endings = new Set(text.split(/\r\n|[\r\n]/u).map((line) => line.trimStart()));
 	const pending: { label: string; indented: boolean }[] = [];
 	return text.replace(/^[^\r\n]*/gmu, (line) => {
 		const current = pending[0];
@@ -201,7 +201,8 @@ function perlOutlineSource(text: string) {
 			return ' '.repeat(line.length);
 		}
 		// Match ordinary strings and comments as units so their << is never an opener.
-		const tokens = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#[^\r\n]*|<<(~?)(?:[ \t]*(['"`])([^\r\n]*?)\2|\\?([A-Za-z_]\w*))/gu;
+		const tokens =
+			/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#[^\r\n]*|<<(~?)(?:[ \t]*(['"`])([^\r\n]*?)\2|\\?([A-Za-z_]\w*))/gu;
 		for (const token of line.matchAll(tokens)) {
 			if (token[1] === undefined) continue;
 			// A numeric left operand makes << a shift, even when a later
@@ -316,7 +317,10 @@ export function createPerlWorkerService(
 					kind: 12,
 					range: { start, end },
 					selectionRange: {
-						start: positionAt(document.text, offset + match[0].length - match[1].length),
+						start: positionAt(
+							document.text,
+							offset + match[0].length - match[1].length
+						),
 						end
 					}
 				});

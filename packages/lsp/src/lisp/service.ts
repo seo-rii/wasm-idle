@@ -175,7 +175,8 @@ function schemeOutlineSource(text: string) {
 	const masked = text.split('');
 	const frames: { quoted: boolean; first: boolean }[] = [];
 	let quoteNext = false;
-	const tokens = /#\||;[^\r\n]*|"(?:\\[\s\S]|[^"\\])*(?:"|$)|#\\(?:[a-zA-Z]+|[\s\S])|[()[\]']|[^\s()[\]';"#|]+|[^\s]/gu;
+	const tokens =
+		/#\||;[^\r\n]*|"(?:\\[\s\S]|[^"\\])*(?:"|$)|#\\(?:[a-zA-Z]+|[\s\S])|[()[\]']|[^\s()[\]';"#|]+|[^\s]/gu;
 	const comments = /#\||\|#/gu;
 	const mask = (start: number, end: number) => {
 		for (let i = start; i < end; i++) {
@@ -190,7 +191,10 @@ function schemeOutlineSource(text: string) {
 			let depth = 1;
 			while (depth) {
 				const marker = comments.exec(text);
-				if (!marker) { comments.lastIndex = text.length; break; }
+				if (!marker) {
+					comments.lastIndex = text.length;
+					break;
+				}
 				depth += marker[0] === '#|' ? 1 : -1;
 			}
 			mask(match.index, comments.lastIndex);

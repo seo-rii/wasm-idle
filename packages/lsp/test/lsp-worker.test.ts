@@ -33,7 +33,12 @@ describe('startWorkerLanguageServer', () => {
 		scope.dispatch({ type: 'init', options: {} });
 		await vi.waitFor(() => expect(scope.messages).toContainEqual({ type: 'ready' }));
 		scope.dispatch({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
-		scope.dispatch({ jsonrpc: '2.0', id: 2, method: 'workspace/symbol', params: { query: 'a' } });
+		scope.dispatch({
+			jsonrpc: '2.0',
+			id: 2,
+			method: 'workspace/symbol',
+			params: { query: 'a' }
+		});
 		await vi.waitFor(() =>
 			expect(scope.messages).toContainEqual({
 				jsonrpc: '2.0',
