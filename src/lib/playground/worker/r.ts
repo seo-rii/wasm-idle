@@ -141,7 +141,20 @@ function buildRunnerSource(activePath: string, outputPath: string) {
   }, add = TRUE)
   base::sink(output)
   base::sink(output, type = "message")
-  source(${rString(`/workspace/${normalizeWorkspacePath(activePath)}`)}, local = guest, echo = FALSE, print.eval = FALSE)
+  base::withCallingHandlers(
+    source(${rString(`/workspace/${normalizeWorkspacePath(activePath)}`)}, local = guest, echo = FALSE, print.eval = FALSE),
+    message = function(condition) {
+      base::cat(base::conditionMessage(condition), file = output)
+      base::tryInvokeRestart("muffleMessage")
+    },
+    warning = function(condition) {
+      # warn=2 promotes the warning to an error and warn=-1 suppresses it.
+      policy <- base::getOption("warn", 0L)
+      if (policy >= 2L) base::stop(base::conditionMessage(condition), call. = FALSE)
+      if (policy >= 0L) base::cat("Warning: ", base::conditionMessage(condition), "\n", sep = "", file = output)
+      base::tryInvokeRestart("muffleWarning")
+    }
+  )
 })()
 `;
 }
