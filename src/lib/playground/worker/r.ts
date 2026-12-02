@@ -209,6 +209,7 @@ self.onmessage = async (event: { data: any }) => {
 			await writeWorkspaceFile(webR, file.path, file.content);
 		}
 		await writeWorkspaceFile(webR, activePath, code);
+		await webR.evalRVoid('setwd("/workspace")');
 		await webR.FS.writeFile(
 			'/workspace/.stdin',
 			encoder.encode(readInitialStdin(code, stdin, log))
