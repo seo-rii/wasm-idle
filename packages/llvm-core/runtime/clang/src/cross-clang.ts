@@ -249,12 +249,19 @@ class SysrootFile extends File {
 		if (opened.fd_obj) {
 			opened.fd_obj.fd_allocate = denyResize;
 			opened.fd_obj.fd_filestat_set_size = denyResize;
+			opened.fd_obj.fd_pread = preadSysroot;
 		}
 		return opened;
 	}
 }
 
 function denyResize() { return wasi.ERRNO_PERM; }
+
+function preadSysroot(this: OpenFile, size: number, offset: bigint) {
+	// The private WASI descriptor's only consumer copies this view into guest memory synchronously.
+	const data = this.file.data.subarray(Number(offset), Number(offset + BigInt(size)));
+	return { ret: wasi.ERRNO_SUCCESS, data };
+}
 
 function workspaceBuffer(contents: string | Uint8Array, remaining: number): ArrayBuffer {
 	if (typeof contents === 'string') {
