@@ -14,6 +14,7 @@ const duckdbMock = vi.hoisted(() => {
 			read({ runQuery: (_id: number, sql: string) => query(sql) }, 1)
 	};
 	const db = {
+		tokenize: vi.fn(async (_sql: string) => ({ offsets: [] as number[], types: [] as number[] })),
 		connect: vi.fn(async () => connection),
 		instantiate: vi.fn(async () => {}),
 		dropFiles: vi.fn(async () => {}),
@@ -101,6 +102,17 @@ describe('DuckDB worker', () => {
 		(globalThis as any).Worker = vi.fn(function MockWorker(this: { url: string }, url: string) {
 			this.url = url;
 		});
+	});
+
+	it('emits both results and keeps delimiters inside Unicode string literals', async () => {
+		const code = "SELECT 'é;'; SELECT 23;";
+		duckdbMock.db.tokenize.mockResolvedValueOnce({offsets: [0,7,12,14,21,23], types: [4,2,3,4,1,3]});
+		const table = (value: string) => ({numCols: 1, numRows: 1, schema: {fields: [{name:'n', type: {typeId: 5}}]}, getChildAt: () => ({get: () => value})});
+		duckdbMock.query.mockResolvedValueOnce(table('é;')).mockResolvedValueOnce(table('23'));
+		await loadWorker();
+		await (globalThis as any).self.onmessage({data: {code}});
+		expect(duckdbMock.query.mock.calls.map(([sql]) => sql)).toEqual(["SELECT 'é;';", ' SELECT 23;']);
+		expect((globalThis as any).postMessage.mock.calls.map(([message]: [{output?:string}]) => message.output).filter(Boolean)).toEqual(['n\né;\n', 'n\n23\n']);
 	});
 
 	it('reports the filename of an invalid UTF-8 setup script', async () => {
