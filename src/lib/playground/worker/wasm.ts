@@ -8,7 +8,11 @@ import {
 	WASIProcExit,
 	wasi
 } from '@bjorn3/browser_wasi_shim';
-import { resolveExecutionLimits, validateExecutionWorkspace } from '@wasm-idle/core';
+import {
+	resolveExecutionLimits,
+	validateExecutionWorkspace,
+	type WorkspaceFile
+} from '@wasm-idle/core';
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
 import type { WasiInterpreterProfile } from '$lib/playground/wasiInterpreters';
@@ -144,7 +148,7 @@ function sourceFromWorkspace(
 	return file?.content || code;
 }
 
-function mountWorkspace(workspaceFiles: SandboxWorkspaceFile[]) {
+function mountWorkspace(workspaceFiles: WorkspaceFile[]) {
 	const root = new Directory(new Map());
 	for (const file of workspaceFiles) {
 		const parts = file.path.split('/');
@@ -161,7 +165,9 @@ function mountWorkspace(workspaceFiles: SandboxWorkspaceFile[]) {
 		}
 		const name = parts.at(-1)!;
 		if (directory.contents.has(name)) throw new Error(`Workspace path conflicts: ${file.path}`);
-		directory.contents.set(name, new File(encoder.encode(file.content), { readonly: true }));
+		const bytes =
+			typeof file.content === 'string' ? encoder.encode(file.content) : file.content;
+		directory.contents.set(name, new File(bytes, { readonly: true }));
 	}
 	return new PreopenDirectory('/', root.contents);
 }
