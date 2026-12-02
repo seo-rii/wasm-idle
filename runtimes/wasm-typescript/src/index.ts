@@ -632,6 +632,25 @@ function createFsModule(options: GuestRuntimeOptions) {
 }
 
 function inspectValue(value: unknown): string {
+	return inspectConsoleValue(value, new Set());
+}
+
+function inspectConsoleValue(value: unknown, seen: Set<unknown>): string {
+	if (typeof value === 'number') return Object.is(value, -0) ? '-0' : String(value);
+	if (typeof value === 'symbol') return String(value);
+	if (value instanceof Map || value instanceof Set) {
+		if (seen.has(value)) return '[Circular]';
+		seen.add(value);
+		const item = (entry: unknown) => typeof entry === 'string'
+			? "'" + entry.replaceAll('\\', '\\\\').replaceAll("'", "\\'") + "'"
+			: inspectConsoleValue(entry, seen);
+		const entries = value instanceof Map
+			? Array.from(value, ([key, val]) => item(key) + ' => ' + item(val))
+			: Array.from(value, item);
+		seen.delete(value);
+		return (value instanceof Map ? 'Map' : 'Set') + '(' + value.size + ') {' +
+			(entries.length ? ' ' + entries.join(', ') + ' ' : '') + '}';
+	}
 	if (typeof value === 'string') return value;
 	if (typeof value === 'bigint') return `${value}n`;
 	if (value instanceof Error) return value.stack || value.message;

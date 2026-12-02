@@ -1,0 +1,22 @@
+import { it, expect } from 'vitest';
+import { createTypeScriptCompiler, executeBrowserTypeScriptArtifact } from '../dist/javascript.js';
+
+async function run(code, fileName, options, language = 'javascript') {
+	const runtime = language === 'typescript' ? await import('../dist/index.js') :
+		language === 'coffeescript' ? await import('../dist/coffeescript.js') :
+		{ createTypeScriptCompiler, executeBrowserTypeScriptArtifact };
+	const compiler = await runtime.createTypeScriptCompiler();
+	const compiled = await compiler.compile({ code, fileName, language });
+	if (!compiled.success) return { diagnostics: compiled.diagnostics };
+	const { input, ...executionOptions } = options;
+	let next = input;
+	return runtime.executeBrowserTypeScriptArtifact(compiled.artifact, {
+		...executionOptions, activePath: fileName,
+		stdin() { const value = next; next = null; return value ?? null; }
+	});
+}
+
+it("preserve special numbers and collection contents in console output", async () => {
+	const result = await run("console.log(NaN,Infinity,-Infinity,-0,Symbol('id'));console.log(new Map([['x',4]]),new Set([2]));", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "NaN Infinity -Infinity -0 Symbol(id)\nMap(1) { 'x' => 4 } Set(1) { 2 }\n", exitCode: 0 });
+});
