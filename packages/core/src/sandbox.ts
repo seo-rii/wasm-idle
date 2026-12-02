@@ -229,7 +229,7 @@ const workspaceTextEncoder = new TextEncoder();
 // A broken adapter must never keep an otherwise usable binding permanently busy.
 const cancellationGraceMs = 1_000;
 
-function snapshotExecutionInputs<T extends SandboxExecutionOptions | ExecutionRequest>(
+export function snapshotExecutionInputs<T extends SandboxExecutionOptions | ExecutionRequest>(
 	options: T
 ): T {
 	const snapshot = { ...options };
@@ -237,6 +237,14 @@ function snapshotExecutionInputs<T extends SandboxExecutionOptions | ExecutionRe
 	for (const name of ['args', 'compileArgs', 'programArgs', 'breakpoints']) {
 		const value = values[name];
 		if (Array.isArray(value)) values[name] = value.slice();
+	}
+	if (values.persistentCache) values.persistentCache = { ...values.persistentCache };
+	if (values.runtimeRequirements) {
+		const requirements = values.runtimeRequirements;
+		values.runtimeRequirements = {
+			...requirements,
+			...(requirements.networkUrls && { networkUrls: [...requirements.networkUrls] })
+		};
 	}
 	if (values.debugSteppingOptions)
 		values.debugSteppingOptions = { ...values.debugSteppingOptions };

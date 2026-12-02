@@ -516,6 +516,7 @@ export {
 } from './workspace.js';
 export {
 	createPlaygroundBinding,
+	snapshotExecutionInputs,
 	type BoundSandbox,
 	type PlaygroundBinding,
 	type PlaygroundBindingOptions,
