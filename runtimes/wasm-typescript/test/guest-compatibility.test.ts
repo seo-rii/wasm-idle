@@ -100,3 +100,13 @@ it("links a renamed default binding", async () => {
 	const result = await run("import {default as fs} from 'node:fs';console.log(typeof fs.readFileSync)", "lesson.mjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "function\n", exitCode: 0 });
 });
+
+it("bind CommonJS top-level this to the module exports", async () => {
+	const result = await run("this.answer=42;console.log(this===module.exports,exports.answer);", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "true 42\n", exitCode: 0 });
+});
+
+it("uses undefined for module top-level this", async () => {
+	const result = await run("import path from 'path';console.log(this===undefined);", "lesson.mjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "true\n", exitCode: 0 });
+});

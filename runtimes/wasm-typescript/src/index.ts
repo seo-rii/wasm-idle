@@ -1166,7 +1166,8 @@ export async function executeBrowserTypeScriptArtifact(
 			);
 		}
 		options.onReady?.();
-		const execution = execute(
+		const execution = execute.call(
+			!artifact.isModule && /\.cjs$/iu.test(options.activePath || artifact.fileName) ? module.exports : undefined,
 			require,
 			module,
 			module.exports,
