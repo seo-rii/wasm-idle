@@ -245,7 +245,7 @@ end
 		} else {
 			const thread = lua.global.newThread();
 			try {
-				thread.loadString(artifact.source);
+				thread.loadString(artifact.source, '@' + artifact.fileName);
 				const args = options.args ?? [];
 				for (const argument of args) thread.pushValue(argument);
 				await thread.run(args.length);
