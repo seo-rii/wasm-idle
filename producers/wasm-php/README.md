@@ -74,3 +74,17 @@ is to build/package the extension for this exact PHP ABI and async mode, provide
 transport, and connect DBGp breakpoints, PHP stack frames and locals to the app. The current
 `startup.ts` WebSocket decorator stubs networking, so packaging the extension alone would not
 complete the transport. No PHP debug UI is enabled by this probe.
+
+### PHP terminal stream router
+
+The playground worker installs the stream router before PHP reads its ini. The
+extension keeps the native PHP opener for files such as `php://memory` and
+`php://output`. Only terminal input uses the request-local PHP reader. The
+small encoded side module ships in the worker for both JSPI and Asyncify.
+
+To regenerate it, run the following with the pinned PHP 8.4.25 source tree,
+its configured PHP.wasm headers, an Emscripten sysroot, and Clang/LLD 16.
+
+```sh
+node stream-router/build.mjs "$PHP_SOURCE" "$PHP_BUILD" "$EMSCRIPTEN_SYSROOT"
+```

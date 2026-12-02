@@ -1,3 +1,4 @@
+import { phpStreamRouter } from './phpStreamRouter.generated';
 import { PHP_PRELOAD, PHP_PRELOAD_PATH, PHP_STDIN_MESSAGE } from './phpPreload';
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
@@ -39,7 +40,8 @@ interface PhpRuntime {
 	onMessage(handler: (message: string) => string): () => Promise<void> | void;
 	mkdir(path: string): void;
 	rmdir(path: string, options?: { recursive?: boolean }): void;
-	writeFile(path: string, content: string): void;
+	readFileAsText(path: string): string;
+	writeFile(path: string, content: string | Uint8Array): void;
 	run(options: Record<string, unknown>): Promise<{
 		bytes?: Uint8Array;
 		text: string;
@@ -140,6 +142,11 @@ async function loadPhp(moduleUrl: string, log = true) {
 				throw new SupersededPhpStartup('PHP runtime startup was superseded.');
 			}
 			php = await runtime.createPhp84();
+			// PHP loads extensions from this ini on its first request. Preserve SDK defaults.
+			const extension = '/internal/shared/wasm-idle-streams.so';
+			php.writeFile(extension, Uint8Array.from(atob(phpStreamRouter), c => c.charCodeAt(0)));
+			const ini = '/internal/shared/php.ini';
+			php.writeFile(ini, php.readFileAsText(ini) + '\nextension=' + extension + '\n');
 			await connectTerminalOutput(php);
 			if (phpPromise !== operation || runtimeModuleUrl !== moduleUrl) {
 				throw new SupersededPhpStartup('PHP runtime startup was superseded.');
