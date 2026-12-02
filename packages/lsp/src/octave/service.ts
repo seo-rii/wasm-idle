@@ -196,7 +196,7 @@ export function createOctaveWorkerService(
 		documentSymbols(document) {
 			const symbols = [];
 			const functionPattern =
-				/^\s*function(?:\s+(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_]*)\s*=\s*)?\s*([A-Za-z_][A-Za-z0-9_]*)/gmu;
+				/^\s*function\b(?:\s+(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_]*)\s*=\s*)?\s*([A-Za-z_][A-Za-z0-9_]*)/gmu;
 			for (const match of document.text.matchAll(functionPattern)) {
 				const name = match[1];
 				const nameOffset = (match.index || 0) + match[0].lastIndexOf(name);
