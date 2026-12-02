@@ -688,6 +688,7 @@ function bindRuntimeAssets(
 			operationState.acceptOutput = false;
 			operationState.onDispose?.();
 			const cleanup = Promise.resolve().then(async () => {
+				if (restarting) await restarting.catch(() => undefined);
 				if (sandbox.dispose) await sandbox.dispose();
 				else await sandbox.terminate();
 			});
@@ -719,7 +720,7 @@ function bindRuntimeAssets(
 		// Only a fresh instance from binding.load() may be used after this point.
 		void dispose().catch(() => undefined);
 	};
-	let restarting = false;
+	let restarting: Promise<void> | undefined;
 	const assertAvailable = () => {
 		if (disposed) {
 			throw new RuntimeConfigurationError('Cannot use a disposed sandbox', {
@@ -762,14 +763,12 @@ function bindRuntimeAssets(
 							}
 						);
 					}
-					restarting = true;
-					try {
+					restarting = Promise.resolve().then(async () => {
 						installBoundarySinks();
 						if (target.restart) await target.restart();
 						else await target.clear();
-					} finally {
-						restarting = false;
-					}
+					}).finally(() => { restarting = undefined; });
+					await restarting;
 				};
 			}
 			if (prop === 'load') {

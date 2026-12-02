@@ -56,6 +56,24 @@ describe('playground binding lifecycle', () => {
 		expect(dispose).toHaveBeenCalledOnce();
 	});
 
+	it('orders disposal after a pending restart', async () => {
+		const gate = Promise.withResolvers<void>();
+		const events: string[] = [];
+		const binding = createPlaygroundBinding('', async () => sandboxWithLifecycle({
+		  restart: async () => { await gate.promise; events.push('restart'); },
+		  terminate: () => { events.push('dispose'); }
+		}));
+		const child = await binding.load('C');
+		const restarting = child.restart!();
+		const closing = child.dispose!();
+		await new Promise(resolve => setTimeout(resolve, 0));
+		expect(events).toEqual([]);
+		gate.resolve();
+		await Promise.all([closing, restarting]);
+		expect(events).toEqual(['restart', 'dispose']);
+		await binding.dispose();
+	});
+
 	it('does not retain failed individual disposals in binding ownership', async () => {
 		const failure = new Error('dispose failed');
 		const dispose = vi.fn(async () => {
