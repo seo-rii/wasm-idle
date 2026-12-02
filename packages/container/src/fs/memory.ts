@@ -671,6 +671,7 @@ export class MemoryFileSystem {
     if (path.endsWith('/')) throw new FsError('ENOTDIR', 'Trailing slash requires a directory');
     parent.node.children.delete(parent.name);
     node.linked = false;
+    node.ctimeMs = Date.now();
     node.parent = undefined;
     this.invalidateVersion(node);
     this.release(node);
@@ -688,6 +689,7 @@ export class MemoryFileSystem {
     if (node.children.size) throw new FsError('ENOTEMPTY', 'Directory is not empty');
     parent.node.children.delete(parent.name);
     node.linked = false;
+    node.ctimeMs = Date.now();
     node.parent = undefined;
     this.invalidateVersion(node);
     this.release(node);
@@ -721,6 +723,7 @@ export class MemoryFileSystem {
       if (old.type !== 'directory' && node.type === 'directory') throw new FsError('ENOTDIR', 'Destination is not a directory');
       if (old.children.size) throw new FsError('ENOTEMPTY', 'Destination directory is not empty');
       old.linked = false;
+      old.ctimeMs = Date.now();
       old.parent = undefined;
       this.invalidateVersion(old, true);
       this.release(old);
