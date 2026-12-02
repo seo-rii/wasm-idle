@@ -114,57 +114,6 @@ function createLuaArgBootstrap(fileName: string, args: string[]) {
 	return `arg = { ${entries.join(', ')} }`;
 }
 
-function createLuaStdinReader(stdin: BrowserLuaExecutionOptions['stdin']) {
-	let buffer = '';
-	let eof = false;
-	const readMore = () => {
-		if (eof || !stdin) return false;
-		const chunk = stdin();
-		if (chunk == null) {
-			eof = true;
-			return false;
-		}
-		buffer += String(chunk);
-		return true;
-	};
-
-	return (mode: unknown = '*l') => {
-		const normalizedMode = String(mode || '*l');
-		if (normalizedMode === '*a' || normalizedMode === 'a') {
-			while (readMore()) {}
-			const value = buffer;
-			buffer = '';
-			return value;
-		}
-
-		const numericMode =
-			typeof mode === 'number'
-				? Math.max(0, Math.trunc(mode))
-				: /^\d+$/u.test(normalizedMode)
-					? Number(normalizedMode)
-					: null;
-		if (numericMode !== null) {
-			while (buffer.length < numericMode && readMore()) {}
-			if (!buffer && eof) return null;
-			const value = buffer.slice(0, numericMode);
-			buffer = buffer.slice(numericMode);
-			return value;
-		}
-
-		while (!buffer.includes('\n') && readMore()) {}
-		if (!buffer && eof) return null;
-		const newlineIndex = buffer.indexOf('\n');
-		if (newlineIndex === -1) {
-			const value = buffer.replace(/\r$/u, '');
-			buffer = '';
-			return value || null;
-		}
-		const value = buffer.slice(0, newlineIndex).replace(/\r$/u, '');
-		buffer = buffer.slice(newlineIndex + 1);
-		return value;
-	};
-}
-
 function formatLuaValue(value: unknown) {
 	if (value === null || value === undefined) return 'nil';
 	return String(value);
@@ -243,7 +192,30 @@ export async function executeBrowserLuaArtifact(
 	const fs = (await factory.getLuaModule()).module.FS;
 	// The Wasmoon build exports the descriptor table, but not getStream().
 	const { streams } = fs as typeof fs & { streams: Parameters<typeof fs.write>[0][] };
-	const [, stdoutStream, stderrStream] = streams;
+	const [stdinStream, stdoutStream, stderrStream] = streams;
+	const read = fs.read.bind(fs);
+	const encoder = new TextEncoder();
+	let pending = new Uint8Array();
+	let cursor = 0;
+	let eof = false;
+	fs.read = (stream, buffer, offset, length, position) => {
+		if (stream !== stdinStream) return read(stream, buffer, offset, length, position);
+		if (!length || eof) return 0;
+		while (cursor === pending.length) {
+			const chunk = options.stdin?.();
+			if (chunk == null) {
+				eof = true;
+				return 0;
+			}
+			pending = encoder.encode(chunk);
+			cursor = 0;
+		}
+		const count = Math.min(length, pending.length - cursor);
+		const target = new Uint8Array(buffer.buffer, buffer.byteOffset + offset, count);
+		target.set(pending.subarray(cursor, cursor + count));
+		cursor += count;
+		return count;
+	};
 	const stdoutDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	const stderrDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	const write = fs.write.bind(fs);
@@ -263,18 +235,7 @@ export async function executeBrowserLuaArtifact(
 		lua.global.set('print', (...values: unknown[]) => {
 			stdout(`${values.map(formatLuaValue).join('\t')}\n`);
 		});
-		lua.global.set('__wasm_idle_read_stdin', createLuaStdinReader(options.stdin));
 		await lua.doString(createLuaArgBootstrap(artifact.fileName, options.args || []));
-		await lua.doString(`
-if io then
-  io.read = function(mode)
-    if mode == nil then
-      mode = "*l"
-    end
-    return __wasm_idle_read_stdin(mode)
-  end
-end
-`);
 		options.onReady?.();
 		if (options.debug) {
 			await runLuaWithMobDebug(lua, artifact.source, artifact.fileName, options.debug);
