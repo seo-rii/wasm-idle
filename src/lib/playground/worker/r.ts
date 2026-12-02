@@ -9,6 +9,7 @@ const encoder = new TextEncoder();
 let stdinBufferR: Int32Array | null = null;
 let baseUrl = '';
 let loadedBaseUrl = '';
+let loadedArgs = '[]';
 let webRPromise: Promise<WebR> | null = null;
 
 function postProgress(percent: number) {
@@ -57,14 +58,16 @@ async function writeWorkspaceFile(webR: WebR, path: string, content: string) {
 	await webR.FS.writeFile(fullPath, encoder.encode(content));
 }
 
-async function loadWebR(url: string, log = true) {
+async function loadWebR(url: string, log = true, args?: string[]) {
 	if (!url) {
 		throw new Error('R runtime is not configured. Set runtimeAssets.r.baseUrl.');
 	}
-	if (loadedBaseUrl === url && webRPromise) {
+	const argsKey = JSON.stringify(args ?? []);
+	if (loadedBaseUrl === url && webRPromise && (!args || argsKey === loadedArgs)) {
 		return await webRPromise;
 	}
 	loadedBaseUrl = url;
+	loadedArgs = argsKey;
 	webRPromise?.then((runtime) => runtime.close()).catch(() => {});
 	webRPromise = (async () => {
 		postProgress(5);
@@ -77,6 +80,7 @@ async function loadWebR(url: string, log = true) {
 			serviceWorkerUrl: url,
 			channelType: ChannelType.PostMessage,
 			interactive: false,
+			RArgs: args?.length ? ['--args', ...args] : [],
 			REnv: {
 				R_HOME: '/usr/lib/R',
 				R_ENABLE_JIT: '0'
@@ -188,7 +192,7 @@ self.onmessage = async (event: { data: any }) => {
 		}
 
 		stdinBufferR = new Int32Array(buffer);
-		const webR = await loadWebR(baseUrl, log);
+		const webR = await loadWebR(baseUrl, log, prepare ? undefined : args);
 
 		if (prepare) {
 			await webR.evalRVoid(`parse(text = ${rString(code)})`, {
