@@ -454,7 +454,10 @@ export function createOcamlWorkerService(
 		const fileName = diagnostic.fileName ?? diagnostic.file;
 		if (!fileName) return true;
 		const normalized = normalizeWorkspacePath(fileName);
-		return normalized === activePath || basename(normalized) === basename(activePath);
+		return (
+			normalized === activePath ||
+			(!normalized.includes('/') && normalized === basename(activePath))
+		);
 	};
 
 	return {
@@ -510,7 +513,7 @@ export function createOcamlWorkerService(
 				.map(diagnosticFor);
 			lastKey = key;
 			lastDiagnostics =
-				diagnostics.length || result.success
+				result.diagnostics?.length || result.success
 					? diagnostics
 					: [
 							{
