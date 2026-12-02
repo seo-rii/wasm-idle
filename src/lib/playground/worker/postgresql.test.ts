@@ -66,6 +66,12 @@ describe('PostgreSQL worker', () => {
 		expect(messages.at(-1)).toEqual({ error: expect.stringContaining('lib/setup.sql:') });
 	});
 
+	it('reports an incomplete response for a non-UTF8 client row', async () => {
+		const messages = await run("SET client_encoding='LATIN1'; SELECT convert_from(decode('e9','hex'),'LATIN1') AS name;");
+		expect(messages.at(-1)).toEqual({ error: expect.stringContaining('client_encoding') });
+		expect(messages.some((message) => message.results)).toBe(false);
+	});
+
 	it('runs real PostgreSQL and prints result sets as tab-separated tables', async () => {
 		const messages = await run(`CREATE TABLE numbers (n integer NOT NULL, label text);
 INSERT INTO numbers VALUES (4, 'four'), (5, NULL);
