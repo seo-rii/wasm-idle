@@ -985,7 +985,9 @@ self.onmessage = async (event) => {
 		runtime.interp.stdout = (text) => output(normalizeOutput(String(text)));
 		runtime.interp.stderr = (text) => output(normalizeOutput(String(text)));
 		try {
-			const result = runtime.interp.Eval(code);
+			const result = runtime.interp.Eval(
+				`::info script ${tclUtf8Expression(activePath)}; ${code}`
+			);
 			if (result) output(normalizeOutput(String(result)));
 		} catch (error) {
 			if (!(error?.name === 'ExitStatus' && error.status === 0)) {
