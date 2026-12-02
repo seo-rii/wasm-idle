@@ -122,21 +122,13 @@ const lldbForbiddenCompileArgPrefixes = [
 
 export type { ClangSourceLanguage } from '../../core/src/clang-profile.js';
 
-const toUtf8 = (text: string) => {
-	const surrogate = encodeURIComponent(text);
-	let result = '';
-	for (let i = 0; i < surrogate.length;) {
-		const character = surrogate[i];
-		i += 1;
-		if (character == '%') {
-			const hex = surrogate.substring(i, (i += 2));
-			if (hex) result += String.fromCharCode(parseInt(hex, 16));
-		} else {
-			result += character;
-		}
-	}
-	return result;
-};
+const sourceEncoder = new TextEncoder();
+
+function encodeSource(text: string) {
+	// TextEncoder would silently replace an unpaired UTF-16 surrogate.
+	if (/\p{Surrogate}/u.test(text)) throw new URIError('URI malformed');
+	return sourceEncoder.encode(text);
+}
 
 function maskDebugSyntax(line: string, startsInBlockComment: boolean) {
 	const masked = [...line];
@@ -540,7 +532,7 @@ class Clang {
 			if (safePath.startsWith('include/') || safePath.startsWith('lib/clang/'))
 				this.workspaceOverridesSystemHeaders = true;
 			this.addWorkspaceDirectories(safePath, addedDirectories);
-			this.memfs.addFile(safePath, toUtf8(file.content));
+			this.memfs.addFile(safePath, encodeSource(file.content));
 		}
 	}
 
@@ -1516,7 +1508,7 @@ class Clang {
 		if (typeof options.transformSource === 'function') {
 			source = options.transformSource(source);
 		}
-		const code = toUtf8(source);
+		const code = encodeSource(source);
 
 		const needsCppSysroot = language !== 'C' || hasUnknownLanguageOverride(compileArgs);
 		await (needsCppSysroot ? this.ensureCppSysroot() : this.ready);
