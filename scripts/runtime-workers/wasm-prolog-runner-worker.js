@@ -727,7 +727,8 @@ self.onmessage = async (event) => {
 		const goal = swipl.prolog.query(query);
 		try {
 			const result = goal.once();
-			if (result === false) throw new Error('Prolog goal failed.');
+			if (result?.error) throw new Error(result.message || 'Prolog goal raised an exception.');
+			if (result === false || result?.success === false) throw new Error('Prolog goal failed.');
 		} finally {
 			goal.close?.();
 		}
