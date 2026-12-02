@@ -149,7 +149,7 @@ function buildRunnerSource(activePath, args, hasInjectedStdin) {
 	return [
 		`__wasm_idle_argv__ = {${argsSource}};`,
 		hasInjectedStdin
-			? `stdin = fopen(${octaveString('/workspace/.wasm-idle-stdin')}, 'r');`
+			? `stdin = fopen(${octaveString('/tmp/wasm-idle-stdin')}, 'r');`
 			: '',
 		`source(${octaveString(`/workspace/${normalizedActivePath}`)});`
 	]
@@ -303,7 +303,7 @@ self.onmessage = async (event) => {
 						writeFile(FS, `/workspace/${normalized}`, file.content || '');
 					}
 					if (hasInjectedStdin) {
-						writeFile(FS, '/workspace/.wasm-idle-stdin', stdin);
+						writeFile(FS, '/tmp/wasm-idle-stdin', stdin);
 					}
 					const normalizedActivePath = normalizePath(activePath) || 'main.m';
 					writeFile(FS, `/workspace/${normalizedActivePath}`, code || '');
