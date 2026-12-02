@@ -328,3 +328,14 @@ describe('executeWasmIdleInNode', () => {
 		expect(dispose).toHaveBeenCalledOnce();
 	});
 });
+
+it('delivers complete stdin through execution options when write is unavailable', async () => {
+	const sandbox = createSandbox(async (_code, _prepare, _log, _progress, _args, options) =>
+		typeof options?.stdin === 'string' ? options.stdin : false
+	);
+	const result = await runWasmIdleInNode({
+		language: 'C', code: '', stdin: 'hello', loadSandbox: async () => sandbox
+	});
+	expect(result).toMatchObject({ ok: true, result: 'hello' });
+	expect(sandbox.eof).not.toHaveBeenCalled();
+});
