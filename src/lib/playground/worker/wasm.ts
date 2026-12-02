@@ -18,14 +18,18 @@ import { limitWasmMemory } from '../wasmMemory.js';
 
 declare var self: any;
 
+function formatNumber(value: number | bigint): string {
+	return Object.is(value, -0) ? '-0' : String(value);
+}
+
 function numericResult(value: unknown): string | undefined {
-	if (typeof value === 'number' || typeof value === 'bigint') return String(value);
+	if (typeof value === 'number' || typeof value === 'bigint') return formatNumber(value);
 	if (
 		Array.isArray(value) &&
 		value.length &&
 		value.every((item) => typeof item === 'number' || typeof item === 'bigint')
 	) {
-		return value.map(String).join(', ');
+		return value.map(formatNumber).join(', ');
 	}
 	return undefined;
 }
