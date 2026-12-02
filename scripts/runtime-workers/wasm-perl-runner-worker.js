@@ -604,7 +604,21 @@ function postOutput(text) {
 	if (text) self.postMessage({ output: text });
 }
 
-function createHostModule(runtimePreflight, code, args, stdinReader, activePath, settle) {
+function mountWorkspaceFiles(module, files, activePath) {
+	for (const { path, content } of files) {
+		if (path === activePath) continue;
+		const parts = path.split('/');
+		if (parts.some((part) => !part || part === '.' || part === '..' || part.includes('\0'))) {
+			throw new Error('Invalid workspace path: ' + path);
+		}
+		const name = parts.pop();
+		const directory = '/' + parts.join('/');
+		if (parts.length) module.FS_createPath('/', parts.join('/'), true, true);
+		module.FS_createDataFile(directory, name, typeof content === 'string' ? encoder.encode(content) : content, true, true);
+	}
+}
+
+function createHostModule(runtimePreflight, code, args, stdinReader, activePath, workspaceFiles, settle) {
 	let stdoutBuffer = '';
 	let stderrBuffer = '';
 	const flushStdout = () => {
@@ -665,6 +679,7 @@ function createHostModule(runtimePreflight, code, args, stdinReader, activePath,
 		},
 		onRuntimeInitialized() {
 			try {
+				mountWorkspaceFiles(module, workspaceFiles, activePath);
 				const fileBaseName = activePath.split('/').pop() || 'main.pl';
 				const fileName = `/tmp/${fileBaseName}`;
 				try {
@@ -691,7 +706,7 @@ function createHostModule(runtimePreflight, code, args, stdinReader, activePath,
 	return module;
 }
 
-async function runVerifiedWebPerl(runtimePreflight, code, args, stdinReader, activePath) {
+async function runVerifiedWebPerl(runtimePreflight, code, args, stdinReader, activePath, workspaceFiles) {
 	const previousModule = snapshotModuleGlobal();
 	let failure;
 	try {
@@ -706,6 +721,7 @@ async function runVerifiedWebPerl(runtimePreflight, code, args, stdinReader, act
 			args,
 			stdinReader,
 			activePath,
+			workspaceFiles,
 			settle
 		);
 		assignModule(module, 'WebPerl host Module could not be installed');
@@ -744,6 +760,7 @@ self.onmessage = async (event) => {
 		stdin,
 		stdinChannel,
 		activePath = 'main.pl',
+		workspaceFiles = [],
 		log
 	} = event.data || {};
 	try {
@@ -759,7 +776,7 @@ self.onmessage = async (event) => {
 		}
 		const stdinReader = createStdinReader(stdin, stdinChannel);
 		const verified = await verifyRuntimePreflight(runtimePreflight, maxAssetBytes);
-		await runVerifiedWebPerl(verified, code, args, stdinReader, activePath);
+		await runVerifiedWebPerl(verified, code, args, stdinReader, activePath, workspaceFiles);
 		if (log) console.log('[wasm-idle:perl-worker] run settled');
 		self.postMessage({ results: true });
 	} catch (error) {
