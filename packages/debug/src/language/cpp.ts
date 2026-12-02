@@ -4,6 +4,6 @@ import type { DebugLanguageAdapter } from './types.js';
 
 export const cppDebugLanguageAdapter: DebugLanguageAdapter = {
 	id: 'cpp',
-	evaluateExpression: evaluateDebugExpression,
+	evaluateExpression: (expression, locals) => evaluateDebugExpression(expression, locals, 'cpp'),
 	selectInlineLocals: selectInlineDebugLocals
 };
