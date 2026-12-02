@@ -147,8 +147,8 @@ export default class ArtifactRuntime extends Runtime {
 		this.debugInterruptBuffer = interruptBuffer;
 		this.debugWatchBuffer = watchBuffer;
 		this.debugWatchResultBuffer = watchResultBuffer;
+		// The snapshot includes the active source at its resolved input path.
 		const key = JSON.stringify({
-			code,
 			input,
 			wasm,
 			language,
