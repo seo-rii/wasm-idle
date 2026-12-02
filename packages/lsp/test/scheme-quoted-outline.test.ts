@@ -14,5 +14,5 @@ it('skips definitions used as quoted data', async () => {
 		publishDiagnostics() {}
 	};
 	const service = createLispWorkerService();
-	expect(await service.documentSymbols?.(document, context)).toMatchObject([{ name: 'real' }]);
+	expect(await service.documentSymbols?.(document, context)).toMatchObject([{ name: 'real', range: { start: { line: 5, character: 0 } } }]);
 });

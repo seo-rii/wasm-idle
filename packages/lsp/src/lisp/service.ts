@@ -412,7 +412,7 @@ export function createLispWorkerService(
 			const symbols = [];
 			const source = schemeOutlineSource(document.text);
 			const pattern =
-				/^\s*\(define\s+(?:\(\s*)?([A-Za-z_*+\-!?/<>=][A-Za-z0-9_*+\-!?/<>=]*)/gmu;
+				/^[ \t]*\(define\s+(?:\(\s*)?([A-Za-z_*+\-!?/<>=][A-Za-z0-9_*+\-!?/<>=]*)/gmu;
 			for (const match of source.matchAll(pattern)) {
 				const offset = match.index || 0;
 				const start = positionAt(document.text, offset);
