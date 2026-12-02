@@ -1,3 +1,4 @@
+import { sqlField } from './sqlField';
 import type { AsyncDuckDBConnection } from '@duckdb/duckdb-wasm';
 import type { WorkspaceFile } from '@wasm-idle/core';
 import { workspaceFileError } from '$lib/playground/options';
@@ -137,9 +138,9 @@ function formatTable(table: {
 		}
 		return (row: number) => stringifyCell(vector?.get(row), type);
 	});
-	const lines = [fields.map((field) => field.name).join('\t')];
+	const lines = [fields.map((field) => sqlField(field.name)).join('\t')];
 	for (let row = 0; row < table.numRows; row++) {
-		lines.push(readers.map((read) => read(row)).join('\t'));
+		lines.push(readers.map((read) => sqlField(read(row))).join('\t'));
 	}
 	return `${lines.join('\n')}\n`;
 }

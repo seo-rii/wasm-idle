@@ -1,3 +1,4 @@
+import { sqlField } from './sqlField';
 import type { WorkspaceFile } from '@wasm-idle/core';
 import { workspaceFileError } from '$lib/playground/options';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
@@ -165,11 +166,11 @@ function renderMessages(messages: PostgresqlProtocolMessage[]) {
 		switch (message.name) {
 			case 'rowDescription':
 				chunks.push(
-					`${((message.fields || []) as { name: string }[]).map((field) => field.name).join('\t')}\n`
+					`${((message.fields || []) as { name: string }[]).map((field) => sqlField(field.name)).join('\t')}\n`
 				);
 				break;
 			case 'dataRow':
-				chunks.push(`${(message.fields || []).map(stringifyCell).join('\t')}\n`);
+				chunks.push(`${(message.fields || []).map(value => sqlField(stringifyCell(value))).join('\t')}\n`);
 				break;
 			case 'copyData':
 				if (message.chunk) chunks.push(decoder.decode(message.chunk));
