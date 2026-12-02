@@ -85,3 +85,8 @@ it("use JavaScript module strict semantics for builtin imports", async () => {
 	const result = await run("import path from 'node:path';console.log(path.sep,(function(){return this===undefined})());", "lesson.mjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "/ true\n", exitCode: 0 });
 });
+
+it("provide stable namespace objects for builtin imports", async () => {
+	const result = await run("import * as fs from 'node:fs';import * as also from 'fs';console.log(typeof fs.default.readFileSync,Object.isExtensible(fs),fs===also);", "lesson.mjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "function false true\n", exitCode: 0 });
+});

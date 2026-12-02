@@ -144,6 +144,8 @@ function rewriteNodeBuiltinImports(
 			if (NODE_BUILTIN_SPECIFIERS.has(specifier)) {
 				const requireCall = `${requireParameter}(${JSON.stringify(specifier)})`;
 				const statements = node.specifiers.map((binding) => {
+					if (binding.type === 'ImportNamespaceSpecifier')
+						return `const ${binding.local.name} = ${requireParameter}.namespace(${JSON.stringify(specifier)});`;
 					if (binding.type !== 'ImportSpecifier') {
 						return `const ${binding.local.name} = ${requireCall};`;
 					}
@@ -1004,11 +1006,27 @@ function createRequire(options: GuestRuntimeOptions, requestExit: (code: number)
 		'node:process': processModule
 	};
 
+	const namespaces = new Map<object, Record<string, unknown>>();
+	function requireBuiltin(specifier: string) {
+		if (Object.hasOwn(modules, specifier)) return modules[specifier] as Record<string, unknown>;
+		throw makeNodeError('MODULE_NOT_FOUND', 'require', specifier);
+	}
+	requireBuiltin.namespace = (specifier: string) => {
+		const exports = requireBuiltin(specifier);
+		let namespace = namespaces.get(exports);
+		if (!namespace) {
+			namespace = Object.create(null) as Record<string, unknown>;
+			for (const key of Object.keys(exports))
+				Object.defineProperty(namespace, key, { enumerable: true, get: () => exports[key] });
+			Object.defineProperty(namespace, 'default', { enumerable: true, value: exports });
+			Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' });
+			Object.preventExtensions(namespace);
+			namespaces.set(exports, namespace);
+		}
+		return namespace;
+	};
 	return {
-		require(specifier: string) {
-			if (Object.hasOwn(modules, specifier)) return modules[specifier];
-			throw makeNodeError('MODULE_NOT_FOUND', 'require', specifier);
-		},
+		require: requireBuiltin,
 		processModule
 	};
 }
