@@ -103,6 +103,15 @@ describe('DuckDB worker', () => {
 		});
 	});
 
+	it('reports the filename of an invalid UTF-8 setup script', async () => {
+		const workspaceFiles = [{ path: 'lib/setup.sql', content: Uint8Array.of(0xff) }];
+		await loadWorker();
+		await (globalThis as any).self.onmessage({ data: { code: 'SELECT 1', workspaceFiles } });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({
+			error: expect.stringContaining('lib/setup.sql:')
+		});
+	});
+
 	it('runs a custom provider that exposes only the original DuckDB and bundles exports', async () => {
 		const provider = await importRuntimeModuleMock();
 		const { queryDuckDbResult: _result, ...legacy } = provider;

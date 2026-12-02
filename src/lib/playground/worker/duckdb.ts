@@ -1,3 +1,4 @@
+import { workspaceSqlError } from './workspaceSqlError';
 import type { AsyncDuckDBConnection } from '@duckdb/duckdb-wasm';
 import type { WorkspaceFile } from '@wasm-idle/core';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
@@ -187,7 +188,7 @@ async function registerWorkspaceFiles(
 					sql = new TextDecoder('utf-8', { fatal: true }).decode(content);
 				} catch (error) {
 					if (isDatabasePath) continue;
-					throw error;
+					throw workspaceSqlError(normalizedPath, error);
 				}
 				setupSql.push({ path: normalizedPath, content: sql });
 			}
@@ -253,7 +254,7 @@ self.onmessage = async (event: { data: any }) => {
 				try {
 					await connection.query(setup.content);
 				} catch (error) {
-					throw new Error(`${setup.path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+					throw workspaceSqlError(setup.path, error);
 				}
 			}
 			postMessage({

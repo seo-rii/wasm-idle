@@ -1,3 +1,4 @@
+import { workspaceSqlError } from './workspaceSqlError';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
 
 declare var self: any;
@@ -97,7 +98,7 @@ function loadWorkspaceFiles(
 				: new TextDecoder('utf-8', { fatal: true }).decode(file.content);
 			db.exec(sql);
 		} catch (error) {
-			throw new Error(`${normalizedPath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+			throw workspaceSqlError(normalizedPath, error);
 		}
 	}
 }

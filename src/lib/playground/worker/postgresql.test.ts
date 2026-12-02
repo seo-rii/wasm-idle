@@ -60,6 +60,12 @@ describe('PostgreSQL worker', () => {
 		postMessageMock.mockClear();
 	});
 
+	it('reports the filename of an invalid UTF-8 setup script', async () => {
+		const workspaceFiles = [{ path: 'lib/setup.sql', content: Uint8Array.of(0xff) }];
+		const messages = await run('SELECT 1', { workspaceFiles });
+		expect(messages.at(-1)).toEqual({ error: expect.stringContaining('lib/setup.sql:') });
+	});
+
 	it('runs real PostgreSQL and prints result sets as tab-separated tables', async () => {
 		const messages = await run(`CREATE TABLE numbers (n integer NOT NULL, label text);
 INSERT INTO numbers VALUES (4, 'four'), (5, NULL);
