@@ -4,11 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const fixtureKey = '__wasm_idle_r_stdin_fixture';
 // The worker appends `webr.js` to its base URL; the trailing `//` turns that suffix into a comment.
 const webRModuleSource = `
-const fixture = globalThis[${JSON.stringify(fixtureKey)}];
+
 export const ChannelType = { PostMessage: 'post-message' };
 export class WebR {
 	constructor() {
-		return fixture.webR;
+		return globalThis[${JSON.stringify(fixtureKey)}].webR;
 	}
 }
 //`;
@@ -48,6 +48,18 @@ describe('R worker terminal stdin', () => {
 
 	afterEach(() => {
 		delete (globalThis as any)[fixtureKey];
+	});
+
+	it('publishes prior stdout and then reports a captured error', async () => {
+		const webR = (globalThis as any)[fixtureKey].webR;
+		webR.globalShelter.captureR = async () => ({
+			output: [{ type: 'stdout', data: 'before' }, { type: 'error', data: {} }]
+		});
+		webR.evalRString = async () => 'ordinary failure';
+		await send({ code: 'stop("ordinary failure")', stdin: '', buffer: new SharedArrayBuffer(4096) });
+		const messages = vi.mocked(postMessage).mock.calls.map(([message]) => message);
+		expect(messages.findIndex(m => m.output?.startsWith('before'))).toBeGreaterThanOrEqual(0);
+		expect(messages.at(-1)).toEqual({ error: 'ordinary failure' });
 	});
 
 	it('writes every terminal chunk received before EOF to the stdin file', async () => {

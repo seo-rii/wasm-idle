@@ -213,10 +213,19 @@ self.onmessage = async (event: { data: any }) => {
 			captureConditions: true,
 			captureGraphics: false,
 			withAutoprint: false,
-			throwJsException: true
+			throwJsException: false
 		});
-		emitCapturedOutput(captured.output || []);
-		await webR.globalShelter.purge();
+		try {
+			const output = captured.output || [];
+			const failure = output.findIndex((entry) => entry.type === 'error');
+			emitCapturedOutput(failure < 0 ? output : output.slice(0, failure));
+			if (failure >= 0) {
+				const condition = output[failure].data;
+				throw new Error(await webR.evalRString('conditionMessage(condition)', { env: { condition } }));
+			}
+		} finally {
+			await webR.globalShelter.purge();
+		}
 		if (log) {
 			console.log(`[wasm-idle:r-worker] eval settled output=${captured.output?.length || 0}`);
 		}
