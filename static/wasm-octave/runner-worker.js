@@ -155,6 +155,13 @@ function isKnownOctaveShutdownError(value) {
 
 function finishSuccess() {
 	if (!currentRun || currentRun.sent) return;
+	if (currentRun.statusFile && fileExists(self.FS, currentRun.statusFile)) {
+		const status = Number(self.FS.readFile(currentRun.statusFile, { encoding: 'utf8' }));
+		if (status !== 0) {
+			finishError(new Error(`Octave exited with status ${status}.`));
+			return;
+		}
+	}
 	currentRun.sent = true;
 	postProgress(100);
 	self.postMessage({ results: true });
@@ -221,6 +228,11 @@ self.onmessage = async (event) => {
 		userError: ''
 	};
 
+	const runDirectory = '/tmp/wasm-idle-octave-' + crypto.randomUUID();
+	const entry = normalizePath(activePath) || 'main.m';
+	const driver = runDirectory + '/' + basename(entry);
+	const statusFile = runDirectory + '/exit-status';
+	const quote = (text) => "'" + text.replaceAll("'", "''") + "'";
 	try {
 		postProgress(2);
 		const manifest = await loadManifest(manifestUrl);
@@ -239,7 +251,7 @@ self.onmessage = async (event) => {
 				'--quiet',
 				'--no-init-file',
 				'--',
-				'/workspace/' + (normalizePath(activePath) || 'main.m'),
+				driver,
 				...args
 			],
 			thisProgram: '/bin/octave-cli-10.3.0',
@@ -286,6 +298,37 @@ self.onmessage = async (event) => {
 					}
 					const normalizedActivePath = normalizePath(activePath) || 'main.m';
 					writeFile(FS, `/workspace/${normalizedActivePath}`, code || '');
+					// This packaged Octave aborts during final teardown, before its
+					// C exit status reaches Emscripten. Record explicit guest exits
+					// before invoking Octave's real termination primitive.
+					const helperDirectory = runDirectory + '/functions';
+					for (const name of ['exit', 'quit']) {
+						writeFile(FS, helperDirectory + '/' + name + '.m', `function ${name}(varargin)
+  value = 0;
+  if (!isempty(varargin) && isnumeric(varargin{1}) && isscalar(varargin{1}))
+    value = fix(varargin{1});
+  endif
+  fid = fopen(${quote(statusFile)}, 'w');
+  fprintf(fid, '%d', value);
+  fclose(fid);
+  try
+    builtin('${name}', varargin{:});
+  catch err
+    unlink(${quote(statusFile)});
+    rethrow(err);
+  end_try_catch
+  unlink(${quote(statusFile)});
+endfunction
+`);
+					}
+					writeFile(FS, driver, `state = warning('query', 'Octave:shadowed-function');
+warning('off', 'Octave:shadowed-function');
+addpath(${quote(helperDirectory)});
+warning(state.state, 'Octave:shadowed-function');
+clear state;
+source(${quote('/workspace/' + entry)});
+`);
+					currentRun.statusFile = statusFile;
 					FS.chdir('/workspace');
 					postProgress(20);
 				}
