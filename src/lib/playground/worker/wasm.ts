@@ -184,7 +184,7 @@ function decodeHex(value: string) {
 
 function decodeWasmBytes(source: string) {
 	const withoutComments = source
-		.split(/\r?\n/u)
+		.split(/\r\n|[\r\n]/u)
 		.filter((line) => !line.trimStart().startsWith('#'))
 		.join('\n')
 		.trim();

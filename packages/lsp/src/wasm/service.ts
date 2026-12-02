@@ -51,7 +51,7 @@ function decodeHex(value: string) {
 
 export function decodeWasmSource(source: string) {
 	const withoutComments = source
-		.split(/\r?\n/u)
+		.split(/\r\n|[\r\n]/u)
 		.filter((line) => !line.trimStart().startsWith('#'))
 		.join('\n')
 		.trim();
@@ -200,7 +200,7 @@ export function createWasmWorkerService(): WorkerLanguageService {
 		},
 		formatting(document) {
 			const trimmed = document.text
-				.split(/\r?\n/u)
+				.split(/\r\n|[\r\n]/u)
 				.map((line) => line.trim())
 				.filter(Boolean)
 				.join('\n');
