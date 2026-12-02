@@ -6,7 +6,19 @@ it('ignores procedure-looking lines inside braced data', async () => {
 		uri: 'file:///workspace/main.tcl',
 		languageId: 'tcl',
 		version: 1,
-		text: 'set sample {\nproc fake {} {}\n}\nnamespace eval a {\nproc real {} {}\n}'
+		text: [
+			'set bare abc{',
+			'set bare foo"bar',
+			'set sample {',
+			'proc fake {} {}',
+			'}',
+			'set quoted "',
+			'proc also_fake {} {}',
+			'"',
+			'namespace eval a {',
+			'proc real {} {}',
+			'}'
+		].join('\n')
 	};
 	const context = {
 		documents: new Map([[document.uri, document]]),

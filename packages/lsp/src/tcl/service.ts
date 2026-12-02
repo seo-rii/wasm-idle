@@ -181,29 +181,39 @@ function tclOutlineSource(text: string) {
 	let literalDepth = 0;
 	let commandStart = 0;
 	let quoted = false;
+	let wordStart = true;
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i];
-		if (literalDepth && ch !== '\n' && ch !== '\r') code[i] = ' ';
+		if ((literalDepth || quoted) && ch !== '\n' && ch !== '\r') code[i] = ' ';
 		if (ch === '\\') {
-			if (literalDepth && i + 1 < text.length && !/[\r\n]/u.test(text[i + 1])) code[i + 1] = ' ';
+			if ((literalDepth || quoted) && i + 1 < text.length && !/[\r\n]/u.test(text[i + 1])) code[i + 1] = ' ';
+			wordStart = false;
 			i++;
 			continue;
 		}
-		if (!literalDepth && ch === '"') quoted = !quoted;
+		if (!literalDepth && ch === '"' && (quoted || wordStart)) {
+			quoted = !quoted;
+			wordStart = false;
+			continue;
+		}
 		if (quoted) continue;
+		const startsWord = wordStart;
+		wordStart = /[ \t\n\r;]/u.test(ch);
 		if (!literalDepth && ch === '#' && !text.slice(commandStart, i).trim()) {
 			while (i + 1 < text.length && !/[\r\n]/u.test(text[i + 1])) i++;
 			continue;
 		}
-		if (ch === '{') {
-			const prefix = text.slice(commandStart, i).trim();
+		if (ch === '{' && (literalDepth || startsWord)) {
+			const prefix = literalDepth ? '' : text.slice(commandStart, i).trim();
 			// Tcl evaluates these braced arguments as scripts. A top-level brace in
 			// other commands (set, list, puts, ...) quotes literal data.
 			const isScript = !literalDepth &&
 				/^(?:(?:namespace\s+(?:eval|inscope)|(?:::)?oo::(?:class\s+create|define|objdefine))\s+\S+|proc\s+\S+\s+[\s\S]+|(?:if|elseif|while|foreach|for|catch|try|else|eval)\b[\s\S]*)$/u.test(prefix);
 			frames.push(isScript);
-			if (isScript) commandStart = i + 1;
-			else literalDepth++;
+			if (isScript) {
+				commandStart = i + 1;
+				wordStart = true;
+			} else literalDepth++;
 		} else if (ch === '}' && frames.length) {
 			if (!frames.pop()) literalDepth--;
 		} else if (!literalDepth && (ch === '\n' || ch === '\r' || ch === ';')) {
