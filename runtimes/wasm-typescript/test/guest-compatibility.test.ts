@@ -55,3 +55,8 @@ it("validate read encodings before consuming input or opening files", async () =
 	const result = await run("const f=require('fs');try{f.readFileSync(0,'invalid-codec')}catch(e){console.log(e.code)}console.log(f.readFileSync(0,'utf8'));", "lesson.cjs", {"input": "alpha"}, "javascript");
 	expect(result).toMatchObject({ stdout: "ERR_INVALID_ARG_VALUE\nalpha\n", exitCode: 0 });
 });
+
+it("validate binary write encodings before changing virtual files", async () => {
+	const result = await run("const f=require('fs');f.writeFileSync('note','A');try{f.writeFileSync('note',Uint8Array.of(66),{encoding:'utf77'})}catch(e){console.log(e.code)}console.log(f.readFileSync('note','utf8'));", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "ERR_INVALID_ARG_VALUE\nA\n", exitCode: 0 });
+});

@@ -359,9 +359,10 @@ type EncodingOption =
 	| undefined;
 
 function resolveEncoding(option: EncodingOption): BufferEncoding | null {
-	if (typeof option === 'string') return option;
-	if (option && typeof option === 'object') return option.encoding ?? null;
-	return null;
+	const encoding = typeof option === 'string' ? option : option?.encoding ?? null;
+	if (encoding !== null && !Buffer.isEncoding(encoding))
+		throw Object.assign(new TypeError('Unknown encoding: ' + encoding), { code: 'ERR_INVALID_ARG_VALUE' });
+	return encoding;
 }
 
 type FilePath = string | number | URL | Uint8Array;
@@ -507,8 +508,6 @@ function createFsModule(options: GuestRuntimeOptions) {
 
 	function readFileSync(pathLike: FilePath, encodingOption?: EncodingOption) {
 		const encoding = resolveEncoding(encodingOption);
-		if (encoding !== null && !Buffer.isEncoding(encoding))
-			throw Object.assign(new TypeError('Unknown encoding: ' + encoding), { code: 'ERR_INVALID_ARG_VALUE' });
 		const flag = typeof encodingOption === 'object' ? encodingOption?.flag ?? 'r' : 'r';
 		if (!/^(?:r[s]?|sr|w[x]?|xw|a[xs]?|[xs]a)\+?$/.test(flag))
 			throw makeNodeError('ERR_INVALID_ARG_VALUE', 'open', toFileString(pathLike));
@@ -530,7 +529,8 @@ function createFsModule(options: GuestRuntimeOptions) {
 	}
 
 	function fileBytes(data: string | ArrayBufferView, option?: EncodingOption) {
-		if (typeof data === 'string') return Buffer.from(data, resolveEncoding(option) ?? 'utf8');
+		const encoding = resolveEncoding(option);
+		if (typeof data === 'string') return Buffer.from(data, encoding ?? 'utf8');
 		if (!ArrayBuffer.isView(data)) {
 			throw Object.assign(
 				new TypeError('File data must be a string or an ArrayBuffer view'),
