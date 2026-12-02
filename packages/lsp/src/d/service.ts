@@ -140,6 +140,14 @@ const D_BUILTINS = [
 	'writeln'
 ] as const;
 
+const D_SYMBOL_KINDS: Record<string, number> = {
+	class: 5,
+	interface: 11,
+	enum: 10,
+	struct: 23,
+	union: 23
+};
+
 const D_HOVER: Record<string, string> = {
 	class: 'Declares a reference type.',
 	enum: 'Declares an enum or manifest constant.',
@@ -371,7 +379,7 @@ export function createDWorkerService(
 			const pattern =
 				/^[ \t]*(?!(?:return|throw|new|case|else|assert)\b)(?:(?:public|private|protected|static|extern|export|final|override|nothrow|pure|@safe|@trusted|@nogc)\s+)*(?:(class|struct|interface|enum|union)\s+([A-Za-z_][A-Za-z0-9_]*)|(?:[A-Za-z_][A-Za-z0-9_.!\[\]]*\s+)+([A-Za-z_][A-Za-z0-9_]*)\s*\()/gmu;
 			for (const match of document.text.matchAll(pattern)) {
-				const kind = match[1] ? 5 : 12;
+				const kind = D_SYMBOL_KINDS[match[1]] ?? 12;
 				const name = match[2] || match[3];
 				const nameOffset = (match.index || 0) + match[0].lastIndexOf(name);
 				const start = positionAt(document.text, nameOffset);
