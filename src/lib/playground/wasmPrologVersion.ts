@@ -26,6 +26,6 @@ export const WASM_PROLOG_RUNTIME_PROFILE = {
 } as const;
 export const WASM_PROLOG_ASSET_VERSION = WASM_PROLOG_RUNTIME_PROFILE.manifestFingerprint;
 export const WASM_PROLOG_RUNNER_RECEIPT = {
-	bytes: 25728,
-	sha256: '3f30582ec19cf430e6d2f7e9d544cc0f766accc7361f0a3fbb427bcdb7d0298b'
+	bytes: 25756,
+	sha256: '61035488a83cce60344883fe96d09c003f7f9613d540bd381292b8b2ecb7e296'
 } as const;

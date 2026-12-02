@@ -660,6 +660,7 @@ self.onmessage = async (event) => {
 		stdin,
 		stdinChannel,
 		activePath = 'main.prolog',
+		args = [],
 		workspaceFiles = [],
 		diagnose = false,
 		log
@@ -705,7 +706,7 @@ self.onmessage = async (event) => {
 			manifestFingerprint
 		);
 		swipl = await createSwipl({
-			arguments: ['-q'],
+			arguments: ['-q', '--', ...args],
 			print(text) {
 				const output = String(text);
 				if (diagnose) diagnosticOutput += `${output}\n`;
