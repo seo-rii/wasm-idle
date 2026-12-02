@@ -59,7 +59,7 @@ export function useWasmIdlePlayground(
 		current.value = createBinding();
 		disposeInBackground(previous.dispose);
 	};
-	const stopInputs = watch([() => unref(runtimeAssets), () => unref(loadSandbox)], replaceBinding, { flush: 'sync' });
+	const stopInputs = watch([() => unref(runtimeAssets), () => unref(loadSandbox)], replaceBinding, { flush: 'sync', deep: true });
 	const stopOptions = watch(() => unref(options), replaceBinding, { flush: 'sync', deep: true });
 	const stop = () => { stopInputs(); stopOptions(); };
 	if (getCurrentScope()) {
