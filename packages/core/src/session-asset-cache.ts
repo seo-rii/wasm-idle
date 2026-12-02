@@ -1,3 +1,5 @@
+import { waitForRuntimeAssetOperation } from './runtime-asset-operation.js';
+
 type SharedAssetOperation = {
 	controller: AbortController;
 	promise: Promise<unknown>;
@@ -105,7 +107,14 @@ export class RuntimeAssetCache {
 			) {
 				return Promise.resolve().then(() => {
 					if (signal.aborted) throw abortReason(signal);
-					return start(signal, (progress) => onProgress?.(progress));
+					return waitForRuntimeAssetOperation(start(signal, (progress) => {
+							if (signal.aborted) return;
+							try {
+								onProgress?.(progress);
+							} catch {
+								// Progress is advisory even when no shared slot is available.
+							}
+						}), signal);
 				});
 			}
 			const pending: SharedAssetOperation = {
