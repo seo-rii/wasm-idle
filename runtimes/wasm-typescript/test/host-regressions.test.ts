@@ -321,6 +321,17 @@ it('write the exact byte range of DataView and typed array inputs', async () => 
 	expect(result).toEqual({ stdout: '42\n', stderr: '', exitCode: 0 });
 });
 
+it('strip matching suffixes in path.basename', async () => {
+	const compiled = await compileTypeScript({
+		code: "const path=require('path');console.log(path.basename('src/run.test.js','.js'));console.log(path.basename('src/test','.js'));",
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {});
+	expect(result).toEqual({ stdout: 'run.test\ntest\n', stderr: '', exitCode: 0 });
+});
+
 it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
 	const compiled = await compileTypeScript({
 		language: 'javascript',

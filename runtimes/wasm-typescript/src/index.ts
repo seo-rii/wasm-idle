@@ -289,11 +289,14 @@ function dirname(value: string) {
 	return normalized.slice(0, index);
 }
 
-function basename(value: string) {
+function basename(value: string, suffix?: string) {
 	const normalized = normalizePath(value);
 	if (normalized === '/') return '/';
 	const index = normalized.lastIndexOf('/');
-	return index === -1 ? normalized : normalized.slice(index + 1);
+	const base = index === -1 ? normalized : normalized.slice(index + 1);
+	if (suffix && base.endsWith(suffix) && (base !== suffix || value === suffix))
+		return base.slice(0, -suffix.length);
+	return base;
 }
 
 function extname(value: string) {
