@@ -1,5 +1,5 @@
 export function runtimeAbortReason(signal: AbortSignal) {
-	return signal.reason ?? new DOMException('Runtime asset load aborted', 'AbortError');
+	return signal.reason === undefined ? new DOMException('Runtime asset load aborted', 'AbortError') : signal.reason;
 }
 
 /** Stop waiting for asynchronous asset work and discard late completions after cancellation. */
