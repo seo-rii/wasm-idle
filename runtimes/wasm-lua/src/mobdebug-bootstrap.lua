@@ -165,6 +165,6 @@ end
 for line in pairs(breakpoints) do mobdebug.setbreakpoint(filename, line) end
 mobdebug.coro()
 local program = assert(load(source, '@' .. filename))
-local ok, result = pcall(function() mobdebug.start(); program(); mobdebug.done() end)
+local ok, result = pcall(function() mobdebug.start(); program(table.unpack(arg, 1, #arg)); mobdebug.done() end)
 mobdebug.done()
 if not ok then error(result, 0) end

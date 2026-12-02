@@ -259,7 +259,15 @@ end
 		if (options.debug) {
 			await runLuaWithMobDebug(lua, artifact.source, artifact.fileName, options.debug);
 		} else {
-			await lua.doString(artifact.source);
+			const thread = lua.global.newThread();
+			try {
+				thread.loadString(artifact.source);
+				const args = options.args ?? [];
+				for (const argument of args) thread.pushValue(argument);
+				await thread.run(args.length);
+			} finally {
+				lua.global.pop(1);
+			}
 		}
 		return {
 			exitCode: 0,

@@ -965,7 +965,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-lua/MobDebug.LICENSE": {"sha256":"77e9d261418d906dc2b81deefe54538d4615b44513e15bb784cbee208c295176","bytes":3366,"mediaType":"application/octet-stream"},
 		"wasm-lua/glue.wasm": {"sha256":"95f3f19ddb740125883bc41d5ec670cd0828e7b58c8bdad385323cbff497b55c","bytes":271581,"mediaType":"application/wasm","deliveryPath":"wasm-lua/glue.wasm.gz"},
 		"wasm-lua/glue.wasm.gz": {"sha256":"4e5bec83bd25c0ba42ba7cadd4a5a7e77d685c545876c713391fcb34e9d3a319","bytes":110908,"encoding":"gzip","mediaType":"application/wasm","uncompressedSha256":"95f3f19ddb740125883bc41d5ec670cd0828e7b58c8bdad385323cbff497b55c","uncompressedBytes":271581},
-		"wasm-lua/index.js": {"sha256":"9feca729ff0d9a49cdda3e78479547f52c4be6949c8b63f07b05e3235fca8aa3","bytes":188988,"mediaType":"text/javascript"},
+		"wasm-lua/index.js": {"sha256":"d2d778b2f848a6599ae0a679096b87299400734459616c48da5f2a355fd28550","bytes":189146,"mediaType":"text/javascript"},
 		"wasm-lua/mobdebug.provenance.json": {"sha256":"d5574c1ef16a52b66eadd9be549bd27592f0a5e7caec4089da442f6c3caf0b5c","bytes":341,"mediaType":"application/json"},
 		"wasm-malbolge/malbolge.wasm": {"sha256":"27cc66d75e63524b000b62b1117ad45cb3dabc4885530800175affc40f895840","bytes":16067,"mediaType":"application/wasm"},
 		"wasm-malbolge/runtime-build.json": {"sha256":"cd3ed74c394c198e990f90b4fa4fda30f04e873a992fe868fd537e3bc9e6f0dd","bytes":2151,"mediaType":"application/json"},
