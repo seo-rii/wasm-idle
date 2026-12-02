@@ -102,3 +102,23 @@ it('retains the sign of floating point zero', async () => {
 	const result = await executeBrowserWatArtifact(compiled.artifact!);
 	expect(result.stdout).toBe('main=-0\n');
 });
+
+it('announces execution before start sections call the host', async () => {
+	const compiled = await compileWat({
+		code: '(module (import "env" "readByte" (func $read (result i32))) (func $init call $read drop) (start $init))'
+	});
+	const events: string[] = [];
+	const result = await executeBrowserWatArtifact(compiled.artifact!, {
+		onReady: () => events.push('ready'),
+		imports: {
+			env: {
+				readByte: () => {
+					events.push('read');
+					return -1;
+				}
+			}
+		}
+	});
+	expect(result.exitCode).toBe(0);
+	expect(events).toEqual(['ready', 'read']);
+});
