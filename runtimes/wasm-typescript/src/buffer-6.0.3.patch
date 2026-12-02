@@ -26,6 +26,15 @@ diff --git a/index.js b/index.js
        case 'base64':
          return base64Slice(this, start, end)
  
+@@ -609,7 +613,7 @@
+ Buffer.prototype.toLocaleString = Buffer.prototype.toString
+ 
+ Buffer.prototype.equals = function equals (b) {
+-  if (!Buffer.isBuffer(b)) throw new TypeError('Argument must be a Buffer')
++  if (!isInstance(b, Uint8Array)) throw new TypeError('Argument must be a Buffer or Uint8Array')
+   if (this === b) return true
+   return Buffer.compare(this, b) === 0
+ }
 @@ -804,7 +808,7 @@
            break
          }
@@ -43,3 +52,267 @@ diff --git a/index.js b/index.js
          // Warning: maxLength not taken into account in base64Write
          return base64Write(this, string, offset, length)
  
+@@ -949,103 +954,9 @@
+   }
+ }
+ 
++const utf8Decoder = new TextDecoder('utf-8', { ignoreBOM: true })
+ function utf8Slice (buf, start, end) {
+-  end = Math.min(buf.length, end)
+-  const res = []
+-
+-  let i = start
+-  while (i < end) {
+-    const firstByte = buf[i]
+-    let codePoint = null
+-    let bytesPerSequence = (firstByte > 0xEF)
+-      ? 4
+-      : (firstByte > 0xDF)
+-          ? 3
+-          : (firstByte > 0xBF)
+-              ? 2
+-              : 1
+-
+-    if (i + bytesPerSequence <= end) {
+-      let secondByte, thirdByte, fourthByte, tempCodePoint
+-
+-      switch (bytesPerSequence) {
+-        case 1:
+-          if (firstByte < 0x80) {
+-            codePoint = firstByte
+-          }
+-          break
+-        case 2:
+-          secondByte = buf[i + 1]
+-          if ((secondByte & 0xC0) === 0x80) {
+-            tempCodePoint = (firstByte & 0x1F) << 0x6 | (secondByte & 0x3F)
+-            if (tempCodePoint > 0x7F) {
+-              codePoint = tempCodePoint
+-            }
+-          }
+-          break
+-        case 3:
+-          secondByte = buf[i + 1]
+-          thirdByte = buf[i + 2]
+-          if ((secondByte & 0xC0) === 0x80 && (thirdByte & 0xC0) === 0x80) {
+-            tempCodePoint = (firstByte & 0xF) << 0xC | (secondByte & 0x3F) << 0x6 | (thirdByte & 0x3F)
+-            if (tempCodePoint > 0x7FF && (tempCodePoint < 0xD800 || tempCodePoint > 0xDFFF)) {
+-              codePoint = tempCodePoint
+-            }
+-          }
+-          break
+-        case 4:
+-          secondByte = buf[i + 1]
+-          thirdByte = buf[i + 2]
+-          fourthByte = buf[i + 3]
+-          if ((secondByte & 0xC0) === 0x80 && (thirdByte & 0xC0) === 0x80 && (fourthByte & 0xC0) === 0x80) {
+-            tempCodePoint = (firstByte & 0xF) << 0x12 | (secondByte & 0x3F) << 0xC | (thirdByte & 0x3F) << 0x6 | (fourthByte & 0x3F)
+-            if (tempCodePoint > 0xFFFF && tempCodePoint < 0x110000) {
+-              codePoint = tempCodePoint
+-            }
+-          }
+-      }
+-    }
+-
+-    if (codePoint === null) {
+-      // we did not generate a valid codePoint so insert a
+-      // replacement char (U+FFFD) and advance only 1 byte
+-      codePoint = 0xFFFD
+-      bytesPerSequence = 1
+-    } else if (codePoint > 0xFFFF) {
+-      // encode to utf16 (surrogate pair dance)
+-      codePoint -= 0x10000
+-      res.push(codePoint >>> 10 & 0x3FF | 0xD800)
+-      codePoint = 0xDC00 | codePoint & 0x3FF
+-    }
+-
+-    res.push(codePoint)
+-    i += bytesPerSequence
+-  }
+-
+-  return decodeCodePointsArray(res)
+-}
+-
+-// Based on http://stackoverflow.com/a/22747272/680742, the browser with
+-// the lowest limit is Chrome, with 0x10000 args.
+-// We go 1 magnitude less, for safety
+-const MAX_ARGUMENTS_LENGTH = 0x1000
+-
+-function decodeCodePointsArray (codePoints) {
+-  const len = codePoints.length
+-  if (len <= MAX_ARGUMENTS_LENGTH) {
+-    return String.fromCharCode.apply(String, codePoints) // avoid extra slice()
+-  }
+-
+-  // Decode in chunks to avoid "call stack size exceeded".
+-  let res = ''
+-  let i = 0
+-  while (i < len) {
+-    res += String.fromCharCode.apply(
+-      String,
+-      codePoints.slice(i, i += MAX_ARGUMENTS_LENGTH)
+-    )
+-  }
+-  return res
++  return utf8Decoder.decode(buf.subarray(start, end))
+ }
+ 
+ function asciiSlice (buf, start, end) {
+@@ -1396,10 +1307,21 @@
+   if (offset + ext > buf.length) throw new RangeError('Index out of range')
+ }
+ 
++function writeOffset (offset) {
++  if (offset === undefined) return 0
++  if (typeof offset !== 'number') {
++    throw Object.assign(new TypeError('Offset must be a number'), { code: 'ERR_INVALID_ARG_TYPE' })
++  }
++  if (!Number.isInteger(offset) || offset < 0 || offset > 0xffffffff) {
++    throw Object.assign(new RangeError('Offset is out of range'), { code: 'ERR_OUT_OF_RANGE' })
++  }
++  return offset
++}
++
+ Buffer.prototype.writeUintLE =
+ Buffer.prototype.writeUIntLE = function writeUIntLE (value, offset, byteLength, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   byteLength = byteLength >>> 0
+   if (!noAssert) {
+     const maxBytes = Math.pow(2, 8 * byteLength) - 1
+@@ -1419,7 +1341,7 @@
+ Buffer.prototype.writeUintBE =
+ Buffer.prototype.writeUIntBE = function writeUIntBE (value, offset, byteLength, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   byteLength = byteLength >>> 0
+   if (!noAssert) {
+     const maxBytes = Math.pow(2, 8 * byteLength) - 1
+@@ -1439,7 +1361,7 @@
+ Buffer.prototype.writeUint8 =
+ Buffer.prototype.writeUInt8 = function writeUInt8 (value, offset, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) checkInt(this, value, offset, 1, 0xff, 0)
+   this[offset] = (value & 0xff)
+   return offset + 1
+@@ -1448,7 +1370,7 @@
+ Buffer.prototype.writeUint16LE =
+ Buffer.prototype.writeUInt16LE = function writeUInt16LE (value, offset, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) checkInt(this, value, offset, 2, 0xffff, 0)
+   this[offset] = (value & 0xff)
+   this[offset + 1] = (value >>> 8)
+@@ -1458,7 +1380,7 @@
+ Buffer.prototype.writeUint16BE =
+ Buffer.prototype.writeUInt16BE = function writeUInt16BE (value, offset, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) checkInt(this, value, offset, 2, 0xffff, 0)
+   this[offset] = (value >>> 8)
+   this[offset + 1] = (value & 0xff)
+@@ -1468,7 +1390,7 @@
+ Buffer.prototype.writeUint32LE =
+ Buffer.prototype.writeUInt32LE = function writeUInt32LE (value, offset, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) checkInt(this, value, offset, 4, 0xffffffff, 0)
+   this[offset + 3] = (value >>> 24)
+   this[offset + 2] = (value >>> 16)
+@@ -1480,7 +1402,7 @@
+ Buffer.prototype.writeUint32BE =
+ Buffer.prototype.writeUInt32BE = function writeUInt32BE (value, offset, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) checkInt(this, value, offset, 4, 0xffffffff, 0)
+   this[offset] = (value >>> 24)
+   this[offset + 1] = (value >>> 16)
+@@ -1543,7 +1465,7 @@
+ 
+ Buffer.prototype.writeIntLE = function writeIntLE (value, offset, byteLength, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) {
+     const limit = Math.pow(2, (8 * byteLength) - 1)
+ 
+@@ -1566,7 +1488,7 @@
+ 
+ Buffer.prototype.writeIntBE = function writeIntBE (value, offset, byteLength, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) {
+     const limit = Math.pow(2, (8 * byteLength) - 1)
+ 
+@@ -1589,7 +1511,7 @@
+ 
+ Buffer.prototype.writeInt8 = function writeInt8 (value, offset, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) checkInt(this, value, offset, 1, 0x7f, -0x80)
+   if (value < 0) value = 0xff + value + 1
+   this[offset] = (value & 0xff)
+@@ -1598,7 +1520,7 @@
+ 
+ Buffer.prototype.writeInt16LE = function writeInt16LE (value, offset, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) checkInt(this, value, offset, 2, 0x7fff, -0x8000)
+   this[offset] = (value & 0xff)
+   this[offset + 1] = (value >>> 8)
+@@ -1607,7 +1529,7 @@
+ 
+ Buffer.prototype.writeInt16BE = function writeInt16BE (value, offset, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) checkInt(this, value, offset, 2, 0x7fff, -0x8000)
+   this[offset] = (value >>> 8)
+   this[offset + 1] = (value & 0xff)
+@@ -1616,7 +1538,7 @@
+ 
+ Buffer.prototype.writeInt32LE = function writeInt32LE (value, offset, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) checkInt(this, value, offset, 4, 0x7fffffff, -0x80000000)
+   this[offset] = (value & 0xff)
+   this[offset + 1] = (value >>> 8)
+@@ -1627,7 +1549,7 @@
+ 
+ Buffer.prototype.writeInt32BE = function writeInt32BE (value, offset, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) checkInt(this, value, offset, 4, 0x7fffffff, -0x80000000)
+   if (value < 0) value = 0xffffffff + value + 1
+   this[offset] = (value >>> 24)
+@@ -1652,7 +1574,7 @@
+ 
+ function writeFloat (buf, value, offset, littleEndian, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) {
+     checkIEEE754(buf, value, offset, 4, 3.4028234663852886e+38, -3.4028234663852886e+38)
+   }
+@@ -1670,7 +1592,7 @@
+ 
+ function writeDouble (buf, value, offset, littleEndian, noAssert) {
+   value = +value
+-  offset = offset >>> 0
++  offset = writeOffset(offset)
+   if (!noAssert) {
+     checkIEEE754(buf, value, offset, 8, 1.7976931348623157E+308, -1.7976931348623157E+308)
+   }
