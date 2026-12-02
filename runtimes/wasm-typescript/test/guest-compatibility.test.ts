@@ -171,3 +171,18 @@ it("maps CoffeeScript callee and call site frames", async () => {
 	expect(result.stderr).toContain('lesson.coffee:4:9');
 	expect(result.stderr).toContain('lesson.coffee:6:1');
 });
+
+it("diagnose nested module declarations before guest execution", async () => {
+	const result = await run("if(false) {\n  import fs from 'node:fs';\n}", "lesson.mjs", {}, "javascript");
+	expect(result.diagnostics[0]).toMatchObject({ lineNumber: 2, columnNumber: 3 });
+});
+
+it("also rejects a nested export", async () => {
+	const result = await run("function f(){\n  export default 7;\n}", "lesson.cjs", {}, "javascript");
+	expect(result.diagnostics[0]).toMatchObject({ lineNumber: 2, columnNumber: 3 });
+});
+
+it("retains dynamic import expressions inside functions", async () => {
+	const result = await run("function f(){return import('node:fs')}console.log('compiled');", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "compiled\n", exitCode: 0 });
+});
