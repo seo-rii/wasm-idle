@@ -105,7 +105,7 @@ export function createRuntimeSession(
 			leases.add(lease);
 			const binding = core as unknown as PlaygroundBinding & { dispose(): Promise<void> };
 			// Do not override core.dispose in place: the lease calls that exact owner method.
-			return new Proxy(binding, {
+			const sessionBinding = new Proxy(binding, {
 				get(target, property) {
 					if (property === 'dispose') return lease.dispose;
 					if (property === 'load') return async (language: string) => {
@@ -123,6 +123,8 @@ export function createRuntimeSession(
 					return typeof value === 'function' ? value.bind(target) : value;
 				}
 			});
+			binding.terminalProps.playground = sessionBinding;
+			return sessionBinding;
 		},
 		dispose() {
 			if (disposal) return disposal;

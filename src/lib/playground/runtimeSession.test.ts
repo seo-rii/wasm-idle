@@ -201,7 +201,9 @@ it('keeps foreground leases while another binding prewarms a different language'
 	vi.stubGlobal('navigator', {});
 	const session = createRuntimeSession('/runtime', { prewarm: true });
 	try {
-		const first = await session.createBinding().load('PYTHON3');
+		const panel = session.createBinding();
+		expect(panel.terminalProps.playground).toBe(panel);
+		const first = await panel.terminalProps.playground.load('PYTHON3');
 		const other = session.createBinding();
 		expect(await other.prewarm?.('RUBY')).toBe(true);
 		expect(session.getCacheStats().language).toBe('PYTHON3');
