@@ -117,10 +117,10 @@ export async function runWasmIdleInNode(options: NodeRunOptions): Promise<NodeRu
 	const sandbox = await loadBoundSandbox(options);
 	const stdout = options.stdout || ((chunk: string) => process.stdout.write(chunk));
 	const stderr = options.stderr || ((chunk: string) => process.stderr.write(chunk));
-	sandbox.output = stdout;
 	let outcome: NodeRunResult;
 	let cleanupErrors: readonly unknown[];
 	try {
+		sandbox.output = stdout;
 		await sandbox.load(
 			options.code,
 			options.log ?? false,
@@ -172,11 +172,11 @@ export async function executeWasmIdleInNode(
 	const sandbox = await loadBoundSandbox(options);
 	const stdout = options.stdout || ((chunk: string) => process.stdout.write(chunk));
 	const stderr = options.stderr || ((chunk: string) => process.stderr.write(chunk));
-	sandbox.output = stdout;
 	let result: ExecutionResult | undefined;
 	let failure: { error: unknown } | undefined;
 	let cleanupErrors: readonly unknown[];
 	try {
+		sandbox.output = stdout;
 		if (!sandbox.execute) {
 			throw new RuntimeConfigurationError(
 				`Runtime ${options.language} does not implement structured execution`,
