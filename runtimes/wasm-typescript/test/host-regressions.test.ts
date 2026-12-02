@@ -365,6 +365,17 @@ it('honor process.exitCode on normal completion', async () => {
 	expect(result).toEqual({ stdout: 'done\n', stderr: '', exitCode: 7 });
 });
 
+it('preserve process termination across guest exception handlers', async () => {
+	const compiled = await compileTypeScript({
+		code: "try {process.exit(3);} catch(e) {console.log('caught');} console.log('after');",
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {});
+	expect(result).toEqual({ stdout: '', stderr: '', exitCode: 3 });
+});
+
 it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
 	const compiled = await compileTypeScript({
 		language: 'javascript',
@@ -406,5 +417,68 @@ it('preserves an unset exit status and validates explicit values', async () => {
 		stdout: 'true\nnumber\nERR_INVALID_ARG_TYPE\nERR_OUT_OF_RANGE\n',
 		stderr: '',
 		exitCode: 0
+	});
+});
+
+it('stops promise callbacks and completes a pending top-level await on exit', async () => {
+	const compiled = await compileTypeScript({
+		language: 'javascript',
+		code: "\nPromise.resolve().then(() => process.exit(3)).catch(() => console.log('caught')).finally(() => console.log('finally'));\nawait new Promise(() => {}); console.log('later');"
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!);
+	expect(result).toEqual({ stdout: '', stderr: '', exitCode: 3 });
+});
+
+it('suppresses host actions from asynchronous callbacks after termination', async () => {
+	const compiled = await compileTypeScript({
+		language: 'javascript',
+		code: `
+const fs = require('fs');
+const work = Promise.resolve().then(() => process.exit(7));
+work.catch(() => { fs.readFileSync(0); console.log('late'); });
+setTimeout(() => console.log('timer'), 0);
+await new Promise(resolve => setTimeout(resolve, 2));`
+	});
+	const seen: string[] = [];
+	let reads = 0;
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {
+		stdout: (value) => seen.push(value),
+		stdin: () => {
+			reads++;
+			return null;
+		}
+	});
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	expect([result.exitCode, reads, seen]).toEqual([7, 0, []]);
+});
+it('preserves the receiver and callback identity for ordinary user methods', async () => {
+	const output = await run(`
+const callback = () => 1;
+const thing = { then(fn) { console.log(this === thing, fn === callback) } };
+if (process.exitCode == null) thing.then(callback);`);
+	expect(output).toBe('true true\n');
+});
+it('keeps the native fast path for long expressions using process.env', async () => {
+	const code = 'void process.env; console.log(' + Array(6000).fill('1').join('+') + ')';
+	const result = await executeBrowserTypeScriptArtifact({
+		language: 'javascript',
+		javascript: code,
+		source: code,
+		fileName: 'long.js'
+	});
+	expect(result.stdout).toBe('6000\n');
+});
+it('observes a timer exit while the main program is waiting', async () => {
+	const compiled = await compileTypeScript({
+		language: 'javascript',
+		code: `
+setTimeout(() => process.exit(9), 0);
+await new Promise(() => {});`
+	});
+	await expect(executeBrowserTypeScriptArtifact(compiled.artifact!)).resolves.toEqual({
+		exitCode: 9,
+		stdout: '',
+		stderr: ''
 	});
 });

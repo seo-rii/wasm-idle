@@ -685,7 +685,114 @@ function createConsole(stdout: (chunk: string) => void, stderr: (chunk: string) 
 	};
 }
 
-function createRequire(options: GuestRuntimeOptions) {
+// An exit unwinds guest handlers without entering their catch or finally bodies.
+function addExitGuards(code: string) {
+	if (!/\bexit\b/u.test(code)) return { code, parameter: '' };
+	let parsed: ReturnType<typeof parseGuestBody>;
+	try {
+		parsed = parseGuestBody(code);
+	} catch {
+		return { code, parameter: '' };
+	} // Native execution still handles supported guest syntax.
+	const { statements, offset } = parsed;
+	const edits: { at: number; open?: boolean; text: (parameter: string) => string }[] = [];
+	const names = new Set<string>();
+	const pending: unknown[] = [statements];
+	while (pending.length) {
+		const value = pending.pop();
+		if (!value || typeof value !== 'object') continue;
+		const node = value as {
+			type?: string;
+			name?: string;
+			handler?: { body: { start: number } };
+			finalizer?: { start: number };
+			start: number;
+			end: number;
+			callee?: {
+				type: string;
+				start: number;
+				end: number;
+				object?: { type: string; start: number; end: number };
+				name?: string;
+				computed?: boolean;
+				property?: { name?: string; value?: unknown };
+			};
+			arguments?: { type: string; start: number; end: number }[];
+		};
+		if (node.type === 'Identifier' && node.name) names.add(node.name);
+		if (node.type === 'TryStatement') {
+			for (const block of [node.handler?.body, node.finalizer]) {
+				if (block) edits.push({ at: block.start + 1 - offset, text: (p) => p + '();' });
+			}
+		}
+		if (node.type === 'AwaitExpression') {
+			edits.push({ at: node.start - offset, open: true, text: (p) => p + '.resume(' });
+			edits.push({ at: node.end - offset, text: () => ')' });
+		}
+		if (node.type === 'CallExpression' && node.callee) {
+			const callee = node.callee;
+			const name =
+				callee.type === 'Identifier'
+					? callee.name
+					: callee.computed
+						? callee.property?.value
+						: callee.property?.name;
+			if (
+				typeof name === 'string' &&
+				[
+					'then',
+					'catch',
+					'finally',
+					'setTimeout',
+					'setInterval',
+					'queueMicrotask'
+				].includes(name)
+			) {
+				if (
+					callee.type === 'MemberExpression' &&
+					callee.object &&
+					callee.object.type !== 'Super'
+				) {
+					edits.push({
+						at: callee.object.start - offset,
+						open: true,
+						text: (p) => p + '.receiver('
+					});
+					edits.push({
+						at: callee.object.end - offset,
+						text: () => ',' + JSON.stringify(name) + ')'
+					});
+				} else if (callee.type === 'Identifier') {
+					edits.push({
+						at: callee.start - offset,
+						open: true,
+						text: (p) => p + '.scheduled('
+					});
+					edits.push({ at: callee.end - offset, text: () => ')' });
+				}
+			}
+		}
+		for (const child of Object.values(value)) pending.push(child);
+	}
+	if (!edits.length) return { code, parameter: '' };
+	let parameter = '__wasmCheckExit';
+	while (names.has(parameter) || code.includes(parameter)) parameter += '_';
+	// Outer wrappers must open first and close last when nodes have identical bounds.
+	const ordered = edits
+		.map((edit, order) => ({ ...edit, order }))
+		.sort(
+			(a, b) =>
+				b.at - a.at ||
+				Number(Boolean(b.open)) - Number(Boolean(a.open)) ||
+				(a.open ? b.order - a.order : a.order - b.order)
+		);
+	for (const edit of ordered) {
+		code = code.slice(0, edit.at) + edit.text(parameter) + code.slice(edit.at);
+	}
+	return { code, parameter };
+}
+
+function createRequire(options: GuestRuntimeOptions, requestExit: (code: number) => never) {
 	const fsModule = createFsModule(options);
 	const pathModule = {
 		basename,
@@ -724,7 +831,7 @@ function createRequire(options: GuestRuntimeOptions) {
 		},
 		exit(code?: number): never {
 			if (code != null) processModule.exitCode = code;
-			throw new ProcessExit(processModule.exitCode ?? 0);
+			return requestExit(processModule.exitCode ?? 0);
 		},
 		cwd: () => '/',
 		platform: 'browser',
@@ -755,6 +862,11 @@ export async function executeBrowserTypeScriptArtifact(
 	artifact: BrowserTypeScriptArtifact,
 	options: BrowserTypeScriptExecutionOptions = {}
 ): Promise<BrowserTypeScriptExecutionResult> {
+	const termination: { request?: ProcessExit } = {};
+	let signalExit!: () => void;
+	const exited = new Promise<void>((resolve) => {
+		signalExit = resolve;
+	});
 	let stdout = '';
 	let stderr = '';
 	const decoders = {
@@ -762,7 +874,7 @@ export async function executeBrowserTypeScriptArtifact(
 		stderr: new TextDecoder('utf-8', { ignoreBOM: true })
 	};
 	const append = (stream: 'stdout' | 'stderr', text: string) => {
-		if (!text) return;
+		if (!text || termination.request) return;
 		if (stream === 'stdout') stdout += text;
 		else stderr += text;
 		options[stream]?.(text);
@@ -770,6 +882,7 @@ export async function executeBrowserTypeScriptArtifact(
 	const writeStdout = (text: string) => append('stdout', decoders.stdout.decode() + text);
 	const writeStderr = (text: string) => append('stderr', decoders.stderr.decode() + text);
 	const writeFileOutput = (fd: number, bytes: Uint8Array) => {
+		if (termination.request) return;
 		const stream = fd === 1 ? 'stdout' : 'stderr';
 		append(stream, decoders[stream].decode(bytes, { stream: true }));
 	};
@@ -779,12 +892,68 @@ export async function executeBrowserTypeScriptArtifact(
 		return { exitCode, stdout, stderr };
 	};
 	const localConsole = createConsole(writeStdout, writeStderr);
-	const { require, processModule } = createRequire({
-		...options,
-		writeFileOutput,
-		stdout: writeStdout,
-		stderr: writeStderr
-	});
+	const checkExit = () => {
+		if (termination.request) throw termination.request;
+	};
+	checkExit.resume = (value: unknown) => {
+		checkExit();
+		return value;
+	};
+	const wrapCallback = (value: unknown) => {
+		if (typeof value !== 'function') return value;
+		function propagate(error: unknown) {
+			if (!termination.request || error !== termination.request) throw error;
+		}
+		return function (this: unknown, ...args: unknown[]) {
+			if (termination.request) return;
+			try {
+				const result = Reflect.apply(value, this, args);
+				return result instanceof Promise ? result.catch(propagate) : result;
+			} catch (error) {
+				propagate(error);
+			}
+		};
+	};
+	const callbackCounts = new Map<Function, number>([
+		[Promise.prototype.then, 2],
+		[Promise.prototype.catch, 1],
+		[Promise.prototype.finally, 1],
+		[globalThis.setTimeout, 1],
+		[globalThis.setInterval, 1],
+		[globalThis.queueMicrotask, 1]
+	]);
+	checkExit.scheduled = (fn: unknown, receiver?: unknown) => {
+		if (typeof fn !== 'function') return fn;
+		const count = callbackCounts.get(fn) ?? 0;
+		return (...args: unknown[]) => {
+			for (let index = 0; index < count && index < args.length; index++) {
+				args[index] = wrapCallback(args[index]);
+			}
+			return Reflect.apply(fn, receiver, args);
+		};
+	};
+	checkExit.receiver = (receiver: Record<string, unknown> | null | undefined, name: string) => {
+		if (receiver == null) return receiver;
+		return { [name]: checkExit.scheduled(receiver[name], receiver) };
+	};
+	const { require, processModule } = createRequire(
+		{
+			...options,
+			writeFileOutput,
+			stdout: writeStdout,
+			stderr: writeStderr,
+			stdin: () => (termination.request ? null : (options.stdin?.() ?? null))
+		},
+		(code) => {
+			if (!termination.request) {
+				writeStdout('');
+				writeStderr('');
+				termination.request = new ProcessExit(code);
+				signalExit();
+			}
+			throw termination.request;
+		}
+	);
 	const module = { exports: {} };
 	const dirnameValue = dirname(options.activePath || artifact.fileName);
 	const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
@@ -802,7 +971,9 @@ export async function executeBrowserTypeScriptArtifact(
 			'__filename',
 			'__dirname'
 		];
-		const body = `${artifact.javascript}\n//# sourceURL=${artifact.fileName}`;
+		const guarded = addExitGuards(artifact.javascript);
+		if (guarded.parameter) injectedParameters.push(guarded.parameter);
+		const body = `${guarded.code}\n//# sourceURL=${artifact.fileName}`;
 		let execute: (...values: unknown[]) => Promise<unknown>;
 		try {
 			// Keep the native fast path and grammar for programs whose bindings
@@ -816,7 +987,7 @@ export async function executeBrowserTypeScriptArtifact(
 			);
 		}
 		options.onReady?.();
-		await execute(
+		const execution = execute(
 			require,
 			module,
 			module.exports,
@@ -824,12 +995,15 @@ export async function executeBrowserTypeScriptArtifact(
 			localConsole,
 			Buffer,
 			options.activePath || artifact.fileName,
-			dirnameValue
+			dirnameValue,
+			...(guarded.parameter ? [checkExit] : [])
 		);
+		await Promise.race([execution, exited]);
+		checkExit();
 		return finish(processModule.exitCode ?? 0);
 	} catch (error) {
-		if (error instanceof ProcessExit) {
-			return finish(error.code);
+		if (termination.request) {
+			return finish(termination.request.code);
 		}
 		const message = error instanceof Error ? error.stack || error.message : String(error);
 		writeStderr(`${message}\n`);
