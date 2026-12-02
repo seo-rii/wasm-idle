@@ -250,3 +250,11 @@ test('seeking an open standard stream differentiates it from a closed descriptor
     assert.equal(w.fd_tell(fd, 0), 8);
   }
 }));
+
+test('the WASI realtime clock preserves host milliseconds exactly', t => {
+  t.mock.method(Date, 'now', () => 1700000000001);
+  hostTest((w, memory) => {
+    assert.equal(w.clock_time_get(0, 1n, 0), 0);
+    assert.equal(new DataView(memory.buffer).getBigUint64(0, true), 1700000000001000000n);
+  });
+});
