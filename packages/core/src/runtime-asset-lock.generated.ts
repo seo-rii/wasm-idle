@@ -2354,7 +2354,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-squirrel/squirrel.wasm": {"sha256":"ca43b31506cc294c31b7b4b0e2d714ca3ab4fed88c4a3a7dcd9d0ac482b04f14","bytes":305988,"mediaType":"application/wasm","deliveryPath":"wasm-squirrel/squirrel.wasm.gz"},
 		"wasm-squirrel/squirrel.wasm.gz": {"sha256":"e89b42541262e2f25dde84c9c485ae4786a24063aa4dd2d835b2d48cf9d4ee4d","bytes":102975,"encoding":"gzip","mediaType":"application/wasm","uncompressedSha256":"ca43b31506cc294c31b7b4b0e2d714ca3ab4fed88c4a3a7dcd9d0ac482b04f14","uncompressedBytes":305988},
 		"wasm-tcl/require.js": {"sha256":"0ca49b7de8f5e006ba5eb976937a3f9fb96b05ebfbb11d685c0b21ead94aacaf","bytes":17831,"mediaType":"text/javascript"},
-		"wasm-tcl/runner-worker.js": {"sha256":"85cb853663638117d7f5705f2dec4a3f44e3c09a6d9bd619292c92d4241901b4","bytes":32631,"mediaType":"text/javascript"},
+		"wasm-tcl/runner-worker.js": {"sha256":"e592680280d5e554248bb96f5d36a30493038b06f0d374f54e441b18187a2832","bytes":32735,"mediaType":"text/javascript"},
 		"wasm-tcl/runtime-build.json": {"sha256":"3b426e4332c3e89a80878d4cc1b159192de50e03185757420ceef3699c786834","bytes":1972,"mediaType":"application/json"},
 		"wasm-tcl/runtime-manifest.v1.json": {"sha256":"f144c8bd67f4ada5377740e3a4bf900624468ab5b92818361936e90c9c8fe536","bytes":457,"mediaType":"application/json"},
 		"wasm-tcl/runtime-manifest.v2.json": {"sha256":"df616e22d937820997f4263ad341082eb86e05f3891729fabd3e0892f7c5e1db","bytes":4870,"mediaType":"application/json"},

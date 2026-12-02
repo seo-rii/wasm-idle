@@ -686,6 +686,7 @@ function createHostModule(runtimePreflight, initialArguments) {
 			postOutput(normalizeOutput(String(text)));
 		},
 		printErr(text) {
+			if (text === 'trying binaryen method: native-wasm' || text === 'binaryen method succeeded.') return;
 			postOutput(normalizeOutput(String(text)));
 		},
 		locateFile(path) {
