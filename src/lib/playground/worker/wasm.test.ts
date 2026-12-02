@@ -41,6 +41,17 @@ describe('WASM worker', () => {
 		]);
 	});
 
+	it('prints numeric multi-value results', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: { code: 'AGFzbQEAAAABBgFgAAJ/fgMCAQAHCAEEbWFpbgAACg8BDQBBAkKBgICAgICAEAs=' }
+		});
+		const messages = (globalThis as any).postMessage.mock.calls.map(
+			([message]: [any]) => message
+		);
+		expect(messages).toContainEqual({ output: 'main=2, 9007199254740993\n' });
+	});
+
 	it('reports traps from automatically invoked exports', async () => {
 		await import('./wasm');
 		await (globalThis as any).self.onmessage({

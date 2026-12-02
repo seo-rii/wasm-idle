@@ -52,6 +52,18 @@ export interface BrowserWatExecutionResult {
 	stderr: string;
 }
 
+function numericResult(value: unknown): string | undefined {
+	if (typeof value === 'number' || typeof value === 'bigint') return String(value);
+	if (
+		Array.isArray(value) &&
+		value.length &&
+		value.every((item) => typeof item === 'number' || typeof item === 'bigint')
+	) {
+		return value.map(String).join(', ');
+	}
+	return undefined;
+}
+
 let wabtPromise: ReturnType<typeof wabtFactory> | null = null;
 const utf8 = new TextEncoder();
 const decodeUtf8 = new TextDecoder('utf-8', { ignoreBOM: true });
@@ -153,18 +165,18 @@ export async function executeBrowserWatArtifact(
 		options.onReady?.();
 
 		if (preferredExportName) {
-			const value = (exports[preferredExportName] as () => unknown)();
-			if (typeof value === 'number' || typeof value === 'bigint') {
-				stdout(`${preferredExportName}=${String(value)}\n`);
+			const value = numericResult((exports[preferredExportName] as () => unknown)());
+			if (value !== undefined) {
+				stdout(`${preferredExportName}=${value}\n`);
 				printed = true;
 			}
 		} else {
 			for (const [name, value] of Object.entries(exports)) {
 				if (name.startsWith('_') || typeof value !== 'function' || value.length !== 0)
 					continue;
-				const result = (value as () => unknown)();
-				if (typeof result === 'number' || typeof result === 'bigint') {
-					stdout(`${name}=${String(result)}\n`);
+				const result = numericResult((value as () => unknown)());
+				if (result !== undefined) {
+					stdout(`${name}=${result}\n`);
 					printed = true;
 				}
 			}

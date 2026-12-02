@@ -86,3 +86,11 @@ it('reports traps from automatically invoked exports', async () => {
 	expect(result.exitCode).toBe(1);
 	expect(result.stderr).toMatch(/unreachable/i);
 });
+
+it('prints numeric multi-value results', async () => {
+	const compiled = await compileWat({
+		code: '(module (func (export "main") (result i32 i64) i32.const 2 i64.const 9007199254740993))'
+	});
+	const result = await executeBrowserWatArtifact(compiled.artifact!);
+	expect(result.stdout).toBe('main=2, 9007199254740993\n');
+});

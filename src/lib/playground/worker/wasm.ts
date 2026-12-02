@@ -22,6 +22,18 @@ import { limitWasmMemory } from '../wasmMemory.js';
 
 declare var self: any;
 
+function numericResult(value: unknown): string | undefined {
+	if (typeof value === 'number' || typeof value === 'bigint') return String(value);
+	if (
+		Array.isArray(value) &&
+		value.length &&
+		value.every((item) => typeof item === 'number' || typeof item === 'bigint')
+	) {
+		return value.map(String).join(', ');
+	}
+	return undefined;
+}
+
 const encoder = new TextEncoder();
 let interpreter: WasiInterpreterProfile | undefined;
 let interpreterBytes: Uint8Array<ArrayBuffer> | undefined;
@@ -429,9 +441,9 @@ self.onmessage = async (event: { data: any }) => {
 					}
 				);
 				if (typeof exportsObject.main === 'function' && exportsObject.main.length === 0) {
-					const result = (exportsObject.main as () => unknown)();
-					if (typeof result === 'number' || typeof result === 'bigint') {
-						postMessage({ output: `main=${String(result)}\n` });
+					const result = numericResult((exportsObject.main as () => unknown)());
+					if (result !== undefined) {
+						postMessage({ output: `main=${result}\n` });
 						printed = true;
 					}
 				}
@@ -439,27 +451,27 @@ self.onmessage = async (event: { data: any }) => {
 				typeof exportsObject._start === 'function' &&
 				exportsObject._start.length === 0
 			) {
-				const result = (exportsObject._start as () => unknown)();
-				if (typeof result === 'number' || typeof result === 'bigint') {
-					postMessage({ output: `_start=${String(result)}\n` });
+				const result = numericResult((exportsObject._start as () => unknown)());
+				if (result !== undefined) {
+					postMessage({ output: `_start=${result}\n` });
 					printed = true;
 				}
 			} else if (
 				typeof exportsObject.main === 'function' &&
 				exportsObject.main.length === 0
 			) {
-				const result = (exportsObject.main as () => unknown)();
-				if (typeof result === 'number' || typeof result === 'bigint') {
-					postMessage({ output: `main=${String(result)}\n` });
+				const result = numericResult((exportsObject.main as () => unknown)());
+				if (result !== undefined) {
+					postMessage({ output: `main=${result}\n` });
 					printed = true;
 				}
 			} else {
 				for (const [name, value] of Object.entries(exportsObject)) {
 					if (name.startsWith('_') || typeof value !== 'function' || value.length !== 0)
 						continue;
-					const result = (value as () => unknown)();
-					if (typeof result === 'number' || typeof result === 'bigint') {
-						postMessage({ output: `${name}=${String(result)}\n` });
+					const result = numericResult((value as () => unknown)());
+					if (result !== undefined) {
+						postMessage({ output: `${name}=${result}\n` });
 						printed = true;
 					}
 				}
