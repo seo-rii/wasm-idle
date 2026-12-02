@@ -5,6 +5,7 @@ import type { SandboxWorkspaceFile } from '$lib/playground/options';
 declare var self: any;
 
 const encoder = new TextEncoder();
+const stdinPath = '/tmp/wasm-idle-stdin';
 
 let stdinBufferR: Int32Array | null = null;
 let baseUrl = '';
@@ -122,7 +123,7 @@ function readInitialStdin(code: string, initialStdin: unknown, log = true) {
 function buildRunnerSource(activePath: string, args: string[]) {
 	const argsSource = args.map(rString).join(', ');
 	return `
-.wasm_idle_stdin_path <- "/workspace/.stdin"
+.wasm_idle_stdin_path <- ${rString(stdinPath)}
 stdin <- function() file(.wasm_idle_stdin_path, open = "r")
 .wasm_idle_args <- c(${argsSource})
 commandArgs <- function(trailingOnly = FALSE) {
@@ -191,7 +192,7 @@ self.onmessage = async (event: { data: any }) => {
 		}
 		await writeWorkspaceFile(webR, activePath, code);
 		await webR.FS.writeFile(
-			'/workspace/.stdin',
+			stdinPath,
 			encoder.encode(readInitialStdin(code, stdin, log))
 		);
 

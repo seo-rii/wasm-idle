@@ -70,7 +70,7 @@ describe('R worker terminal stdin', () => {
 		});
 
 		expect(requests).toHaveLength(3);
-		const stdinWrite = writeFile.mock.calls.find(([path]) => path === '/workspace/.stdin');
+		const stdinWrite = writeFile.mock.calls.find(([path]) => path === '/tmp/wasm-idle-stdin');
 		expect(new TextDecoder().decode(stdinWrite?.[1])).toBe('1\n2\n');
 		expect(postMessage).toHaveBeenCalledWith({ results: true });
 	});
