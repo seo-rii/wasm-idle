@@ -500,6 +500,30 @@ describe('createAdapterDebugSessionController', () => {
 		controller.dispose();
 	});
 
+	it('keeps newly started threads when another thread exits during the refresh', async () => {
+		const adapter = new FakeDebugAdapter();
+		adapter.threadsHandler = async () => [
+			{ id: 1, name: 'main' },
+			{ id: 2, name: 'old' }
+		];
+		const controller = createAdapterDebugSessionController(adapter);
+		adapter.emit({ type: 'stopped', reason: 'breakpoint', threadId: 1 });
+		await vi.waitFor(() => expect(controller.selectedThreadId).toBe(1));
+		const refresh = deferred<DebugThread[]>();
+		adapter.threadsHandler = () => refresh.promise;
+		adapter.emit({ type: 'thread', reason: 'started', threadId: 3 });
+		adapter.emit({ type: 'thread', reason: 'exited', threadId: 2 });
+		refresh.resolve([
+			{ id: 1, name: 'main' },
+			{ id: 2, name: 'old' },
+			{ id: 3, name: 'new' }
+		]);
+		await vi.waitFor(() =>
+			expect(controller.threads.map((thread) => thread.id)).toEqual([1, 3])
+		);
+		controller.dispose();
+	});
+
 	it('loads newly selected threads and frames and delegates execution and inspection methods', async () => {
 		const adapter = new FakeDebugAdapter();
 		adapter.threadsHandler = async () => [
