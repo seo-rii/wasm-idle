@@ -125,3 +125,8 @@ it("return byte offsets for reverse UTF-16 Buffer searches", async () => {
 	const result = await run("const b=Buffer.from('abcb','utf16le');console.log(b.indexOf('b',0,'utf16le'),b.lastIndexOf('b',undefined,'utf16le'));", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "2 6\n", exitCode: 0 });
 });
+
+it("decode incomplete UTF-8 byte sequences consistently in Buffer", async () => {
+	const result = await run("for(const b of [[0xe2,0x82],[0xf0,0x9f,0x92],[0xe2,0x82,88],[0xef,0xbb,0xbf,65]])console.log(Buffer.from(b).toString('utf8')===new TextDecoder('utf-8',{ignoreBOM:true}).decode(Uint8Array.from(b)));", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "true\ntrue\ntrue\ntrue\n", exitCode: 0 });
+});
