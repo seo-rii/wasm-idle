@@ -576,15 +576,10 @@ function createInputReader(stdin, channel) {
 
 function createCharOutput(onOutput) {
 	const decoder = new TextDecoder();
-	let bytes = [];
-	return (value) => {
-		if (value === null || value === 10) {
-			const text = decoder.decode(new Uint8Array(bytes));
-			bytes = [];
-			if (text) onOutput(text);
-			return;
-		}
-		if (value !== 0) bytes.push(value);
+	return (byte) => {
+		if (byte === 0) return;
+		const text = byte === null ? decoder.decode() : decoder.decode(Uint8Array.of(byte), { stream: true });
+		if (text) onOutput(text);
 	};
 }
 
@@ -608,7 +603,7 @@ async function executeJanetRequest(data, stderr) {
 		if (typeof createModule !== 'function') {
 			throw new Error('Janet runtime module did not export its verified default factory.');
 		}
-		const writeStdout = createCharOutput((message) => postOutput([message]));
+		const writeStdout = createCharOutput((output) => self.postMessage({ output }));
 		const writeStderr = createCharOutput((message) => stderr.push(message));
 		const module = await createModule({
 			locateFile(path) {
@@ -638,8 +633,10 @@ async function executeJanetRequest(data, stderr) {
 		if (lastSlash > 0) module.FS.mkdirTree(sourcePath.slice(0, lastSlash));
 		module.FS.writeFile(sourcePath, String(code || ''));
 		const status = module.callMain([sourcePath]);
+		writeStdout(null);
+		writeStderr(null);
 		if (stderr.length > 0 || status !== 0) {
-			throw new Error(stderr.join('\n') || `Janet exited with status ${status}.`);
+			throw new Error(stderr.join('') || `Janet exited with status ${status}.`);
 		}
 		if (log) console.log('[wasm-idle:janet-worker] run settled');
 	} finally {
@@ -659,7 +656,7 @@ self.onmessage = async (event) => {
 		await executeJanetRequest(event.data, stderr);
 		self.postMessage({ results: true });
 	} catch (error) {
-		const message = stderr.length > 0 ? stderr.join('\n') : errorMessage(error);
+		const message = stderr.length > 0 ? stderr.join('') : errorMessage(error);
 		if (log) console.error('[wasm-idle:janet-worker] failed', error);
 		self.postMessage({ error: message });
 	} finally {
