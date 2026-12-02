@@ -41,6 +41,18 @@ describe('WASM worker', () => {
 		]);
 	});
 
+	it('reports traps from automatically invoked exports', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: { code: 'AGFzbQEAAAABBAFgAAADAgEABwoBBmFuc3dlcgAACgUBAwAACw==' }
+		});
+		const messages = (globalThis as any).postMessage.mock.calls.map(
+			([message]: [any]) => message
+		);
+		expect(messages).toContainEqual({ error: expect.stringMatching(/unreachable/i) });
+		expect(messages).not.toContainEqual({ results: true });
+	});
+
 	it('skips exports that require arguments', async () => {
 		await import('./wasm');
 		await (globalThis as any).self.onmessage({

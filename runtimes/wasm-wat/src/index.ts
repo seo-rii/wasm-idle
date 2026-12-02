@@ -162,14 +162,10 @@ export async function executeBrowserWatArtifact(
 			for (const [name, value] of Object.entries(exports)) {
 				if (name.startsWith('_') || typeof value !== 'function' || value.length !== 0)
 					continue;
-				try {
-					const result = (value as () => unknown)();
-					if (typeof result === 'number' || typeof result === 'bigint') {
-						stdout(`${name}=${String(result)}\n`);
-						printed = true;
-					}
-				} catch {
-					// Exports that need parameters are still valid; they just are not auto-run.
+				const result = (value as () => unknown)();
+				if (typeof result === 'number' || typeof result === 'bigint') {
+					stdout(`${name}=${String(result)}\n`);
+					printed = true;
 				}
 			}
 		}

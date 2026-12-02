@@ -457,14 +457,10 @@ self.onmessage = async (event: { data: any }) => {
 				for (const [name, value] of Object.entries(exportsObject)) {
 					if (name.startsWith('_') || typeof value !== 'function' || value.length !== 0)
 						continue;
-					try {
-						const result = (value as () => unknown)();
-						if (typeof result === 'number' || typeof result === 'bigint') {
-							postMessage({ output: `${name}=${String(result)}\n` });
-							printed = true;
-						}
-					} catch {
-						// Parameterized exports are still valid but cannot be auto-run.
+					const result = (value as () => unknown)();
+					if (typeof result === 'number' || typeof result === 'bigint') {
+						postMessage({ output: `${name}=${String(result)}\n` });
+						printed = true;
 					}
 				}
 			}

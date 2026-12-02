@@ -79,3 +79,10 @@ it('skips exports that require arguments', async () => {
 	const result = await executeBrowserWatArtifact(compiled.artifact!);
 	expect(result.stdout).toBe('exports: needs_argument\n');
 });
+
+it('reports traps from automatically invoked exports', async () => {
+	const compiled = await compileWat({ code: '(module (func (export "answer") unreachable))' });
+	const result = await executeBrowserWatArtifact(compiled.artifact!);
+	expect(result.exitCode).toBe(1);
+	expect(result.stderr).toMatch(/unreachable/i);
+});
