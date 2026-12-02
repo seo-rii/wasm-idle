@@ -1860,5 +1860,5 @@ if io then
     return __wasm_idle_read_stdin(mode)
   end
 end
-`),_.onReady?.(),_.debug)await Pn(H,f.source,f.fileName,_.debug);else{let Y=H.global.newThread();try{Y.loadString(f.source);let J=_.args??[];for(let ue of J)Y.pushValue(ue);await Y.run(J.length)}finally{H.global.pop(1)}}return{exitCode:0,stdout:x.join(""),stderr:C.join("")}}catch(Y){let J=Y instanceof Error?Y.message:String(Y);return j(`${J}
+`),_.onReady?.(),_.debug)await Pn(H,f.source,f.fileName,_.debug);else{let Y=H.global.newThread();try{Y.loadString(f.source,"@"+f.fileName);let J=_.args??[];for(let ue of J)Y.pushValue(ue);await Y.run(J.length)}finally{H.global.pop(1)}}return{exitCode:0,stdout:x.join(""),stderr:C.join("")}}catch(Y){let J=Y instanceof Error?Y.message:String(Y);return j(`${J}
 `),{exitCode:1,stdout:x.join(""),stderr:C.join("")}}finally{H.global.close()}}var aa=Kr;export{Gr as compileLua,Kr as createLuaCompiler,aa as default,ra as executeBrowserLuaArtifact};
