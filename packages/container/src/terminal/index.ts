@@ -1,3 +1,4 @@
+import { isByteArray } from '../bytes.js';
 import { ContainerError } from '../errors.js';
 import type { ContainerProcess, ProcessResult } from '../types.js';
 
@@ -120,7 +121,7 @@ export function attachTerminal(process: ContainerProcess, options: TerminalOptio
       while (!stopped) {
         const { done, value } = await interruptible(reader.read());
         if (done) { await present(channel, decoder.decode()); return; }
-        if (!(value instanceof Uint8Array)) throw new ContainerError('INVALID_ARGUMENT', 'Terminal output requires bytes');
+        if (!isByteArray(value)) throw new ContainerError('INVALID_ARGUMENT', 'Terminal output requires bytes');
         for (let offset = 0; offset < value.length && !stopped; offset += maxRenderBytes) {
           await present(channel, decoder.decode(value.subarray(offset, offset + maxRenderBytes), { stream: true }));
         }
@@ -156,7 +157,7 @@ export function attachTerminal(process: ContainerProcess, options: TerminalOptio
     async write(bytes) {
       if (stopped) throw new ContainerError('DISPOSED', 'Terminal binding is closed');
       if (inputClosed) throw new ContainerError('INVALID_ARGUMENT', 'Terminal input is closed');
-      if (!(bytes instanceof Uint8Array)) throw new ContainerError('INVALID_ARGUMENT', 'Terminal input requires bytes');
+      if (!isByteArray(bytes)) throw new ContainerError('INVALID_ARGUMENT', 'Terminal input requires bytes');
       if (pendingInput + bytes.length > maxPendingInputBytes) throw new ContainerError('RESOURCE_LIMIT', 'Terminal input queue exceeds its byte limit');
       if (!bytes.length) return;
       const owned = Uint8Array.from(bytes); pendingInput += owned.length;
