@@ -165,3 +165,16 @@ it('runs WASI Preview 1 programs with stdin, stdout and Unicode arguments', asyn
 	});
 	expect(result).toEqual({ exitCode: 0, stdout: 'ok', stderr: '' });
 });
+
+it('skips a parameterized WASI _start and executes a zero-argument main', async () => {
+	const compiled = await compileWat({
+		code: `(module
+ (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+ (memory (export "memory") 1)
+ (func (export "_start") (param i32) i32.const 5 call $exit)
+ (func (export "main") (result i32) i32.const 42))`
+	});
+	expect(compiled.success).toBe(true);
+	const result = await executeBrowserWatArtifact(compiled.artifact!);
+	expect(result).toEqual({ exitCode: 0, stdout: 'main=42\n', stderr: '' });
+});

@@ -434,7 +434,11 @@ self.onmessage = async (event: { data: any }) => {
 		let printed = false;
 
 		try {
-			if (usesWasi && typeof exportsObject._start === 'function') {
+			if (
+				usesWasi &&
+				typeof exportsObject._start === 'function' &&
+				exportsObject._start.length === 0
+			) {
 				exitCode = wasiRuntime.start(
 					instance as { exports: { memory: WebAssembly.Memory; _start: () => unknown } }
 				);

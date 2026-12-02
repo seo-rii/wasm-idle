@@ -222,7 +222,7 @@ export async function executeBrowserWatArtifact(
 		let printed = false;
 
 		if (wasiHost) {
-			if (typeof exports._start === 'function') {
+			if (preferredExportName === '_start') {
 				return finish(wasiHost.start(instance as Parameters<typeof wasiHost.start>[0]));
 			}
 			wasiHost.initialize(instance as Parameters<typeof wasiHost.initialize>[0]);

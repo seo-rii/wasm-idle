@@ -25,6 +25,15 @@ describe('WASM worker', () => {
 		expect(messages).toContainEqual({ output: 'main=11\n' });
 	});
 
+	it('skips a parameterized WASI _start and executes a zero-argument main', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: { code: 'AGFzbQEAAAABCQJgAX8AYAABfwIkARZ3YXNpX3NuYXBzaG90X3ByZXZpZXcxCXByb2NfZXhpdAAAAwMCAAEFAwEAAQcaAwZtZW1vcnkCAAZfc3RhcnQAAQRtYWluAAIKDQIGAEEFEAALBABBKgs=' }
+		});
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ output: 'main=42\n' });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ results: true });
+	});
+
 	it('preserves an initial BOM on raw WASI stdout and stderr', async () => {
 		await import('./wasm');
 		await (globalThis as any).self.onmessage({
