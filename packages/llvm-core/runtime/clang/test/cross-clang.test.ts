@@ -99,24 +99,25 @@ function tool(output = elf(), fileName = 'program.elf', noOutput = false): Uint8
 		...section(11, [1, 0, ...constant(0), 0x0b, ...unsigned(data.length), ...data])
 	]);
 }
-function tar(paths: string | readonly string[] = 'usr/include/stdio.h') {
+function tar(paths: string | readonly string[] = 'usr/include/stdio.h', fileSize = 1) {
 	const entries = typeof paths === 'string' ? [paths] : paths;
-	const archive = new Uint8Array((entries.length + 1) * 1024);
+	const entrySize = 512 + Math.ceil(fileSize / 512) * 512;
+	const archive = new Uint8Array(entries.length * entrySize + 1024);
 	for (const [index, path] of entries.entries()) {
-		const bytes = archive.subarray(index * 1024, (index + 1) * 1024);
+		const bytes = archive.subarray(index * entrySize, (index + 1) * entrySize);
 		bytes.set(encoder.encode(path));
 		for (const offset of [100, 108, 116]) bytes.set(encoder.encode('0000000\0'), offset);
 		bytes.set(encoder.encode('00000000000\0'), 136);
-		bytes.set(encoder.encode('00000000001\0'), 124);
-		bytes[156] = 48; bytes.set(encoder.encode('ustar\0'), 257); bytes[512] = 10;
+		bytes.set(encoder.encode(fileSize.toString(8).padStart(11, '0') + '\0'), 124);
+		bytes[156] = 48; bytes.set(encoder.encode('ustar\0'), 257); bytes.fill(10 + index, 512, 512 + fileSize);
 		bytes.fill(32, 148, 156);
 		const checksum = bytes.subarray(0, 512).reduce((sum, value) => sum + value, 0);
 		bytes.set(encoder.encode(`${checksum.toString(8).padStart(6, '0')}\0 `), 148);
 	}
 	return archive;
 }
-function bundle(options: { output?: Uint8Array; fileName?: string; archivePath?: string | readonly string[]; noOutput?: boolean } = {}) {
-	const assets = { clang: tool(options.output, options.fileName, options.noOutput), lld: tool(), sysroot: tar(options.archivePath) };
+function bundle(options: { output?: Uint8Array; fileName?: string; archivePath?: string | readonly string[]; fileSize?: number; noOutput?: boolean } = {}) {
+	const assets = { clang: tool(options.output, options.fileName, options.noOutput), lld: tool(), sysroot: tar(options.archivePath, options.fileSize) };
 	const manifest = {
 		schemaVersion: 1, kind: 'clang-x86_64-linux-gnu', host: 'wasm32-wasip1', target: 'x86_64-unknown-linux-gnu',
 		sysrootPath: '/sysroot', gccToolchain: '/sysroot/usr', resourceDir: '/sysroot/lib/clang/22', compilerPath: '/bin/clang', linkerPath: '/bin/ld.lld', cpuProfiles: ['x86-64', 'x86-64-v3'],
@@ -317,6 +318,31 @@ describe('compile-only x86-64 Clang host', () => {
 				}
 				expect(root.contents.size).toBe(0);
 			}
+		} finally { compiler.dispose(); }
+	});
+
+	it.each([1, 4096])('keeps %i-byte sysroot members isolated on read-only descriptors', async (fileSize) => {
+		const fixture = bundle({ archivePath: ['include/a.h', 'include/b.h'], fileSize });
+		const compiler = await createCrossClangCompiler(fixture.options);
+		const fdstat = PreopenDirectory.prototype.fd_fdstat_get;
+		let checked = false;
+		vi.spyOn(PreopenDirectory.prototype, 'fd_fdstat_get').mockImplementation(function (this: PreopenDirectory) {
+			const root = this.dir.contents.get('sysroot') as Directory;
+			const headers = root.contents.get('include') as Directory;
+			const a = headers.contents.get('a.h') as File;
+			const b = headers.contents.get('b.h') as File;
+			expect(a.data.buffer === b.data.buffer).toBe(fileSize === 4096);
+			const fd = b.path_open(0, BigInt(wasi.RIGHTS_FD_READ), 0).fd_obj;
+			expect(fd.fd_allocate(0n, 3n)).toBe(wasi.ERRNO_PERM);
+			expect(fd.fd_filestat_set_size(0n)).toBe(wasi.ERRNO_PERM);
+			expect(fd.fd_read(fileSize).data).toEqual(new Uint8Array(fileSize).fill(11));
+			expect(a.data).toEqual(new Uint8Array(fileSize).fill(10));
+			checked = true;
+			return fdstat.call(this);
+		});
+		try {
+			expect(compiler.compile({ code: 'int main() {}' }).exitCode).toBe(0);
+			expect(checked).toBe(true);
 		} finally { compiler.dispose(); }
 	});
 
