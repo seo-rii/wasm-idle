@@ -59,7 +59,7 @@ describe('builtin import syntax', () => {
 		expect(nativeLocation).toBeTruthy();
 		const result = await executeBrowserTypeScriptArtifact(compiled.artifact!);
 		expect(result.exitCode).toBe(1);
-		expect(result.stderr).toContain(nativeLocation);
+		expect(result.stderr).toContain(fileName + ':4:' + nativeLocation!.split(':').at(-1));
 	});
 
 	it.each([

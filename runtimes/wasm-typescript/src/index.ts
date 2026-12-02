@@ -1015,7 +1015,21 @@ export async function executeBrowserTypeScriptArtifact(
 			return finish(termination.request.code);
 		}
 		const message = error instanceof Error ? error.stack || error.message : String(error);
-		writeStderr(`${message}\n`);
+		const escapedName = artifact.fileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		const frame = new RegExp('([(@\\s])' + escapedName + ':(\\d+):(\\d+)(?=\\)?$)', 'u');
+		const stack = message
+			.split('\n')
+			.map((line, index) =>
+				index === 0
+					? line
+					: line.replace(
+							frame,
+							(_match, prefix: string, number: string, column: string) =>
+								`${prefix}${artifact.fileName}:${Math.max(1, Number(number) - 2)}:${column}`
+						)
+			)
+			.join('\n');
+		writeStderr(`${stack}\n`);
 		return finish(1);
 	}
 }

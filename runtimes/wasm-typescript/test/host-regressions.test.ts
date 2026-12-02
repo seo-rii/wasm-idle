@@ -400,6 +400,18 @@ it('consume console style arguments in formatted output', async () => {
 	expect(result).toEqual({ stdout: 'value=ok\n', stderr: '', exitCode: 0 });
 });
 
+it('report guest source lines in JavaScript runtime stacks', async () => {
+	const compiled = await compileTypeScript({
+		code: "// source line 1\n\nthrow new Error('at three');",
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {});
+	expect(result.stderr).toContain('lesson.cjs:3:7');
+	expect(result.exitCode).toBe(1);
+});
+
 it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
 	const compiled = await compileTypeScript({
 		language: 'javascript',
