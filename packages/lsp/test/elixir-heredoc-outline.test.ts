@@ -16,6 +16,6 @@ it('skips declarations inside Elixir documentation strings', async () => {
 	const service = createBeamWorkerService('elixir');
 	expect(await service.documentSymbols?.(document, context)).toMatchObject([
 		{ name: 'Show' },
-		{ name: 'real' }
+		{ name: 'real', range: { start: { line: 4, character: 0 } } }
 	]);
 });

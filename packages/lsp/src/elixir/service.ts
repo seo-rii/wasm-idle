@@ -172,11 +172,11 @@ function elixirOutlineSource(text: string) {
 function elixirSymbols(document: LspDocument) {
 	const source = elixirOutlineSource(document.text);
 	const symbols = [];
-	const modulePattern = /^\s*defmodule\s+([A-Z][\w.]*)/gmu;
+	const modulePattern = /^[ \t]*defmodule\s+([A-Z][\w.]*)/gmu;
 	for (const match of source.matchAll(modulePattern)) {
 		symbols.push(symbol(document.text, match[1], 2, match.index || 0, match[0].length));
 	}
-	const functionPattern = /^\s*defp?\s+([a-z_][\w?!]*)/gmu;
+	const functionPattern = /^[ \t]*defp?\s+([a-z_][\w?!]*)/gmu;
 	for (const match of source.matchAll(functionPattern)) {
 		symbols.push(symbol(document.text, match[1], 12, match.index || 0, match[0].length));
 	}
