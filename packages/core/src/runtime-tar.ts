@@ -88,6 +88,7 @@ function* readEntry(buffer: Uint8Array | ArrayBufferLike, pathEncoding?: 'utf-8'
 		align();
 		const nextOffset = offset + Math.ceil(entry.size / 512) * 512;
 		if (
+			entry.size < 0 ||
 			!Number.isSafeInteger(nextOffset) ||
 			nextOffset <= headerOffset ||
 			nextOffset > u8.length
