@@ -41,11 +41,35 @@ function readUtf8Path(u8: Uint8Array, offset: number, length: number) {
 	return utf8.decode(end < 0 ? field : field.subarray(0, end));
 }
 
+// A PAX length includes the length field and its final newline, in bytes.
+function readPax(bytes: Uint8Array, readPath: typeof readUtf8Path) {
+	const values = new Map<string, string>();
+	let start = 0;
+	while (start < bytes.length) {
+		const space = bytes.indexOf(32, start);
+		const lengthText = space > start ? readStr(bytes, start, space - start) : '';
+		const end = start + Number(lengthText);
+		const equals = bytes.indexOf(61, space + 1);
+		if (!/^[1-9][0-9]*$/.test(lengthText) || !Number.isSafeInteger(end) ||
+			end > bytes.length || bytes[end - 1] !== 10 || equals <= space + 1 || equals >= end - 1) {
+			throw new Error('Invalid PAX record');
+		}
+		const name = readStr(bytes, space + 1, equals - space - 1);
+		if (name === 'path' || name === 'size') {
+			values.set(name, readPath(bytes, equals + 1, end - equals - 2));
+		}
+		start = end;
+	}
+	return values;
+}
+
 function* readEntry(buffer: Uint8Array | ArrayBufferLike, pathEncoding?: 'utf-8') {
 	const readPath = pathEncoding === 'utf-8' ? readUtf8Path : readStr;
 	const u8 = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
 	let offset = 0;
 	let nextFilename = '';
+	const globalPax = new Map<string, string>();
+	const localPax = new Map<string, string>();
 
 	const str = (len: number, read: typeof readUtf8Path = readStr) => {
 			offset += len;
@@ -85,6 +109,14 @@ function* readEntry(buffer: Uint8Array | ArrayBufferLike, pathEncoding?: 'utf-8'
 			filenamePrefix: entryInit.ustar ? str(155, headerPath) : ''
 		};
 
+		const pax = entry.type === 'x' || entry.type === 'g';
+		const size = localPax.get('size') ?? globalPax.get('size');
+		if (!pax && entry.type !== 'L' && size) {
+			entry.size = Number(size);
+			if (!/^[0-9]+$/.test(size) || !Number.isSafeInteger(entry.size)) {
+				throw new Error('Invalid PAX file size');
+			}
+		}
 		align();
 		const nextOffset = offset + Math.ceil(entry.size / 512) * 512;
 		if (
@@ -101,15 +133,23 @@ function* readEntry(buffer: Uint8Array | ArrayBufferLike, pathEncoding?: 'utf-8'
 		}
 		offset = nextOffset;
 
+		if (pax) {
+			const target = entry.type === 'g' ? globalPax : localPax;
+			for (const [key, value] of readPax(entry.contents ?? new Uint8Array(), readPath)) {
+				target.set(key, value);
+			}
+			continue;
+		}
 		if (entry.type === 'L') {
 			if (entry.contents) nextFilename = readPath(entry.contents, 0, entry.size);
 			continue;
 		}
 
 		entry.filename =
-			nextFilename ||
+			(localPax.get('path') ?? globalPax.get('path')) || nextFilename ||
 			(entry.filenamePrefix ? `${entry.filenamePrefix}/${entry.filename}` : entry.filename);
 		nextFilename = '';
+		localPax.clear();
 		yield entry;
 	}
 }
