@@ -105,24 +105,37 @@ export async function compileWat(
 	} catch (error) {
 		const rawMessage = error instanceof Error ? error.message : String(error);
 		const cleanMessage = rawMessage.replace(/^parseWat failed:\n?/u, '').trim();
-		const match = /([^:\n]+):(\d+):(\d+):\s*(error|warning):\s*([\s\S]*)/u.exec(cleanMessage);
-		const diagnostic: BrowserWatDiagnostic = {
-			fileName: match?.[1] || fileName,
-			lineNumber: Number(match?.[2] || 1),
-			severity: match?.[4] === 'warning' ? 'warning' : 'error',
-			message: (match?.[5] || cleanMessage || rawMessage).trim()
-		};
-		if (match?.[3]) {
-			const line = request.code.split(/\r\n|[\r\n]/u)[diagnostic.lineNumber - 1] ?? '';
+		const matches = Array.from(
+			cleanMessage.matchAll(/^(.+?):(\d+):(\d+):\s*(error|warning):[ \t]*/gmu)
+		);
+		const lines = request.code.split(/\r\n|[\r\n]/u);
+		const diagnostics: BrowserWatDiagnostic[] = matches.map((match, i) => {
+			const lineNumber = Number(match[2]);
+			const line = lines[lineNumber - 1] ?? '';
 			const byteColumn = Number(match[3]) - 1;
-			diagnostic.columnNumber =
-				decodeUtf8.decode(utf8.encode(line).subarray(0, byteColumn)).length + 1;
-		}
+			return {
+				fileName: match[1] || fileName,
+				lineNumber,
+				columnNumber:
+					decodeUtf8.decode(utf8.encode(line).subarray(0, byteColumn)).length + 1,
+				severity: match[4] === 'warning' ? 'warning' : 'error',
+				message: cleanMessage
+					.slice(match.index! + match[0].length, matches[i + 1]?.index)
+					.trim()
+			};
+		});
+		if (!diagnostics.length)
+			diagnostics.push({
+				fileName,
+				lineNumber: 1,
+				severity: 'error',
+				message: cleanMessage || rawMessage
+			});
 		return {
 			success: false,
-			diagnostics: [diagnostic],
+			diagnostics,
 			stdout: '',
-			stderr: diagnostic.message
+			stderr: diagnostics.map((item) => item.message).join('\n')
 		};
 	} finally {
 		parsedModule?.destroy();

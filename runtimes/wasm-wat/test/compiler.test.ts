@@ -127,3 +127,9 @@ it('maps CR-delimited diagnostic lines to their editor location', async () => {
 	const compiled = await compileWat({ code: '(module\r  (func\r    invalid))' });
 	expect(compiled.diagnostics[0]).toMatchObject({ lineNumber: 3, columnNumber: 5 });
 });
+
+it('returns each compiler diagnostic at its own source position', async () => {
+	const result = await compileWat({ code: '(module\n(func (result i32))\n(func (result f64)))' });
+	expect(result.diagnostics.map((issue) => issue.lineNumber)).toEqual([2, 3]);
+	expect(result.diagnostics[0]?.message).not.toContain('main.wat:3:');
+});
