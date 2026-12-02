@@ -59,6 +59,10 @@ export interface SandboxWorkspaceFile {
 	content: string;
 }
 
+export function workspaceFileError(path: string, cause: unknown) {
+	return new Error(`${path}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+}
+
 export interface SandboxExecutionOptions<File extends WorkspaceFile = SandboxWorkspaceFile> {
 	/** Overrides instance/global persistent asset caching for this operation. */
 	persistentCache?: import('@wasm-idle/core').RuntimeAssetCacheOptions;

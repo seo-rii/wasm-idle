@@ -1,5 +1,5 @@
-import { workspaceSqlError } from './workspaceSqlError';
 import type { WorkspaceFile } from '@wasm-idle/core';
+import { workspaceFileError } from '$lib/playground/options';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
 import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
 import { createModuleAssetFetch } from './moduleAssetCache';
@@ -233,7 +233,7 @@ self.onmessage = async (event: { data: any }) => {
 							: new TextDecoder('utf-8', { fatal: true }).decode(setup.content);
 					await db.exec(sql, { blob: input });
 				} catch (error) {
-					throw workspaceSqlError(setup.path, error);
+					throw workspaceFileError(setup.path, error);
 				}
 			}
 			// PGlite exposes caller-provided bytes as the server-side file /dev/blob, so
