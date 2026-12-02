@@ -687,7 +687,6 @@ function bindRuntimeAssets(
 			disposed = true;
 			operationState.acceptOutput = false;
 			operationState.onDispose?.();
-			onDispose?.();
 			const cleanup = Promise.resolve().then(async () => {
 				if (sandbox.dispose) await sandbox.dispose();
 				else await sandbox.terminate();
@@ -711,7 +710,7 @@ function bindRuntimeAssets(
 						reject(error);
 					}
 				);
-			});
+			}).finally(onDispose);
 		}
 		return disposePromise;
 	};

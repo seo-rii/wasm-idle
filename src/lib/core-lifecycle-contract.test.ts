@@ -19,6 +19,19 @@ function sandboxWithLifecycle(overrides: Partial<Sandbox> = {}): Sandbox {
 }
 
 describe('playground binding lifecycle', () => {
+	it('waits for a child disposal already in progress', async () => {
+		const gate = Promise.withResolvers<void>();
+		const binding = createPlaygroundBinding('', async () => sandboxWithLifecycle({ dispose: () => gate.promise }));
+		const child = await binding.load('C');
+		const releasing = child.dispose!();
+		let settled = false;
+		const closing = binding.dispose().then(() => { settled = true; });
+		await new Promise(resolve => setTimeout(resolve, 0));
+		expect(settled).toBe(false);
+		gate.resolve();
+		await Promise.all([closing, releasing]);
+	});
+
 	it('bounds disposal even if the adapter never completes cleanup', async () => {
 		vi.useFakeTimers();
 		const dispose = vi.fn(() => new Promise<void>(() => undefined));
