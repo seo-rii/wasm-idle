@@ -67,6 +67,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 	let sessionGeneration = 0;
 	let stoppedGeneration = 0;
 	let frameRequestGeneration = 0;
+	let threadListVersion = 0;
 	let requestSequence = 0;
 	const breakpointRequestTokens = new Map<string, number>();
 	const variableRequestTokens = new Map<number, number>();
@@ -281,9 +282,10 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		sessionToken: number,
 		stopToken: number
 	) {
+		const version = ++threadListVersion;
 		const threads = await adapter.threads();
 		if (!isCurrentStop(sessionToken, stopToken)) return;
-		threadsStore.set(threads);
+		if (threadListVersion === version) threadsStore.set(threads);
 		const selectedThreadId =
 			event.threadId !== undefined &&
 			(threads.length === 0 || threads.some((thread) => thread.id === event.threadId))
@@ -362,7 +364,24 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 			applyBreakpointEvent(event);
 			return;
 		}
+		if (event.type === 'thread' && event.reason === 'started') {
+			const session = sessionGeneration;
+			const stop = stoppedGeneration;
+			const version = ++threadListVersion;
+			void adapter
+				.threads()
+				.then((threads) => {
+					if (isCurrentStop(session, stop) && threadListVersion === version)
+						threadsStore.set(threads);
+				})
+				.catch((error: unknown) => {
+					if (isCurrentStop(session, stop) && threadListVersion === version)
+						recordError(error);
+				});
+			return;
+		}
 		if (event.type === 'thread' && event.reason === 'exited') {
+			threadListVersion++;
 			threadsStore.update((threads) =>
 				threads.filter((thread) => thread.id !== event.threadId)
 			);

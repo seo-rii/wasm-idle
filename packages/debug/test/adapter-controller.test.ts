@@ -468,6 +468,22 @@ describe('createAdapterDebugSessionController', () => {
 		expect(controller.error).toBe(currentFailure);
 	});
 
+	it('refreshes started threads without requiring another stopped event', async () => {
+		const adapter = new FakeDebugAdapter();
+		const threads = [{ id: 1, name: 'main' }];
+		adapter.threadsHandler = async () => [...threads];
+		const controller = createAdapterDebugSessionController(adapter);
+		adapter.emit({ type: 'stopped', reason: 'breakpoint', threadId: 1 });
+		await vi.waitFor(() => expect(controller.selectedThreadId).toBe(1));
+		threads.push({ id: 2, name: 'worker' });
+		adapter.emit({ type: 'thread', reason: 'started', threadId: 2 });
+		await vi.waitFor(() => expect(controller.threads).toEqual(threads));
+		expect(controller.selectedThreadId).toBe(1);
+		await controller.selectThread(2);
+		expect(controller.selectedThreadId).toBe(2);
+		controller.dispose();
+	});
+
 	it('loads newly selected threads and frames and delegates execution and inspection methods', async () => {
 		const adapter = new FakeDebugAdapter();
 		adapter.threadsHandler = async () => [
