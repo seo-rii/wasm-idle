@@ -695,6 +695,12 @@ self.onmessage = async (event) => {
 		};
 	}
 	let swipl = null;
+	const decoders = { stdout: new TextDecoder('utf-8', { ignoreBOM: true }), stderr: new TextDecoder('utf-8', { ignoreBOM: true }) };
+	const emit = (text) => {
+		if (!text) return;
+		if (diagnose) diagnosticOutput += text;
+		self.postMessage({ output: text });
+	};
 	let terminalError = null;
 	try {
 		if (log) {
@@ -719,6 +725,19 @@ self.onmessage = async (event) => {
 			},
 			stdin: createStdinReader(stdin, stdinChannel)
 		});
+		// Observe whole libc writes. The default TTY line callbacks discard empty
+		// lines, NULs, and final partial writes before they reach the worker.
+		for (const [fd, channel] of [[1, 'stdout'], [2, 'stderr']]) {
+			const stream = swipl.FS.getStream?.(fd);
+			if (!stream) continue;
+			stream.stream_ops = {
+				...stream.stream_ops,
+				write(_stream, bytes, offset, length) {
+					emit(decoders[channel].decode(bytes.subarray(offset, offset + length), { stream: true }));
+					return length;
+				}
+			};
+		}
 		for (const file of workspaceFiles) writeWorkspaceFile(swipl.FS, file.path, file.content);
 		const mainPath = writeWorkspaceFile(swipl.FS, activePath, code);
 		const query = diagnose
@@ -781,6 +800,8 @@ self.onmessage = async (event) => {
 				}
 			}
 		}
+		emit(decoders.stdout.decode());
+		emit(decoders.stderr.decode());
 		if (originalConsole) {
 			console.log = originalConsole.log;
 			console.warn = originalConsole.warn;
