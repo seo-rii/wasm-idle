@@ -170,7 +170,8 @@ function erlangSymbols(document: LspDocument) {
 			symbol(document.text, moduleMatch[1], 2, moduleMatch.index || 0, moduleMatch[0].length)
 		);
 	}
-	const functionPattern = /^([a-z][A-Za-z0-9_@]*)\s*\([^.\n]*\)\s*(?:when\s+[^-\n]+)?->/gmu;
+	const functionPattern =
+		/^([a-z][A-Za-z0-9_@]*|'(?:\\.|[^'\\\r\n])*')\s*\([^.\n]*\)\s*(?:when\s+[^-\n]+)?->/gmu;
 	for (const match of document.text.matchAll(functionPattern)) {
 		symbols.push(symbol(document.text, match[1], 12, match.index || 0, match[0].length));
 	}
