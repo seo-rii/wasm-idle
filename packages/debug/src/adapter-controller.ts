@@ -1,3 +1,4 @@
+import { debugSourceKey } from './adapter/source.js';
 import { fromStore, get, writable } from 'svelte/store';
 
 import {
@@ -23,13 +24,6 @@ import {
 } from './adapter/index.js';
 
 export type AdapterDebugOutput = Extract<DebugAdapterEvent, { type: 'output' }>;
-
-function debugSourceKey(source: DebugSource) {
-	if (source.path) return `path:${source.path}`;
-	if (source.sourceReference !== undefined) return `reference:${source.sourceReference}`;
-	if (source.name) return `name:${source.name}`;
-	return 'anonymous';
-}
 
 function normalizeError(error: unknown) {
 	return error instanceof Error ? error : new Error(String(error));

@@ -335,6 +335,22 @@ describe('createAdapterDebugSessionController', () => {
 		]);
 	});
 
+	it('retains separate breakpoints for virtual sources sharing a display path', async () => {
+		const adapter = new FakeDebugAdapter();
+		const controller = createAdapterDebugSessionController(adapter);
+		const first = { path: 'generated.c', sourceReference: 3 };
+		const second = { ...first, sourceReference: 5 };
+		await controller.setBreakpoints(first, [2]);
+		await controller.setBreakpoints(second, [7]);
+		expect(controller.breakpoints.map((b) => [b.source.sourceReference, b.line])).toEqual([
+			[3, 2],
+			[5, 7]
+		]);
+		await controller.setBreakpoints(first, []);
+		expect(controller.breakpoints).toMatchObject([{ source: second, line: 7 }]);
+		controller.dispose();
+	});
+
 	it('keeps resolved breakpoints source-aware and applies breakpoint events', async () => {
 		const adapter = new FakeDebugAdapter();
 		let nextId = 1;
