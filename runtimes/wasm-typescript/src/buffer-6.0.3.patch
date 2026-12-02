@@ -26,6 +26,15 @@ diff --git a/index.js b/index.js
        case 'base64':
          return base64Slice(this, start, end)
  
+@@ -609,7 +613,7 @@
+ Buffer.prototype.toLocaleString = Buffer.prototype.toString
+ 
+ Buffer.prototype.equals = function equals (b) {
+-  if (!Buffer.isBuffer(b)) throw new TypeError('Argument must be a Buffer')
++  if (!isInstance(b, Uint8Array)) throw new TypeError('Argument must be a Buffer or Uint8Array')
+   if (this === b) return true
+   return Buffer.compare(this, b) === 0
+ }
 @@ -804,7 +808,7 @@
            break
          }

@@ -130,3 +130,8 @@ it("decode incomplete UTF-8 byte sequences consistently in Buffer", async () => 
 	const result = await run("for(const b of [[0xe2,0x82],[0xf0,0x9f,0x92],[0xe2,0x82,88],[0xef,0xbb,0xbf,65]])console.log(Buffer.from(b).toString('utf8')===new TextDecoder('utf-8',{ignoreBOM:true}).decode(Uint8Array.from(b)));", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "true\ntrue\ntrue\ntrue\n", exitCode: 0 });
 });
+
+it("allow Uint8Array operands in Buffer equality comparisons", async () => {
+	const result = await run("const b=Buffer.from([1,2]);console.log(b.equals(Uint8Array.of(1,2)),b.equals(Uint8Array.of(2,1)));", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "true false\n", exitCode: 0 });
+});
