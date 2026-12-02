@@ -322,9 +322,14 @@ export class Container {
     };
     const send = async () => {
       const writer = process.stdin.getWriter();
-      try { if (bytes?.length) await writer.write(bytes); await writer.close(); }
-      // A command may deliberately finish without consuming the remaining input.
-      catch (error) { if (!(error instanceof PipeError) || error.code !== 'EPIPE') throw error; }
+      try {
+        if (bytes?.length) await writer.write(bytes);
+        await writer.close();
+      } catch (error) {
+        // An already closed stream fulfills writer.closed. Other failed sinks reject it.
+        const code = (error as { code?: unknown } | null)?.code;
+        if (code !== 'EPIPE' && !(await writer.closed.then(() => true, () => false))) throw error;
+      }
       finally { writer.releaseLock(); }
     };
     try {
