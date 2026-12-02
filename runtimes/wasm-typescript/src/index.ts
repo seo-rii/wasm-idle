@@ -3,6 +3,7 @@ import { transformSync, type Options as SwcTypeScriptOptions } from '@swc/wasm-t
 import { executionParameterNames } from './execution-parameters.js';
 import { GuestSyntaxError, parseGuestBody } from './guest-syntax.js';
 import { compileCoffeeScript } from './coffeescript-compiler.js';
+import { coffeeScriptPosition, type CoffeeScriptSourceMap } from './coffeescript-source-map.js';
 
 export type BrowserTypeScriptLanguage = 'javascript' | 'typescript' | 'coffeescript';
 export type BrowserTypeScriptDiagnosticSeverity = 'error' | 'warning' | 'other';
@@ -31,6 +32,9 @@ export interface BrowserTypeScriptArtifact {
 	fileName: string;
 	/** Private loader parameter used by lowered imports when the guest binds require. */
 	importRequireParameter?: string;
+	isModule?: boolean;
+	importPrologueLines?: number;
+	coffeeScriptSourceMap?: CoffeeScriptSourceMap;
 }
 
 export interface BrowserTypeScriptCompileResult {
@@ -123,6 +127,8 @@ function rewriteNodeBuiltinImports(
 	javascript: string;
 	diagnostic: BrowserTypeScriptDiagnostic | undefined;
 	importRequireParameter?: string;
+	isModule?: boolean;
+	importPrologueLines?: number;
 } {
 	// Parse the native async body while accepting the builtin imports that this
 	// runner lowers. Source ranges leave comments, strings and templates untouched.
@@ -142,6 +148,8 @@ function rewriteNodeBuiltinImports(
 			if (NODE_BUILTIN_SPECIFIERS.has(specifier)) {
 				const requireCall = `${requireParameter}(${JSON.stringify(specifier)})`;
 				const statements = node.specifiers.map((binding) => {
+					if (binding.type === 'ImportNamespaceSpecifier')
+						return `const ${binding.local.name} = ${requireParameter}.namespace(${JSON.stringify(specifier)});`;
 					if (binding.type !== 'ImportSpecifier') {
 						return `const ${binding.local.name} = ${requireCall};`;
 					}
@@ -149,15 +157,13 @@ function rewriteNodeBuiltinImports(
 						binding.imported.type === 'Identifier'
 							? binding.imported.name
 							: binding.imported.value;
-					return `const { ${JSON.stringify(imported)}: ${binding.local.name} } = ${requireCall};`;
+					return `const ${binding.local.name} = ${requireParameter}.binding(${JSON.stringify(specifier)}, ${JSON.stringify(imported)});`;
 				});
 				javascript += code.slice(offset, start);
 				imports.push(...(statements.length ? statements : [`${requireCall};`]));
-				javascript += ';';
-				// Keep the following source's line numbers stable after multiline imports.
-				javascript += '\n'.repeat(
-					(code.slice(start, end).match(/\r\n|[\n\r\u2028\u2029]/g) || []).length
-				);
+				// Preserve UTF-16 columns and all original line terminators. A statement
+				// boundary prevents expressions on either side from joining through ASI.
+				javascript += ';' + code.slice(start + 1, end).replace(/[^\r\n\u2028\u2029]/g, ' ');
 				offset = end;
 				continue;
 			}
@@ -175,23 +181,57 @@ function rewriteNodeBuiltinImports(
 		}
 	}
 	javascript += code.slice(offset);
-	if (imports.length) {
-		let insertion = 0;
-		for (const statement of parsed.statements) {
-			if (statement.type !== 'ExpressionStatement' || !('directive' in statement)) break;
-			insertion = statement.end - parsed.offset;
-		}
-		javascript =
-			javascript.slice(0, insertion) + ';' + imports.join(' ') + javascript.slice(insertion);
-	}
+	// Imported modules execute in strict mode, so a hoisted binding prologue
+	// may precede the guest's original directives without changing semantics.
+	const prologue = imports.length ? imports.join(' ') + '\n' : '';
+	javascript = prologue + javascript;
 	return {
 		javascript,
 		diagnostic: undefined,
+		...(prologue ? { importPrologueLines: (prologue.match(/\r\n|[\n\r\u2028\u2029]/g) ?? []).length } : {}),
+		isModule: imports.length > 0 || /\.m[jt]s$/iu.test(fileName),
 		...(requireParameter !== 'require' ? { importRequireParameter: requireParameter } : {})
 	};
 }
 
-function normalizeSwcError(error: unknown, fileName: string) {
+// SWC reports display columns, including tab and wide-character expansion.
+// Ask this same compiler how it measures a prefix on the uncommon error path,
+// so its Unicode width tables and editor UTF-16 offsets cannot drift apart.
+function swcEditorColumns(line: string, columns: number[]): number[] {
+	if (/^[\x20-\x7e]*$/u.test(line)) return columns;
+	const boundaries = [0];
+	for (const character of line) boundaries.push(boundaries[boundaries.length - 1]! + character.length);
+	const measured = new Map<number, number>([[0, 0]]);
+	const widthAt = (offset: number) => {
+		const cached = measured.get(offset);
+		if (cached !== undefined) return cached;
+		// Neutralize only the block comment delimiters; both have width one.
+		const prefix = line.slice(0, offset).replace(/[/*]/gu, 'x');
+		try {
+			transformSync('/*' + prefix + '*/:', { mode: 'strip-only' });
+		} catch (probe) {
+			const column = (probe as { startColumn?: number }).startColumn;
+			if (typeof column === 'number') {
+				const width = column - 4;
+				measured.set(offset, width);
+				return width;
+			}
+		}
+		return offset;
+	};
+	return columns.map((column) => {
+		let low = 0;
+		let high = boundaries.length;
+		while (low + 1 < high) {
+			const mid = Math.floor((low + high) / 2);
+			if (widthAt(boundaries[mid]!) <= column) low = mid;
+			else high = mid;
+		}
+		return boundaries[low]!;
+	});
+}
+
+function normalizeSwcError(error: unknown, fileName: string, source: string) {
 	const diagnostic = error as {
 		message?: unknown;
 		startLine?: unknown;
@@ -201,14 +241,13 @@ function normalizeSwcError(error: unknown, fileName: string) {
 	} | null;
 	const message = typeof diagnostic?.message === 'string' ? diagnostic.message : String(error);
 	if (typeof diagnostic?.startLine === 'number' && typeof diagnostic.startColumn === 'number') {
-		const result = createDiagnostic(
-			message,
-			fileName,
-			diagnostic.startLine,
-			diagnostic.startColumn + 1
-		);
+		const columns = [diagnostic.startColumn];
 		if (diagnostic.endLine === diagnostic.startLine && typeof diagnostic.endColumn === 'number')
-			result.endColumnNumber = diagnostic.endColumn + 1;
+			columns.push(diagnostic.endColumn);
+		const line = source.split(/\r\n|[\r\n\u2028\u2029]/u)[diagnostic.startLine - 1];
+		const [start, end] = line === undefined ? columns : swcEditorColumns(line, columns);
+		const result = createDiagnostic(message, fileName, diagnostic.startLine, start! + 1);
+		if (end !== undefined) result.endColumnNumber = end + 1;
 		return result;
 	}
 	if (error instanceof GuestSyntaxError) {
@@ -233,6 +272,7 @@ export async function compileTypeScript(
 	const language = normalizeLanguage(request.language, request.fileName);
 	const fileName = request.fileName || defaultFileName(language);
 	try {
+		const coffee = language === 'coffeescript' ? compileCoffeeScript(request.code, fileName) : undefined;
 		const stripped =
 			language === 'typescript'
 				? transformSync(request.code, {
@@ -246,11 +286,11 @@ export async function compileTypeScript(
 							...request.compilerOptions?.transform
 						}
 					}).code
-				: language === 'coffeescript'
-					? compileCoffeeScript(request.code, fileName)
-					: request.code;
+				: (coffee?.js ?? request.code);
 		const {
 			javascript,
+			isModule,
+			importPrologueLines,
 			importRequireParameter,
 			diagnostic: unsupportedModuleSyntax
 		} = rewriteNodeBuiltinImports(stripped, fileName);
@@ -266,6 +306,9 @@ export async function compileTypeScript(
 			result.artifact = {
 				javascript,
 				source: request.code,
+				...(coffee ? {coffeeScriptSourceMap:coffee.mappings} : {}),
+				...(isModule ? { isModule: true } : {}),
+				...(importPrologueLines ? { importPrologueLines } : {}),
 				...(importRequireParameter ? { importRequireParameter } : {}),
 				language,
 				fileName
@@ -273,7 +316,7 @@ export async function compileTypeScript(
 		}
 		return result;
 	} catch (error) {
-		const diagnostics = [normalizeSwcError(error, fileName)];
+		const diagnostics = [normalizeSwcError(error, fileName, request.code)];
 		return {
 			success: false,
 			diagnostics,
@@ -283,8 +326,14 @@ export async function compileTypeScript(
 	}
 }
 
+function requirePathString(value: unknown): asserts value is string {
+	if (typeof value !== 'string')
+		throw Object.assign(new TypeError('Path must be a string'), { code: 'ERR_INVALID_ARG_TYPE' });
+}
+
 function normalizePath(value: string) {
-	const normalized = value.replaceAll('\\', '/');
+	requirePathString(value);
+	const normalized = value;
 	const absolute = normalized.startsWith('/');
 	const parts: string[] = [];
 	for (const part of normalized.split('/')) {
@@ -301,6 +350,7 @@ function normalizePath(value: string) {
 }
 
 function dirname(value: string) {
+	requirePathString(value);
 	if (!value) return '.';
 	const trimmed = value.replace(/\/+$/u, '');
 	const index = trimmed.lastIndexOf('/');
@@ -310,6 +360,8 @@ function dirname(value: string) {
 }
 
 function basename(value: string, suffix?: string) {
+	requirePathString(value);
+	if (suffix !== undefined) requirePathString(suffix);
 	const trimmed = value.replace(/\/+$/u, '');
 	if (!trimmed && suffix && value !== suffix) return value;
 	const base = trimmed.slice(trimmed.lastIndexOf('/') + 1);
@@ -327,6 +379,7 @@ function extname(value: string) {
 function resolvePath(...values: string[]) {
 	let result = '/';
 	for (const value of values) {
+		requirePathString(value);
 		if (!value) continue;
 		if (value.startsWith('/')) result = value;
 		else result = `${result}/${value}`;
@@ -335,25 +388,47 @@ function resolvePath(...values: string[]) {
 }
 
 function joinPath(...values: string[]) {
+	values.forEach(requirePathString);
 	return normalizePath(values.filter(Boolean).join('/'));
 }
 
-type EncodingOption =
+type EncodingOption<Flag = string> =
 	| BufferEncoding
 	| {
 			encoding?: BufferEncoding | null;
-			flag?: string;
+			flag?: Flag;
 	  }
 	| null
 	| undefined;
 
-function resolveEncoding(option: EncodingOption): BufferEncoding | null {
-	if (typeof option === 'string') return option;
-	if (option && typeof option === 'object') return option.encoding ?? null;
-	return null;
+function resolveEncoding(option: EncodingOption<string | number>): BufferEncoding | null {
+	const encoding = typeof option === 'string' ? option : option?.encoding ?? null;
+	if (encoding !== null && !Buffer.isEncoding(encoding))
+		throw Object.assign(new TypeError('Unknown encoding: ' + encoding), { code: 'ERR_INVALID_ARG_VALUE' });
+	return encoding;
 }
 
-function toFileString(value: string | number | URL) {
+type FilePath = string | number | URL | Uint8Array;
+
+// Valid UTF-8 never decodes to an unpaired surrogate.
+function bytePath(bytes: Uint8Array) {
+	let result = '';
+	const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+	for (let i = 0; i < bytes.length;) {
+		const first = bytes[i]!;
+		const length = first < 128 ? 1 : first < 224 ? 2 : first < 240 ? 3 : 4;
+		try {
+			result += decoder.decode(bytes.subarray(i, i + length));
+			i += length;
+		} catch {
+			result += String.fromCharCode(0xdc00 + first);
+			i++;
+		}
+	}
+	return result;
+}
+
+function toFileString(value: FilePath) {
 	if (value === '') throw makeNodeError('ENOENT', 'open', value);
 	if (typeof value === 'number') return String(value);
 	if (value instanceof URL) {
@@ -362,13 +437,20 @@ function toFileString(value: string | number | URL) {
 			throw new TypeError('Invalid local file URL');
 		return decodeURIComponent(value.pathname);
 	}
-	return String(value);
+	if (typeof value === 'string') return /[\uD800-\uDFFF]/u.test(value) ? Buffer.from(value).toString('utf8') : value;
+	if (ArrayBuffer.isView(value) && Object.prototype.toString.call(value) === '[object Uint8Array]')
+		return bytePath(value);
+	throw Object.assign(new TypeError('Expected a file path string, Buffer, or file URL'), {
+		code: 'ERR_INVALID_ARG_TYPE'
+	});
 }
 
 function makeNodeError(code: string, syscall: string, path: string): Error & { code: string } {
 	const error = new Error(`${code}: ${syscall}, '${path}'`) as Error & { code: string };
-	error.code = code;
-	return error;
+	const errno: Record<string, number> = {
+		ENOENT: -2, EBADF: -9, EEXIST: -17, ENOTDIR: -20, EISDIR: -21, EINVAL: -22
+	};
+	return Object.assign(error, { code, syscall, path }, errno[code] === undefined ? {} : { errno: errno[code] });
 }
 
 function createVirtualFileMap(files: BrowserTypeScriptVirtualFile[] = []) {
@@ -440,14 +522,14 @@ function createFsModule(options: GuestRuntimeOptions) {
 		}
 	}
 
-	function isStdin(pathLike: string | number | URL) {
+	function isStdin(pathLike: FilePath) {
 		const path = toFileString(pathLike);
 		return pathLike === 0 || path === '/dev/stdin' || path === 'dev/stdin';
 	}
 
 	function lookupPath(rawPath: string, syscall: string) {
 		if (!rawPath) throw makeNodeError('ENOENT', syscall, rawPath);
-		const parts = rawPath.replaceAll('\\', '/').split('/');
+		const parts = rawPath.split('/');
 		let current = '/';
 		for (const part of parts) {
 			if (!directories.has(current))
@@ -459,7 +541,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 		return current;
 	}
 
-	function lookup(pathLike: string | number | URL) {
+	function lookup(pathLike: FilePath) {
 		const rawPath = toFileString(pathLike);
 		if (isStdin(pathLike)) return readAllStdin();
 		if (typeof pathLike === 'number') throw makeNodeError('EBADF', 'read', rawPath);
@@ -469,11 +551,50 @@ function createFsModule(options: GuestRuntimeOptions) {
 		throw makeNodeError('ENOENT', 'open', rawPath);
 	}
 
-	function readFileSync(pathLike: string | number | URL, encodingOption?: EncodingOption) {
-		return encodeFileResult(lookup(pathLike), resolveEncoding(encodingOption));
+	// These are the open(2) flag values exposed by Node on Linux.
+	const openFlags = {
+		O_RDONLY: 0, O_WRONLY: 1, O_RDWR: 2, O_CREAT: 64, O_EXCL: 128,
+		O_TRUNC: 512, O_APPEND: 1024, O_DIRECTORY: 65536
+	};
+
+	function readFileSync(pathLike: FilePath, encodingOption?: EncodingOption<string | number>) {
+		const encoding = resolveEncoding(encodingOption);
+		const flag = typeof encodingOption === 'object' ? encodingOption?.flag ?? 'r' : 'r';
+		let bits: number;
+		if (typeof flag === 'number') {
+			if (!Number.isInteger(flag) || flag < -0x80000000 || flag > 0x7fffffff)
+				throw Object.assign(new RangeError('File flag must be a signed 32-bit integer'), { code: 'ERR_OUT_OF_RANGE' });
+			bits = flag;
+		} else {
+			if (typeof flag !== 'string' || !/^(?:rs?|sr|wx?|xw|a[xs]?|[xs]a)\+?$/.test(flag))
+				throw makeNodeError('ERR_INVALID_ARG_VALUE', 'open', toFileString(pathLike));
+			bits = flag.includes('+') ? openFlags.O_RDWR : flag.includes('r') ? openFlags.O_RDONLY : openFlags.O_WRONLY;
+			if (flag.includes('w')) bits |= openFlags.O_CREAT | openFlags.O_TRUNC;
+			if (flag.includes('a')) bits |= openFlags.O_CREAT | openFlags.O_APPEND;
+			if (flag.includes('x')) bits |= openFlags.O_EXCL;
+		}
+		// An already-open descriptor retains its original access mode.
+		if (typeof pathLike !== 'number' && bits !== openFlags.O_RDONLY) {
+			const rawPath = toFileString(pathLike);
+			const stdin = isStdin(pathLike);
+			const path = stdin ? '/dev/stdin' : lookupPath(rawPath, 'open');
+			const directory = !stdin && directories.has(path);
+			const exists = stdin || directory || files.has(path);
+			const access = bits & 3;
+			const create = (bits & openFlags.O_CREAT) !== 0;
+			if (create && (bits & openFlags.O_DIRECTORY)) throw makeNodeError('EINVAL', 'open', rawPath);
+			if (exists && create && (bits & openFlags.O_EXCL)) throw makeNodeError('EEXIST', 'open', rawPath);
+			if (!exists && !create) throw makeNodeError('ENOENT', 'open', rawPath);
+			if (!directory && (bits & openFlags.O_DIRECTORY)) throw makeNodeError('ENOTDIR', 'open', rawPath);
+			if (directory && (create || access || (bits & openFlags.O_TRUNC)))
+				throw makeNodeError('EISDIR', 'open', rawPath);
+			if (!stdin && (!exists || (bits & openFlags.O_TRUNC))) writeFileSync(pathLike, '');
+			if (access === openFlags.O_WRONLY || access === 3) throw makeNodeError('EBADF', 'read', rawPath);
+		}
+		return encodeFileResult(lookup(pathLike), encoding);
 	}
 
-	function readLineSync(pathLike: string | number | URL = 0) {
+	function readLineSync(pathLike: FilePath = 0) {
 		const rawPath = toFileString(pathLike);
 		if (!isStdin(pathLike)) {
 			throw makeNodeError('EINVAL', 'read', rawPath);
@@ -482,7 +603,8 @@ function createFsModule(options: GuestRuntimeOptions) {
 	}
 
 	function fileBytes(data: string | ArrayBufferView, option?: EncodingOption) {
-		if (typeof data === 'string') return Buffer.from(data, resolveEncoding(option) ?? 'utf8');
+		const encoding = resolveEncoding(option);
+		if (typeof data === 'string') return Buffer.from(data, encoding ?? 'utf8');
 		if (!ArrayBuffer.isView(data)) {
 			throw Object.assign(
 				new TypeError('File data must be a string or an ArrayBuffer view'),
@@ -495,7 +617,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 	}
 
 	function writeFileSync(
-		pathLike: string | number | URL,
+		pathLike: FilePath,
 		data: string | ArrayBufferView,
 		encodingOption?: EncodingOption
 	) {
@@ -506,7 +628,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 			options.writeFileOutput(pathLike, bytes);
 			return;
 		}
-		const path = rawPath.replaceAll('\\', '/');
+		const path = rawPath;
 		const parts = path.split('/').filter(Boolean);
 		const name = parts.pop();
 		let parent = '/';
@@ -543,7 +665,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 		else files.set(normalized, bytes);
 	}
 
-	function existsSync(pathLike: string | number | URL) {
+	function existsSync(pathLike: FilePath) {
 		if (typeof pathLike === 'number') return false;
 		try {
 			if (isStdin(pathLike)) return true;
@@ -554,20 +676,37 @@ function createFsModule(options: GuestRuntimeOptions) {
 		}
 	}
 
-	function statSync(pathLike: string | number | URL) {
+	type StatOptions = { bigint?: boolean; throwIfNoEntry?: boolean };
+	function statSync(pathLike: FilePath, options?: StatOptions) {
+		if (typeof pathLike === 'number' && pathLike !== 0)
+			throw Object.assign(new TypeError('stat requires a file path'), { code: 'ERR_INVALID_ARG_TYPE' });
 		const stdin = isStdin(pathLike);
-		const directory = !stdin && directories.has(lookupPath(toFileString(pathLike), 'stat'));
-		const content = directory || stdin ? '' : lookup(pathLike);
+		let path: string;
+		try {
+			path = stdin ? '/dev/stdin' : lookupPath(toFileString(pathLike), 'stat');
+			if (!stdin && !directories.has(path) && !files.has(path))
+				throw makeNodeError('ENOENT', 'stat', toFileString(pathLike));
+		} catch (error) {
+			if (options?.throwIfNoEntry === false && (error as { code?: string }).code === 'ENOENT')
+				return undefined;
+			throw error;
+		}
+		const directory = !stdin && directories.has(path);
+		const content = files.get(path) ?? '';
+		const size = typeof content === 'string' ? Buffer.byteLength(content) : content.byteLength;
 		return {
 			isFile: () => !directory && !stdin,
 			isDirectory: () => directory,
 			isSymbolicLink: () => false,
-			size: typeof content === 'string' ? Buffer.byteLength(content) : content.byteLength
+			size: options?.bigint ? BigInt(size) : size
 		};
 	}
 
-	type DirectoryOptions = { withFileTypes?: boolean };
-	function readdirSync(pathLike: string | number | URL, options?: DirectoryOptions) {
+	type DirectoryEncoding = BufferEncoding | 'buffer';
+	type DirectoryOptions = DirectoryEncoding | {
+		encoding?: DirectoryEncoding | null; withFileTypes?: boolean; recursive?: boolean
+	};
+	function readdirSync(pathLike: FilePath, options?: DirectoryOptions) {
 		const rawPath = toFileString(pathLike);
 		if (typeof pathLike === 'number')
 			throw Object.assign(new TypeError('Directory paths must be strings or URLs'), {
@@ -578,19 +717,33 @@ function createFsModule(options: GuestRuntimeOptions) {
 		if (!directories.has(normalized)) {
 			throw makeNodeError(files.has(normalized) ? 'ENOTDIR' : 'ENOENT', 'scandir', rawPath);
 		}
+		const encoding = typeof options === 'string' ? options : options?.encoding ?? 'utf8';
+		if (encoding !== 'buffer' && !Buffer.isEncoding(encoding))
+			throw makeNodeError('ERR_INVALID_ARG_VALUE', 'scandir', rawPath);
+		const recursive = typeof options === 'object' && options?.recursive;
+		const typed = typeof options === 'object' && options?.withFileTypes;
 		const names = new Set<string>();
-		for (const key of files.keys()) {
-			if (!key.startsWith(prefix)) continue;
-			const rest = key.slice(prefix.length);
-			if (rest) names.add(rest.split('/', 1)[0]!);
+		for (const entry of [...directories, ...files.keys()]) {
+			if (!entry.startsWith(prefix)) continue;
+			const relative = entry.slice(prefix.length);
+			if (relative && (recursive || !relative.includes('/'))) names.add(relative);
 		}
-		const sorted = [...names].sort();
-		if (!options?.withFileTypes) return sorted;
-		return sorted.map((name) => {
-			const directory = directories.has(prefix + name);
+		return [...names].sort().map((relative) => {
+			const directory = directories.has(prefix + relative);
+			const rawName = typed ? basename(relative) : relative;
+			// Surrogate-escaped bytes originated in non-UTF-8 Buffer filenames.
+			const bytes = /[\uDC80-\uDCFF]/u.test(rawName)
+				? Buffer.concat(Array.from(rawName, c => {
+					const point = c.codePointAt(0)!;
+					return point >= 0xdc80 && point <= 0xdcff ? Buffer.from([point - 0xdc00]) : Buffer.from(c);
+				}))
+				: Buffer.from(rawName);
+			const name = encoding === 'buffer' ? bytes : bytes.toString(encoding);
+			if (!typed) return name;
+			const parent = dirname(relative);
 			return {
 				name,
-				parentPath: rawPath,
+				parentPath: parent === '.' ? rawPath : joinPath(rawPath, parent),
 				isFile: () => !directory,
 				isDirectory: () => directory,
 				isSymbolicLink: () => false,
@@ -603,19 +756,21 @@ function createFsModule(options: GuestRuntimeOptions) {
 	}
 
 	const promises = {
-		readFile: async (pathLike: string | number | URL, encodingOption?: EncodingOption) =>
+		stat: async (pathLike: FilePath, options?: StatOptions) => statSync(pathLike, options),
+		readFile: async (pathLike: FilePath, encodingOption?: EncodingOption<string | number>) =>
 			readFileSync(pathLike, encodingOption),
 		writeFile: async (
-			pathLike: string | number | URL,
+			pathLike: FilePath,
 			data: string | ArrayBufferView,
 			encodingOption?: EncodingOption
 		) => writeFileSync(pathLike, data, encodingOption),
-		readdir: async (pathLike: string | number | URL, options?: DirectoryOptions) =>
+		readdir: async (pathLike: FilePath, options?: DirectoryOptions) =>
 			readdirSync(pathLike, options)
 	};
 
 	return {
 		constants: {
+			...openFlags,
 			F_OK: 0,
 			R_OK: 4,
 			W_OK: 2,
@@ -732,6 +887,19 @@ function createConsole(stdout: (chunk: string) => void, stderr: (chunk: string) 
 }
 
 // An exit unwinds guest handlers without entering their catch or finally bodies.
+// Wrapping the middle of a continuous optional chain makes later accesses
+// unconditional. Keep the native chain (including its argument evaluation).
+function hasOptionalReceiver(value: unknown): boolean {
+	while (value && typeof value === 'object') {
+		const node = value as { type?: string; optional?: boolean; object?: unknown; callee?: unknown };
+		if (node.optional) return true;
+		if (node.type === 'MemberExpression') value = node.object;
+		else if (node.type === 'CallExpression') value = node.callee;
+		else break;
+	}
+	return false;
+}
+
 function addExitGuards(code: string) {
 	if (!/\bexit\b/u.test(code)) return { code, parameter: '' };
 	let parsed: ReturnType<typeof parseGuestBody>;
@@ -761,7 +929,7 @@ function addExitGuards(code: string) {
 				object?: { type: string; start: number; end: number };
 				name?: string;
 				computed?: boolean;
-				property?: { name?: string; value?: unknown };
+				property?: { type?: string; name?: string; value?: unknown };
 			};
 			arguments?: { type: string; start: number; end: number }[];
 		};
@@ -797,7 +965,9 @@ function addExitGuards(code: string) {
 				if (
 					callee.type === 'MemberExpression' &&
 					callee.object &&
-					callee.object.type !== 'Super'
+					callee.object.type !== 'Super' &&
+					callee.property?.type !== 'PrivateIdentifier' &&
+					!hasOptionalReceiver(callee.object)
 				) {
 					edits.push({
 						at: callee.object.start - offset,
@@ -856,6 +1026,14 @@ function createRequire(options: GuestRuntimeOptions, requestExit: (code: number)
 		env: new Proxy(
 			{ ...options.env },
 			{
+				defineProperty(target, key, descriptor) {
+					if (!('value' in descriptor) || !descriptor.configurable || !descriptor.enumerable || !descriptor.writable)
+						throw Object.assign(new TypeError('Environment variables require configurable, writable, enumerable data properties'),
+							{ code: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY' });
+					if (typeof key === 'symbol' || typeof descriptor.value === 'symbol')
+						throw new TypeError('Cannot convert a Symbol value to a string');
+					return Reflect.defineProperty(target, key, { ...descriptor, value: String(descriptor.value) });
+				},
 				set(target, key, value) {
 					if (typeof key === 'symbol' || typeof value === 'symbol')
 						throw new TypeError('Cannot convert a Symbol value to a string');
@@ -909,11 +1087,33 @@ function createRequire(options: GuestRuntimeOptions, requestExit: (code: number)
 		'node:process': processModule
 	};
 
+	const namespaces = new Map<object, Record<string, unknown>>();
+	function requireBuiltin(specifier: string) {
+		if (Object.hasOwn(modules, specifier)) return modules[specifier] as Record<string, unknown>;
+		throw makeNodeError('MODULE_NOT_FOUND', 'require', specifier);
+	}
+	requireBuiltin.namespace = (specifier: string) => {
+		const exports = requireBuiltin(specifier);
+		let namespace = namespaces.get(exports);
+		if (!namespace) {
+			namespace = Object.create(null) as Record<string, unknown>;
+			for (const key of Object.keys(exports))
+				Object.defineProperty(namespace, key, { enumerable: true, get: () => exports[key] });
+			Object.defineProperty(namespace, 'default', { enumerable: true, value: exports });
+			Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' });
+			Object.preventExtensions(namespace);
+			namespaces.set(exports, namespace);
+		}
+		return namespace;
+	};
+	requireBuiltin.binding = (specifier: string, key: string) => {
+		const namespace = requireBuiltin.namespace(specifier);
+		if (!Object.hasOwn(namespace, key))
+			throw new SyntaxError(`The requested module '${specifier}' does not provide an export named '${key}'`);
+		return namespace[key];
+	};
 	return {
-		require(specifier: string) {
-			if (Object.hasOwn(modules, specifier)) return modules[specifier];
-			throw makeNodeError('MODULE_NOT_FOUND', 'require', specifier);
-		},
+		require: requireBuiltin,
 		processModule
 	};
 }
@@ -949,7 +1149,7 @@ export async function executeBrowserTypeScriptArtifact(
 	const finish = (exitCode: number) => {
 		writeStdout('');
 		writeStderr('');
-		return { exitCode, stdout, stderr };
+		return { exitCode: exitCode & 0xff, stdout, stderr };
 	};
 	const localConsole = createConsole(writeStdout, writeStderr);
 	const checkExit = () => {
@@ -1033,7 +1233,7 @@ export async function executeBrowserTypeScriptArtifact(
 		];
 		const guarded = addExitGuards(artifact.javascript);
 		if (guarded.parameter) injectedParameters.push(guarded.parameter);
-		const body = `${guarded.code}\n//# sourceURL=${artifact.fileName}`;
+		const body = `${artifact.isModule ? '"use strict";\n' : ''}${guarded.code}\n//# sourceURL=${artifact.fileName}`;
 		let execute: (...values: unknown[]) => Promise<unknown>;
 		try {
 			// Keep the native fast path and grammar for programs whose bindings
@@ -1047,7 +1247,8 @@ export async function executeBrowserTypeScriptArtifact(
 			);
 		}
 		options.onReady?.();
-		const execution = execute(
+		const execution = execute.call(
+			!artifact.isModule && /\.cjs$/iu.test(options.activePath || artifact.fileName) ? module.exports : undefined,
 			require,
 			module,
 			module.exports,
@@ -1075,8 +1276,11 @@ export async function executeBrowserTypeScriptArtifact(
 					? line
 					: line.replace(
 							frame,
-							(_match, prefix: string, number: string, column: string) =>
-								`${prefix}${artifact.fileName}:${Math.max(1, Number(number) - 2)}:${column}`
+							(_match, prefix: string, number: string, column: string) => {
+								const generated = Math.max(1, Number(number) - (artifact.isModule ? 3 : 2) - (artifact.importPrologueLines ?? 0));
+								const position = artifact.coffeeScriptSourceMap && coffeeScriptPosition(artifact.coffeeScriptSourceMap, generated, Number(column));
+								return prefix + artifact.fileName + ':' + (position?.line ?? generated) + ':' + (position?.column ?? column);
+							}
 						)
 			)
 			.join('\n');
