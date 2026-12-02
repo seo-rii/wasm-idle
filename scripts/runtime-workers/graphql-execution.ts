@@ -14,7 +14,7 @@ import {
 export interface GraphqlRunInput {
 	code: string;
 	activePath?: string;
-	workspaceFiles?: Array<{ path: string; content: string }>;
+	workspaceFiles?: Array<{ path: string; content: string | Uint8Array }>;
 	stdin?: string;
 	args?: string[];
 }
@@ -105,7 +105,10 @@ export function executeGraphql(
 					'GraphQL schema missing: include SDL in the source or add schema.graphql to the workspace.'
 				);
 			}
-			schemaDocument = parse(new Source(schemaFile.content, schemaFile.path));
+			const schemaText = typeof schemaFile.content === 'string'
+				? schemaFile.content
+				: new TextDecoder('utf-8', { fatal: true }).decode(schemaFile.content);
+			schemaDocument = parse(new Source(schemaText, schemaFile.path));
 		}
 		const schema = buildASTSchema(schemaDocument);
 		errors = validate(schema, executable);
