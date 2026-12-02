@@ -140,3 +140,8 @@ it("validate numeric Buffer write offsets before changing bytes", async () => {
 	const result = await run("const b=Buffer.alloc(8);for(const fn of ['writeUInt16LE','writeInt32BE','writeFloatLE']){try{b[fn](258,.75)}catch(e){console.log(e.code)}}console.log(b.toString('hex'));", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "ERR_OUT_OF_RANGE\nERR_OUT_OF_RANGE\nERR_OUT_OF_RANGE\n0000000000000000\n", exitCode: 0 });
 });
+
+it("preserve original stack columns when lowering builtin imports", async () => {
+	const result = await run("import {basename} from 'node:path'; throw new Error('position');", "lesson.mjs", {}, "javascript");
+	expect(result.stderr).toContain('lesson.mjs:1:43');
+});

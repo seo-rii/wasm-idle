@@ -32,6 +32,7 @@ export interface BrowserTypeScriptArtifact {
 	/** Private loader parameter used by lowered imports when the guest binds require. */
 	importRequireParameter?: string;
 	isModule?: boolean;
+	importPrologueLines?: number;
 }
 
 export interface BrowserTypeScriptCompileResult {
@@ -125,6 +126,7 @@ function rewriteNodeBuiltinImports(
 	diagnostic: BrowserTypeScriptDiagnostic | undefined;
 	importRequireParameter?: string;
 	isModule?: boolean;
+	importPrologueLines?: number;
 } {
 	// Parse the native async body while accepting the builtin imports that this
 	// runner lowers. Source ranges leave comments, strings and templates untouched.
@@ -157,11 +159,9 @@ function rewriteNodeBuiltinImports(
 				});
 				javascript += code.slice(offset, start);
 				imports.push(...(statements.length ? statements : [`${requireCall};`]));
-				javascript += ';';
-				// Keep the following source's line numbers stable after multiline imports.
-				javascript += '\n'.repeat(
-					(code.slice(start, end).match(/\r\n|[\n\r\u2028\u2029]/g) || []).length
-				);
+				// Preserve UTF-16 columns and all original line terminators. A statement
+				// boundary prevents expressions on either side from joining through ASI.
+				javascript += ';' + code.slice(start + 1, end).replace(/[^\r\n\u2028\u2029]/g, ' ');
 				offset = end;
 				continue;
 			}
@@ -179,18 +179,14 @@ function rewriteNodeBuiltinImports(
 		}
 	}
 	javascript += code.slice(offset);
-	if (imports.length) {
-		let insertion = 0;
-		for (const statement of parsed.statements) {
-			if (statement.type !== 'ExpressionStatement' || !('directive' in statement)) break;
-			insertion = statement.end - parsed.offset;
-		}
-		javascript =
-			javascript.slice(0, insertion) + ';' + imports.join(' ') + javascript.slice(insertion);
-	}
+	// Imported modules execute in strict mode, so a hoisted binding prologue
+	// may precede the guest's original directives without changing semantics.
+	const prologue = imports.length ? imports.join(' ') + '\n' : '';
+	javascript = prologue + javascript;
 	return {
 		javascript,
 		diagnostic: undefined,
+		...(prologue ? { importPrologueLines: (prologue.match(/\r\n|[\n\r\u2028\u2029]/g) ?? []).length } : {}),
 		isModule: imports.length > 0 || /\.m[jt]s$/iu.test(fileName),
 		...(requireParameter !== 'require' ? { importRequireParameter: requireParameter } : {})
 	};
@@ -257,6 +253,7 @@ export async function compileTypeScript(
 		const {
 			javascript,
 			isModule,
+			importPrologueLines,
 			importRequireParameter,
 			diagnostic: unsupportedModuleSyntax
 		} = rewriteNodeBuiltinImports(stripped, fileName);
@@ -273,6 +270,7 @@ export async function compileTypeScript(
 				javascript,
 				source: request.code,
 				...(isModule ? { isModule: true } : {}),
+				...(importPrologueLines ? { importPrologueLines } : {}),
 				...(importRequireParameter ? { importRequireParameter } : {}),
 				language,
 				fileName
@@ -1211,7 +1209,7 @@ export async function executeBrowserTypeScriptArtifact(
 					: line.replace(
 							frame,
 							(_match, prefix: string, number: string, column: string) =>
-								`${prefix}${artifact.fileName}:${Math.max(1, Number(number) - (artifact.isModule ? 3 : 2))}:${column}`
+								`${prefix}${artifact.fileName}:${Math.max(1, Number(number) - (artifact.isModule ? 3 : 2) - (artifact.importPrologueLines ?? 0))}:${column}`
 						)
 			)
 			.join('\n');
