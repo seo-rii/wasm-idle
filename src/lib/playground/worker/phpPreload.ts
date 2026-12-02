@@ -12,9 +12,8 @@ $_SERVER['argv'] = $argv;
 $_SERVER['argc'] = $argc;
 unset($_SERVER['WASM_IDLE_ARGV']);
 
-if ($_SERVER['WASM_IDLE_TERMINAL_STDIN'] === '1') {
-    TerminalInput::install();
-}
+$preloaded = $_SERVER['WASM_IDLE_TERMINAL_STDIN'] === '1' ? null : \file_get_contents('php://input');
+TerminalInput::install($preloaded);
 unset($_SERVER['WASM_IDLE_TERMINAL_STDIN']);
 if (!defined('STDIN')) {
     define('STDIN', fopen('php://input', 'rb'));
@@ -36,7 +35,11 @@ final class TerminalInput {
     private static $bytes = '';
     private static $ended = false;
 
-    public static function install() {
+    public static function install(?string $preloaded) {
+        if ($preloaded !== null) {
+            self::$bytes = $preloaded;
+            self::$ended = true;
+        }
         stream_wrapper_register('wasm-idle-input', self::class);
         stream_wrapper_unregister('php');
         stream_wrapper_register('php', self::class);
