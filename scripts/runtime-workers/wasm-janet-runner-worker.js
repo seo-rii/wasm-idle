@@ -612,11 +612,22 @@ async function executeJanetRequest(data, stderr) {
 		if (typeof createModule !== 'function') {
 			throw new Error('Janet runtime module did not export its verified default factory.');
 		}
-		const writeStdout = createCharOutput((output) => self.postMessage({ output }));
-		const writeStderr = createCharOutput((message) => stderr.push(message));
+		const stdout = createCharOutput((output) => self.postMessage({ output }));
+		const forwardError = (output) => {
+			stderr.push(output);
+			self.postMessage({ output });
+		};
+		const stderrDevice = createCharOutput(forwardError);
+		let activeDevice = stdout;
+		const write = (device, byte) => {
+			if (activeDevice !== device) {
+				activeDevice.flush();
+				activeDevice = device;
+			}
+			device(byte);
+		};
 		const readInput = () => {
-			writeStdout.flush();
-			writeStderr.flush();
+			activeDevice.flush();
 			return readStdin();
 		};
 		const module = await createModule({
@@ -627,8 +638,13 @@ async function executeJanetRequest(data, stderr) {
 				return 'wasm-idle-verified:janet.wasm';
 			},
 			print: (message) => postOutput([String(message)]),
-			printErr: (message) => stderr.push(String(message)),
-			preRun: [(runtime) => runtime.FS.init(readInput, writeStdout, writeStderr)],
+			printErr: (message) => {
+				activeDevice.flush();
+				forwardError(String(message) + '\n');
+			},
+			preRun: [(runtime) => runtime.FS.init(
+				readInput, (byte) => write(stdout, byte), (byte) => write(stderrDevice, byte)
+			)],
 			stdin: readInput,
 			wasmBinary: Uint8Array.from(verified.wasmBytes)
 		});
@@ -647,12 +663,12 @@ async function executeJanetRequest(data, stderr) {
 		if (lastSlash > 0) module.FS.mkdirTree(sourcePath.slice(0, lastSlash));
 		module.FS.writeFile(sourcePath, String(code || ''));
 		const status = module.callMain([sourcePath]);
-		writeStdout(null);
-		writeStderr(null);
+		activeDevice.flush();
+		stdout(null);
+		stderrDevice(null);
 		if (status !== 0) {
 			throw new Error(stderr.join('') || `Janet exited with status ${status}.`);
 		}
-		if (stderr.length) self.postMessage({ output: stderr.join('') });
 		if (log) console.log('[wasm-idle:janet-worker] run settled');
 	} finally {
 		restoreModuleGlobal(moduleSnapshot);
