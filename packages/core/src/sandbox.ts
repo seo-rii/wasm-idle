@@ -935,6 +935,12 @@ function bindRuntimeAssets(
 			const value = Reflect.get(target, prop);
 			return typeof value === 'function' ? value.bind(target) : value;
 		},
+		deleteProperty(target, prop) {
+			if (!Reflect.deleteProperty(sandbox, prop)) return false;
+			if (prop === 'output') outputSink = undefined;
+			if (prop === 'oncompilerdiagnostic') diagnosticSink = undefined;
+			return target === sandbox || Reflect.deleteProperty(target, prop);
+		},
 		set(_target, prop, value) {
 			const target = sandbox;
 			if (prop === 'output') {
