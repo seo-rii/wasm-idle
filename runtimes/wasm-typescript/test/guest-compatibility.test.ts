@@ -115,3 +115,8 @@ it("preserve private receivers and optional chains in exit guards", async () => 
 	const result = await run("class Step{#then(){return 7}read(){return this.#then()}}const model=null;console.log(new Step().read(),model?.task.then(x=>x));if(false)process.exit(0);", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "7 undefined\n", exitCode: 0 });
 });
+
+it("support base64url in the browser Buffer implementation", async () => {
+	const result = await run("console.log(Buffer.from('a2V5','base64url').toString(),Buffer.byteLength('a2V5','base64url'),Buffer.from([251,255]).toString('base64url'));", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "key 3 -_8\n", exitCode: 0 });
+});

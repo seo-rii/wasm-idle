@@ -10,6 +10,7 @@ minimumReleaseAgeExclude:
     - svelte@5.57.2
 patchedDependencies:
     '@seorii/monaco@0.2.0': patches/@seorii__monaco@0.2.0.patch
+    'buffer@6.0.3': runtimes/wasm-typescript/src/buffer-6.0.3.patch
     'monaco-editor@0.55.1': patches/monaco-editor@0.55.1.patch
 allowBuilds:
     esbuild: true
