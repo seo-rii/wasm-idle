@@ -740,7 +740,14 @@ self.onmessage = async (event) => {
 			throw new Error(diagnosticOutput.trim());
 		}
 	} catch (error) {
-		terminalError = error;
+		if (error?.name === 'ExitStatus' && Number.isInteger(error.status)) {
+			// SWI's PL_halt adds its cleanup flags above the process status byte.
+			const status = error.status & 255;
+			if (status) terminalError = new Error(`Prolog exited with status ${status}.`);
+			swipl = null; // halt already shut down the interpreter.
+		} else {
+			terminalError = error;
+		}
 	} finally {
 		if (swipl) {
 			let cleanupError = null;
