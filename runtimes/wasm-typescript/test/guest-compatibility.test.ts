@@ -70,3 +70,13 @@ it("coerce environment variables defined with property descriptors", async () =>
 	const result = await run("Object.defineProperty(process.env,'X',{value:12,writable:true,enumerable:true,configurable:true});console.log(typeof process.env.X,process.env.X);", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "string 12\n", exitCode: 0 });
 });
+
+it("normalize guest process exit status to the POSIX byte range", async () => {
+	const result = await run("process.exitCode=256;console.log(process.exitCode);", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "256\n", exitCode: 0 });
+});
+
+it("uses the low byte for a negative explicit exit", async () => {
+	const result = await run("process.exit(-1);", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ exitCode: 255 });
+});

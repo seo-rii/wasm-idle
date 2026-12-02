@@ -1039,7 +1039,7 @@ export async function executeBrowserTypeScriptArtifact(
 	const finish = (exitCode: number) => {
 		writeStdout('');
 		writeStderr('');
-		return { exitCode, stdout, stderr };
+		return { exitCode: exitCode & 0xff, stdout, stderr };
 	};
 	const localConsole = createConsole(writeStdout, writeStderr);
 	const checkExit = () => {
