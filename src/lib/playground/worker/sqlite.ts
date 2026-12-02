@@ -1,3 +1,4 @@
+import { sqlField } from './sqlField';
 import { workspaceFileError } from '$lib/playground/options';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
 
@@ -67,9 +68,9 @@ function stringifyCell(value: unknown) {
 }
 
 function formatResult(result: QueryExecResult) {
-	const lines = [result.columns.join('\t')];
+	const lines = [result.columns.map(sqlField).join('\t')];
 	for (const row of result.values) {
-		lines.push(row.map(stringifyCell).join('\t'));
+		lines.push(row.map(value => sqlField(stringifyCell(value))).join('\t'));
 	}
 	return `${lines.join('\n')}\n`;
 }
