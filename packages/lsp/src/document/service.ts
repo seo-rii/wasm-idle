@@ -28,7 +28,7 @@ type MarkdownToken = {
 	content: string;
 	markup: string;
 	children: MarkdownToken[] | null;
-	meta?: { label?: string } | null;
+	meta?: { label?: string; destinationOffset?: number } | null;
 	attrGet?: (name: string) => string | null;
 };
 
@@ -42,6 +42,25 @@ const markdownLanguageService = new MarkdownIt({
 });
 // Keep the parser's hidden definition tokens so diagnostics can point to a reference destination.
 markdownLanguageService.core.ruler.disable('strip_references', true);
+
+// Capture positions from the link rule so escapes, images and code spans are skipped.
+const inlineRules = markdownLanguageService.inline.ruler;
+const parseLink = inlineRules.__rules__.find((rule) => rule.name === 'link')!.fn;
+inlineRules.at('link', (state, silent) => {
+	const start = state.pos;
+	const firstToken = state.tokens.length;
+	if (!parseLink(state, silent)) return false;
+	if (!silent) {
+		const link = state.tokens.slice(firstToken).find((token) => token.type === 'link_open');
+		if (link && !link.meta?.label) {
+			const labelEnd = state.md.helpers.parseLinkLabel(state, start, true);
+			let destinationOffset = labelEnd + 2;
+			while (/[ \t\n]/u.test(state.src[destinationOffset] ?? '')) destinationOffset++;
+			link.meta = { ...link.meta, destinationOffset };
+		}
+	}
+	return true;
+});
 
 jsonLanguageService.configure({
 	allowComments: false,
@@ -183,12 +202,11 @@ const rangeFromMarkdownToken = (document: LspDocument, token: MarkdownToken): Ls
 	};
 };
 
-function markdownLinkRange(doc: TextDocument, block: MarkdownToken, href: string, from: number) {
+function markdownLinkRange(doc: TextDocument, block: MarkdownToken, href: string) {
 	const start = doc.offsetAt({ line: block.map![0], character: 0 });
 	const end = doc.offsetAt({ line: block.map![1], character: 0 });
 	const source = doc.getText().slice(start, end);
-	const prefixes = block.type === 'reference_definition' ? /\]:\s*/gu : /\]\(\s*/gu;
-	prefixes.lastIndex = Math.max(0, from - start);
+	const prefixes = /\]:\s*/gu;
 	while (prefixes.exec(source)) {
 		const at = prefixes.lastIndex;
 		const parsed = markdownLanguageService.helpers.parseLinkDestination(
@@ -205,22 +223,30 @@ function markdownLinkRange(doc: TextDocument, block: MarkdownToken, href: string
 	}
 }
 
-function markdownCodeSpanEnd(source: string, from: number, end: number, token: MarkdownToken) {
-	const delimiters = /`+/gu;
-	delimiters.lastIndex = from;
-	let contentStart: number | undefined;
-	for (const run of source.matchAll(delimiters)) {
-		if (run.index >= end) break;
-		if (run[0] !== token.markup) continue;
-		if (contentStart !== undefined) {
-			// CommonMark normalizes line endings and may trim one space from each side of a code span.
-			const content = source.slice(contentStart, run.index).replace(/\r\n|[\r\n]/gu, ' ');
-			if (content === token.content || content === ` ${token.content} `)
-				return run.index + run[0].length;
-		}
-		contentStart = run.index + run[0].length;
-	}
-	return from;
+function inlineDestinationRange(doc: TextDocument, block: MarkdownToken, link: MarkdownToken) {
+	const offset = link.meta?.destinationOffset;
+	if (offset === undefined) return;
+	const before = block.content.slice(0, offset).split('\n');
+	const line = block.map![0] + before.length - 1;
+	const inlineLine = block.content.split('\n')[before.length - 1]!;
+	const originalLine = doc.getText({
+		start: { line, character: 0 },
+		end: { line: line + 1, character: 0 }
+	});
+	const prefix = originalLine.indexOf(inlineLine);
+	if (prefix < 0) return;
+	const parsed = markdownLanguageService.helpers.parseLinkDestination(
+		block.content,
+		offset,
+		block.content.length
+	);
+	if (!parsed.ok) return;
+	const brackets = block.content[offset] === '<' ? 1 : 0;
+	const character = prefix + before[before.length - 1]!.length;
+	return {
+		start: { line, character: character + brackets },
+		end: { line, character: character + parsed.pos - offset - brackets }
+	};
 }
 
 const headingLevelFromToken = (token: MarkdownToken) => {
@@ -296,14 +322,9 @@ const markdownDiagnostics = (document: LspDocument): LspDiagnostic[] => {
 
 	for (const token of tokens) {
 		if (token.type !== 'inline' || !token.map) continue;
-		let from = doc.offsetAt({ line: token.map[0], character: 0 });
-		const end = doc.offsetAt({ line: token.map[1], character: 0 });
+		const from = doc.offsetAt({ line: token.map[0], character: 0 });
 		let openLink: MarkdownToken | undefined;
 		for (const child of token.children || []) {
-			if (child.type === 'code_inline') {
-				from = markdownCodeSpanEnd(document.text, from, end, child);
-				continue;
-			}
 			if (child.type === 'link_open') {
 				openLink = child;
 				continue;
@@ -317,8 +338,9 @@ const markdownDiagnostics = (document: LspDocument): LspDiagnostic[] => {
 			const slug = decodeMarkdownAnchor(href.slice(1));
 			if (headingSlugs.has(slug)) continue;
 			const definition = link.meta?.label && definitions.get(link.meta.label);
-			const range = markdownLinkRange(doc, definition || token, href, definition ? 0 : from);
-			if (range && !definition) from = doc.offsetAt(range.end);
+			const range = definition
+				? markdownLinkRange(doc, definition, href)
+				: inlineDestinationRange(doc, token, link);
 			diagnostics.push({
 				range: range ?? { start: doc.positionAt(from), end: doc.positionAt(from + 1) },
 				severity: 2,
