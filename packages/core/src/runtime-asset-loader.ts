@@ -794,7 +794,11 @@ export async function compile(
 	const resolvedUrl = resolveRuntimeAssetUrl(filename);
 	const cacheKey = `${resolvedUrl.href}\0${maxOutputBytes}`;
 	const cached = signal ? undefined : store.get(cacheKey);
-	if (cached) return cached;
+	if (cached) {
+		const module = await cached;
+		progress?.set?.(1);
+		return module;
+	}
 	let pending = (async () => {
 		const bytes = await readBufferInternal(
 			resolvedUrl.href,
