@@ -5,7 +5,7 @@ import {
 	type SandboxLoader,
 	type SandboxRuntimeAssets
 } from '@wasm-idle/core';
-import { effectScope, shallowRef } from 'vue';
+import { effectScope, ref, shallowRef } from 'vue';
 import { describe, expect, it, vi } from 'vitest';
 
 import { useWasmIdleHost, useWasmIdlePlayground } from '../src/index.js';
@@ -235,4 +235,13 @@ it('shares pending terminal destruction between concurrent dispose callers', asy
 	fail(error);
 	await expect(Promise.all([first, second])).resolves.toEqual([error, error]);
 	expect(terminal.destroy).toHaveBeenCalledOnce();
+});
+
+it('recreates the binding when a reactive prewarm option changes in place', async () => {
+	const options = ref({ prewarm: false });
+	const binding = useWasmIdlePlayground('', vi.fn() as SandboxLoader, options);
+	const first = binding.value;
+	options.value.prewarm = true;
+	expect(binding.value).not.toBe(first);
+	await binding.value.dispose();
 });
