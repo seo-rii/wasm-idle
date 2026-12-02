@@ -135,3 +135,8 @@ it("allow Uint8Array operands in Buffer equality comparisons", async () => {
 	const result = await run("const b=Buffer.from([1,2]);console.log(b.equals(Uint8Array.of(1,2)),b.equals(Uint8Array.of(2,1)));", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "true false\n", exitCode: 0 });
 });
+
+it("validate numeric Buffer write offsets before changing bytes", async () => {
+	const result = await run("const b=Buffer.alloc(8);for(const fn of ['writeUInt16LE','writeInt32BE','writeFloatLE']){try{b[fn](258,.75)}catch(e){console.log(e.code)}}console.log(b.toString('hex'));", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "ERR_OUT_OF_RANGE\nERR_OUT_OF_RANGE\nERR_OUT_OF_RANGE\n0000000000000000\n", exitCode: 0 });
+});
