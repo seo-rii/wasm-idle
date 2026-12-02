@@ -667,16 +667,15 @@ function createHostModule(runtimePreflight, code, args, stdinReader, activePath,
 		onRuntimeInitialized() {
 			try {
 				mountWorkspaceFiles(module, workspaceFiles, activePath);
-				const fileBaseName = activePath.split('/').pop() || 'main.pl';
-				const fileName = `/tmp/${fileBaseName}`;
-				try {
-					module.FS_createPath('/', 'tmp', true, true);
-				} catch {
-					// Some WebPerl builds create /tmp during startup.
+				const parts = activePath.split('/');
+				if (parts.some((part) => !part || part === '.' || part === '..' || part.includes('\0'))) {
+					throw new Error('Invalid Perl source path: ' + activePath);
 				}
-				module.FS_createDataFile('/tmp', fileBaseName, encoder.encode(code), true, true);
-				// WebPerl enables noExitRuntime unconditionally while loading its glue.
-				module.noExitRuntime = false;
+				const name = parts.pop();
+				const directory = '/' + parts.join('/');
+				if (parts.length) module.FS_createPath('/', parts.join('/'), true, true);
+				module.FS_createDataFile(directory, name, encoder.encode(code), true, true);
+				const fileName = activePath;
 				const result = module.callMain([fileName, ...args]);
 				const status = exitStatus ?? result;
 				postOutput(stdout.decode());
