@@ -278,7 +278,7 @@ export function createPerlWorkerService(
 		},
 		documentSymbols(document) {
 			const symbols = [];
-			const pattern = /^\s*sub\s+([A-Za-z_][A-Za-z0-9_]*)/gmu;
+			const pattern = /^[ \t]*sub[ \t]+([A-Za-z_][A-Za-z0-9_]*)/gmu;
 			for (const match of document.text.matchAll(pattern)) {
 				const offset = match.index || 0;
 				const start = positionAt(document.text, offset);
@@ -288,8 +288,8 @@ export function createPerlWorkerService(
 					kind: 12,
 					range: { start, end },
 					selectionRange: {
-						start,
-						end: { line: start.line, character: start.character + match[0].length }
+						start: positionAt(document.text, offset + match[0].length - match[1].length),
+						end
 					}
 				});
 			}
