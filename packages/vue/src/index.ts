@@ -54,15 +54,14 @@ export function useWasmIdlePlayground(
 		return next;
 	}
 	const current = shallowRef(createBinding());
-	const stop = watch(
-		[() => unref(runtimeAssets), () => unref(loadSandbox), () => unref(options)],
-		() => {
-			const previous = current.value;
-			current.value = createBinding();
-			disposeInBackground(previous.dispose);
-		},
-		{ flush: 'sync' }
-	);
+	const replaceBinding = () => {
+		const previous = current.value;
+		current.value = createBinding();
+		disposeInBackground(previous.dispose);
+	};
+	const stopInputs = watch([() => unref(runtimeAssets), () => unref(loadSandbox)], replaceBinding, { flush: 'sync' });
+	const stopOptions = watch(() => unref(options), replaceBinding, { flush: 'sync', deep: true });
+	const stop = () => { stopInputs(); stopOptions(); };
 	if (getCurrentScope()) {
 		onScopeDispose(() => disposeInBackground(current.value.dispose));
 	}
