@@ -172,19 +172,22 @@ function parseWatDiagnostics(message: string, document: LspDocument): LspDiagnos
 		: [];
 }
 
-// WABT validates the document, but its semantic printer omits source comments.
-// Preserve literal tokens and change only the whitespace separating them.
-function formatCommentedWat(source: string, options: Record<string, unknown>): string | undefined {
-	if (!source.includes(';;') && !source.includes('(;')) return;
-	const tokens = /[ \t\r\n]+|;;[^\r\n]*|\(;|[()]|"(?:\\[\s\S]|[^"\\])*"|[^ \t\r\n()";]+|;/guy;
-	const blockDelimiters = /\(;|;\)/gu;
+function watIndent(options: Record<string, unknown>): string {
 	const tabSize =
 		typeof options.tabSize === 'number' &&
 		Number.isSafeInteger(options.tabSize) &&
 		options.tabSize > 0
 			? options.tabSize
 			: 2;
-	const indent = options.insertSpaces === false ? '\t' : ' '.repeat(tabSize);
+	return options.insertSpaces === false ? '\t' : ' '.repeat(tabSize);
+}
+
+// WABT validates the document, but its semantic printer omits source comments.
+// Preserve literal tokens and change only the whitespace separating them.
+function formatCommentedWat(source: string, indent: string): string | undefined {
+	if (!source.includes(';;') && !source.includes('(;')) return;
+	const tokens = /[ \t\r\n]+|;;[^\r\n]*|\(;|[()]|"(?:\\[\s\S]|[^"\\])*"|[^ \t\r\n()";]+|;/guy;
+	const blockDelimiters = /\(;|;\)/gu;
 	const parts: string[] = [];
 	let depth = 0,
 		gap = '',
@@ -298,12 +301,19 @@ export function createWatWorkerService(): WorkerLanguageService {
 				module = parse(document);
 				module.resolveNames();
 				module.validate();
-				const canonical = module.toText({
+				const canonical: string = module.toText({
 					foldExprs: false,
 					inlineExport: false
 				});
-				if (canonical === document.text) return [];
-				const formatted = formatCommentedWat(document.text, options) ?? canonical;
+				const indent = watIndent(options);
+				const indented = canonical.replace(/^(?: {2})+/gmu, (spaces) =>
+					indent.repeat(spaces.length / 2)
+				);
+				if (document.text === indented) return [];
+				const formatted =
+					document.text === canonical
+						? indented
+						: (formatCommentedWat(document.text, indent) ?? indented);
 				return formatted === document.text
 					? []
 					: [{ range: fullDocumentRange(document.text), newText: formatted }];
