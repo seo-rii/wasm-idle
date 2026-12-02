@@ -25,6 +25,22 @@ describe('WASM worker', () => {
 		expect(messages).toContainEqual({ output: 'main=11\n' });
 	});
 
+	it('preserves an initial BOM on raw WASI stdout and stderr', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: {
+				code: 'AGFzbQEAAAABDAJgBH9/f38Bf2AAAAIjARZ3YXNpX3NuYXBzaG90X3ByZXZpZXcxCGZkX3dyaXRlAAADAgEBBQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAEKKAEmAEEAQRA2AgBBBEEENgIAQQFBAEEBQSAQABpBAkEAQQFBIBAAGgsLCgEAQRALBO+7v1g='
+			}
+		});
+		const messages = (globalThis as any).postMessage.mock.calls.map(
+			([message]: [any]) => message
+		);
+		expect(messages.filter((message: any) => message.output)).toEqual([
+			{ output: '\uFEFFX' },
+			{ output: '\uFEFFX' }
+		]);
+	});
+
 	it('loads and executes zero-argument exports from a real WebAssembly binary', async () => {
 		await import('./wasm');
 		await (globalThis as any).self.onmessage({
