@@ -149,13 +149,13 @@ export class MemoryFileSystem {
 
   private advanceGeneration(): void {
     this.revision++;
-    for (const listener of this.generationListeners) {
-      try { listener(this.revision); } catch { /* A listener never vetoes a completed mutation. */ }
-    }
     for (const observer of this.mutationObservers) {
       observer.generation = this.revision;
       if (observer.sources.size < 64 || observer.sources.has(this.mutationSource)) observer.sources.add(this.mutationSource);
       else observer.overflow = true;
+    }
+    for (const listener of this.generationListeners) {
+      try { listener(this.revision); } catch { /* A listener never vetoes a completed mutation. */ }
     }
   }
 
