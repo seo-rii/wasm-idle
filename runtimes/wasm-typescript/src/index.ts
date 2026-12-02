@@ -616,7 +616,10 @@ function createFsModule(options: GuestRuntimeOptions) {
 		};
 	}
 
-	type DirectoryOptions = { withFileTypes?: boolean };
+	type DirectoryEncoding = BufferEncoding | 'buffer';
+	type DirectoryOptions = DirectoryEncoding | {
+		encoding?: DirectoryEncoding | null; withFileTypes?: boolean; recursive?: boolean
+	};
 	function readdirSync(pathLike: FilePath, options?: DirectoryOptions) {
 		const rawPath = toFileString(pathLike);
 		if (typeof pathLike === 'number')
@@ -628,19 +631,33 @@ function createFsModule(options: GuestRuntimeOptions) {
 		if (!directories.has(normalized)) {
 			throw makeNodeError(files.has(normalized) ? 'ENOTDIR' : 'ENOENT', 'scandir', rawPath);
 		}
+		const encoding = typeof options === 'string' ? options : options?.encoding ?? 'utf8';
+		if (encoding !== 'buffer' && !Buffer.isEncoding(encoding))
+			throw makeNodeError('ERR_INVALID_ARG_VALUE', 'scandir', rawPath);
+		const recursive = typeof options === 'object' && options?.recursive;
+		const typed = typeof options === 'object' && options?.withFileTypes;
 		const names = new Set<string>();
-		for (const key of files.keys()) {
-			if (!key.startsWith(prefix)) continue;
-			const rest = key.slice(prefix.length);
-			if (rest) names.add(rest.split('/', 1)[0]!);
+		for (const entry of [...directories, ...files.keys()]) {
+			if (!entry.startsWith(prefix)) continue;
+			const relative = entry.slice(prefix.length);
+			if (relative && (recursive || !relative.includes('/'))) names.add(relative);
 		}
-		const sorted = [...names].sort();
-		if (!options?.withFileTypes) return sorted;
-		return sorted.map((name) => {
-			const directory = directories.has(prefix + name);
+		return [...names].sort().map((relative) => {
+			const directory = directories.has(prefix + relative);
+			const rawName = typed ? basename(relative) : relative;
+			// Surrogate-escaped bytes originated in non-UTF-8 Buffer filenames.
+			const bytes = /[\uDC80-\uDCFF]/u.test(rawName)
+				? Buffer.concat(Array.from(rawName, c => {
+					const point = c.codePointAt(0)!;
+					return point >= 0xdc80 && point <= 0xdcff ? Buffer.from([point - 0xdc00]) : Buffer.from(c);
+				}))
+				: Buffer.from(rawName);
+			const name = encoding === 'buffer' ? bytes : bytes.toString(encoding);
+			if (!typed) return name;
+			const parent = dirname(relative);
 			return {
 				name,
-				parentPath: rawPath,
+				parentPath: parent === '.' ? rawPath : joinPath(rawPath, parent),
 				isFile: () => !directory,
 				isDirectory: () => directory,
 				isSymbolicLink: () => false,

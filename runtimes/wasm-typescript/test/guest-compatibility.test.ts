@@ -40,3 +40,8 @@ it("honor bigint and missing-entry options in virtual stat", async () => {
 	const result = await run("const f=require('fs');console.log(f.statSync('missing',{throwIfNoEntry:false}));f.writeFileSync('note','a');console.log(f.statSync('note',{bigint:true}).size+1n);", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "undefined\n2n\n", exitCode: 0 });
 });
+
+it("honor recursive and encoding options in directory listings", async () => {
+	const result = await run("const f=require('fs');console.log(f.readdirSync('d',{recursive:true}).sort().join(','));console.log(f.readdirSync('d',{encoding:'buffer'})[0].toString('hex'));", "lesson.cjs", {"files": [{"path": "d/a", "content": ""}, {"path": "d/sub/b", "content": ""}]}, "javascript");
+	expect(result).toMatchObject({ stdout: "a,sub,sub/b\n61\n", exitCode: 0 });
+});
