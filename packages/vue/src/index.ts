@@ -76,24 +76,33 @@ export function useWasmIdleHost(
 ): VueWasmIdleHost {
 	const binding = useWasmIdlePlayground(runtimeAssets, loadSandbox, options);
 	const terminal = shallowRef<TerminalControl | undefined>(undefined);
-	const dispose = async () => {
+	let pendingDisposal: Promise<void> | undefined;
+	const dispose = () => {
 		const currentTerminal = terminal.value;
+		if (pendingDisposal && !currentTerminal) return pendingDisposal;
+		const previous = pendingDisposal ?? Promise.resolve();
+		const disposal = previous.catch(() => {}).then(async () => {
+			const failures: unknown[] = [];
+			try {
+				if (currentTerminal) await currentTerminal.destroy();
+			} catch (error) {
+				failures.push(error);
+			}
+			try {
+				await binding.value.dispose();
+			} catch (error) {
+				failures.push(error);
+			}
+			if (failures.length === 1) throw failures[0];
+			if (failures.length > 1) {
+				throw new AggregateError(failures, 'Failed to dispose the Vue wasm-idle host');
+			}
+		}).finally(() => {
+			if (pendingDisposal === disposal) pendingDisposal = undefined;
+		});
+		pendingDisposal = disposal;
 		terminal.value = undefined;
-		const failures: unknown[] = [];
-		try {
-			if (currentTerminal) await currentTerminal.destroy();
-		} catch (error) {
-			failures.push(error);
-		}
-		try {
-			await binding.value.dispose();
-		} catch (error) {
-			failures.push(error);
-		}
-		if (failures.length === 1) throw failures[0];
-		if (failures.length > 1) {
-			throw new AggregateError(failures, 'Failed to dispose the Vue wasm-idle host');
-		}
+		return pendingDisposal;
 	};
 	if (getCurrentScope()) onScopeDispose(() => disposeInBackground(dispose));
 	return {

@@ -398,3 +398,24 @@ describe('useWasmIdleHost', () => {
 		expect((failure as AggregateError).errors).toEqual([terminalError, bindingError]);
 	});
 });
+
+it('shares pending terminal destruction between concurrent dispose callers', async () => {
+	const rendered: ReactWasmIdleHost[] = [];
+	const { loadSandbox } = createSandboxLoader();
+	await renderStrict(createElement(Host, { loadSandbox, rendered }));
+	const host = rendered.at(-1)!;
+	let fail!: (error: Error) => void;
+	const terminal = { destroy: vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject; })) };
+	await act(async () => host.setTerminal(terminal as never));
+	await act(async () => {
+		const first = host.dispose().catch((error: unknown) => error);
+		let settled = false;
+		const second = host.dispose().catch((error: unknown) => error).finally(() => { settled = true; });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(settled).toBe(false);
+		const error = new Error('terminal destruction failed');
+		fail(error);
+		await expect(Promise.all([first, second])).resolves.toEqual([error, error]);
+		expect(terminal.destroy).toHaveBeenCalledOnce();
+	});
+});
