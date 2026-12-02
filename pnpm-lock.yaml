@@ -164,6 +164,7 @@ settings:
 
 patchedDependencies:
   '@seorii/monaco@0.2.0': 399d1f7e67774a69b09ed0a0106ebd3a8be26617522a2b35e1d1e2fb986fa795
+  buffer@6.0.3: ebb376e84e245f3afeda2100b821a21260ec7a7be84caf6919abf8f8da64b061
   monaco-editor@0.55.1: 788b5bfec426c1ec8c9d81bfa0a8bf8c2bf9f901d5c27525867ab144b9e7d76d
 
 importers:
@@ -874,7 +875,7 @@ importers:
         version: 8.19.0
       buffer:
         specifier: ^6.0.3
-        version: 6.0.3
+        version: 6.0.3(patch_hash=ebb376e84e245f3afeda2100b821a21260ec7a7be84caf6919abf8f8da64b061)
       coffeescript:
         specifier: 2.7.0
         version: 2.7.0
@@ -5850,7 +5851,7 @@ snapshots:
   buffer-from@1.1.2:
     optional: true
 
-  buffer@6.0.3:
+  buffer@6.0.3(patch_hash=ebb376e84e245f3afeda2100b821a21260ec7a7be84caf6919abf8f8da64b061):
     dependencies:
       base64-js: 1.5.1
       ieee754: 1.2.1
@@ -6990,7 +6991,7 @@ snapshots:
   readable-stream@4.7.0:
     dependencies:
       abort-controller: 3.0.0
-      buffer: 6.0.3
+      buffer: 6.0.3(patch_hash=ebb376e84e245f3afeda2100b821a21260ec7a7be84caf6919abf8f8da64b061)
       events: 3.3.0
       process: 0.11.10
       string_decoder: 1.3.0
