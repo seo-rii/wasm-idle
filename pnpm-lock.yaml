@@ -336,6 +336,9 @@ importers:
       swipl-wasm:
         specifier: 8.2.5
         version: 8.2.5
+      terser:
+        specifier: 5.47.1
+        version: 5.47.1
       tslib:
         specifier: ^2.8.1
         version: 2.8.1
