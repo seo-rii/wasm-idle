@@ -459,18 +459,28 @@ function createFsModule(options: GuestRuntimeOptions) {
 		return readStdinLine();
 	}
 
+	function fileBytes(data: string | ArrayBufferView, option?: EncodingOption) {
+		if (typeof data === 'string') return Buffer.from(data, resolveEncoding(option) ?? 'utf8');
+		if (!ArrayBuffer.isView(data)) {
+			throw Object.assign(
+				new TypeError('File data must be a string or an ArrayBuffer view'),
+				{
+					code: 'ERR_INVALID_ARG_TYPE'
+				}
+			);
+		}
+		return Buffer.from(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+	}
+
 	function writeFileSync(
 		pathLike: string | number | URL,
-		data: string | Uint8Array,
+		data: string | ArrayBufferView,
 		encodingOption?: EncodingOption
 	) {
 		const rawPath = toFileString(pathLike);
 		if (typeof pathLike === 'number') {
 			if (pathLike !== 1 && pathLike !== 2) throw makeNodeError('EBADF', 'write', rawPath);
-			const bytes =
-				typeof data === 'string'
-					? Buffer.from(data, resolveEncoding(encodingOption) ?? 'utf8')
-					: Buffer.from(data);
+			const bytes = fileBytes(data, encodingOption);
 			options.writeFileOutput(pathLike, bytes);
 			return;
 		}
@@ -502,8 +512,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 			throw makeNodeError('ENOENT', 'open', rawPath);
 		if (flag.includes('r') && !flag.includes('+'))
 			throw makeNodeError('EBADF', 'write', rawPath);
-		const encoding = resolveEncoding(encodingOption) || 'utf8';
-		const bytes = typeof data === 'string' ? Buffer.from(data, encoding) : Buffer.from(data);
+		const bytes = fileBytes(data, encodingOption);
 		const existing =
 			previous === undefined ? undefined : (encodeFileResult(previous, null) as Buffer);
 		if (existing && flag.includes('a')) files.set(normalized, Buffer.concat([existing, bytes]));
@@ -576,7 +585,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 			readFileSync(pathLike, encodingOption),
 		writeFile: async (
 			pathLike: string | number | URL,
-			data: string | Uint8Array,
+			data: string | ArrayBufferView,
 			encodingOption?: EncodingOption
 		) => writeFileSync(pathLike, data, encodingOption),
 		readdir: async (pathLike: string | number | URL, options?: DirectoryOptions) =>

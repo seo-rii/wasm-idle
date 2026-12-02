@@ -310,6 +310,17 @@ it('return directory entries for withFileTypes requests', async () => {
 	expect(result).toEqual({ stdout: 'object a.txt true\n', stderr: '', exitCode: 0 });
 });
 
+it('write the exact byte range of DataView and typed array inputs', async () => {
+	const compiled = await compileTypeScript({
+		code: "const f=require('fs');f.writeFileSync('view.bin', new DataView(Uint8Array.of(65,66,67).buffer,1,1));console.log(f.readFileSync('view.bin').toString('hex'));",
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {});
+	expect(result).toEqual({ stdout: '42\n', stderr: '', exitCode: 0 });
+});
+
 it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
 	const compiled = await compileTypeScript({
 		language: 'javascript',
@@ -318,4 +329,14 @@ it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', a
 	expect(compiled.diagnostics).toEqual([]);
 	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!);
 	expect(result).toEqual({ stdout: '\ufeff\u00e9', stderr: '!\ufffd', exitCode: 0 });
+});
+
+it('rejects invalid file data before mutating an existing file', async () => {
+	const compiled = await compileTypeScript({
+		language: 'javascript',
+		code: "\nconst fs = require('fs'); fs.writeFileSync('f', 'original');\ntry { fs.writeFileSync('f', {}); } catch (e) { console.log(e.code); }\nconsole.log(fs.readFileSync('f', 'utf8'));"
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!);
+	expect(result).toEqual({ stdout: 'ERR_INVALID_ARG_TYPE\noriginal\n', stderr: '', exitCode: 0 });
 });
