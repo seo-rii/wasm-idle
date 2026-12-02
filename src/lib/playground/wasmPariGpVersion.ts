@@ -33,7 +33,7 @@ export const WASM_PARIGP_PROFILE = {
 		}
 	},
 	workerReceipt: {
-		bytes: 11402,
-		sha256: '248901be5d0fbaf5252dce123e0415512e7c2958dbcb87b259ac6b42aea6dbf3'
+		bytes: 11460,
+		sha256: 'd38c572f85f4ee4d409afe2927da996de05857b04361830d0cf0395f37d3547e'
 	}
 } as const;

@@ -248,11 +248,11 @@ self.onmessage = async ({ data }) => {
 		gp.FS.getDevice(device.rdev).stream_ops.write = (_stream, bytes, offset, length) => {
 			digits += new TextDecoder().decode(bytes.subarray(offset, offset + length));
 			if (!digits.includes('\n')) return length;
-			requestedExit = Number(digits.trim()) & 255;
+			requestedExit = Number(digits.trim());
 			throw new Error('PARI/GP requested exit');
 		};
 		gp.ccall('gp_read_str', 'number', ['string'], [
-			`quit(status=0) = { if(type(status) != "t_INT", error("quit: integer expected")); write("/dev/${exitDevice}", status) }`
+			`quit(status=0) = { if(type(status) != "t_INT", error("quit: integer expected")); if(abs(status) >= 2^63, error("quit: integer overflow")); write("/dev/${exitDevice}", status % 256) }`
 		]);
 		phase = 'execute';
 		self.postMessage({ type: 'execution-ready' });
