@@ -7,6 +7,7 @@ import type {
 
 const encoder = new TextEncoder();
 const maxWorkspaceBytes = 16 * 1024 * 1024;
+const receivedWorkspaces = new WeakSet<object>();
 const requestKeys = [
 	'code',
 	'language',
@@ -53,6 +54,27 @@ export function gccRelativePath(value: unknown, linux = false): string {
 	)
 		throw new Error('Invalid GCC relative path');
 	return value;
+}
+
+/** Only the dedicated worker calls this after the browser has cloned the message. */
+export function markReceivedGccWorkspace(request: unknown) {
+	if (request && typeof request === 'object') receivedWorkspaces.add(request);
+}
+
+function snapshotWorkspaceBytes(contents: Uint8Array, used?: Set<ArrayBuffer>) {
+	const buffer = contents.buffer;
+	if (
+		used &&
+		buffer instanceof ArrayBuffer &&
+		contents.byteLength === buffer.byteLength &&
+		!('resizable' in buffer && buffer.resizable) &&
+		!used.has(buffer)
+	) {
+		// Keep each mounted file independent even when several inputs alias one buffer.
+		used.add(buffer);
+		return new Uint8Array(buffer);
+	}
+	return Uint8Array.from(contents);
 }
 
 /** Check the complete workspace before encoding text, copying views or posting a request. */
@@ -220,6 +242,7 @@ export function gccCompileInputs(
 		: language === 'c'
 			? 'main.c'
 			: 'main.cpp';
+	const used = receivedWorkspaces.delete(request) ? new Set<ArrayBuffer>() : undefined;
 	const workspace = gccWorkspaceInputs(request);
 	const files = [{ path: `/workspace/${main}`, contents: encoder.encode(workspace.code) }];
 	const paths = new Set<string>();
@@ -231,7 +254,7 @@ export function gccCompileInputs(
 		const contents =
 			typeof file.contents === 'string'
 				? encoder.encode(file.contents)
-				: Uint8Array.from(file.contents);
+				: snapshotWorkspaceBytes(file.contents, used);
 		files.push({ path: `/workspace/${path}`, contents });
 	}
 	// Appending '/' makes a file sort immediately before its descendants, even
