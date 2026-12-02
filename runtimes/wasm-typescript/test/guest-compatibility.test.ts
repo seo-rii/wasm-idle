@@ -160,3 +160,14 @@ it("places the diagnostic after combining mark", async () => {
 	const result = await run("// overview\r\nconst s='é'; const n: = 2;", "lesson.ts", {}, "typescript");
 	expect(result.diagnostics[0]).toMatchObject({ lineNumber: 2, columnNumber: 24, endColumnNumber: 25 });
 });
+
+it("map CoffeeScript runtime stack frames back to source", async () => {
+	const result = await run("# source comment\n\nsquare = (x) -> x*x\n\nthrow new Error 'deliberate'", "lesson.coffee", {}, "coffeescript");
+	expect(result.stderr).toContain('lesson.coffee:5:7');
+});
+
+it("maps CoffeeScript callee and call site frames", async () => {
+	const result = await run("# note\n\nfail = ->\n  throw new Error 'inside'\n\nfail()", "lesson.coffee", {}, "coffeescript");
+	expect(result.stderr).toContain('lesson.coffee:4:9');
+	expect(result.stderr).toContain('lesson.coffee:6:1');
+});

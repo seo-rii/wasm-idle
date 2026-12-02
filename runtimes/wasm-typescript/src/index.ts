@@ -3,6 +3,7 @@ import { transformSync, type Options as SwcTypeScriptOptions } from '@swc/wasm-t
 import { executionParameterNames } from './execution-parameters.js';
 import { GuestSyntaxError, parseGuestBody } from './guest-syntax.js';
 import { compileCoffeeScript } from './coffeescript-compiler.js';
+import { coffeeScriptPosition, type CoffeeScriptSourceMap } from './coffeescript-source-map.js';
 
 export type BrowserTypeScriptLanguage = 'javascript' | 'typescript' | 'coffeescript';
 export type BrowserTypeScriptDiagnosticSeverity = 'error' | 'warning' | 'other';
@@ -33,6 +34,7 @@ export interface BrowserTypeScriptArtifact {
 	importRequireParameter?: string;
 	isModule?: boolean;
 	importPrologueLines?: number;
+	coffeeScriptSourceMap?: CoffeeScriptSourceMap;
 }
 
 export interface BrowserTypeScriptCompileResult {
@@ -270,6 +272,7 @@ export async function compileTypeScript(
 	const language = normalizeLanguage(request.language, request.fileName);
 	const fileName = request.fileName || defaultFileName(language);
 	try {
+		const coffee = language === 'coffeescript' ? compileCoffeeScript(request.code, fileName) : undefined;
 		const stripped =
 			language === 'typescript'
 				? transformSync(request.code, {
@@ -283,9 +286,7 @@ export async function compileTypeScript(
 							...request.compilerOptions?.transform
 						}
 					}).code
-				: language === 'coffeescript'
-					? compileCoffeeScript(request.code, fileName)
-					: request.code;
+				: (coffee?.js ?? request.code);
 		const {
 			javascript,
 			isModule,
@@ -305,6 +306,7 @@ export async function compileTypeScript(
 			result.artifact = {
 				javascript,
 				source: request.code,
+				...(coffee ? {coffeeScriptSourceMap:coffee.mappings} : {}),
 				...(isModule ? { isModule: true } : {}),
 				...(importPrologueLines ? { importPrologueLines } : {}),
 				...(importRequireParameter ? { importRequireParameter } : {}),
@@ -1244,8 +1246,11 @@ export async function executeBrowserTypeScriptArtifact(
 					? line
 					: line.replace(
 							frame,
-							(_match, prefix: string, number: string, column: string) =>
-								`${prefix}${artifact.fileName}:${Math.max(1, Number(number) - (artifact.isModule ? 3 : 2) - (artifact.importPrologueLines ?? 0))}:${column}`
+							(_match, prefix: string, number: string, column: string) => {
+								const generated = Math.max(1, Number(number) - (artifact.isModule ? 3 : 2) - (artifact.importPrologueLines ?? 0));
+								const position = artifact.coffeeScriptSourceMap && coffeeScriptPosition(artifact.coffeeScriptSourceMap, generated, Number(column));
+								return prefix + artifact.fileName + ':' + (position?.line ?? generated) + ':' + (position?.column ?? column);
+							}
 						)
 			)
 			.join('\n');
