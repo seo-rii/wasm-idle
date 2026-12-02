@@ -72,6 +72,12 @@ describe('PostgreSQL worker', () => {
 		expect(messages.some((message) => message.results)).toBe(false);
 	});
 
+	it('locates PostgreSQL setup errors in the source file', async () => {
+		const messages = await run('SELECT 1', {workspaceFiles: [{path: 'src/setup.sql', content: '\nSELECT 1;\nSELECT nonexistent;'}]});
+		expect(messages).toContainEqual({diagnostic: expect.objectContaining({fileName:'src/setup.sql', lineNumber:3, columnNumber:8})});
+		expect(messages.at(-1)).toEqual({error: expect.stringContaining('src/setup.sql')});
+	});
+
 	it('runs real PostgreSQL and prints result sets as tab-separated tables', async () => {
 		const messages = await run(`CREATE TABLE numbers (n integer NOT NULL, label text);
 INSERT INTO numbers VALUES (4, 'four'), (5, NULL);
