@@ -211,7 +211,7 @@ export class Container {
       }
       controller.signal.throwIfAborted();
       lifecycle.transition('starting');
-      const start = { command: definition!, invocation: { command, args: executionArgs, cwd: invocation.cwd, env: invocation.env }, limits: this.#limits, generation: pid, mutationSource, signal: controller.signal };
+      const start = { command: { ...definition!, bytes: Uint8Array.from(definition!.bytes) }, invocation: { command, args: executionArgs, cwd: invocation.cwd, env: invocation.env }, limits: this.#limits, generation: pid, mutationSource, signal: controller.signal };
       let liveRuntime: PreparedLiveRuntime | undefined;
       if (adapter.filesystem === 'live') {
         liveLease = this.fs.acquireLive();
