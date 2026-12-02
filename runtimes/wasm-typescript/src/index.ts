@@ -192,7 +192,44 @@ function rewriteNodeBuiltinImports(
 	};
 }
 
-function normalizeSwcError(error: unknown, fileName: string) {
+// SWC reports display columns, including tab and wide-character expansion.
+// Ask this same compiler how it measures a prefix on the uncommon error path,
+// so its Unicode width tables and editor UTF-16 offsets cannot drift apart.
+function swcEditorColumns(line: string, columns: number[]): number[] {
+	if (/^[\x20-\x7e]*$/u.test(line)) return columns;
+	const boundaries = [0];
+	for (const character of line) boundaries.push(boundaries[boundaries.length - 1]! + character.length);
+	const measured = new Map<number, number>([[0, 0]]);
+	const widthAt = (offset: number) => {
+		const cached = measured.get(offset);
+		if (cached !== undefined) return cached;
+		// Neutralize only the block comment delimiters; both have width one.
+		const prefix = line.slice(0, offset).replace(/[/*]/gu, 'x');
+		try {
+			transformSync('/*' + prefix + '*/:', { mode: 'strip-only' });
+		} catch (probe) {
+			const column = (probe as { startColumn?: number }).startColumn;
+			if (typeof column === 'number') {
+				const width = column - 4;
+				measured.set(offset, width);
+				return width;
+			}
+		}
+		return offset;
+	};
+	return columns.map((column) => {
+		let low = 0;
+		let high = boundaries.length;
+		while (low + 1 < high) {
+			const mid = Math.floor((low + high) / 2);
+			if (widthAt(boundaries[mid]!) <= column) low = mid;
+			else high = mid;
+		}
+		return boundaries[low]!;
+	});
+}
+
+function normalizeSwcError(error: unknown, fileName: string, source: string) {
 	const diagnostic = error as {
 		message?: unknown;
 		startLine?: unknown;
@@ -202,14 +239,13 @@ function normalizeSwcError(error: unknown, fileName: string) {
 	} | null;
 	const message = typeof diagnostic?.message === 'string' ? diagnostic.message : String(error);
 	if (typeof diagnostic?.startLine === 'number' && typeof diagnostic.startColumn === 'number') {
-		const result = createDiagnostic(
-			message,
-			fileName,
-			diagnostic.startLine,
-			diagnostic.startColumn + 1
-		);
+		const columns = [diagnostic.startColumn];
 		if (diagnostic.endLine === diagnostic.startLine && typeof diagnostic.endColumn === 'number')
-			result.endColumnNumber = diagnostic.endColumn + 1;
+			columns.push(diagnostic.endColumn);
+		const line = source.split(/\r\n|[\r\n\u2028\u2029]/u)[diagnostic.startLine - 1];
+		const [start, end] = line === undefined ? columns : swcEditorColumns(line, columns);
+		const result = createDiagnostic(message, fileName, diagnostic.startLine, start! + 1);
+		if (end !== undefined) result.endColumnNumber = end + 1;
 		return result;
 	}
 	if (error instanceof GuestSyntaxError) {
@@ -278,7 +314,7 @@ export async function compileTypeScript(
 		}
 		return result;
 	} catch (error) {
-		const diagnostics = [normalizeSwcError(error, fileName)];
+		const diagnostics = [normalizeSwcError(error, fileName, request.code)];
 		return {
 			success: false,
 			diagnostics,

@@ -145,3 +145,18 @@ it("preserve original stack columns when lowering builtin imports", async () => 
 	const result = await run("import {basename} from 'node:path'; throw new Error('position');", "lesson.mjs", {}, "javascript");
 	expect(result.stderr).toContain('lesson.mjs:1:43');
 });
+
+it("places the diagnostic after Hangul", async () => {
+	const result = await run("// overview\r\nconst s='한'; const n: = 2;", "lesson.ts", {}, "typescript");
+	expect(result.diagnostics[0]).toMatchObject({ lineNumber: 2, columnNumber: 23, endColumnNumber: 24 });
+});
+
+it("places the diagnostic after emoji", async () => {
+	const result = await run("// overview\r\nconst s='😀'; const n: = 2;", "lesson.ts", {}, "typescript");
+	expect(result.diagnostics[0]).toMatchObject({ lineNumber: 2, columnNumber: 24, endColumnNumber: 25 });
+});
+
+it("places the diagnostic after combining mark", async () => {
+	const result = await run("// overview\r\nconst s='é'; const n: = 2;", "lesson.ts", {}, "typescript");
+	expect(result.diagnostics[0]).toMatchObject({ lineNumber: 2, columnNumber: 24, endColumnNumber: 25 });
+});
