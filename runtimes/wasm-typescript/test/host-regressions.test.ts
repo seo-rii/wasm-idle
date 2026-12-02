@@ -354,6 +354,17 @@ it('preserve trailing separators in path.normalize and path.join', async () => {
 	expect(result).toEqual({ stdout: 'a/b/ a/b/\n', stderr: '', exitCode: 0 });
 });
 
+it('honor process.exitCode on normal completion', async () => {
+	const compiled = await compileTypeScript({
+		code: "process.exitCode=7;console.log('done');",
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {});
+	expect(result).toEqual({ stdout: 'done\n', stderr: '', exitCode: 7 });
+});
+
 it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
 	const compiled = await compileTypeScript({
 		language: 'javascript',
@@ -382,4 +393,18 @@ it('matches POSIX basename for slash-only paths and suffixes', async () => {
 	expect(compiled.diagnostics).toEqual([]);
 	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!);
 	expect(result).toEqual({ stdout: '["","/",""]\n', stderr: '', exitCode: 0 });
+});
+
+it('preserves an unset exit status and validates explicit values', async () => {
+	const compiled = await compileTypeScript({
+		language: 'javascript',
+		code: "\nconsole.log(process.exitCode === undefined);\nprocess.exitCode = '2'; console.log(typeof process.exitCode); process.exitCode = null;\ntry { process.exitCode = 'text'; } catch (e) { console.log(e.code); }\ntry { process.exitCode = 1.2; } catch (e) { console.log(e.code); }"
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!);
+	expect(result).toEqual({
+		stdout: 'true\nnumber\nERR_INVALID_ARG_TYPE\nERR_OUT_OF_RANGE\n',
+		stderr: '',
+		exitCode: 0
+	});
 });

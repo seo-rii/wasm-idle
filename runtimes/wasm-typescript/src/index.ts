@@ -697,11 +697,34 @@ function createRequire(options: GuestRuntimeOptions) {
 		sep: '/',
 		delimiter: ':'
 	};
+	let exitCode: number | undefined;
 	const processModule = {
 		argv: ['node', options.activePath || 'main.js', ...(options.args || [])],
 		env: { ...(options.env || {}) },
-		exit(code = 0) {
-			throw new ProcessExit(Number(code) || 0);
+		get exitCode(): number | undefined {
+			return exitCode;
+		},
+		set exitCode(value: unknown) {
+			if (value == null) {
+				exitCode = undefined;
+				return;
+			}
+			const number = typeof value === 'string' && value !== '' ? Number(value) : value;
+			if (typeof number !== 'number' || (typeof value === 'string' && Number.isNaN(number))) {
+				throw Object.assign(new TypeError('exitCode must be an integer'), {
+					code: 'ERR_INVALID_ARG_TYPE'
+				});
+			}
+			if (!Number.isSafeInteger(number)) {
+				throw Object.assign(new RangeError('exitCode must be a safe integer'), {
+					code: 'ERR_OUT_OF_RANGE'
+				});
+			}
+			exitCode = number | 0;
+		},
+		exit(code?: number): never {
+			if (code != null) processModule.exitCode = code;
+			throw new ProcessExit(processModule.exitCode ?? 0);
 		},
 		cwd: () => '/',
 		platform: 'browser',
@@ -803,7 +826,7 @@ export async function executeBrowserTypeScriptArtifact(
 			options.activePath || artifact.fileName,
 			dirnameValue
 		);
-		return finish(0);
+		return finish(processModule.exitCode ?? 0);
 	} catch (error) {
 		if (error instanceof ProcessExit) {
 			return finish(error.code);
