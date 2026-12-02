@@ -886,7 +886,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-janet/janet.wasm": {"sha256":"8f3dc1632ba071f0f5e0d9d79e664fd018638cc32edf8d91bd02dcdd058dcc71","bytes":829432,"mediaType":"application/wasm","deliveryPath":"wasm-janet/janet.wasm.gz"},
 		"wasm-janet/janet.wasm.gz": {"sha256":"8f9b1f38c6a2aabb937c0dae11c0ab2bb68704f95d519f16ef8413682c113a1d","bytes":316923,"encoding":"gzip","mediaType":"application/wasm","uncompressedSha256":"8f3dc1632ba071f0f5e0d9d79e664fd018638cc32edf8d91bd02dcdd058dcc71","uncompressedBytes":829432},
 		"wasm-janet/janet.wasm.gz.bin": {"sha256":"8f9b1f38c6a2aabb937c0dae11c0ab2bb68704f95d519f16ef8413682c113a1d","bytes":316923,"encoding":"gzip","mediaType":"application/wasm","uncompressedSha256":"8f3dc1632ba071f0f5e0d9d79e664fd018638cc32edf8d91bd02dcdd058dcc71","uncompressedBytes":829432},
-		"wasm-janet/runner-worker.js": {"sha256":"8daa3f1ae3bd21805a7bcdc5c9f8ee10d4ff1b89d019fef4c7c6ffda3d0a39fd","bytes":22260,"mediaType":"text/javascript"},
+		"wasm-janet/runner-worker.js": {"sha256":"7e5f635f243f629ad1915774036d3379ed973f609e92bafca1c84c80e226dfed","bytes":22383,"mediaType":"text/javascript"},
 		"wasm-janet/runtime-build.json": {"sha256":"7bc1074fe85f276172c67bd52f94bb0455540df516264a8dec3b8c011a877e8b","bytes":1448,"mediaType":"application/json"},
 		"wasm-janet/runtime-manifest.v1.json": {"sha256":"190ecf985cb4ebcc435e14f8b3872ff215dd9c67b3830b21391df1f86d576672","bytes":490,"mediaType":"application/json"},
 		"wasm-janet/runtime-manifest.v2.json": {"sha256":"e116626fbbee3c5c60a4f9126de2e6e076c1cc0231f589387dd8bf0ad887cf92","bytes":2705,"mediaType":"application/json"},

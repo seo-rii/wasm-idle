@@ -634,6 +634,8 @@ async function executeJanetRequest(data, stderr) {
 			module.FS.writeFile('/' + path, content);
 		}
 		const sourcePath = `/${activePath || 'main.janet'}`;
+		const lastSlash = sourcePath.lastIndexOf('/');
+		if (lastSlash > 0) module.FS.mkdirTree(sourcePath.slice(0, lastSlash));
 		module.FS.writeFile(sourcePath, String(code || ''));
 		const status = module.callMain([sourcePath]);
 		if (stderr.length > 0 || status !== 0) {
