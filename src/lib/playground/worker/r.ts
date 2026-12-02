@@ -122,8 +122,11 @@ function readInitialStdin(code: string, initialStdin: unknown, log = true) {
 function buildRunnerSource(activePath: string, args: string[], outputPath: string) {
 	const argsSource = args.map(rString).join(', ');
 	return `
+(function() {
 .wasm_idle_stdin_path <- "/workspace/.stdin"
-stdin <- function() file(.wasm_idle_stdin_path, open = "r")
+.wasm_idle_stdin <- file(.wasm_idle_stdin_path, open = "r")
+on.exit(try(close(.wasm_idle_stdin), silent = TRUE))
+stdin <- function() .wasm_idle_stdin
 .wasm_idle_args <- c(${argsSource})
 commandArgs <- function(trailingOnly = FALSE) {
   if (trailingOnly) .wasm_idle_args else c("R", .wasm_idle_args)
