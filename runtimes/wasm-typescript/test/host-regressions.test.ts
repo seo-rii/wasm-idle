@@ -423,6 +423,21 @@ it('coerce assignments to process.env to strings', async () => {
 	expect(result).toEqual({ stdout: 'string 42\n', stderr: '', exitCode: 0 });
 });
 
+it('preserve SWC diagnostic messages and source positions', async () => {
+	const compiled = await compileTypeScript({
+		code: 'const a = 1;\n\nconst b: = 2;',
+		fileName: 'lesson.ts',
+		language: 'typescript'
+	});
+	expect(compiled.success).toBe(false);
+	expect(compiled.diagnostics[0]).toMatchObject({
+		fileName: 'lesson.ts',
+		lineNumber: 3,
+		columnNumber: 10,
+		message: expect.stringContaining('Unexpected token')
+	});
+});
+
 it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
 	const compiled = await compileTypeScript({
 		language: 'javascript',

@@ -192,7 +192,25 @@ function rewriteNodeBuiltinImports(
 }
 
 function normalizeSwcError(error: unknown, fileName: string) {
-	const message = error instanceof Error ? error.message : String(error);
+	const diagnostic = error as {
+		message?: unknown;
+		startLine?: unknown;
+		startColumn?: unknown;
+		endLine?: unknown;
+		endColumn?: unknown;
+	} | null;
+	const message = typeof diagnostic?.message === 'string' ? diagnostic.message : String(error);
+	if (typeof diagnostic?.startLine === 'number' && typeof diagnostic.startColumn === 'number') {
+		const result = createDiagnostic(
+			message,
+			fileName,
+			diagnostic.startLine,
+			diagnostic.startColumn + 1
+		);
+		if (diagnostic.endLine === diagnostic.startLine && typeof diagnostic.endColumn === 'number')
+			result.endColumnNumber = diagnostic.endColumn + 1;
+		return result;
+	}
 	if (error instanceof GuestSyntaxError) {
 		return createDiagnostic(message, fileName, error.loc.line, error.loc.column + 1);
 	}
