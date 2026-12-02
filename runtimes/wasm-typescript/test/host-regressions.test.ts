@@ -332,6 +332,17 @@ it('strip matching suffixes in path.basename', async () => {
 	expect(result).toEqual({ stdout: 'run.test\ntest\n', stderr: '', exitCode: 0 });
 });
 
+it('extract POSIX path components without resolving dot segments', async () => {
+	const compiled = await compileTypeScript({
+		code: "const p=require('path');console.log(p.dirname('a/../b'),p.basename('a/..'),p.extname('..'),JSON.stringify(p.basename('/')));",
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {});
+	expect(result).toEqual({ stdout: 'a/.. ..  ""\n', stderr: '', exitCode: 0 });
+});
+
 it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
 	const compiled = await compileTypeScript({
 		language: 'javascript',
@@ -350,4 +361,14 @@ it('rejects invalid file data before mutating an existing file', async () => {
 	expect(compiled.diagnostics).toEqual([]);
 	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!);
 	expect(result).toEqual({ stdout: 'ERR_INVALID_ARG_TYPE\noriginal\n', stderr: '', exitCode: 0 });
+});
+
+it('matches POSIX basename for slash-only paths and suffixes', async () => {
+	const compiled = await compileTypeScript({
+		language: 'javascript',
+		code: "const p = require('path'); console.log(JSON.stringify([p.basename('/'),p.basename('/', '.js'),p.basename('//', '//')]));"
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!);
+	expect(result).toEqual({ stdout: '["","/",""]\n', stderr: '', exitCode: 0 });
 });

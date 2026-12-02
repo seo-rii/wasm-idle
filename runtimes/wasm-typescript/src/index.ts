@@ -282,18 +282,18 @@ function normalizePath(value: string) {
 }
 
 function dirname(value: string) {
-	const normalized = normalizePath(value);
-	if (normalized === '/' || normalized === '.') return normalized;
-	const index = normalized.lastIndexOf('/');
-	if (index <= 0) return normalized.startsWith('/') ? '/' : '.';
-	return normalized.slice(0, index);
+	if (!value) return '.';
+	const trimmed = value.replace(/\/+$/u, '');
+	const index = trimmed.lastIndexOf('/');
+	if (index < 1) return value.startsWith('/') ? '/' : '.';
+	if (index === 1 && value.startsWith('//')) return '//';
+	return trimmed.slice(0, index);
 }
 
 function basename(value: string, suffix?: string) {
-	const normalized = normalizePath(value);
-	if (normalized === '/') return '/';
-	const index = normalized.lastIndexOf('/');
-	const base = index === -1 ? normalized : normalized.slice(index + 1);
+	const trimmed = value.replace(/\/+$/u, '');
+	if (!trimmed && suffix && value !== suffix) return value;
+	const base = trimmed.slice(trimmed.lastIndexOf('/') + 1);
 	if (suffix && base.endsWith(suffix) && (base !== suffix || value === suffix))
 		return base.slice(0, -suffix.length);
 	return base;
@@ -302,7 +302,7 @@ function basename(value: string, suffix?: string) {
 function extname(value: string) {
 	const base = basename(value);
 	const index = base.lastIndexOf('.');
-	return index <= 0 ? '' : base.slice(index);
+	return index <= 0 || base === '..' ? '' : base.slice(index);
 }
 
 function resolvePath(...values: string[]) {
