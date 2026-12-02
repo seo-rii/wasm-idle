@@ -3,6 +3,7 @@ import { transformSync, type Options as SwcTypeScriptOptions } from '@swc/wasm-t
 import { executionParameterNames } from './execution-parameters.js';
 import { GuestSyntaxError, parseGuestBody } from './guest-syntax.js';
 import { compileCoffeeScript } from './coffeescript-compiler.js';
+import { coffeeScriptPosition, type CoffeeScriptSourceMap } from './coffeescript-source-map.js';
 
 export type BrowserTypeScriptLanguage = 'javascript' | 'typescript' | 'coffeescript';
 export type BrowserTypeScriptDiagnosticSeverity = 'error' | 'warning' | 'other';
@@ -33,6 +34,7 @@ export interface BrowserTypeScriptArtifact {
 	importRequireParameter?: string;
 	isModule?: boolean;
 	importPrologueLines?: number;
+	coffeeScriptSourceMap?: CoffeeScriptSourceMap;
 }
 
 export interface BrowserTypeScriptCompileResult {
@@ -270,6 +272,7 @@ export async function compileTypeScript(
 	const language = normalizeLanguage(request.language, request.fileName);
 	const fileName = request.fileName || defaultFileName(language);
 	try {
+		const coffee = language === 'coffeescript' ? compileCoffeeScript(request.code, fileName) : undefined;
 		const stripped =
 			language === 'typescript'
 				? transformSync(request.code, {
@@ -283,9 +286,7 @@ export async function compileTypeScript(
 							...request.compilerOptions?.transform
 						}
 					}).code
-				: language === 'coffeescript'
-					? compileCoffeeScript(request.code, fileName)
-					: request.code;
+				: (coffee?.js ?? request.code);
 		const {
 			javascript,
 			isModule,
@@ -305,6 +306,7 @@ export async function compileTypeScript(
 			result.artifact = {
 				javascript,
 				source: request.code,
+				...(coffee ? {coffeeScriptSourceMap:coffee.mappings} : {}),
 				...(isModule ? { isModule: true } : {}),
 				...(importPrologueLines ? { importPrologueLines } : {}),
 				...(importRequireParameter ? { importRequireParameter } : {}),
@@ -390,16 +392,16 @@ function joinPath(...values: string[]) {
 	return normalizePath(values.filter(Boolean).join('/'));
 }
 
-type EncodingOption =
+type EncodingOption<Flag = string> =
 	| BufferEncoding
 	| {
 			encoding?: BufferEncoding | null;
-			flag?: string;
+			flag?: Flag;
 	  }
 	| null
 	| undefined;
 
-function resolveEncoding(option: EncodingOption): BufferEncoding | null {
+function resolveEncoding(option: EncodingOption<string | number>): BufferEncoding | null {
 	const encoding = typeof option === 'string' ? option : option?.encoding ?? null;
 	if (encoding !== null && !Buffer.isEncoding(encoding))
 		throw Object.assign(new TypeError('Unknown encoding: ' + encoding), { code: 'ERR_INVALID_ARG_VALUE' });
@@ -549,16 +551,45 @@ function createFsModule(options: GuestRuntimeOptions) {
 		throw makeNodeError('ENOENT', 'open', rawPath);
 	}
 
-	function readFileSync(pathLike: FilePath, encodingOption?: EncodingOption) {
+	// These are the open(2) flag values exposed by Node on Linux.
+	const openFlags = {
+		O_RDONLY: 0, O_WRONLY: 1, O_RDWR: 2, O_CREAT: 64, O_EXCL: 128,
+		O_TRUNC: 512, O_APPEND: 1024, O_DIRECTORY: 65536
+	};
+
+	function readFileSync(pathLike: FilePath, encodingOption?: EncodingOption<string | number>) {
 		const encoding = resolveEncoding(encodingOption);
 		const flag = typeof encodingOption === 'object' ? encodingOption?.flag ?? 'r' : 'r';
-		if (!/^(?:r[s]?|sr|w[x]?|xw|a[xs]?|[xs]a)\+?$/.test(flag))
-			throw makeNodeError('ERR_INVALID_ARG_VALUE', 'open', toFileString(pathLike));
-		if (typeof pathLike !== 'number' && !isStdin(pathLike) && /[wa]/.test(flag)) {
-			const exists = existsSync(pathLike);
-			if (!exists || flag.includes('w') || flag.includes('x'))
-				writeFileSync(pathLike, '', { flag });
-			if (!flag.includes('+')) throw makeNodeError('EBADF', 'read', toFileString(pathLike));
+		let bits: number;
+		if (typeof flag === 'number') {
+			if (!Number.isInteger(flag) || flag < -0x80000000 || flag > 0x7fffffff)
+				throw Object.assign(new RangeError('File flag must be a signed 32-bit integer'), { code: 'ERR_OUT_OF_RANGE' });
+			bits = flag;
+		} else {
+			if (typeof flag !== 'string' || !/^(?:rs?|sr|wx?|xw|a[xs]?|[xs]a)\+?$/.test(flag))
+				throw makeNodeError('ERR_INVALID_ARG_VALUE', 'open', toFileString(pathLike));
+			bits = flag.includes('+') ? openFlags.O_RDWR : flag.includes('r') ? openFlags.O_RDONLY : openFlags.O_WRONLY;
+			if (flag.includes('w')) bits |= openFlags.O_CREAT | openFlags.O_TRUNC;
+			if (flag.includes('a')) bits |= openFlags.O_CREAT | openFlags.O_APPEND;
+			if (flag.includes('x')) bits |= openFlags.O_EXCL;
+		}
+		// An already-open descriptor retains its original access mode.
+		if (typeof pathLike !== 'number' && bits !== openFlags.O_RDONLY) {
+			const rawPath = toFileString(pathLike);
+			const stdin = isStdin(pathLike);
+			const path = stdin ? '/dev/stdin' : lookupPath(rawPath, 'open');
+			const directory = !stdin && directories.has(path);
+			const exists = stdin || directory || files.has(path);
+			const access = bits & 3;
+			const create = (bits & openFlags.O_CREAT) !== 0;
+			if (create && (bits & openFlags.O_DIRECTORY)) throw makeNodeError('EINVAL', 'open', rawPath);
+			if (exists && create && (bits & openFlags.O_EXCL)) throw makeNodeError('EEXIST', 'open', rawPath);
+			if (!exists && !create) throw makeNodeError('ENOENT', 'open', rawPath);
+			if (!directory && (bits & openFlags.O_DIRECTORY)) throw makeNodeError('ENOTDIR', 'open', rawPath);
+			if (directory && (create || access || (bits & openFlags.O_TRUNC)))
+				throw makeNodeError('EISDIR', 'open', rawPath);
+			if (!stdin && (!exists || (bits & openFlags.O_TRUNC))) writeFileSync(pathLike, '');
+			if (access === openFlags.O_WRONLY || access === 3) throw makeNodeError('EBADF', 'read', rawPath);
 		}
 		return encodeFileResult(lookup(pathLike), encoding);
 	}
@@ -726,7 +757,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 
 	const promises = {
 		stat: async (pathLike: FilePath, options?: StatOptions) => statSync(pathLike, options),
-		readFile: async (pathLike: FilePath, encodingOption?: EncodingOption) =>
+		readFile: async (pathLike: FilePath, encodingOption?: EncodingOption<string | number>) =>
 			readFileSync(pathLike, encodingOption),
 		writeFile: async (
 			pathLike: FilePath,
@@ -739,6 +770,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 
 	return {
 		constants: {
+			...openFlags,
 			F_OK: 0,
 			R_OK: 4,
 			W_OK: 2,
@@ -1244,8 +1276,11 @@ export async function executeBrowserTypeScriptArtifact(
 					? line
 					: line.replace(
 							frame,
-							(_match, prefix: string, number: string, column: string) =>
-								`${prefix}${artifact.fileName}:${Math.max(1, Number(number) - (artifact.isModule ? 3 : 2) - (artifact.importPrologueLines ?? 0))}:${column}`
+							(_match, prefix: string, number: string, column: string) => {
+								const generated = Math.max(1, Number(number) - (artifact.isModule ? 3 : 2) - (artifact.importPrologueLines ?? 0));
+								const position = artifact.coffeeScriptSourceMap && coffeeScriptPosition(artifact.coffeeScriptSourceMap, generated, Number(column));
+								return prefix + artifact.fileName + ':' + (position?.line ?? generated) + ':' + (position?.column ?? column);
+							}
 						)
 			)
 			.join('\n');
