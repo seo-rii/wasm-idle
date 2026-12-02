@@ -313,7 +313,7 @@ const markdownDiagnostics = (document: LspDocument): LspDiagnostic[] => {
 			const link = openLink;
 			openLink = undefined;
 			const href = linkHrefFromToken(link);
-			if (!href?.startsWith('#')) continue;
+			if (!href?.startsWith('#') || href === '#') continue;
 			const slug = decodeMarkdownAnchor(href.slice(1));
 			if (headingSlugs.has(slug)) continue;
 			const definition = link.meta?.label && definitions.get(link.meta.label);
