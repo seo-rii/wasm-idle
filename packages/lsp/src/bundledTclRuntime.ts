@@ -37,8 +37,8 @@ export const BUNDLED_TCL_RUNTIME_PROFILE = {
 } as const;
 export const BUNDLED_TCL_MANIFEST_FINGERPRINT = BUNDLED_TCL_RUNTIME_PROFILE.manifestFingerprint;
 export const BUNDLED_TCL_RUNNER_RECEIPT = {
-	bytes: 32893,
-	sha256: '87a6f00766020df5383d0886cd44f6faee98159121bbcd9517f455c1b9fb2d4e'
+	bytes: 32964,
+	sha256: '816ff0e77f1370c800147b3bdcc993902025ad65addfda5c5557007364ce2d8d'
 } as const;
 export const BUNDLED_TCL_RUNTIME_BUNDLE = Object.freeze({
 	profile: BUNDLED_TCL_RUNTIME_PROFILE,

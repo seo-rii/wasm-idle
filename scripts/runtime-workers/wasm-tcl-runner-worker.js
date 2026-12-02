@@ -988,8 +988,10 @@ self.onmessage = async (event) => {
 			const result = runtime.interp.Eval(code);
 			if (result) output(normalizeOutput(String(result)));
 		} catch (error) {
-			const tclMessage = error?.errorInfo || errorMessage(error);
-			throw new Error(tclMessage);
+			if (!(error?.name === 'ExitStatus' && error.status === 0)) {
+				const tclMessage = error?.errorInfo || errorMessage(error);
+				throw new Error(tclMessage);
+			}
 		} finally {
 			// Tcl buffers its channels independently of the JavaScript byte sink.
 			runtime.interp.Eval('::catch {::flush stdout}; ::catch {::flush stderr}');
