@@ -905,6 +905,14 @@ class BashWorkerRuntime implements Sandbox {
 					const outputController = new AbortController();
 					this.outputController = outputController;
 					const outputPipes: Promise<void>[] = [];
+					const decoders = {
+						stdout: new TextDecoder('utf-8', { ignoreBOM: true }),
+						stderr: new TextDecoder('utf-8', { ignoreBOM: true })
+					};
+					const finishOutput = (stream: 'stdout' | 'stderr') => {
+						const tail = decoders[stream].decode();
+						if (tail && ownsRun()) this.output?.(tail);
+					};
 					const writeOutput = (stream: 'stdout' | 'stderr', chunk: Uint8Array) => {
 						if (!ownsRun()) return;
 						const actual = outputBytes + chunk.byteLength;
@@ -926,14 +934,16 @@ class BashWorkerRuntime implements Sandbox {
 						if (this.outputBytes) {
 							this.outputBytes(stream, chunk);
 						} else {
-							this.output?.(new TextDecoder().decode(chunk));
+							const text = decoders[stream].decode(chunk, { stream: true });
+							if (text) this.output?.(text);
 						}
 					};
 					try {
 						outputPipes.push(
 							instance.stdout.pipeTo(
 								new WritableStream({
-									write: (chunk) => writeOutput('stdout', chunk)
+									write: (chunk) => writeOutput('stdout', chunk),
+									close: () => finishOutput('stdout')
 								}),
 								{ signal: outputController.signal }
 							)
@@ -941,7 +951,8 @@ class BashWorkerRuntime implements Sandbox {
 						outputPipes.push(
 							instance.stderr.pipeTo(
 								new WritableStream({
-									write: (chunk) => writeOutput('stderr', chunk)
+									write: (chunk) => writeOutput('stderr', chunk),
+									close: () => finishOutput('stderr')
 								}),
 								{ signal: outputController.signal }
 							)
