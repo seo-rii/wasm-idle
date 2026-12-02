@@ -226,13 +226,19 @@ self.onmessage = async (event: { data: any }) => {
 			const normalizedActivePath = normalizeWorkspacePath(activePath || 'main.sql');
 			const input = new Blob([typeof stdin === 'string' ? stdin : '']);
 			for (const setup of collectSetupSql(normalizedActivePath, workspaceFiles)) {
+				let sql: string | undefined;
 				try {
-					const sql =
+					sql =
 						typeof setup.content === 'string'
 							? setup.content
 							: new TextDecoder('utf-8', { fatal: true }).decode(setup.content);
 					await db.exec(sql, { blob: input });
 				} catch (error) {
+					const position = Number((error as {position?: unknown} | null)?.position);
+					if (sql !== undefined && Number.isSafeInteger(position) && position > 0) {
+						postMessage({ diagnostic: {fileName: setup.path, ...lineAndColumn(sql, position), severity: 'error',
+							message: error instanceof Error ? error.message : String(error)} });
+					}
 					throw workspaceFileError(setup.path, error);
 				}
 			}
