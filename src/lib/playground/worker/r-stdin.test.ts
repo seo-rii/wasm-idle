@@ -60,6 +60,18 @@ describe('R worker terminal stdin', () => {
 		expect(postMessage).toHaveBeenCalledWith({ results: true });
 	});
 
+	it('publishes prior stdout and then reports a captured error', async () => {
+		const webR = (globalThis as any)[fixtureKey].webR;
+		webR.globalShelter.captureR = async () => ({
+			output: [{ type: 'stdout', data: 'before' }, { type: 'error', data: {} }]
+		});
+		webR.evalRString = async () => 'ordinary failure';
+		await send({ code: 'stop("ordinary failure")', stdin: '', buffer: new SharedArrayBuffer(4096) });
+		const messages = vi.mocked(postMessage).mock.calls.map(([message]) => message);
+		expect(messages.findIndex(m => m.output?.startsWith('before'))).toBeGreaterThanOrEqual(0);
+		expect(messages.at(-1)).toEqual({ error: 'ordinary failure' });
+	});
+
 	it('writes every terminal chunk received before EOF to the stdin file', async () => {
 		const buffer = new SharedArrayBuffer(4096);
 		const terminalInput = ['1\n', '2\n'];

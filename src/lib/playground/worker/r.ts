@@ -124,19 +124,12 @@ function readInitialStdin(code: string, initialStdin: unknown, log = true) {
 	}
 }
 
-function buildRunnerSource(activePath: string, args: string[], outputPath: string) {
-	const argsSource = args.map(rString).join(', ');
+function buildRunnerSource(activePath: string, outputPath: string) {
 	return `
 (function() {
-.wasm_idle_stdin_path <- "/workspace/.stdin"
-.wasm_idle_stdin <- file(.wasm_idle_stdin_path, open = "r")
-on.exit(try(close(.wasm_idle_stdin), silent = TRUE))
-stdin <- function() .wasm_idle_stdin
-.wasm_idle_args <- c(${argsSource})
-commandArgs <- function(trailingOnly = FALSE) {
-  if (trailingOnly) .wasm_idle_args else c("R", .wasm_idle_args)
-}
-(function() {
+  input <- base::file(${rString(stdinPath)}, open = "r")
+  on.exit(try(base::close(input), silent = TRUE), add = TRUE)
+  stdin <- function() input
   output <- base::file(${rString(outputPath)}, open = "wt")
   originalDepth <- base::sink.number()
   originalMessage <- base::getConnection(base::sink.number(type = "message"))
@@ -144,7 +137,7 @@ commandArgs <- function(trailingOnly = FALSE) {
     while (base::sink.number() > originalDepth) base::sink()
     base::sink(originalMessage, type = "message")
     base::close(output)
-  })
+  }, add = TRUE)
   base::sink(output)
   base::sink(output, type = "message")
   source(${rString(`/workspace/${normalizeWorkspacePath(activePath)}`)}, local = TRUE, echo = FALSE, print.eval = FALSE)
@@ -206,12 +199,12 @@ self.onmessage = async (event: { data: any }) => {
 		}
 
 		await mkdirp(webR, 'workspace');
+		await webR.evalRVoid('setwd("/workspace")');
 		await webR.evalRVoid('unlink(list.files("/workspace", all.files = TRUE, full.names = TRUE, no.. = TRUE), recursive = TRUE, force = TRUE)');
 		for (const file of workspaceFiles as SandboxWorkspaceFile[]) {
 			await writeWorkspaceFile(webR, file.path, file.content);
 		}
 		await writeWorkspaceFile(webR, activePath, code);
-		await webR.evalRVoid('setwd("/workspace")');
 		await webR.FS.writeFile(
 			stdinPath,
 			encoder.encode(readInitialStdin(code, stdin, log))
@@ -230,29 +223,30 @@ self.onmessage = async (event: { data: any }) => {
 				label: 'R program started'
 			}
 		});
-		// WebR's console records omit line terminators, including the distinction
-		// between a completed line and a final partial write. Read the exact bytes.
 		const outputPath = `/tmp/wasm-idle-output-${crypto.randomUUID()}`;
-		let captured: Awaited<ReturnType<typeof webR.globalShelter.captureR>>;
 		try {
-			captured = await webR.globalShelter.captureR(buildRunnerSource(activePath, args, outputPath), {
+			const captured = await webR.globalShelter.captureR(buildRunnerSource(activePath, outputPath), {
 				captureStreams: true,
 				captureConditions: true,
 				captureGraphics: false,
 				withAutoprint: false,
-				throwJsException: true
+				throwJsException: false
 			});
 			const bytes = await webR.FS.readFile(outputPath);
-			if (bytes.length) {
-				postMessage({ output: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) });
+			if (bytes.length) postMessage({ output: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) });
+			const output = captured.output || [];
+			const failure = output.findIndex((entry) => entry.type === 'error');
+			emitCapturedOutput(failure < 0 ? output : output.slice(0, failure));
+			if (failure >= 0) {
+				const condition = output[failure].data;
+				throw new Error(await webR.evalRString('conditionMessage(condition)', { env: { condition } }));
 			}
 		} finally {
 			await webR.FS.unlink(outputPath).catch(() => undefined);
+			await webR.globalShelter.purge();
 		}
-		emitCapturedOutput(captured.output || []);
-		await webR.globalShelter.purge();
 		if (log) {
-			console.log(`[wasm-idle:r-worker] eval settled output=${captured.output?.length || 0}`);
+			console.log('[wasm-idle:r-worker] eval settled');
 		}
 		postMessage({ results: true });
 	} catch (error: any) {
