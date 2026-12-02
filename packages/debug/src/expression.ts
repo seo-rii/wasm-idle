@@ -156,12 +156,39 @@ const tokenizeDebugExpression = (source: string, language: ExpressionLanguage) =
 
 function numericValue(source: string, language: ExpressionLanguage, variableType?: string) {
 	if (
-		language === 'cpp' &&
+		language !== 'default' &&
 		/^[+-]?\d+$/u.test(source) &&
 		!/\b(?:float|double)\b/u.test(variableType ?? '')
 	)
 		return BigInt(source);
 	return Number(source);
+}
+
+// Divide before rounding to binary64 so a wide numerator or denominator keeps its low bits.
+function pythonIntegerQuotient(left: bigint, right: bigint): number {
+	const negative = left < 0n !== right < 0n;
+	let numerator = left < 0n ? -left : left;
+	let denominator = right < 0n ? -right : right;
+	if (numerator === 0n) return negative ? -0 : 0;
+	let exponent = numerator.toString(2).length - denominator.toString(2).length;
+	if (exponent > 1024) throw new Error('division result too large');
+	if (exponent < -1075) return negative ? -0 : 0;
+	const belowPower =
+		exponent >= 0
+			? numerator < denominator << BigInt(exponent)
+			: numerator << BigInt(-exponent) < denominator;
+	if (belowPower) exponent--;
+	// For subnormals the unit stays 2^-1074. For normal values keep 53 significant bits.
+	const unit = Math.max(-1074, exponent - 52);
+	if (unit < 0) numerator <<= BigInt(-unit);
+	else denominator <<= BigInt(unit);
+	let significand = numerator / denominator;
+	const twiceRemainder = 2n * (numerator % denominator);
+	if (twiceRemainder > denominator || (twiceRemainder === denominator && significand % 2n !== 0n))
+		significand++;
+	const result = Number(significand) * 2 ** unit;
+	if (!Number.isFinite(result)) throw new Error('division result too large');
+	return negative ? -result : result;
 }
 
 const parseDebugPreviewValueAt = (
@@ -483,15 +510,14 @@ export const evaluateDebugExpressionWithResolver = (
 			cursor += 1;
 			return !truthy(parseUnary());
 		}
-		if (token?.type === 'operator' && token.value === '-') {
+		if (token?.type === 'operator' && (token.value === '-' || token.value === '+')) {
 			cursor += 1;
 			const value = parseUnary();
-			return typeof value === 'bigint' ? -value : -Number(value);
-		}
-		if (token?.type === 'operator' && token.value === '+') {
-			cursor += 1;
-			const value = parseUnary();
-			return typeof value === 'bigint' ? value : Number(value);
+			const numeric =
+				typeof value === 'bigint' || (language !== 'default' && typeof value === 'boolean')
+					? BigInt(value)
+					: Number(value);
+			return token.value === '-' ? -numeric : numeric;
 		}
 		return parsePrimary();
 	};
@@ -503,15 +529,14 @@ export const evaluateDebugExpressionWithResolver = (
 				return left;
 			}
 			cursor += 1;
-			const right = parseUnary();
+			let right = parseUnary();
 			if (!evaluationEnabled) continue;
 			if (language === 'python' && (typeof left === 'string' || typeof right === 'string')) {
 				const string = typeof left === 'string' ? left : (right as string);
 				const count = typeof left === 'string' ? right : left;
 				if (
 					operator.value !== '*' ||
-					(typeof count !== 'boolean' &&
-						(typeof count !== 'number' || !Number.isSafeInteger(count)))
+					(typeof count !== 'boolean' && typeof count !== 'bigint')
 				)
 					throw new Error('invalid string operand');
 				if (string.length * Number(count) > 1_000_000)
@@ -525,10 +550,20 @@ export const evaluateDebugExpressionWithResolver = (
 				Number(right) === 0
 			)
 				throw new Error('division by zero');
+			if (language !== 'default' && typeof left === 'boolean') left = BigInt(left);
+			if (language !== 'default' && typeof right === 'boolean') right = BigInt(right);
 			if (typeof left === 'bigint' && typeof right === 'bigint') {
 				if (operator.value === '*') left *= right;
-				else if (operator.value === '/') left /= right;
-				else left %= right;
+				else if (operator.value === '/')
+					left =
+						language === 'python' ? pythonIntegerQuotient(left, right) : left / right;
+				else {
+					const remainder: bigint = left % right;
+					left =
+						language === 'python' && remainder !== 0n && remainder < 0n !== right < 0n
+							? remainder + right
+							: remainder;
+				}
 				continue;
 			}
 			if (operator.value === '*') left = Number(left) * Number(right);
@@ -549,7 +584,7 @@ export const evaluateDebugExpressionWithResolver = (
 			const operator = tokens[cursor];
 			if (operator?.type !== 'operator' || !['+', '-'].includes(operator.value)) return left;
 			cursor += 1;
-			const right = parseMul();
+			let right = parseMul();
 			if (!evaluationEnabled) continue;
 			if (
 				language === 'python' &&
@@ -557,6 +592,8 @@ export const evaluateDebugExpressionWithResolver = (
 				(operator.value !== '+' || typeof left !== 'string' || typeof right !== 'string')
 			)
 				throw new Error('invalid string operand');
+			if (language !== 'default' && typeof left === 'boolean') left = BigInt(left);
+			if (language !== 'default' && typeof right === 'boolean') right = BigInt(right);
 			if (typeof left === 'bigint' && typeof right === 'bigint') {
 				left = operator.value === '+' ? left + right : left - right;
 				continue;
