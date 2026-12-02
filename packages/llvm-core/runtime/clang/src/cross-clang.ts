@@ -71,7 +71,6 @@ export interface CrossClangCompiler {
 }
 
 const encoder = new TextEncoder();
-const textDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const target = 'x86_64-unknown-linux-gnu' as const;
 const requestKeys = new Set(['code', 'language', 'cpu', 'emit', 'optimization', 'standard', 'files']);
 const maxWorkspaceBytes = 16 * 1024 * 1024;
@@ -165,9 +164,10 @@ function record(value: unknown, label: string): Record<string, unknown> {
 	return value as Record<string, unknown>;
 }
 function text(value: unknown, label: string, maxBytes = 4096): string {
-	if (typeof value !== 'string' || !value || value.length > maxBytes || value.includes('\0')) throw new Error(`Invalid cross Clang ${label}`);
-	const bytes = encoder.encode(value);
-	if (bytes.length > maxBytes || textDecoder.decode(bytes) !== value) throw new Error(`Invalid cross Clang ${label}`);
+	// In Unicode mode a valid surrogate pair matches its scalar value, while a lone surrogate matches this property.
+	if (typeof value !== 'string' || !value || exceedsByteLength(value, maxBytes) || value.includes('\0') || /\p{Surrogate}/u.test(value)) {
+		throw new Error(`Invalid cross Clang ${label}`);
+	}
 	return value;
 }
 function digest(value: unknown): string {

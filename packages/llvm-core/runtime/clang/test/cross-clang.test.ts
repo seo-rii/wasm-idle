@@ -431,9 +431,12 @@ describe('compile-only x86-64 Clang host', () => {
 	it('preserves a leading U+FEFF in a filename and rejects unpaired surrogates', async () => {
 		const compiler = await createCrossClangCompiler(bundle().options);
 		try {
-			const files = ['한.h', '\uFEFF한.h'].map(path => ({ path, contents: '' }));
+			const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+			const files = ['한😀.h', '\uFEFF한😀.h'].map(path => ({ path, contents: '' }));
 			expect(compiler.compile({ code: '', files }).exitCode).toBe(0);
+			for (const { path } of files) expect(encode).not.toHaveBeenCalledWith(path);
 			expect(() => compiler.compile({ code: '', files: [{ path: '\ud800.h', contents: '' }] })).toThrow('path');
+			expect(() => compiler.compile({ code: '', files: [{ path: 'a\udc00.h', contents: '' }] })).toThrow('path');
 		} finally { compiler.dispose(); }
 	});
 
