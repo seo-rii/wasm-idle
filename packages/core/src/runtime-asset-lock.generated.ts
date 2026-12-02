@@ -640,7 +640,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-forth-lsp/forth_lsp.wasm": {"sha256":"56ba115989549564a1642ccc0540f362cd54af90480b714507c11c94cea90e42","bytes":1143181,"mediaType":"application/wasm","deliveryPath":"wasm-forth-lsp/forth_lsp.wasm.gz"},
 		"wasm-forth-lsp/forth_lsp.wasm.gz": {"sha256":"d374699ce301cc8c2736fb1df0f236e0d4dbaf38da2a8a7540ee837e4f71e491","bytes":405702,"encoding":"gzip","mediaType":"application/wasm","uncompressedSha256":"56ba115989549564a1642ccc0540f362cd54af90480b714507c11c94cea90e42","uncompressedBytes":1143181},
 		"wasm-forth-lsp/source.json": {"sha256":"7ffdcefb84a6b5910e24b12d670f236adfb30d7d55701f0c531ada7df5039f86","bytes":756,"mediaType":"application/json"},
-		"wasm-forth/runner-worker.js": {"sha256":"7e54832ea9c4983bda8261dcde49b5968c626bf674792304d97ee200541ccbbd","bytes":11317,"mediaType":"text/javascript"},
+		"wasm-forth/runner-worker.js": {"sha256":"463fc193d41bc63f28836beeffe862cd9760cb988e6953cc44a6c3fa963218e9","bytes":11345,"mediaType":"text/javascript"},
 		"wasm-forth/runtime-manifest.v2.json": {"sha256":"1b8a12f15b6c2056b249c9b7680823ebaf7df4e86444e1efd5c0c70072c88c3c","bytes":364,"mediaType":"application/json"},
 		"wasm-forth/waforth.js": {"sha256":"254a973285f5c63b2be52db4a74090029075d8fe2cc52909d40e4c5f6d28eeb0","bytes":33434,"mediaType":"text/javascript"},
 		"wasm-fortran/LICENSE-LFortran.txt": {"sha256":"b692eb7625eb749213c5e2abb64e8ac6b02949848fc453200735f81bbdbeed1b","bytes":20794,"mediaType":"application/octet-stream"},

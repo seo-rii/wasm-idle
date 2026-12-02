@@ -14,6 +14,6 @@ export const WASM_FORTH_RUNTIME_PROFILE = {
 export const WASM_FORTH_ASSET_VERSION =
 	WASM_FORTH_RUNTIME_PROFILE.manifestFingerprint;
 export const WASM_FORTH_RUNNER_RECEIPT = {
-	bytes: 11317,
-	sha256: '7e54832ea9c4983bda8261dcde49b5968c626bf674792304d97ee200541ccbbd'
+	bytes: 11345,
+	sha256: '463fc193d41bc63f28836beeffe862cd9760cb988e6953cc44a6c3fa963218e9'
 } as const;
