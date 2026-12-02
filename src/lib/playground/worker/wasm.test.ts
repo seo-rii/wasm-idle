@@ -41,6 +41,17 @@ describe('WASM worker', () => {
 		]);
 	});
 
+	it('retains the sign of floating point zero', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: { code: 'AGFzbQEAAAABBQFgAAF8AwIBAAcIAQRtYWluAAAKDQELAEQAAAAAAAAAgAs=' }
+		});
+		const messages = (globalThis as any).postMessage.mock.calls.map(
+			([message]: [any]) => message
+		);
+		expect(messages).toContainEqual({ output: 'main=-0\n' });
+	});
+
 	it('prints numeric multi-value results', async () => {
 		await import('./wasm');
 		await (globalThis as any).self.onmessage({

@@ -94,3 +94,11 @@ it('prints numeric multi-value results', async () => {
 	const result = await executeBrowserWatArtifact(compiled.artifact!);
 	expect(result.stdout).toBe('main=2, 9007199254740993\n');
 });
+
+it('retains the sign of floating point zero', async () => {
+	const compiled = await compileWat({
+		code: '(module (func (export "main") (result f64) f64.const -0.0))'
+	});
+	const result = await executeBrowserWatArtifact(compiled.artifact!);
+	expect(result.stdout).toBe('main=-0\n');
+});
