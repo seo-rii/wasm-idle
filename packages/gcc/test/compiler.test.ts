@@ -40,6 +40,7 @@ const host = vi.hoisted(() => ({
 	}[],
 	sysrootFiles: [] as WeakRef<Uint8Array>[],
 	beforeLink: undefined as (() => Promise<void>) | undefined,
+	diagnosticLine: undefined as string | undefined,
 	mode: '',
 	output: undefined as Uint8Array | undefined,
 	coverageSizes: [] as number[],
@@ -167,6 +168,8 @@ vi.mock('../src/module-loader.js', () => ({
 						if (host.mode === 'mutate-std-module') bmi.fill(0);
 					}
 					(options.print as Function)(`${tool} fixture stdout`);
+					if (host.diagnosticLine !== undefined)
+						(options.printErr as (line: string) => void)(host.diagnosticLine);
 					if (host.mode === 'diagnostics') {
 						(options.printErr as Function)('retained diagnostic before limit');
 						(options.printErr as Function)('x'.repeat(4 * 1024 * 1024));
@@ -602,6 +605,7 @@ function mockModuleLinker() {
 beforeEach(() => {
 	host.calls.length = 0;
 	host.sysrootFiles = [];
+	host.diagnosticLine = undefined;
 	host.mode = '';
 	host.output = undefined;
 	host.coverageSizes = [];
@@ -2125,6 +2129,30 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			}
 		}
 	);
+
+	it('accepts exactly four MiB across output streams without encoding diagnostic lines', async () => {
+		const compiler = await createCrossGccCompiler(bundle().options);
+		try {
+			const stdout = 'cc1 fixture stdout\n';
+			const suffix = '\x7f\u0080\u07ff\u0800\uffff😀\ud800X\udc00';
+			const padding = 4 * 1024 * 1024 - Buffer.byteLength(stdout + suffix + '\n');
+			const line = 'x'.repeat(padding) + suffix;
+			const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+			host.diagnosticLine = line;
+			const request = { code: '', language: 'c', emit: 'assembly' } as const;
+			const result = await compiler.compile(request);
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).toBe(stdout);
+			expect(result.stderr).toBe(line + '\n');
+			host.diagnosticLine = line + '!';
+			await expect(compiler.compile(request)).rejects.toThrow(
+				'GCC diagnostics exceeded four MiB'
+			);
+			expect(encode.mock.calls.some(([text]) => (text?.length ?? 0) > padding)).toBe(false);
+		} finally {
+			compiler.dispose();
+		}
+	});
 
 	it('retains only diagnostics accepted before the four-MiB limit when rejecting', async () => {
 		const compiler = await createCrossGccCompiler(bundle().options);

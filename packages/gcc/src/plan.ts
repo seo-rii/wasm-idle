@@ -77,6 +77,23 @@ function snapshotWorkspaceBytes(contents: Uint8Array, used?: Set<ArrayBuffer>) {
 	return Uint8Array.from(contents);
 }
 
+/** Counts UTF-8 bytes without encoding. Once over the limit, a lower bound is sufficient. */
+export function gccUtf8ByteLength(text: string, limit: number) {
+	let bytes = text.length;
+	if (bytes > limit) return bytes;
+	const firstNonAscii = text.search(/[^\x00-\x7f]/u);
+	if (firstNonAscii < 0) return bytes;
+	for (let i = firstNonAscii; i < text.length; ++i) {
+		const point = text.codePointAt(i)!;
+		if (point < 0x80) continue;
+		// Surrogate pairs already contribute two units. A lone surrogate encodes as U+FFFD.
+		bytes += point < 0x800 ? 1 : 2;
+		if (bytes > limit) break;
+		if (point > 0xffff) ++i;
+	}
+	return bytes;
+}
+
 /** Check the complete workspace before encoding text, copying views or posting a request. */
 export function gccWorkspaceInputs(request: CrossGccCompileRequest | WasiGccCompileRequest) {
 	const code = request?.code;
@@ -111,15 +128,9 @@ export function gccWorkspaceInputs(request: CrossGccCompileRequest | WasiGccComp
 	if (bytes > maxWorkspaceBytes) throw new Error(limitError);
 	if (binary + units * 3 > maxWorkspaceBytes) {
 		for (const string of strings) {
-			const firstNonAscii = string.search(/[^\x00-\x7f]/u);
-			if (firstNonAscii < 0) continue;
-			for (let i = firstNonAscii; i < string.length; ++i) {
-				const point = string.codePointAt(i)!;
-				if (point < 0x80) continue;
-				bytes += point < 0x800 ? 1 : 2;
-				if (point > 0xffff) ++i;
-				if (bytes > maxWorkspaceBytes) throw new Error(limitError);
-			}
+			const otherBytes = bytes - string.length;
+			bytes = otherBytes + gccUtf8ByteLength(string, maxWorkspaceBytes - otherBytes);
+			if (bytes > maxWorkspaceBytes) throw new Error(limitError);
 		}
 	}
 	return { code, files };

@@ -14,7 +14,7 @@ import {
 	parseWasiGccManifest
 } from './manifest.js';
 import { loadGccModuleFactory, type GccModule, type GccModuleFactory } from './module-loader.js';
-import { gccCompilePlan, gccRelativePath } from './plan.js';
+import { gccCompilePlan, gccRelativePath, gccUtf8ByteLength } from './plan.js';
 import {
 	gccSysrootTree,
 	mountGccSysroot,
@@ -468,12 +468,13 @@ export async function createGccCompiler(
 			stderr = '',
 			diagnosticBytes = 0;
 		const print = (stream: 'stdout' | 'stderr') => (line: unknown) => {
-			const value = `${String(line)}\n`;
-			diagnosticBytes += encoder.encode(value).length;
+			const text = String(line);
+			diagnosticBytes +=
+				gccUtf8ByteLength(text, maxDiagnosticsBytes - diagnosticBytes - 1) + 1;
 			if (diagnosticBytes > maxDiagnosticsBytes)
 				throw new Error('GCC diagnostics exceeded four MiB');
-			if (stream === 'stdout') stdout += value;
-			else stderr += value;
+			if (stream === 'stdout') stdout += text + '\n';
+			else stderr += text + '\n';
 		};
 		try {
 			if (lazyTools) {
