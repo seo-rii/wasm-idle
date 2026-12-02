@@ -2,11 +2,40 @@ import { createCrossGccWorker } from '@wasm-idle/gcc';
 
 const element = (id) => document.getElementById(id);
 let executable, activeController, downloadUrl, compiler, loadedUrl, loadedDigest;
+let preparedHeader;
 
 function releaseCompiler() {
 	compiler?.dispose();
 	compiler = undefined;
+	preparedHeader = undefined;
 }
+
+async function prepareHeader({ cpu, optimization }, signal) {
+	const status = element('status');
+	if (!compiler.manifest.capabilities.precompiledHeaders) {
+		status.textContent = 'This GCC bundle does not support precompiled headers.';
+		return;
+	}
+	if (preparedHeader?.cpu === cpu && preparedHeader.optimization === optimization) {
+		status.textContent = 'The header is already prepared for these settings.';
+		return;
+	}
+	preparedHeader = undefined;
+	status.textContent = 'Precompiling bits/stdc++.h…';
+	const result = await compiler.precompileHeader({ cpu, optimization }, { signal });
+	if (result.exitCode !== 0)
+		throw new Error(result.stderr || result.stdout || 'Header preparation failed.');
+	preparedHeader = { cpu, optimization };
+	status.textContent = `Header ready for C++20, ${cpu}, -O${optimization}.`;
+}
+
+function updateHeaderButton() {
+	const button = element('prepare-header');
+	button.hidden = element('language').value !== 'cpp';
+	button.disabled = Boolean(activeController);
+}
+element('language').addEventListener('change', updateHeaderButton);
+updateHeaderButton();
 
 function clearDownload() {
 	executable = undefined;
@@ -30,6 +59,7 @@ element('run').addEventListener('click', async () => {
 	const program = executable;
 	const input = element('stdin').value;
 	activeController = controller;
+	updateHeaderButton();
 	element('run').disabled = true;
 	element('compile').disabled = true;
 	element('cancel').disabled = false;
@@ -56,6 +86,7 @@ element('run').addEventListener('click', async () => {
 			: `Execution failed: ${error?.message || error}`;
 	} finally {
 		activeController = undefined;
+		updateHeaderButton();
 		element('run').disabled = !executable;
 		element('compile').disabled = false;
 		element('cancel').disabled = true;
@@ -66,6 +97,7 @@ element('cancel').addEventListener('click', () => activeController?.abort());
 element('form').addEventListener('submit', async (event) => {
 	event.preventDefault();
 	if (activeController) return;
+	const preparingHeader = event.submitter === element('prepare-header');
 	const manifestInput = element('manifest').value.trim();
 	const manifestSha256 = element('sha256').value.trim();
 	const request = {
@@ -75,12 +107,14 @@ element('form').addEventListener('submit', async (event) => {
 		emit: element('emit').value,
 		optimization: element('optimization').value
 	};
-	clearDownload();
+	if (preparingHeader) element('run').disabled = true;
+	else clearDownload();
 	element('diagnostics').hidden = true;
 	element('diagnostics').textContent = '';
 	element('compile').disabled = true;
 	element('cancel').disabled = false;
 	activeController = new AbortController();
+	updateHeaderButton();
 	const started = performance.now();
 	try {
 		const manifestUrl = new URL(manifestInput, document.baseURI).href;
@@ -90,10 +124,15 @@ element('form').addEventListener('submit', async (event) => {
 			compiler = await createCrossGccWorker({
 				manifestUrl,
 				manifestSha256,
+				lazyTools: true,
 				signal: activeController.signal
 			});
 			loadedUrl = manifestUrl;
 			loadedDigest = manifestSha256;
+		}
+		if (preparingHeader) {
+			await prepareHeader(request, activeController.signal);
+			return;
 		}
 		element('status').textContent =
 			`Compiling with GCC ${compiler.identity.compilerVersion} (${compiler.manifest.qualification.status} producer qualification)…`;
@@ -133,13 +172,16 @@ element('form').addEventListener('submit', async (event) => {
 			`${artifact.format} · ${artifact.bytes.length.toLocaleString()} bytes · ${((performance.now() - started) / 1000).toFixed(1)} seconds including bundle loading.`;
 	} catch (error) {
 		releaseCompiler();
-		clearDownload();
+		if (!preparingHeader) clearDownload();
+		const operation = preparingHeader ? 'Header preparation' : 'Compilation';
 		element('status').textContent =
 			error?.name === 'AbortError'
-				? 'Compilation cancelled; the Worker was terminated.'
-				: `Compilation failed: ${error?.message || error}`;
+				? `${operation} cancelled; the Worker was terminated.`
+				: `${operation} failed: ${error?.message || error}`;
 	} finally {
 		activeController = undefined;
+		updateHeaderButton();
+		if (preparingHeader) element('run').disabled = !executable;
 		element('compile').disabled = false;
 		element('cancel').disabled = true;
 	}

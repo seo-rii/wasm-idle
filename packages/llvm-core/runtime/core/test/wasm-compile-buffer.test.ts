@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { gzipSync } from 'node:zlib';
 import * as assetOperation from '../../../../core/src/runtime-asset-operation.js';
+import { unzipSync, zipSync } from 'fflate';
 import ts from 'typescript';
 import { describe, it } from 'vitest';
 
@@ -42,9 +43,14 @@ function createLoader(options: {
 	compile?: (bytes: BufferSource) => Promise<WebAssembly.Module>;
 } = {}) {
 	const copies: number[] = [];
+	const allocations: number[] = [];
 	const requests: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
 	const compileInputs: Uint8Array[] = [];
 	const trackedArray = new Proxy(Uint8Array, {
+		construct(target, args) {
+			if (typeof args[0] === 'number') allocations.push(args[0]);
+			return Reflect.construct(target, args);
+		},
 		get(target, key, receiver) {
 			if (key !== 'from') return Reflect.get(target, key, receiver);
 			return (input: Uint8Array) => {
@@ -71,9 +77,10 @@ function createLoader(options: {
 	});
 	run(module.exports, (name: string) => {
 		if (name === './runtime-asset-operation.js') return assetOperation;
-		throw new Error(`Unexpected dependency in this raw/gzip test: ${name}`);
+		if (name === 'fflate') return { unzipSync };
+		throw new Error(`Unexpected loader dependency: ${name}`);
 	}, module);
-	return { api: module.exports as Loader, copies, requests, compileInputs };
+	return { api: module.exports as Loader, copies, allocations, requests, compileInputs };
 }
 
 async function answer(module: WebAssembly.Module) {
@@ -123,6 +130,188 @@ describe('Wasm compilation buffer ownership', () => {
 		assert.equal(await answer(await api.compile(url)), 42);
 		assert.deepEqual(copies, [wasm.length, wasm.length]);
 		assert.equal(requests.length, 1);
+	});
+
+	it.each(['raw', 'gzip', 'http-decoded gzip'])(
+		'returns an exact-sized uncached %s stream without cloning it',
+		async (delivery) => {
+			const contents = new Uint8Array(4096).fill(42);
+			const input = delivery === 'gzip' ? gzipSync(contents) : contents;
+			const { api, copies, requests } = createLoader({
+				fetch: async () =>
+					new Response(
+						new ReadableStream({
+							start(controller) {
+								controller.enqueue(input);
+								controller.close();
+							}
+						})
+					)
+			});
+			const asset = delivery === 'raw' ? url : `${url}.gz`;
+			const read = () =>
+				api.readBuffer(asset, undefined, contents.length, new AbortController().signal);
+			const [first, second] = await Promise.all([read(), read()]);
+			assert.deepEqual(first, contents);
+			assert.equal(first.buffer.byteLength, contents.length);
+			structuredClone(first.buffer, { transfer: [first.buffer] });
+			assert.deepEqual(second, contents);
+			assert.equal(contents.byteLength, 4096);
+			assert.deepEqual(copies, []);
+			assert.equal(requests.length, 2);
+		}
+	);
+
+	it('trims unused capacity before returning an uncached stream', async () => {
+		const { api } = createLoader({
+			fetch: async () =>
+				new Response(wasm, {
+					headers: { 'Content-Length': String(wasm.length + 1) }
+				})
+		});
+		const result = await api.readBuffer(
+			url,
+			undefined,
+			undefined,
+			new AbortController().signal
+		);
+		assert.deepEqual(result, wasm);
+		assert.equal(result.buffer.byteLength, wasm.length);
+	});
+
+	it.each(['raw', 'gzip', 'http-decoded gzip'])(
+		'allocates the known decoded %s size once for a chunked response',
+		async (delivery) => {
+			const contents = new Uint8Array(256 * 1024 + 3).fill(42);
+			const input = delivery === 'gzip' ? gzipSync(contents) : contents;
+			const { api, allocations, copies } = createLoader({
+				fetch: async () =>
+					new Response(
+						new ReadableStream({
+							start(controller) {
+								for (let i = 0; i < input.length; i += 16 * 1024)
+									controller.enqueue(input.subarray(i, i + 16 * 1024));
+								controller.close();
+							}
+						})
+					)
+			});
+			const asset = delivery === 'raw' ? url : `${url}.gz`;
+			const result = await api.readBuffer(
+				asset,
+				undefined,
+				contents.length,
+				new AbortController().signal,
+				undefined,
+				{ bytes: contents.length }
+			);
+			assert.deepEqual(result, contents);
+			assert.equal(result.buffer.byteLength, contents.length);
+			assert.deepEqual(
+				allocations.filter((size) => size > 0),
+				[contents.length]
+			);
+			assert.deepEqual(copies, []);
+		}
+	);
+
+	it.each([url, `${url}.gz`])(
+		'bounds reservations and returns only the bytes received from %s',
+		async (asset) => {
+			const { api, allocations } = createLoader();
+			const expected = 256 * 1024;
+			const signal = new AbortController().signal;
+			const read = (limit: number, signal?: AbortSignal, receipt?: { bytes: number }) =>
+				api.readBuffer(asset, undefined, limit, signal, undefined, receipt);
+			const short = await read(expected, signal, { bytes: expected });
+			assert.deepEqual(short, wasm);
+			assert.equal(short.buffer.byteLength, wasm.length);
+			assert(allocations.includes(expected));
+
+			allocations.length = 0;
+			const overReservationLimit = 64 * 1024 * 1024 + 1;
+			const results = await Promise.all([
+				read(expected, signal),
+				read(overReservationLimit, signal, { bytes: overReservationLimit }),
+				read(expected, signal, { bytes: expected + 1 }),
+				read(expected, undefined, { bytes: expected })
+			]);
+			for (const result of results) {
+				assert.deepEqual(result, wasm);
+				assert.equal(result.buffer.byteLength, wasm.length);
+			}
+			assert(allocations.every((size) => size < expected));
+		}
+	);
+
+	it('keeps the decoded byte ceiling when reserving from a receipt', async () => {
+		const limit = 256 * 1024;
+		const compressed = gzipSync(new Uint8Array(limit + 1));
+		const { api } = createLoader({ fetch: async () => new Response(compressed) });
+		await assert.rejects(
+			api.readBuffer(`${url}.gz`, undefined, limit, new AbortController().signal, undefined, {
+				bytes: limit
+			}),
+			/byte limit/
+		);
+	});
+
+	it('can cancel a stalled read before reserving the known output size', async () => {
+		const reading = deferred<void>();
+		const controller = new AbortController();
+		const expected = 256 * 1024;
+		const { api, allocations } = createLoader({
+			fetch: async () =>
+				new Response(
+					new ReadableStream(
+						{
+							pull() {
+								reading.resolve();
+							}
+						},
+						{ highWaterMark: 0 }
+					)
+				)
+		});
+		const pending = api.readBuffer(url, undefined, expected, controller.signal, undefined, {
+			bytes: expected
+		});
+		const reason = new Error('cancel before receiving bytes');
+		await Promise.race([reading.promise, pending]);
+		controller.abort(reason);
+		await assert.rejects(pending, (error) => error === reason);
+		assert(!allocations.includes(expected));
+	});
+
+	it.each([url, `${url}.gz`])(
+		'isolates a bodyless provider that reuses its ArrayBuffer for %s',
+		async (asset) => {
+			const input = wasm.slice();
+			const { api } = createLoader({
+				fetch: async () =>
+					Object.assign(new Response(null), {
+						arrayBuffer: async () => input.buffer
+					})
+			});
+			const read = () =>
+				api.readBuffer(asset, undefined, wasm.length, new AbortController().signal);
+			const first = await read();
+			first.fill(0);
+			assert.deepEqual(input, wasm);
+			assert.deepEqual(await read(), wasm);
+		}
+	);
+
+	it('returns only the extracted file from an uncached stored ZIP', async () => {
+		const archive = zipSync({ 'tool.wasm': wasm, 'other.bin': Uint8Array.of(1) }, { level: 0 });
+		const { api } = createLoader({ fetch: async () => new Response(archive) });
+		const read = () =>
+			api.readBuffer(`${url}.zip`, undefined, archive.length, new AbortController().signal);
+		const file = await read();
+		assert.deepEqual(file, wasm);
+		assert.equal(file.buffer.byteLength, wasm.length);
+		file.fill(0);
+		assert.deepEqual(await read(), wasm);
 	});
 
 	it('does not expose cached bytes through a transferred public buffer', async () => {

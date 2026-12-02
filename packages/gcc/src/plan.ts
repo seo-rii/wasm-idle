@@ -7,6 +7,7 @@ import type {
 
 const encoder = new TextEncoder();
 const maxWorkspaceBytes = 16 * 1024 * 1024;
+const receivedWorkspaces = new WeakSet<object>();
 const requestKeys = [
 	'code',
 	'language',
@@ -55,6 +56,44 @@ export function gccRelativePath(value: unknown, linux = false): string {
 	return value;
 }
 
+/** Only the dedicated worker calls this after the browser has cloned the message. */
+export function markReceivedGccWorkspace(request: unknown) {
+	if (request && typeof request === 'object') receivedWorkspaces.add(request);
+}
+
+function snapshotWorkspaceBytes(contents: Uint8Array, used?: Set<ArrayBuffer>) {
+	const buffer = contents.buffer;
+	if (
+		used &&
+		buffer instanceof ArrayBuffer &&
+		contents.byteLength === buffer.byteLength &&
+		!('resizable' in buffer && buffer.resizable) &&
+		!used.has(buffer)
+	) {
+		// Keep each mounted file independent even when several inputs alias one buffer.
+		used.add(buffer);
+		return new Uint8Array(buffer);
+	}
+	return Uint8Array.from(contents);
+}
+
+/** Counts UTF-8 bytes without encoding. Once over the limit, a lower bound is sufficient. */
+export function gccUtf8ByteLength(text: string, limit: number) {
+	let bytes = text.length;
+	if (bytes > limit) return bytes;
+	const firstNonAscii = text.search(/[^\x00-\x7f]/u);
+	if (firstNonAscii < 0) return bytes;
+	for (let i = firstNonAscii; i < text.length; ++i) {
+		const point = text.codePointAt(i)!;
+		if (point < 0x80) continue;
+		// Surrogate pairs already contribute two units. A lone surrogate encodes as U+FFFD.
+		bytes += point < 0x800 ? 1 : 2;
+		if (bytes > limit) break;
+		if (point > 0xffff) ++i;
+	}
+	return bytes;
+}
+
 /** Check the complete workspace before encoding text, copying views or posting a request. */
 export function gccWorkspaceInputs(request: CrossGccCompileRequest | WasiGccCompileRequest) {
 	const code = request?.code;
@@ -89,11 +128,9 @@ export function gccWorkspaceInputs(request: CrossGccCompileRequest | WasiGccComp
 	if (bytes > maxWorkspaceBytes) throw new Error(limitError);
 	if (binary + units * 3 > maxWorkspaceBytes) {
 		for (const string of strings) {
-			for (const character of string) {
-				const first = character.charCodeAt(0);
-				bytes += first < 0x80 ? 0 : first < 0x800 ? 1 : 2;
-				if (bytes > maxWorkspaceBytes) throw new Error(limitError);
-			}
+			const otherBytes = bytes - string.length;
+			bytes = otherBytes + gccUtf8ByteLength(string, maxWorkspaceBytes - otherBytes);
+			if (bytes > maxWorkspaceBytes) throw new Error(limitError);
 		}
 	}
 	return { code, files };
@@ -216,6 +253,7 @@ export function gccCompileInputs(
 		: language === 'c'
 			? 'main.c'
 			: 'main.cpp';
+	const used = receivedWorkspaces.delete(request) ? new Set<ArrayBuffer>() : undefined;
 	const workspace = gccWorkspaceInputs(request);
 	const files = [{ path: `/workspace/${main}`, contents: encoder.encode(workspace.code) }];
 	const paths = new Set<string>();
@@ -223,16 +261,19 @@ export function gccCompileInputs(
 		const path = gccRelativePath(file.path, linux);
 		if (reserved.has(path.split('/')[0])) throw new Error('GCC input/output path is reserved');
 		if (paths.has(path)) throw new Error('Duplicate GCC workspace file');
-		for (const existing of paths) {
-			if (existing.startsWith(`${path}/`) || path.startsWith(`${existing}/`))
-				throw new Error('GCC workspace file/directory collision');
-		}
 		paths.add(path);
 		const contents =
 			typeof file.contents === 'string'
 				? encoder.encode(file.contents)
-				: Uint8Array.from(file.contents);
+				: snapshotWorkspaceBytes(file.contents, used);
 		files.push({ path: `/workspace/${path}`, contents });
+	}
+	// Appending '/' makes a file sort immediately before its descendants, even
+	// when sibling names contain punctuation that sorts before the separator.
+	const ordered = Array.from(paths, (path) => path + '/').sort();
+	for (let i = 1; i < ordered.length; ++i) {
+		if (ordered[i].startsWith(ordered[i - 1]))
+			throw new Error('GCC workspace file/directory collision');
 	}
 	for (const source of sources) {
 		if (!paths.has(source)) throw new Error(`Missing GCC translation unit: ${source}`);

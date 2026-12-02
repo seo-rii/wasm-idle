@@ -55,6 +55,7 @@
 			}
 			.actions {
 				display: flex;
+				flex-wrap: wrap;
 				align-items: center;
 				gap: 1rem;
 			}
@@ -179,6 +180,8 @@ int main() {
 			</label>
 			<div class="actions">
 				<button id="compile" type="submit">Compile and prepare download</button
+				><button id="prepare-header" type="submit">
+					Precompile bits/stdc++.h for repeated C++ builds</button
 				><button id="cancel" type="button" disabled>Cancel</button
 				><a id="download" hidden>Download artifact</a>
 			</div>

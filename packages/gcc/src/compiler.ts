@@ -14,7 +14,7 @@ import {
 	parseWasiGccManifest
 } from './manifest.js';
 import { loadGccModuleFactory, type GccModule, type GccModuleFactory } from './module-loader.js';
-import { gccCompilePlan, gccRelativePath } from './plan.js';
+import { gccCompilePlan, gccRelativePath, gccUtf8ByteLength } from './plan.js';
 import {
 	gccSysrootTree,
 	mountGccSysroot,
@@ -22,6 +22,7 @@ import {
 	matchesGccPchWorkspace,
 	watchGccPchWorkspace,
 	requireGccDirectoryTraversal,
+	writeGccWorkspaceFile,
 	type GccSysrootDirectory
 } from './sysroot-fs.js';
 import { wasiGccCompilePlan } from './wasi-plan.js';
@@ -152,22 +153,41 @@ export async function createGccCompiler(
 	for (const asset of Object.values(manifest.assets))
 		if (asset.bytes > maxAssetBytes)
 			throw new Error('GCC asset exceeds the configured byte limit');
-	const assets = new Map<CrossGccAssetName, Uint8Array<ArrayBuffer>>();
-	await Promise.all(
-		(Object.keys(manifest.assets) as CrossGccAssetName[]).map(async (name) => {
-			const receipt = manifestAssets[name]!,
-				url = new URL(receipt.path, manifestUrl).href;
-			const bytes = await readBuffer(url, undefined, receipt.bytes, signal, fetchImpl);
-			await waitForRuntimeAssetOperation(
-				verifyRuntimeAssetIntegrity({ asset: url, bytes, expected: receipt }),
-				signal
+	const lazyTools = manifest.target === 'x86_64-linux-gnu' && options.lazyTools === true;
+	async function readAssets(names: readonly CrossGccAssetName[], parent: AbortSignal) {
+		const batch = new AbortController();
+		const downloadSignal = AbortSignal.any([parent, batch.signal]);
+		try {
+			return new Map(
+				await Promise.all(
+					names.map(async (name) => {
+						const receipt = manifestAssets[name]!;
+						const url = new URL(receipt.path, manifestUrl).href;
+						const bytes = await readBuffer(
+							url,
+							undefined,
+							receipt.bytes,
+							downloadSignal,
+							fetchImpl,
+							receipt
+						);
+						await waitForRuntimeAssetOperation(
+							verifyRuntimeAssetIntegrity({ asset: url, bytes, expected: receipt }),
+							downloadSignal
+						);
+						return [name, bytes] as const;
+					})
+				)
 			);
-			assets.set(name, bytes);
-		})
-	).catch((error: unknown) => {
-		controller.abort(error);
-		throw error;
-	});
+		} catch (error) {
+			batch.abort(error);
+			throw error;
+		}
+	}
+	const assets = await readAssets(
+		lazyTools ? ['sysroot'] : (Object.keys(manifest.assets) as CrossGccAssetName[]),
+		signal
+	);
 	signal.throwIfAborted();
 	const sysroot = new Map<string, Uint8Array>(),
 		directories = new Set<string>();
@@ -179,13 +199,15 @@ export async function createGccCompiler(
 		const absolute = `/sysroot/${normalized}`;
 		if (sysroot.has(absolute) || (!isDirectory && directories.has(absolute)))
 			throw new Error('Duplicate or conflicting GCC sysroot entry');
-		const parts = absolute.split('/');
-		parts.pop();
-		while (parts.length > 1) {
-			const parent = parts.join('/');
+		for (
+			let end = absolute.lastIndexOf('/');
+			end > 0;
+			end = absolute.lastIndexOf('/', end - 1)
+		) {
+			const parent = absolute.slice(0, end);
+			if (directories.has(parent)) break;
 			if (sysroot.has(parent)) throw new Error('GCC sysroot file/directory collision');
 			directories.add(parent);
-			parts.pop();
 		}
 		if (isDirectory) directories.add(absolute);
 		return absolute;
@@ -250,6 +272,7 @@ export async function createGccCompiler(
 		active = false;
 	function dispose() {
 		disposed = true;
+		if (lazyTools) controller.abort(new Error('GCC compiler is disposed'));
 		for (const entry of factories.values()) entry.revoke();
 		factories.clear();
 		assets.clear();
@@ -275,7 +298,14 @@ export async function createGccCompiler(
 		const files = new Map<string, Uint8Array>();
 		for (const receipt of receipts) {
 			const url = new URL(receipt.path, manifestUrl).href;
-			const bytes = await readBuffer(url, undefined, receipt.bytes, signal, fetchImpl);
+			const bytes = await readBuffer(
+				url,
+				undefined,
+				receipt.bytes,
+				signal,
+				fetchImpl,
+				receipt
+			);
 			await verifyRuntimeAssetIntegrity({ asset: url, bytes, expected: receipt });
 			if (disposed) throw new Error('GCC compiler is disposed');
 			files.set(`${gccStdModulesDirectory}/${receipt.path.split('/').at(-1)!}`, bytes);
@@ -326,9 +356,13 @@ export async function createGccCompiler(
 		stdModulesFiles = files;
 		return files;
 	}
-	try {
-		for (const tool of tools) {
-			signal?.throwIfAborted();
+	async function prepareTools(
+		required: readonly CrossGccTool[],
+		assets: ReadonlyMap<CrossGccAssetName, Uint8Array<ArrayBuffer>>,
+		signal: AbortSignal
+	) {
+		for (const tool of required) {
+			signal.throwIfAborted();
 			const bytes = assets.get(`${tool}Wasm`)!;
 			if (bytes[0] !== 0 || bytes[1] !== 97 || bytes[2] !== 115 || bytes[3] !== 109)
 				throw new Error(`GCC ${tool} host asset is not WebAssembly`);
@@ -338,10 +372,17 @@ export async function createGccCompiler(
 			} else {
 				const wasm = await WebAssembly.compile(bytes);
 				const loader = await loadGccModuleFactory(assets.get(`${tool}Js`)!);
+				if (signal.aborted) {
+					loader.revoke();
+					signal.throwIfAborted();
+				}
 				factories.set(tool, { ...loader, wasm });
 			}
 		}
 		signal.throwIfAborted();
+	}
+	try {
+		if (!lazyTools) await prepareTools(tools, assets, signal);
 		assets.clear();
 	} catch (error) {
 		dispose();
@@ -383,6 +424,9 @@ export async function createGccCompiler(
 		active = true;
 		const workspaceTime = Date.now();
 		const workspace = new Map(files.map((file) => [file.path, file.contents]));
+		// Intermediate files live directly in /tmp (x86) or /workspace (WASI).
+		const workspaceDirs = new Set(['/workspace', '/tmp']);
+		for (const { path } of files) workspaceDirs.add(path.slice(0, path.lastIndexOf('/')));
 		const results: CrossGccStageResult[] = [];
 		const coverageNotes: WasiGccCoverageNote[] = [];
 		let coverageNotesBytes = 0;
@@ -424,14 +468,28 @@ export async function createGccCompiler(
 			stderr = '',
 			diagnosticBytes = 0;
 		const print = (stream: 'stdout' | 'stderr') => (line: unknown) => {
-			const value = `${String(line)}\n`;
-			diagnosticBytes += encoder.encode(value).length;
+			const text = String(line);
+			diagnosticBytes +=
+				gccUtf8ByteLength(text, maxDiagnosticsBytes - diagnosticBytes - 1) + 1;
 			if (diagnosticBytes > maxDiagnosticsBytes)
 				throw new Error('GCC diagnostics exceeded four MiB');
-			if (stream === 'stdout') stdout += value;
-			else stderr += value;
+			if (stream === 'stdout') stdout += text + '\n';
+			else stderr += text + '\n';
 		};
 		try {
+			if (lazyTools) {
+				const missing = [...new Set(stages.map((stage) => stage.tool))].filter(
+					(tool) => !factories.has(tool)
+				);
+				if (missing.length) {
+					const names = missing.flatMap<CrossGccAssetName>((tool) => [
+						`${tool}Js`,
+						`${tool}Wasm`
+					]);
+					const assets = await readAssets(names, controller.signal);
+					await prepareTools(missing, assets, controller.signal);
+				}
+			}
 			const moduleFiles = stdModulesEnabled ? await loadStdModules() : undefined;
 			if (linkInputs.length && manifest.target === 'wasm32-wasi')
 				linkedInputs = await validateWasiGccLinkInputs(
@@ -448,6 +506,13 @@ export async function createGccCompiler(
 				);
 			for (const stage of stages) {
 				if (disposed) throw new Error('GCC compiler is disposed');
+				if (stage.tool === 'ld' && manifest.target === 'x86_64-linux-gnu') {
+					// The last assembler has consumed its input and all workspace aliases.
+					// Release the assembly buffers before instantiating the static linker.
+					for (const producer of stages)
+						if (producer.tool === 'cc1' || producer.tool === 'cc1plus')
+							workspace.delete(producer.output);
+				}
 				const loaded = factories.get(stage.tool)!;
 				let exitCode = 0;
 				const start = performance.now();
@@ -534,8 +599,7 @@ export async function createGccCompiler(
 					!(module.HEAPU8 instanceof Uint8Array)
 				)
 					throw new Error(`GCC ${stage.tool} has an incompatible Emscripten interface`);
-				module.FS.mkdirTree('/workspace');
-				module.FS.mkdirTree('/tmp');
+				for (const dir of workspaceDirs) module.FS.mkdirTree(dir);
 				if (stage.output === pchPath) module.FS.mkdirTree(`${pchDirectory}/bits`);
 				mountGccSysroot(module.FS, sysrootTree, '/sysroot', sysrootTime);
 				for (const [path, bytes] of workspace) {
@@ -543,21 +607,19 @@ export async function createGccCompiler(
 						// GNU as has always resolved .include and .incbin from the workspace,
 						// including outputs of earlier units. Only its private FS gets these aliases.
 						if (stage.tool === 'as')
-							module.FS.writeFile('/workspace/' + path.slice('/tmp/'.length), bytes, {
-								canOwn: true
-							});
+							writeGccWorkspaceFile(
+								module.FS,
+								'/workspace/' + path.slice('/tmp/'.length),
+								bytes
+							);
 						if (!stage.argv.includes(path)) continue;
 					}
-					module.FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
 					// The x86 plan owns private snapshots of user files and prior stage
 					// outputs. Its tools only write to distinct, reserved output paths.
 					// Keep all inputs visible for #include, .include and .incbin.
-					module.FS.writeFile(path, bytes, {
-						canOwn: manifest.target === 'x86_64-linux-gnu'
-					});
-					// Recreating a tool's MEMFS must preserve the input's __TIMESTAMP__.
 					if (manifest.target === 'x86_64-linux-gnu')
-						module.FS.utime(path, workspaceTime, workspaceTime);
+						writeGccWorkspaceFile(module.FS, path, bytes, workspaceTime);
+					else module.FS.writeFile(path, bytes, { canOwn: false });
 				}
 				if (moduleFiles && stage.tool === 'cc1plus') {
 					module.FS.mkdirTree(gccStdModulesDirectory);

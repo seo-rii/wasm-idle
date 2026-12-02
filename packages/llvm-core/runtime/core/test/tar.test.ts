@@ -124,6 +124,53 @@ describe('untar', () => {
 		expect(() => readOct(encoder.encode('123'), 0, 8)).toThrow('invalid octal');
 	});
 
+	it('reads just the requested octal field within a view', () => {
+		const view = encoder.encode('x! 17\0 !y').subarray(1, -1);
+		expect(readOct(view, 1, 5)).toBe(15);
+		expect(readOct(view, -6, 5)).toBe(15);
+		expect(readOct(view, 1.5, 5)).toBe(15);
+		expect(() => readOct(view, 1, 4.5)).toThrow('invalid octal');
+	});
+
+	it('parses safe integers exactly and checks syntax before reporting overflow', () => {
+		const field = (s: string) => readOct(encoder.encode(s), 0, s.length);
+		expect(field(Number.MAX_SAFE_INTEGER.toString(8))).toBe(Number.MAX_SAFE_INTEGER);
+		const overflow = (Number.MAX_SAFE_INTEGER + 1).toString(8);
+		expect(() => field(overflow)).toThrow('exceeds the safe integer range');
+		expect(() => field(overflow + '8')).toThrow('invalid octal');
+	});
+
+	it.each([100, 108, 116, 136, 148])(
+		'validates numeric metadata at header offset %i',
+		(offset) => {
+			const tar = createTar([createTarEntry({ name: 'test.h', type: '0' })]);
+			tar[offset] = 56; // '8' is not octal.
+			const addFile = vi.fn();
+			expect(() => untar(tar, { addFile, addDirectory: vi.fn() })).toThrow('invalid octal');
+			expect(addFile).not.toHaveBeenCalled();
+		}
+	);
+
+	it('reads directories and NUL-type regular files from a view into a larger buffer', () => {
+		const tar = createTar([
+			createTarEntry({ name: 'dir', prefix: 'inc', type: '5' }),
+			createTarEntry({
+				name: 'file',
+				prefix: 'inc/dir',
+				type: '',
+				contents: Uint8Array.of(42)
+			})
+		]);
+		const storage = new Uint8Array(tar.length + 17);
+		storage.set(tar, 17);
+		const addDirectory = vi.fn();
+		const addFile = vi.fn();
+		untar(storage.subarray(17), { addDirectory, addFile });
+		expect(addDirectory).toHaveBeenCalledWith('inc/dir');
+		expect(addFile).toHaveBeenCalledWith('inc/dir/file', Uint8Array.of(42));
+		expect(addFile.mock.calls[0][1].buffer).toBe(storage.buffer);
+	});
+
 	it('handles an empty archive terminator without reading numeric fields', () => {
 		const addFile = vi.fn();
 		untar(new Uint8Array(1024), { addFile, addDirectory: vi.fn() });

@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
+import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCrossGccCompiler, createGccCompiler } from '../src/compiler.js';
 import {
 	gccExceptionRuntimePaths,
 	gccTlsRuntimePaths,
-	parseCrossGccManifest
+	parseCrossGccManifest,
+	parseWasiGccManifest
 } from '../src/manifest.js';
 import { loadGccModuleFactory } from '../src/module-loader.js';
 import * as wasiLinker from '../src/wasi-linker.js';
@@ -32,10 +34,13 @@ const host = vi.hoisted(() => ({
 		tool: string;
 		argv: string[];
 		files: Map<string, Uint8Array>;
+		mkdirs: string[];
 		mtimes: Map<string, number>;
 		pchCandidate?: Uint8Array;
 	}[],
 	sysrootFiles: [] as WeakRef<Uint8Array>[],
+	beforeLink: undefined as (() => Promise<void>) | undefined,
+	diagnosticLine: undefined as string | undefined,
 	mode: '',
 	output: undefined as Uint8Array | undefined,
 	coverageSizes: [] as number[],
@@ -62,6 +67,7 @@ vi.mock('../src/module-loader.js', () => ({
 		revoke: vi.fn(),
 		factory: async (options: Record<string, unknown>) => {
 			const tool = new TextDecoder().decode(source).replace('synthetic-fixture:', '');
+			if (tool === 'ld' && host.beforeLink) await host.beforeLink();
 			// Real binutils Emscripten loaders retain their pre-package names.
 			(options.locateFile as Function)(
 				`${tool}${tool === 'as' || tool === 'ld' ? '-new' : ''}.wasm`
@@ -74,6 +80,7 @@ vi.mock('../src/module-loader.js', () => ({
 				throw host.failure;
 			}
 			const files = new Map<string, Uint8Array>();
+			const mkdirs: string[] = [];
 			const mtimes = new Map<string, number>();
 			const pchDirectory = '/pch/bits/stdc++.h.gch';
 			const pchPath = pchDirectory + '/cached';
@@ -92,6 +99,7 @@ vi.mock('../src/module-loader.js', () => ({
 				HEAPU8: new Uint8Array((instance!.exports.memory as WebAssembly.Memory).buffer),
 				FS: {
 					mkdirTree(path: string) {
+						mkdirs.push(path);
 						if (path === pchDirectory) hasPchDirectory = true;
 					},
 					lookupPath() {
@@ -153,13 +161,15 @@ vi.mock('../src/module-loader.js', () => ({
 						dir.stream_ops.close?.();
 						expect(files.has(pchPath)).toBe(false);
 					}
-					host.calls.push({ tool, argv, files, mtimes, pchCandidate });
+					host.calls.push({ tool, argv, files, mkdirs, mtimes, pchCandidate });
 					const bmi = files.get('/gcc-std-modules/std.gcm');
 					if (bmi) {
 						host.bmiReads.push(Uint8Array.from(bmi));
 						if (host.mode === 'mutate-std-module') bmi.fill(0);
 					}
 					(options.print as Function)(`${tool} fixture stdout`);
+					if (host.diagnosticLine !== undefined)
+						(options.printErr as (line: string) => void)(host.diagnosticLine);
 					if (host.mode === 'diagnostics') {
 						(options.printErr as Function)('retained diagnostic before limit');
 						(options.printErr as Function)('x'.repeat(4 * 1024 * 1024));
@@ -595,6 +605,7 @@ function mockModuleLinker() {
 beforeEach(() => {
 	host.calls.length = 0;
 	host.sysrootFiles = [];
+	host.diagnosticLine = undefined;
 	host.mode = '';
 	host.output = undefined;
 	host.coverageSizes = [];
@@ -1174,6 +1185,41 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		}
 		expect(host.sysrootFiles.map((file) => file.deref())).toEqual([undefined]);
 		await expect(compiler.compile({ code: '' })).rejects.toThrow('disposed');
+	});
+
+	it('releases assembly buffers from earlier units before starting the x86 linker', async () => {
+		setFlagsFromString('--expose_gc');
+		const collect = runInNewContext('gc') as () => void;
+		setFlagsFromString('--no-expose_gc');
+		const compiler = await createCrossGccCompiler(bundle().options);
+		try {
+			const beforeLink = vi.fn(async () => {
+				const refs = ['program.s', 'program.1.s'].map(
+					(name) => new WeakRef(host.calls.at(-1)!.files.get('/workspace/' + name)!)
+				);
+				// Discard the synthetic host's inspection records so only the compiler can retain the bytes.
+				for (const call of host.calls) call.files.clear();
+				for (let attempt = 0; attempt < 3; attempt++) {
+					await new Promise<void>((resolve) => setImmediate(resolve));
+					collect();
+				}
+				expect(refs.map((ref) => ref.deref())).toEqual([undefined, undefined]);
+			});
+			host.beforeLink = beforeLink;
+			const result = await compiler.compile({
+				code: 'int main() {}',
+				files: [
+					{ path: 'lib.cpp', contents: 'int f() {}' },
+					{ path: 'other.c', contents: 'int g() {}' }
+				],
+				sources: ['lib.cpp', 'other.c']
+			});
+			expect(result.exitCode).toBe(0);
+			expect(beforeLink).toHaveBeenCalledOnce();
+		} finally {
+			host.beforeLink = undefined;
+			compiler.dispose();
+		}
 	});
 
 	it('validates the pinned WASI linker command ABI during loading', async () => {
@@ -1844,6 +1890,7 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 					{ path: 'lib/helper.cpp', contents: helper },
 					{ path: 'other.cpp', contents: 'int other() { return 3; }' },
 					{ path: 'lib/local.h', contents: '#define LOCAL 4' },
+					{ path: 'lib/detail/config.h', contents: '' },
 					{ path: 'unselected.cpp', contents: '!not selected for compilation' }
 				],
 				sources: ['other.cpp', 'lib/helper.cpp']
@@ -1891,6 +1938,10 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			for (const object of ['program.o', 'program.1.o', 'program.2.o'])
 				expect(link.files.get(`/tmp/${object}`)).toEqual(elf(1));
 			expect(new Set(host.calls.map((call) => call.files)).size).toBe(7);
+			for (const { mkdirs } of host.calls) {
+				for (const dir of ['/workspace', '/tmp', '/workspace/lib', '/workspace/lib/detail'])
+					expect(mkdirs.filter((path) => path === dir)).toHaveLength(1);
+			}
 		} finally {
 			compiler.dispose();
 		}
@@ -1983,21 +2034,26 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 
 	it('checks aggregate UTF-8 workspace size before allocating any source snapshots', async () => {
 		const compiler = await createCrossGccCompiler(bundle().options);
-		const bytes = new Uint8Array(16 * 1024 * 1024 - 7);
+		// Source and header end/start with unpaired surrogates and are encoded separately.
+		const code = 'ascii\x7f\u0080\u07ff\u0800\uffff😀\ud800';
+		const header = '\udc00';
+		const encoder = new TextEncoder();
+		const textBytes = encoder.encode(code).length + encoder.encode(header).length;
+		const bytes = new Uint8Array(16 * 1024 * 1024 - textBytes);
 		const encode = vi.spyOn(TextEncoder.prototype, 'encode');
 		const copy = vi.spyOn(Uint8Array, 'from');
 		try {
 			const request = {
-				code: '😀',
+				code,
 				files: [
 					{ path: 'raw', contents: bytes },
-					{ path: 'h', contents: '\ud800a' }
+					{ path: 'h', contents: header + 'a' }
 				]
 			};
 			await expect(compiler.compile(request)).rejects.toThrow(/workspace exceeds/);
 			expect(encode).not.toHaveBeenCalled();
 			expect(copy).not.toHaveBeenCalled();
-			request.files[1].contents = '\ud800';
+			request.files[1].contents = header;
 			expect((await compiler.compile({ ...request, emit: 'assembly' })).exitCode).toBe(0);
 		} finally {
 			encode.mockRestore();
@@ -2073,6 +2129,30 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			}
 		}
 	);
+
+	it('accepts exactly four MiB across output streams without encoding diagnostic lines', async () => {
+		const compiler = await createCrossGccCompiler(bundle().options);
+		try {
+			const stdout = 'cc1 fixture stdout\n';
+			const suffix = '\x7f\u0080\u07ff\u0800\uffff😀\ud800X\udc00';
+			const padding = 4 * 1024 * 1024 - Buffer.byteLength(stdout + suffix + '\n');
+			const line = 'x'.repeat(padding) + suffix;
+			const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+			host.diagnosticLine = line;
+			const request = { code: '', language: 'c', emit: 'assembly' } as const;
+			const result = await compiler.compile(request);
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).toBe(stdout);
+			expect(result.stderr).toBe(line + '\n');
+			host.diagnosticLine = line + '!';
+			await expect(compiler.compile(request)).rejects.toThrow(
+				'GCC diagnostics exceeded four MiB'
+			);
+			expect(encode.mock.calls.some(([text]) => (text?.length ?? 0) > padding)).toBe(false);
+		} finally {
+			compiler.dispose();
+		}
+	});
 
 	it('retains only diagnostics accepted before the four-MiB limit when rejecting', async () => {
 		const compiler = await createCrossGccCompiler(bundle().options);
@@ -2263,6 +2343,10 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 				},
 				{
 					code: '',
+					files: ['a/b/c', 'a.h', 'a'].map((path) => ({ path, contents: '' }))
+				},
+				{
+					code: '',
 					files: [
 						{ path: 'a', contents: '' },
 						{ path: 'a', contents: '' }
@@ -2288,9 +2372,14 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		} finally {
 			unsupported.dispose();
 		}
-		const compiler = await createCrossGccCompiler(
-			bundle(header, '16.2.0', { precompiledHeaders: true }).options
-		);
+		const fixture = bundle(header, '16.2.0', { precompiledHeaders: true });
+		const initializing = new AbortController();
+		const compiler = await createCrossGccCompiler({
+			...fixture.options,
+			lazyTools: true,
+			signal: initializing.signal
+		});
+		initializing.abort();
 		try {
 			await expect(compiler.precompileHeader({ code: '' } as never)).rejects.toThrow(
 				'Unsupported GCC precompiled header option'
@@ -2300,6 +2389,12 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 				includePaths: ['includes', '.'],
 				defines: ['ONLINE_JUDGE=1']
 			});
+			expect(
+				vi
+					.mocked(fixture.options.fetchImpl)
+					.mock.calls.map(([url]) => String(url).split('/').pop())
+					.sort()
+			).toEqual(['cc1plus.mjs', 'cc1plus.wasm', 'gcc-toolchain.v1.json', 'sysroot.tar']);
 			expect(precompiled).toMatchObject({ exitCode: 0, bytes: 4 });
 			expect(precompiled.stages.map((stage) => stage.tool)).toEqual(['cc1plus']);
 			expect(precompiled.stages[0].argv.slice(-5)).toEqual([
@@ -2348,6 +2443,187 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			}
 		} finally {
 			compiler.dispose();
+		}
+	});
+
+	it('loads only the tools in an x86 plan and reuses them across mixed-language builds', async () => {
+		const fixture = bundle();
+		const initializing = new AbortController();
+		const compiler = await createCrossGccCompiler({
+			...fixture.options,
+			lazyTools: true,
+			signal: initializing.signal
+		});
+		const fetches = () =>
+			vi
+				.mocked(fixture.options.fetchImpl)
+				.mock.calls.map(([url]) => new URL(String(url)).pathname.split('/').pop());
+		try {
+			expect(fetches()).toEqual(['gcc-toolchain.v1.json', 'sysroot.tar']);
+			await compiler.compile({ code: '', language: 'c', emit: 'assembly' });
+			expect(fetches().slice(2).sort()).toEqual(['cc1.mjs', 'cc1.wasm']);
+			initializing.abort(); // Only creation owned this signal; future tool loads belong to the compiler.
+			await compiler.compile({ code: '', language: 'c' });
+			expect(fetches().slice(4).sort()).toEqual(['as.mjs', 'as.wasm', 'ld.mjs', 'ld.wasm']);
+			const request = {
+				code: '',
+				language: 'c' as const,
+				files: [{ path: 'other.cpp', contents: '' }],
+				sources: [{ path: 'other.cpp', language: 'cpp' as const }]
+			};
+			const result = await compiler.compile(request);
+			expect(result.stages.map((stage) => stage.tool)).toEqual([
+				'cc1',
+				'as',
+				'cc1plus',
+				'as',
+				'ld'
+			]);
+			await compiler.compile(request);
+			expect(fetches().slice(8).sort()).toEqual(['cc1plus.mjs', 'cc1plus.wasm']);
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it('verifies all tools in a deferred build before executing loaders and retries failed downloads', async () => {
+		const fixture = bundle();
+		const compiler = await createCrossGccCompiler({ ...fixture.options, lazyTools: true });
+		const loader = vi.mocked(loadGccModuleFactory);
+		loader.mockClear();
+		try {
+			const bytes = fixture.files.get('ld.wasm')!;
+			bytes[0] ^= 1;
+			await expect(compiler.compile({ code: '', language: 'cpp' })).rejects.toThrow(
+				'SHA-256 mismatch'
+			);
+			expect(loader).not.toHaveBeenCalled();
+			bytes[0] ^= 1;
+			expect((await compiler.compile({ code: '', language: 'cpp' })).exitCode).toBe(0);
+			expect(loader).toHaveBeenCalledTimes(3);
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it('holds the compiler reservation during lazy loading and aborts an in-flight download on dispose', async () => {
+		const fixture = bundle();
+		let notify!: (signal: AbortSignal) => void;
+		const downloading = new Promise<AbortSignal>((resolve) => {
+			notify = resolve;
+		});
+		const compiler = await createCrossGccCompiler({
+			...fixture.options,
+			lazyTools: true,
+			fetchImpl: (url, init) => {
+				if (!String(url).endsWith('cc1.wasm')) return fixture.options.fetchImpl(url, init);
+				const signal = init!.signal!;
+				notify(signal);
+				return new Promise((_, reject) =>
+					signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+				);
+			}
+		});
+		const pending = compiler.compile({ code: '', language: 'c', emit: 'assembly' });
+		const signal = await downloading;
+		try {
+			await expect(compiler.compile({ code: '' })).rejects.toThrow('busy');
+		} finally {
+			compiler.dispose();
+		}
+		await expect(pending).rejects.toThrow('disposed');
+		expect(signal.aborted).toBe(true);
+		expect(host.calls).toHaveLength(0);
+	});
+
+	it('loads gzip x86 Wasm tools using their original byte counts and digests', async () => {
+		const fixture = bundle();
+		// Keep the fixture's exported memory and append a compressible custom section.
+		const module = Uint8Array.from([...wasm, 0, 64, 0, ...new Uint8Array(63)]);
+		const receipt = { path: 'cc1plus.wasm.gz', bytes: module.length, sha256: hash(module) };
+		fixture.manifest.assets.cc1plusWasm = receipt;
+		const manifest = encoder.encode(JSON.stringify(fixture.manifest));
+		fixture.files.set('gcc-toolchain.v1.json', manifest);
+		fixture.files.set(receipt.path, gzipSync(module));
+		fixture.files.delete('cc1plus.wasm');
+		const compiler = await createCrossGccCompiler({
+			...fixture.options,
+			manifestSha256: hash(manifest),
+			lazyTools: true
+		});
+		try {
+			const changed = module.slice();
+			changed[changed.length - 1] = 1;
+			fixture.files.set(receipt.path, gzipSync(changed));
+			const request = { language: 'cpp', code: 'int value;', emit: 'assembly' } as const;
+			await expect(compiler.compile(request)).rejects.toThrow(/SHA-256|digest/i);
+			fixture.files.set(receipt.path, gzipSync(module));
+			expect((await compiler.compile(request)).exitCode).toBe(0);
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it.each([
+		['usr/include/stdio.h', 'usr/include/stdio.h', /duplicate/i],
+		['usr/include', 'usr/include/stdio.h', /collision/i],
+		['usr/include/stdio.h', 'usr', /conflicting/i]
+	] as const)(
+		'rejects conflicting sysroot entries %s followed by %s',
+		async (first, second, error) => {
+			const fixture = bundle();
+			const archive = new Uint8Array(3072);
+			archive.set(tar(first).subarray(0, 1024));
+			archive.set(tar(second), 1024);
+			fixture.files.set('sysroot.tar', archive);
+			Object.assign(fixture.manifest.assets.sysroot, {
+				bytes: archive.length,
+				sha256: hash(archive)
+			});
+			const manifest = encoder.encode(JSON.stringify(fixture.manifest));
+			fixture.files.set('gcc-toolchain.v1.json', manifest);
+			await expect(
+				createCrossGccCompiler({
+					...fixture.options,
+					manifestSha256: hash(manifest),
+					lazyTools: true
+				})
+			).rejects.toThrow(error);
+		}
+	);
+
+	it('verifies the original x86 sysroot receipt before extracting a gzip archive', async () => {
+		const fixture = bundle();
+		const tar = fixture.files.get('sysroot.tar')!;
+		const receipt = fixture.manifest.assets.sysroot;
+		receipt.path = 'sysroot.tar.gz';
+		const manifest = encoder.encode(JSON.stringify(fixture.manifest));
+		fixture.files.set('gcc-toolchain.v1.json', manifest);
+		fixture.files.delete('sysroot.tar');
+		const options = { ...fixture.options, manifestSha256: hash(manifest), lazyTools: true };
+		fixture.files.set(receipt.path, gzipSync(new Uint8Array(tar.length)));
+		await expect(createCrossGccCompiler(options)).rejects.toThrow(/SHA-256/);
+		fixture.files.set(receipt.path, gzipSync(tar));
+		const compiler = await createCrossGccCompiler(options);
+		expect(compiler.identity.sysrootSha256).toBe(receipt.sha256);
+		compiler.dispose();
+	});
+
+	it('restricts compressed paths to matching x86 Wasm tools and sysroot', () => {
+		for (const [role, path] of [
+			['cc1Wasm', '../cc1.wasm.gz'],
+			['cc1Wasm', 'cc1plus.wasm.gz'],
+			['cc1Js', 'cc1.mjs.gz'],
+			['sysroot', '../sysroot.tar.gz']
+		]) {
+			const { manifest } = bundle();
+			manifest.assets[role].path = path;
+			expect(() => parseCrossGccManifest(manifest)).toThrow();
+		}
+		for (const role of ['cc1Wasm', 'sysroot']) {
+			const { manifest } = wasiBundle();
+			manifest.assets[role].path += '.gz';
+			expect(() => parseWasiGccManifest(manifest)).toThrow();
 		}
 	});
 

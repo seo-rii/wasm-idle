@@ -265,13 +265,17 @@ test(
 							multiple.stages.length !== 5
 						)
 							throw Error('Multiple-unit Worker request did not reach every stage');
-						const secondaryFailure = await compiler.compile({
+						const secondarySource = new TextEncoder()
+							.encode('x! synthetic secondary failure')
+							.subarray(1);
+						const secondaryRequest = compiler.compile({
 							code: 'Synthetic primary fixture',
-							files: [
-								{ path: 'helper.cpp', contents: '! synthetic secondary failure' }
-							],
+							files: [{ path: 'helper.cpp', contents: secondarySource }],
 							sources: ['helper.cpp']
 						});
+						// The worker must see the submitted slice, and its caller must retain ownership.
+						secondarySource.fill(0);
+						const secondaryFailure = await secondaryRequest;
 						if (
 							secondaryFailure.exitCode !== 9 ||
 							secondaryFailure.artifact ||
@@ -359,13 +363,19 @@ test(
   const call = {
     manifestUrl: options.manifestUrl,
     manifestSha256: options.manifestSha256,
-    requests: []
+    lazyTools: options.lazyTools,
+    requests: [],
+    headers: []
   };
   (globalThis.gccUiCalls ??= []).push(call);
   await new Promise(resolve => { call.finishInitialization = resolve; });
   return {
     identity: { compilerVersion: 'synthetic UI fixture' },
-    manifest: { qualification: { status: 'unverified' } },
+    manifest: { qualification: { status: 'unverified' }, capabilities: { precompiledHeaders: true } },
+    async precompileHeader(profile) {
+      call.headers.push(profile);
+      return { exitCode: 0 };
+    },
     async compile(request) {
       call.requests.push(request);
       return { exitCode: 1, stdout: '', stderr: 'Synthetic UI fixture; no GCC invoked', stages: [] };
@@ -417,6 +427,7 @@ test(
 					assert.deepEqual(actual, { manifestUrl, manifestSha256, requests: [request] });
 				}
 				await editInputs(submitted);
+				assert(await page.locator('#prepare-header').isHidden());
 				await page.locator('#compile').click();
 				await page.waitForFunction(() => globalThis.gccUiCalls?.length === 1);
 				await editInputs(edited);
@@ -428,6 +439,18 @@ test(
 				await page.locator('#compile').click();
 				await page.waitForFunction(() => globalThis.gccUiCalls[1].requests.length === 2);
 				assert.equal(await page.evaluate(() => globalThis.gccUiCalls.length), 2);
+				const prepare = page.locator('#prepare-header');
+				await prepare.click();
+				await prepare.click();
+				assert.match(await page.locator('#status').innerText(), /already prepared/);
+				await page.locator('#optimization').selectOption('1');
+				await prepare.click();
+				const calls = await page.evaluate(() => globalThis.gccUiCalls[1]);
+				assert.equal(calls.lazyTools, true);
+				assert.deepEqual(calls.headers, [
+					{ cpu: 'avx2', optimization: '3' },
+					{ cpu: 'avx2', optimization: '1' }
+				]);
 			}
 		);
 	}
