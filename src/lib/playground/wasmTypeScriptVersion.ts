@@ -1,16 +1,16 @@
-export const WASM_TYPESCRIPT_ASSET_VERSION = 'f97494d7e077c57a';
+export const WASM_TYPESCRIPT_ASSET_VERSION = '272e57710331a336';
 
 export const WASM_TYPESCRIPT_MODULE_RECEIPT = Object.freeze({
-	bytes: 3903099,
-	sha256: '8bacc95c6340681c557e0a7a521d9b3badcd716c130c6682344ea79300930286'
+	bytes: 3906031,
+	sha256: '42d63f94e5a4f0d76a4bbb2a8e22f6ce8a4cff505b0ce1799fb9047b8e5dfb50'
 });
 
 export const WASM_JAVASCRIPT_MODULE_RECEIPT = Object.freeze({
-	bytes: 169692,
-	sha256: '0879fff44ce9ef216bd735fbb240270bd7b22a04cc2d46e53badedb4b9bd942d'
+	bytes: 172602,
+	sha256: 'e346faba6b5239645cd6777bab93bbc6bc456932309a7d8f1d74851330dcb705'
 });
 
 export const WASM_COFFEESCRIPT_MODULE_RECEIPT = Object.freeze({
-	bytes: 560277,
-	sha256: '57b0be0dbce5e335a2888ce45db8395e8f37d028e9cdf71a6bcd1ebb15f7e025'
+	bytes: 563343,
+	sha256: '9486d9da5f17dcfc48ac4f12574e5e6f7944bf0de1b154af7265ca541151e2e5'
 });
