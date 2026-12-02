@@ -85,6 +85,8 @@ const symbolKind = (kind: ts.ScriptElementKind) => {
 	if (kind === kinds.moduleElement || kind === kinds.externalModuleName) return 2;
 	if (kind === kinds.classElement) return 5;
 	if (scriptElementKindValue(kind) === 'method' || kind === kinds.memberFunctionElement) return 6;
+	if (kind === kinds.memberGetAccessorElement || kind === kinds.memberSetAccessorElement)
+		return 7;
 	if (kind === kinds.memberVariableElement) return 8;
 	if (kind === kinds.constructorImplementationElement) return 9;
 	if (kind === kinds.enumElement) return 10;
