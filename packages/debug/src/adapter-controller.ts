@@ -69,7 +69,13 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 	let frameRequestGeneration = 0;
 	let requestSequence = 0;
 	const breakpointRequestTokens = new Map<string, number>();
-	const variableRequestTokens = new Map<number, number>();
+	const variablePages = new Map<
+		number,
+		{
+			latestFull: number;
+			values: Map<number, { variable: DebugVariable; sequence: number }>;
+		}
+	>();
 
 	function isCurrentSession(token: number) {
 		return token === sessionGeneration;
@@ -89,7 +95,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		selectedFrameIdStore.set(null);
 		scopesStore.set([]);
 		variablesByReferenceStore.set(new Map());
-		variableRequestTokens.clear();
+		variablePages.clear();
 	}
 
 	function resetForLaunch() {
@@ -200,25 +206,6 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		});
 	}
 
-	function mergeVariables(
-		variablesReference: number,
-		variables: DebugVariable[],
-		start?: number
-	) {
-		variablesByReferenceStore.update((current) => {
-			const next = new Map(current);
-			if (start === undefined) {
-				next.set(variablesReference, [...variables]);
-				return next;
-			}
-			const merged = [...(current.get(variablesReference) || [])];
-			const insertionIndex = Math.min(start, merged.length);
-			merged.splice(insertionIndex, variables.length, ...variables);
-			next.set(variablesReference, merged);
-			return next;
-		});
-	}
-
 	async function loadVariables(
 		variablesReference: number,
 		start: number | undefined,
@@ -226,17 +213,43 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		sessionToken: number,
 		stopToken: number
 	) {
-		const requestToken = ++requestSequence;
-		variableRequestTokens.set(variablesReference, requestToken);
+		const sequence = ++requestSequence;
+		const pages = variablePages.get(variablesReference) ?? {
+			latestFull: 0,
+			values: new Map<number, { variable: DebugVariable; sequence: number }>()
+		};
+		variablePages.set(variablesReference, pages);
 		const variables = await adapter.variables(variablesReference, start, count);
 		if (
 			!isCurrentStop(sessionToken, stopToken) ||
-			variableRequestTokens.get(variablesReference) !== requestToken
-		) {
+			variablePages.get(variablesReference) !== pages ||
+			sequence < pages.latestFull
+		)
 			return [];
+
+		// A complete list supersedes older pages, while newer page requests
+		// retain precedence at their own offsets regardless of response order.
+		if (start === undefined && count === undefined) {
+			pages.latestFull = sequence;
+			for (const [index, item] of pages.values) {
+				if (item.sequence < sequence) pages.values.delete(index);
+			}
 		}
-		mergeVariables(variablesReference, variables, start);
-		return variables;
+		let accepted = false;
+		variables.forEach((variable, offset) => {
+			const index = (start ?? 0) + offset;
+			if ((pages.values.get(index)?.sequence ?? 0) <= sequence) {
+				pages.values.set(index, { variable, sequence });
+				accepted = true;
+			}
+		});
+		const ordered = [...pages.values]
+			.sort(([left], [right]) => left - right)
+			.map(([, item]) => item.variable);
+		variablesByReferenceStore.update((current) =>
+			new Map(current).set(variablesReference, ordered)
+		);
+		return accepted ? variables : [];
 	}
 
 	async function loadScopesForFrame(
@@ -250,7 +263,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 			return;
 		scopesStore.set(scopes);
 		variablesByReferenceStore.set(new Map());
-		variableRequestTokens.clear();
+		variablePages.clear();
 	}
 
 	async function loadFramesForThread(
@@ -270,7 +283,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		selectedFrameIdStore.set(selectedFrameId);
 		scopesStore.set([]);
 		variablesByReferenceStore.set(new Map());
-		variableRequestTokens.clear();
+		variablePages.clear();
 		if (selectedFrameId !== null) {
 			await loadScopesForFrame(selectedFrameId, sessionToken, stopToken, frameRequest);
 		}
@@ -307,7 +320,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		selectedFrameIdStore.set(null);
 		scopesStore.set([]);
 		variablesByReferenceStore.set(new Map());
-		variableRequestTokens.clear();
+		variablePages.clear();
 		void loadStoppedState(event, sessionToken, stopToken).catch((error: unknown) => {
 			if (isCurrentStop(sessionToken, stopToken)) recordError(error);
 		});
@@ -373,7 +386,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 				selectedFrameIdStore.set(null);
 				scopesStore.set([]);
 				variablesByReferenceStore.set(new Map());
-				variableRequestTokens.clear();
+				variablePages.clear();
 			}
 			return;
 		}
@@ -393,7 +406,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		selectedFrameIdStore.set(null);
 		scopesStore.set([]);
 		variablesByReferenceStore.set(new Map());
-		variableRequestTokens.clear();
+		variablePages.clear();
 		try {
 			await loadFramesForThread(threadId, sessionToken, stopToken);
 		} catch (error) {
@@ -411,7 +424,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		selectedFrameIdStore.set(frameId);
 		scopesStore.set([]);
 		variablesByReferenceStore.set(new Map());
-		variableRequestTokens.clear();
+		variablePages.clear();
 		try {
 			await loadScopesForFrame(frameId, sessionToken, stopToken);
 		} catch (error) {

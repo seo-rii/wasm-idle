@@ -652,6 +652,26 @@ describe('createAdapterDebugSessionController', () => {
 		expect(adapter.transcript).toEqual(['threads', 'threads', 'stackTrace:2', 'scopes:20']);
 	});
 
+	it('keeps every variable when disjoint pages resolve in reverse order', async () => {
+		const adapter = new FakeDebugAdapter();
+		const controller = createAdapterDebugSessionController(adapter);
+		const later = deferred<DebugVariable[]>();
+		const values = ['a', 'b', 'c', 'd'].map((name) => ({
+			name,
+			value: name,
+			variablesReference: 0
+		}));
+		adapter.variablesHandler = async (_ref, start) =>
+			start === 2 ? values.slice(2) : later.promise;
+		const first = controller.loadVariableChildren(99, 0, 2);
+		await controller.loadVariableChildren(99, 2, 2);
+		expect(controller.variablesByReference.get(99)).toEqual(values.slice(2));
+		later.resolve(values.slice(0, 2));
+		await first;
+		expect(controller.variablesByReference.get(99)).toEqual(values);
+		controller.dispose();
+	});
+
 	it('does not store child variables that resolve after continue invalidates the stop', async () => {
 		const adapter = new FakeDebugAdapter();
 		adapter.threadsHandler = async () => [{ id: 1, name: 'main' }];
