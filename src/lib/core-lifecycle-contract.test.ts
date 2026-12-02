@@ -124,6 +124,20 @@ describe('playground binding lifecycle', () => {
 		await expect(disposed).rejects.toMatchObject({ errors: [firstError, secondError] });
 	});
 
+	it('accepts a new run after a transient listener setup error', async () => {
+		const adapter = sandboxWithLifecycle();
+		let unavailable = false;
+		Object.defineProperty(adapter, 'output', { set() { if (unavailable) throw Error('temporary sink failure'); } });
+		const binding = createPlaygroundBinding('', async () => adapter);
+		const child = await binding.load('C');
+		unavailable = true;
+		await expect(child.run('', false)).rejects.toThrow('temporary sink failure');
+		unavailable = false;
+		await expect(child.run('', false)).resolves.toBe(true);
+		expect(adapter.run).toHaveBeenCalledOnce();
+		await binding.dispose();
+	});
+
 	it('disposes every owned sandbox exactly once', async () => {
 		const firstDispose = vi.fn(async () => undefined);
 		const secondTerminate = vi.fn();
