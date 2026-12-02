@@ -45,3 +45,8 @@ it("honor recursive and encoding options in directory listings", async () => {
 	const result = await run("const f=require('fs');console.log(f.readdirSync('d',{recursive:true}).sort().join(','));console.log(f.readdirSync('d',{encoding:'buffer'})[0].toString('hex'));", "lesson.cjs", {"files": [{"path": "d/a", "content": ""}, {"path": "d/sub/b", "content": ""}]}, "javascript");
 	expect(result).toMatchObject({ stdout: "a,sub,sub/b\n61\n", exitCode: 0 });
 });
+
+it("apply file opening modes when reading virtual files", async () => {
+	const result = await run("const f=require('fs');console.log(JSON.stringify(f.readFileSync('new',{encoding:'utf8',flag:'a+'})),f.existsSync('new'));f.writeFileSync('new','old');console.log(JSON.stringify(f.readFileSync('new',{encoding:'utf8',flag:'w+'})));", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "\"\" true\n\"\"\n", exitCode: 0 });
+});

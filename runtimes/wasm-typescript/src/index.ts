@@ -506,6 +506,15 @@ function createFsModule(options: GuestRuntimeOptions) {
 	}
 
 	function readFileSync(pathLike: FilePath, encodingOption?: EncodingOption) {
+		const flag = typeof encodingOption === 'object' ? encodingOption?.flag ?? 'r' : 'r';
+		if (!/^(?:r[s]?|sr|w[x]?|xw|a[xs]?|[xs]a)\+?$/.test(flag))
+			throw makeNodeError('ERR_INVALID_ARG_VALUE', 'open', toFileString(pathLike));
+		if (typeof pathLike !== 'number' && !isStdin(pathLike) && /[wa]/.test(flag)) {
+			const exists = existsSync(pathLike);
+			if (!exists || flag.includes('w') || flag.includes('x'))
+				writeFileSync(pathLike, '', { flag });
+			if (!flag.includes('+')) throw makeNodeError('EBADF', 'read', toFileString(pathLike));
+		}
 		return encodeFileResult(lookup(pathLike), resolveEncoding(encodingOption));
 	}
 
