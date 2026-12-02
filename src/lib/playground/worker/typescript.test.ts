@@ -185,6 +185,12 @@ describe('TypeScript worker', () => {
 		expect((globalThis as any).__lastCompileOptions.language).toBe('typescript');
 		expect((globalThis as any).__lastCompileOptions.fileName).toBe('main.ts');
 		expect((globalThis as any).__lastExecution.options.args).toEqual(['one']);
+		const completed = (globalThis as any).__lastExecution.options;
+		completed.stdout('late stdout');
+		completed.stderr('late stderr');
+		expect(completed.stdin()).toBeNull();
+		expect((globalThis as any).postMessage).not.toHaveBeenCalledWith({ output: 'late stdout' });
+		expect((globalThis as any).postMessage).not.toHaveBeenCalledWith({ output: 'late stderr' });
 		expect((globalThis as any).__lastExecution.options.files).toEqual([
 			{ path: 'other.txt', content: 'sibling' },
 			{ path: request.activePath, content: request.code }
