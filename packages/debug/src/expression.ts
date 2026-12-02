@@ -164,6 +164,33 @@ function numericValue(source: string, language: ExpressionLanguage, variableType
 	return Number(source);
 }
 
+// Divide before rounding to binary64 so a wide numerator or denominator keeps its low bits.
+function pythonIntegerQuotient(left: bigint, right: bigint): number {
+	const negative = left < 0n !== right < 0n;
+	let numerator = left < 0n ? -left : left;
+	let denominator = right < 0n ? -right : right;
+	if (numerator === 0n) return negative ? -0 : 0;
+	let exponent = numerator.toString(2).length - denominator.toString(2).length;
+	if (exponent > 1024) throw new Error('division result too large');
+	if (exponent < -1075) return negative ? -0 : 0;
+	const belowPower =
+		exponent >= 0
+			? numerator < denominator << BigInt(exponent)
+			: numerator << BigInt(-exponent) < denominator;
+	if (belowPower) exponent--;
+	// For subnormals the unit stays 2^-1074. For normal values keep 53 significant bits.
+	const unit = Math.max(-1074, exponent - 52);
+	if (unit < 0) numerator <<= BigInt(-unit);
+	else denominator <<= BigInt(unit);
+	let significand = numerator / denominator;
+	const twiceRemainder = 2n * (numerator % denominator);
+	if (twiceRemainder > denominator || (twiceRemainder === denominator && significand % 2n !== 0n))
+		significand++;
+	const result = Number(significand) * 2 ** unit;
+	if (!Number.isFinite(result)) throw new Error('division result too large');
+	return negative ? -result : result;
+}
+
 const parseDebugPreviewValueAt = (
 	text: string,
 	start = 0,
@@ -483,15 +510,14 @@ export const evaluateDebugExpressionWithResolver = (
 			cursor += 1;
 			return !truthy(parseUnary());
 		}
-		if (token?.type === 'operator' && token.value === '-') {
+		if (token?.type === 'operator' && (token.value === '-' || token.value === '+')) {
 			cursor += 1;
 			const value = parseUnary();
-			return typeof value === 'bigint' ? -value : -Number(value);
-		}
-		if (token?.type === 'operator' && token.value === '+') {
-			cursor += 1;
-			const value = parseUnary();
-			return typeof value === 'bigint' ? value : Number(value);
+			const numeric =
+				typeof value === 'bigint' || (language !== 'default' && typeof value === 'boolean')
+					? BigInt(value)
+					: Number(value);
+			return token.value === '-' ? -numeric : numeric;
 		}
 		return parsePrimary();
 	};
@@ -529,7 +555,8 @@ export const evaluateDebugExpressionWithResolver = (
 			if (typeof left === 'bigint' && typeof right === 'bigint') {
 				if (operator.value === '*') left *= right;
 				else if (operator.value === '/')
-					left = language === 'python' ? Number(left) / Number(right) : left / right;
+					left =
+						language === 'python' ? pythonIntegerQuotient(left, right) : left / right;
 				else {
 					const remainder: bigint = left % right;
 					left =

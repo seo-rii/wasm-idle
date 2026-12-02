@@ -20,3 +20,22 @@ it('preserve wide integer arithmetic in snapshot watches', () => {
 	expect(python.evaluateExpression('-3 % 2', [])).toBe('1');
 	expect(() => python.evaluateExpression('"x" * 2.0', [])).toThrow();
 });
+
+it('rounds Python integer division after dividing the exact operands', () => {
+	const evaluate = (expression: string) => python.evaluateExpression(expression, []);
+	expect(evaluate('9007199254740993 / 3')).toBe('3002399751580331');
+	expect(evaluate('-9007199254740993 / 3')).toBe('-3002399751580331');
+	expect(evaluate('9007199254740993 / 1')).toBe('9007199254740992');
+	expect(evaluate('9007199254740995 / 1')).toBe('9007199254740996');
+	const huge = 10n ** 400n;
+	expect(evaluate(`${huge} / ${huge}`)).toBe('1');
+	expect(evaluate(`1 / ${2n ** 1074n}`)).toBe(String(Number.MIN_VALUE));
+	expect(evaluate(`1 / ${2n ** 1075n}`)).toBe('0');
+	expect(() => evaluate(`${huge} / 1`)).toThrow();
+});
+
+it('preserves integer types after unary signs on boolean operands', () => {
+	expect(python.evaluateExpression('"x" * +True', [])).toBe('x');
+	expect(python.evaluateExpression('"x" * -False', [])).toBe('');
+	expect(cpp.evaluateExpression('7 / (+true + 1)', [])).toBe('3');
+});
