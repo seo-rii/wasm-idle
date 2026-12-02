@@ -1,5 +1,7 @@
 import type { DebugVariable } from '@wasm-idle/core';
 
+type ExpressionLanguage = 'default' | 'python';
+
 type Token =
 	| { type: 'number'; value: string }
 	| { type: 'boolean'; value: boolean }
@@ -81,7 +83,7 @@ const parseQuotedValue = (text: string, start: number): { value: string; next: n
 
 const tokenizeDebugExpression = (source: string) => {
 	const tokens: Token[] = [];
-	for (let index = 0; index < source.length; ) {
+	for (let index = 0; index < source.length;) {
 		const character = source[index];
 		if (!character) break;
 		if (/\s/.test(character)) {
@@ -337,7 +339,8 @@ export const formatDebugExpressionValue = (value: DebugExpressionValue) =>
 
 export const evaluateDebugExpressionWithResolver = (
 	expression: string,
-	resolveIdentifier: (name: string) => DebugExpressionValue
+	resolveIdentifier: (name: string) => DebugExpressionValue,
+	language: ExpressionLanguage = 'default'
 ) => {
 	const source = expression.trim();
 	if (!source) throw new Error('empty expression');
@@ -374,6 +377,15 @@ export const evaluateDebugExpressionWithResolver = (
 		if (typeof value !== 'object' || !Object.hasOwn(value, name))
 			throw new Error('unavailable');
 		return value[name]!;
+	};
+	const truthy = (value: DebugExpressionValue): boolean => {
+		if (language !== 'python' || value === null || typeof value !== 'object')
+			return Boolean(value);
+		if (Array.isArray(value)) return value.length > 0 || !!value.truncated;
+		if (isDebugExpressionIndexedValue(value))
+			return (value.length ?? value.keys?.().length ?? 1) > 0;
+		if (isDebugExpressionObjectValue(value)) return (value.keys?.().length ?? 1) > 0;
+		return Object.keys(value).length > 0;
 	};
 	let cursor = 0;
 	let evaluationEnabled = true;
@@ -448,7 +460,7 @@ export const evaluateDebugExpressionWithResolver = (
 		const token = tokens[cursor];
 		if (token?.type === 'operator' && token.value === '!') {
 			cursor += 1;
-			return !Boolean(parseUnary());
+			return !truthy(parseUnary());
 		}
 		if (token?.type === 'operator' && token.value === '-') {
 			cursor += 1;
@@ -528,11 +540,13 @@ export const evaluateDebugExpressionWithResolver = (
 			const operator = tokens[cursor];
 			if (!operator || operator.type !== 'operator' || operator.value !== '&&') break;
 			cursor += 1;
-			const right =
-				evaluationEnabled && Boolean(left)
-					? parseEquality()
-					: parseWithoutEvaluation(parseEquality);
-			if (evaluationEnabled) left = Boolean(left) && Boolean(right);
+			if (evaluationEnabled && truthy(left)) {
+				const right = parseEquality();
+				left = language === 'python' ? right : truthy(right);
+			} else {
+				parseWithoutEvaluation(parseEquality);
+				if (language !== 'python') left = false;
+			}
 		}
 		return left;
 	};
@@ -542,9 +556,13 @@ export const evaluateDebugExpressionWithResolver = (
 			const operator = tokens[cursor];
 			if (!operator || operator.type !== 'operator' || operator.value !== '||') break;
 			cursor += 1;
-			const right =
-				evaluationEnabled && !Boolean(left) ? parseAnd() : parseWithoutEvaluation(parseAnd);
-			if (evaluationEnabled) left = Boolean(left) || Boolean(right);
+			if (evaluationEnabled && !truthy(left)) {
+				const right = parseAnd();
+				left = language === 'python' ? right : truthy(right);
+			} else {
+				parseWithoutEvaluation(parseAnd);
+				if (language !== 'python') left = true;
+			}
 		}
 		return left;
 	};
@@ -553,12 +571,20 @@ export const evaluateDebugExpressionWithResolver = (
 	return formatDebugExpressionValue(result);
 };
 
-export function evaluateDebugExpression(expression: string, variables: DebugVariable[]) {
+export function evaluateDebugExpression(
+	expression: string,
+	variables: DebugVariable[],
+	language: ExpressionLanguage = 'default'
+) {
 	const values = new Map<string, string>();
 	for (const variable of variables) values.set(variable.name, variable.value);
-	return evaluateDebugExpressionWithResolver(expression, (name) => {
-		const value = values.get(name);
-		if (value == null || value === '?') throw new Error('unavailable');
-		return parseStoredDebugValue(value);
-	});
+	return evaluateDebugExpressionWithResolver(
+		expression,
+		(name) => {
+			const value = values.get(name);
+			if (value == null || value === '?') throw new Error('unavailable');
+			return parseStoredDebugValue(value);
+		},
+		language
+	);
 }
