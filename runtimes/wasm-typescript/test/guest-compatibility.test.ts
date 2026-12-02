@@ -60,3 +60,8 @@ it("validate binary write encodings before changing virtual files", async () => 
 	const result = await run("const f=require('fs');f.writeFileSync('note','A');try{f.writeFileSync('note',Uint8Array.of(66),{encoding:'utf77'})}catch(e){console.log(e.code)}console.log(f.readFileSync('note','utf8'));", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "ERR_INVALID_ARG_VALUE\nA\n", exitCode: 0 });
 });
+
+it("expose path syscall and errno on virtual filesystem errors", async () => {
+	const result = await run("try{require('fs').readFileSync('missing-file')}catch(e){console.log(e.code,e.path,e.syscall,e.errno)}", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "ENOENT missing-file open -2\n", exitCode: 0 });
+});

@@ -404,8 +404,10 @@ function toFileString(value: FilePath) {
 
 function makeNodeError(code: string, syscall: string, path: string): Error & { code: string } {
 	const error = new Error(`${code}: ${syscall}, '${path}'`) as Error & { code: string };
-	error.code = code;
-	return error;
+	const errno: Record<string, number> = {
+		ENOENT: -2, EBADF: -9, EEXIST: -17, ENOTDIR: -20, EISDIR: -21, EINVAL: -22
+	};
+	return Object.assign(error, { code, syscall, path }, errno[code] === undefined ? {} : { errno: errno[code] });
 }
 
 function createVirtualFileMap(files: BrowserTypeScriptVirtualFile[] = []) {
