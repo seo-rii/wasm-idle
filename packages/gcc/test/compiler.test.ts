@@ -1993,21 +1993,26 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 
 	it('checks aggregate UTF-8 workspace size before allocating any source snapshots', async () => {
 		const compiler = await createCrossGccCompiler(bundle().options);
-		const bytes = new Uint8Array(16 * 1024 * 1024 - 7);
+		// Source and header end/start with unpaired surrogates and are encoded separately.
+		const code = 'ascii\x7f\u0080\u07ff\u0800\uffff😀\ud800';
+		const header = '\udc00';
+		const encoder = new TextEncoder();
+		const textBytes = encoder.encode(code).length + encoder.encode(header).length;
+		const bytes = new Uint8Array(16 * 1024 * 1024 - textBytes);
 		const encode = vi.spyOn(TextEncoder.prototype, 'encode');
 		const copy = vi.spyOn(Uint8Array, 'from');
 		try {
 			const request = {
-				code: '😀',
+				code,
 				files: [
 					{ path: 'raw', contents: bytes },
-					{ path: 'h', contents: '\ud800a' }
+					{ path: 'h', contents: header + 'a' }
 				]
 			};
 			await expect(compiler.compile(request)).rejects.toThrow(/workspace exceeds/);
 			expect(encode).not.toHaveBeenCalled();
 			expect(copy).not.toHaveBeenCalled();
-			request.files[1].contents = '\ud800';
+			request.files[1].contents = header;
 			expect((await compiler.compile({ ...request, emit: 'assembly' })).exitCode).toBe(0);
 		} finally {
 			encode.mockRestore();

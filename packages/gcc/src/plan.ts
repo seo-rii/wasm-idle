@@ -89,9 +89,13 @@ export function gccWorkspaceInputs(request: CrossGccCompileRequest | WasiGccComp
 	if (bytes > maxWorkspaceBytes) throw new Error(limitError);
 	if (binary + units * 3 > maxWorkspaceBytes) {
 		for (const string of strings) {
-			for (const character of string) {
-				const first = character.charCodeAt(0);
-				bytes += first < 0x80 ? 0 : first < 0x800 ? 1 : 2;
+			const firstNonAscii = string.search(/[^\x00-\x7f]/u);
+			if (firstNonAscii < 0) continue;
+			for (let i = firstNonAscii; i < string.length; ++i) {
+				const point = string.codePointAt(i)!;
+				if (point < 0x80) continue;
+				bytes += point < 0x800 ? 1 : 2;
+				if (point > 0xffff) ++i;
 				if (bytes > maxWorkspaceBytes) throw new Error(limitError);
 			}
 		}
