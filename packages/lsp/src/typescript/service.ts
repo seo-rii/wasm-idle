@@ -94,6 +94,7 @@ const symbolKind = (kind: ts.ScriptElementKind) => {
 	if (kind === kinds.memberVariableElement) return 8;
 	if (kind === kinds.constructorImplementationElement) return 9;
 	if (kind === kinds.enumElement) return 10;
+	if (kind === kinds.enumMemberElement) return 22;
 	if (kind === kinds.interfaceElement) return 11;
 	if (kind === kinds.functionElement || kind === kinds.localFunctionElement) return 12;
 	if (kind === kinds.constElement) return 14;
