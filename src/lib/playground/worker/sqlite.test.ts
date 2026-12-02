@@ -141,11 +141,12 @@ SELECT 'factorial_plus_bonus=' || 27 AS result;`,
 
 	it('reports ready after every workspace setup query and before the main query', async () => {
 		const exec = vi.fn(() => []);
+		const iterateStatements = vi.fn(() => []);
 		const close = vi.fn();
 		importRuntimeModuleMock.mockResolvedValue({
 			default: vi.fn(async () => ({
 				Database: vi.fn(function MockDatabase() {
-					return { close, exec };
+					return { close, exec, iterateStatements };
 				})
 			})),
 			sqliteWasmUrl: '/sqlite.wasm'
@@ -170,14 +171,12 @@ SELECT 'factorial_plus_bonus=' || 27 AS result;`,
 		);
 		expect(exec).toHaveBeenNthCalledWith(1, 'CREATE TABLE numbers(n INTEGER);');
 		expect(exec).toHaveBeenNthCalledWith(2, 'INSERT INTO numbers VALUES (5);');
-		expect(exec).toHaveBeenNthCalledWith(3, 'SELECT * FROM numbers;', undefined, {
-			useBigInt: true
-		});
+		expect(iterateStatements).toHaveBeenCalledWith('SELECT * FROM numbers;');
 		expect(exec.mock.invocationCallOrder[1]).toBeLessThan(
 			(globalThis as any).postMessage.mock.invocationCallOrder[readyCall]
 		);
 		expect((globalThis as any).postMessage.mock.invocationCallOrder[readyCall]).toBeLessThan(
-			exec.mock.invocationCallOrder[2]
+			iterateStatements.mock.invocationCallOrder[0]
 		);
 		expect(close).toHaveBeenCalledOnce();
 	});

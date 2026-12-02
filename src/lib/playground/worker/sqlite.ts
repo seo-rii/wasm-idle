@@ -14,6 +14,11 @@ interface QueryExecResult {
 
 interface Database {
 	exec(sql: string, params?: undefined, config?: { useBigInt: boolean }): QueryExecResult[];
+	iterateStatements(sql: string): Iterable<{
+		step(): boolean;
+		get(params: undefined, options: { useBigInt: boolean }): unknown[];
+		getColumnNames(): string[];
+	}>;
 	close(): void;
 }
 
@@ -144,8 +149,14 @@ self.onmessage = async (event: { data: any }) => {
 					`[wasm-idle:sqlite-worker] exec start bytes=${code.length} activePath=${activePath}`
 				);
 			}
-			for (const result of db.exec(code, undefined, { useBigInt: true })) {
-				postMessage({ output: formatResult(result) });
+			for (const statement of db.iterateStatements(code)) {
+				const values: unknown[][] = [];
+				while (statement.step()) {
+					values.push(statement.get(undefined, { useBigInt: true }));
+				}
+				if (values.length) {
+					postMessage({ output: formatResult({ columns: statement.getColumnNames(), values }) });
+				}
 			}
 			if (log) {
 				console.log('[wasm-idle:sqlite-worker] exec settled');
