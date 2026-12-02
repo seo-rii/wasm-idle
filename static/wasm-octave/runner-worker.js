@@ -2,7 +2,6 @@ const SEQUENCE_INDEX = 0;
 const LENGTH_INDEX = 1;
 const HEADER_BYTES = Int32Array.BYTES_PER_ELEMENT * 2;
 const EOF_LENGTH = -1;
-const stdoutDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
 const stdinDecoder = new TextDecoder();
 
@@ -119,6 +118,7 @@ function createStdinReader(buffer, initialStdin, log) {
 			} else if (typeof initialStdin === 'string' && initialInputExhausted) {
 				return null;
 			} else if (control) {
+				currentRun?.terminal.flushPrompt();
 				const chunk = waitForBufferedStdin(control);
 				if (log) {
 					console.log(
@@ -144,6 +144,67 @@ function outputLine(text) {
 	self.postMessage({ output: `${String(text)}\n` });
 }
 
+function terminalWriter() {
+	const decoders = {
+		stdout: new TextDecoder('utf-8', { ignoreBOM: true }),
+		stderr: new TextDecoder('utf-8', { ignoreBOM: true })
+	};
+	const bytes = new Uint8Array(4096);
+	const teardownLine = 'fatal error: octave interpreter context missing\n';
+	let channel = 'stdout';
+	let length = 0;
+	let pending = '';
+
+	function emit(output) {
+		if (!output) return;
+		if (channel === 'stderr') {
+			const diagnostic = output.match(/^error: (?:parse|syntax) error near line [^\n]+/m);
+			if (diagnostic) currentRun.parseDiagnostic = diagnostic[0];
+		}
+		if (!currentRun?.diagnose) self.postMessage({ output });
+	}
+
+	function flush(end = false) {
+		const output = pending + decoders[channel].decode(bytes.subarray(0, length), { stream: !end });
+		length = 0;
+		pending = '';
+		if (channel === 'stderr') {
+			// This build appends its teardown diagnostic to fd 2 even when the
+			// last program write has no newline. Keep only a possible suffix.
+			for (let n = Math.min(teardownLine.length, output.length); n > 0; n--) {
+				if (!output.endsWith(teardownLine.slice(0, n))) continue;
+				pending = output.slice(-n);
+				break;
+			}
+		}
+		emit(output.slice(0, output.length - pending.length));
+	}
+
+	function flushPrompt() {
+		flush();
+		emit(pending);
+		pending = '';
+	}
+
+	return {
+		flushPrompt,
+		write(stream, value) {
+			if (stream !== channel) {
+				flushPrompt();
+				channel = stream;
+			}
+			if (value == null) return flush();
+			bytes[length++] = value;
+			if (value === 10 || length === bytes.length) flush();
+		},
+		finish() {
+			flush(true);
+			if (pending !== teardownLine) emit(pending);
+			for (const decoder of Object.values(decoders)) emit(decoder.decode());
+		}
+	};
+}
+
 function isKnownOctaveShutdownError(value) {
 	const text = String(value?.stack || value?.message || value || '');
 	return (
@@ -156,7 +217,8 @@ function isKnownOctaveShutdownError(value) {
 function finishSuccess() {
 	if (!currentRun || currentRun.sent) return;
 	if (currentRun.errorFile && fileExists(self.FS, currentRun.errorFile) && !fileExists(self.FS, currentRun.statusFile)) {
-		finishError(new Error(self.FS.readFile(currentRun.errorFile, { encoding: 'utf8' }) || 'Octave execution failed'));
+		const detail = self.FS.readFile(currentRun.errorFile, { encoding: 'utf8' });
+		finishError(new Error(detail === 'Octave execution failed' ? currentRun.parseDiagnostic || detail : detail));
 		return;
 	}
 	if (currentRun.statusFile && fileExists(self.FS, currentRun.statusFile)) {
@@ -166,6 +228,7 @@ function finishSuccess() {
 			return;
 		}
 	}
+	currentRun.terminal.finish();
 	currentRun.sent = true;
 	postProgress(100);
 	self.postMessage({ results: true });
@@ -173,6 +236,7 @@ function finishSuccess() {
 
 function finishError(error) {
 	if (!currentRun || currentRun.sent) return;
+	currentRun.terminal.finish();
 	currentRun.sent = true;
 	const fallbackMessage = error?.message || String(error || 'Octave execution failed');
 	self.postMessage({ error: currentRun.userError || fallbackMessage });
@@ -226,6 +290,7 @@ self.onmessage = async (event) => {
 	} = event.data || {};
 
 	currentRun = {
+		terminal: terminalWriter(),
 		hadExecutionError: false,
 		diagnose: !!diagnose,
 		sent: false,
@@ -264,6 +329,8 @@ self.onmessage = async (event) => {
 				const match = filePaths.find((filePath) => basename(filePath) === fileName);
 				return assetUrl(runtimeBaseUrl, assetVersion, match || `bin/${fileName}`);
 			},
+			stdout: (byte) => currentRun.terminal.write('stdout', byte),
+			stderr: (byte) => currentRun.terminal.write('stderr', byte),
 			print: outputLine,
 			printErr(text) {
 				const message = String(text);
