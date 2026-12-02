@@ -428,20 +428,26 @@ self.onmessage = async (event: { data: any }) => {
 						exports: { memory: WebAssembly.Memory; _initialize?: () => unknown };
 					}
 				);
-				if (typeof exportsObject.main === 'function') {
+				if (typeof exportsObject.main === 'function' && exportsObject.main.length === 0) {
 					const result = (exportsObject.main as () => unknown)();
 					if (typeof result === 'number' || typeof result === 'bigint') {
 						postMessage({ output: `main=${String(result)}\n` });
 						printed = true;
 					}
 				}
-			} else if (typeof exportsObject._start === 'function') {
+			} else if (
+				typeof exportsObject._start === 'function' &&
+				exportsObject._start.length === 0
+			) {
 				const result = (exportsObject._start as () => unknown)();
 				if (typeof result === 'number' || typeof result === 'bigint') {
 					postMessage({ output: `_start=${String(result)}\n` });
 					printed = true;
 				}
-			} else if (typeof exportsObject.main === 'function') {
+			} else if (
+				typeof exportsObject.main === 'function' &&
+				exportsObject.main.length === 0
+			) {
 				const result = (exportsObject.main as () => unknown)();
 				if (typeof result === 'number' || typeof result === 'bigint') {
 					postMessage({ output: `main=${String(result)}\n` });
@@ -449,7 +455,8 @@ self.onmessage = async (event: { data: any }) => {
 				}
 			} else {
 				for (const [name, value] of Object.entries(exportsObject)) {
-					if (name.startsWith('_') || typeof value !== 'function') continue;
+					if (name.startsWith('_') || typeof value !== 'function' || value.length !== 0)
+						continue;
 					try {
 						const result = (value as () => unknown)();
 						if (typeof result === 'number' || typeof result === 'bigint') {

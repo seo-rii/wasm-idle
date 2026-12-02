@@ -144,9 +144,9 @@ export async function executeBrowserWatArtifact(
 		const instance = await WebAssembly.instantiate(compiledModule, options.imports || {});
 		const exports = instance.exports;
 		const preferredExportName =
-			typeof exports._start === 'function'
+			typeof exports._start === 'function' && exports._start.length === 0
 				? '_start'
-				: typeof exports.main === 'function'
+				: typeof exports.main === 'function' && exports.main.length === 0
 					? 'main'
 					: '';
 		let printed = false;
@@ -160,7 +160,8 @@ export async function executeBrowserWatArtifact(
 			}
 		} else {
 			for (const [name, value] of Object.entries(exports)) {
-				if (name.startsWith('_') || typeof value !== 'function') continue;
+				if (name.startsWith('_') || typeof value !== 'function' || value.length !== 0)
+					continue;
 				try {
 					const result = (value as () => unknown)();
 					if (typeof result === 'number' || typeof result === 'bigint') {

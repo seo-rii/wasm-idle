@@ -41,6 +41,17 @@ describe('WASM worker', () => {
 		]);
 	});
 
+	it('skips exports that require arguments', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: { code: 'AGFzbQEAAAABBgFgAX8BfwMCAQAHEgEObmVlZHNfYXJndW1lbnQAAAoGAQQAIAAL' }
+		});
+		const messages = (globalThis as any).postMessage.mock.calls.map(
+			([message]: [any]) => message
+		);
+		expect(messages).toContainEqual({ output: 'exports: needs_argument\n' });
+	});
+
 	it('loads and executes zero-argument exports from a real WebAssembly binary', async () => {
 		await import('./wasm');
 		await (globalThis as any).self.onmessage({

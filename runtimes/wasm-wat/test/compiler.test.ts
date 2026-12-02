@@ -71,3 +71,11 @@ describe('wasm-wat compiler runtime', () => {
 		expect(result.stderr).toContain('unexpected token');
 	});
 });
+
+it('skips exports that require arguments', async () => {
+	const compiled = await compileWat({
+		code: '(module (func (export "needs_argument") (param i32) (result i32) local.get 0))'
+	});
+	const result = await executeBrowserWatArtifact(compiled.artifact!);
+	expect(result.stdout).toBe('exports: needs_argument\n');
+});
