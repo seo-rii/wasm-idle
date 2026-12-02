@@ -56,11 +56,31 @@ export interface RuntimeJsonFetchOptions {
 	signal?: AbortSignal;
 }
 
+function appendChunk(
+	bytes: Uint8Array<ArrayBuffer>,
+	offset: number,
+	chunk: Uint8Array,
+	limit: number,
+	initialCapacity: number
+) {
+	const end = offset + chunk.byteLength;
+	if (end > bytes.length) {
+		const grown = new Uint8Array(
+			Math.min(limit, Math.max(end, bytes.length * 2, initialCapacity))
+		);
+		if (offset) grown.set(bytes.subarray(0, offset));
+		bytes = grown;
+	}
+	bytes.set(chunk, offset);
+	return bytes;
+}
+
 async function readBoundedDecompressionStream(
 	stream: ReadableStream<Uint8Array>,
 	assetUrl: string | URL,
 	maxOutputBytes: number,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	reserveBytes = 0
 ) {
 	const reader = stream.getReader();
 	const abortSignal = signal;
@@ -91,7 +111,7 @@ async function readBoundedDecompressionStream(
 				abortSignal.addEventListener('abort', cancelOnAbort, { once: true });
 			})
 		: undefined;
-	let bytes = new Uint8Array(Math.min(DEFAULT_DECOMPRESSION_BUFFER_BYTES, maxOutputBytes));
+	let bytes = new Uint8Array(0);
 	let receivedLength = 0;
 	let completed = false;
 	let result!: Uint8Array;
@@ -112,16 +132,13 @@ async function readBoundedDecompressionStream(
 					`Runtime asset ${assetUrl} decompressed size exceeds the ${maxOutputBytes} byte limit`
 				);
 			}
-			if (nextLength > bytes.byteLength) {
-				const nextCapacity = Math.min(
-					maxOutputBytes,
-					Math.max(nextLength, Math.max(bytes.byteLength * 2, 1))
-				);
-				const grown = new Uint8Array(nextCapacity);
-				grown.set(bytes.subarray(0, receivedLength));
-				bytes = grown;
-			}
-			bytes.set(value, receivedLength);
+			bytes = appendChunk(
+				bytes,
+				receivedLength,
+				value,
+				maxOutputBytes,
+				reserveBytes || DEFAULT_DECOMPRESSION_BUFFER_BYTES
+			);
 			receivedLength = nextLength;
 		}
 		throwIfRuntimeAssetAborted(abortSignal);
@@ -165,14 +182,30 @@ function resolveRuntimeAssetUrl(name: string) {
 	return resolvedUrl;
 }
 
-function readContentLength(response: Response) {
-	const value = response.headers.get('Content-Length');
-	if (value === null) return 0;
-	const contentLength = Number(value);
-	if (!/^\d+$/u.test(value) || !Number.isSafeInteger(contentLength)) {
-		throw new Error('Runtime asset has an invalid Content-Length');
+function readContentLength(
+	response: Response,
+	url: string | URL,
+	limit: number,
+	signal?: AbortSignal,
+	label = 'size'
+) {
+	let length: number;
+	try {
+		throwIfRuntimeAssetAborted(signal);
+		const value = response.headers.get('Content-Length');
+		if (value === null) return 0;
+		length = Number(value);
+		if (!/^\d+$/u.test(value) || !Number.isSafeInteger(length))
+			throw new Error('Runtime asset has an invalid Content-Length');
+	} catch (error) {
+		cancelResponseBody(response, error);
+		throw error;
 	}
-	return contentLength;
+	if (length > limit) {
+		cancelResponseBody(response);
+		throw new Error(`Runtime asset ${url} ${label} exceeds the ${limit} byte limit`);
+	}
+	return length;
 }
 
 function throwIfRuntimeAssetAborted(signal?: AbortSignal) {
@@ -190,24 +223,10 @@ async function readResponseBytes(
 	assetUrl: string | URL,
 	maxOutputBytes: number,
 	progress?: ProgressSink,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	reserveBytes = 0
 ) {
-	if (signal?.aborted) {
-		const reason = runtimeAbortReason(signal);
-		cancelResponseBody(response, reason);
-		throw reason;
-	}
-	let contentLength: number;
-	try {
-		contentLength = readContentLength(response);
-	} catch (error) {
-		cancelResponseBody(response, error);
-		throw error;
-	}
-	if (contentLength > maxOutputBytes) {
-		cancelResponseBody(response);
-		throw new Error(`Runtime asset ${assetUrl} size exceeds the ${maxOutputBytes} byte limit`);
-	}
+	const contentLength = readContentLength(response, assetUrl, maxOutputBytes, signal);
 	if (!response.body) {
 		const bytes = new Uint8Array(
 			await waitForRuntimeAssetOperation(response.arrayBuffer(), signal)
@@ -257,7 +276,9 @@ async function readResponseBytes(
 	let releaseFailure: { error: unknown } | undefined;
 	try {
 		bytes = new Uint8Array(
-			Math.min(maxOutputBytes, contentLength || DEFAULT_DECOMPRESSION_BUFFER_BYTES)
+			reserveBytes
+				? 0
+				: Math.min(maxOutputBytes, contentLength || DEFAULT_DECOMPRESSION_BUFFER_BYTES)
 		);
 		while (true) {
 			throwIfRuntimeAssetAborted(abortSignal);
@@ -276,16 +297,7 @@ async function readResponseBytes(
 				cancelReader(error);
 				throw error;
 			}
-			if (nextLength > bytes.byteLength) {
-				const nextCapacity = Math.min(
-					maxOutputBytes,
-					Math.max(nextLength, Math.max(bytes.byteLength * 2, 1))
-				);
-				const grown = new Uint8Array(nextCapacity);
-				grown.set(bytes.subarray(0, receivedLength));
-				bytes = grown;
-			}
-			bytes.set(value, receivedLength);
+			bytes = appendChunk(bytes, receivedLength, value, maxOutputBytes, reserveBytes);
 			receivedLength = nextLength;
 			if (contentLength > 0) progress?.set?.(receivedLength / contentLength);
 		}
@@ -437,26 +449,16 @@ async function readGzipResponse(
 	assetUrl: URL,
 	maxOutputBytes: number,
 	progress?: ProgressSink,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	reserveBytes = 0
 ) {
-	if (signal?.aborted) {
-		const reason = runtimeAbortReason(signal);
-		cancelResponseBody(response, reason);
-		throw reason;
-	}
-	let contentLength: number;
-	try {
-		contentLength = readContentLength(response);
-	} catch (error) {
-		cancelResponseBody(response, error);
-		throw error;
-	}
-	if (contentLength > maxOutputBytes) {
-		cancelResponseBody(response);
-		throw new Error(
-			`Runtime asset ${assetUrl} download size exceeds the ${maxOutputBytes} byte limit`
-		);
-	}
+	const contentLength = readContentLength(
+		response,
+		assetUrl,
+		maxOutputBytes,
+		signal,
+		'download size'
+	);
 	if (!response.body) {
 		const source = new Uint8Array(
 			await waitForRuntimeAssetOperation(response.arrayBuffer(), signal)
@@ -626,7 +628,8 @@ async function readGzipResponse(
 			output,
 			assetUrl,
 			maxOutputBytes,
-			signal
+			signal,
+			reserveBytes
 		);
 		progress?.set?.(1);
 		return result;
@@ -673,7 +676,8 @@ const readBufferInternal = async (
 	progress?: ProgressSink,
 	maxOutputBytes = DEFAULT_MAX_DECOMPRESSED_ASSET_BYTES,
 	signal?: AbortSignal,
-	fetchImpl?: typeof fetch
+	fetchImpl?: typeof fetch,
+	receipt?: { bytes: number }
 ) => {
 	if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0) {
 		throw new Error('Runtime asset byte limit must be a non-negative safe integer');
@@ -728,23 +732,31 @@ const readBufferInternal = async (
 				cancelResponseBody(response);
 				throw new Error(`Failed to load runtime asset ${resolvedUrl}: ${response.status}`);
 			}
+			// Pin-based uncached reads can reserve the receipt size on the first output chunk.
+			const reserveBytes =
+				signal && receipt?.bytes === maxOutputBytes && maxOutputBytes <= 64 * 1024 * 1024
+					? maxOutputBytes
+					: 0;
 			if (resolvedUrl.pathname.endsWith('.gz')) {
 				return await readGzipResponse(
 					response,
 					resolvedUrl,
 					maxOutputBytes,
 					progress,
-					signal
+					signal,
+					reserveBytes
 				);
 			}
+			const zipped = resolvedUrl.pathname.endsWith('.zip');
 			const source = await readResponseBytes(
 				response,
 				resolvedUrl,
 				maxOutputBytes,
 				progress,
-				signal
+				signal,
+				zipped ? 0 : reserveBytes
 			);
-			if (resolvedUrl.pathname.endsWith('.zip')) {
+			if (zipped) {
 				return await unzipFirstFile(source, resolvedUrl, maxOutputBytes, signal);
 			}
 			return source;
@@ -764,15 +776,23 @@ const readBufferInternal = async (
 	return data;
 };
 
-/** Return private bytes with an exact-sized backing buffer. */
+/** An optional receipt hints at the decoded size for uncached reads. Callers verify its size and digest. */
 export const readBuffer = async (
 	name: string,
 	progress?: ProgressSink,
 	maxOutputBytes = DEFAULT_MAX_DECOMPRESSED_ASSET_BYTES,
 	signal?: AbortSignal,
-	fetchImpl?: typeof fetch
+	fetchImpl?: typeof fetch,
+	receipt?: { bytes: number }
 ) => {
-	const data = await readBufferInternal(name, progress, maxOutputBytes, signal, fetchImpl);
+	const data = await readBufferInternal(
+		name,
+		progress,
+		maxOutputBytes,
+		signal,
+		fetchImpl,
+		receipt
+	);
 	throwIfRuntimeAssetAborted(signal);
 	const buffer = data.buffer;
 	if (signal && buffer instanceof ArrayBuffer && data.byteLength === buffer.byteLength)

@@ -43,9 +43,14 @@ function createLoader(options: {
 	compile?: (bytes: BufferSource) => Promise<WebAssembly.Module>;
 } = {}) {
 	const copies: number[] = [];
+	const allocations: number[] = [];
 	const requests: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
 	const compileInputs: Uint8Array[] = [];
 	const trackedArray = new Proxy(Uint8Array, {
+		construct(target, args) {
+			if (typeof args[0] === 'number') allocations.push(args[0]);
+			return Reflect.construct(target, args);
+		},
 		get(target, key, receiver) {
 			if (key !== 'from') return Reflect.get(target, key, receiver);
 			return (input: Uint8Array) => {
@@ -75,7 +80,7 @@ function createLoader(options: {
 		if (name === 'fflate') return { unzipSync };
 		throw new Error(`Unexpected loader dependency: ${name}`);
 	}, module);
-	return { api: module.exports as Loader, copies, requests, compileInputs };
+	return { api: module.exports as Loader, copies, allocations, requests, compileInputs };
 }
 
 async function answer(module: WebAssembly.Module) {
@@ -172,6 +177,110 @@ describe('Wasm compilation buffer ownership', () => {
 		);
 		assert.deepEqual(result, wasm);
 		assert.equal(result.buffer.byteLength, wasm.length);
+	});
+
+	it.each(['raw', 'gzip', 'http-decoded gzip'])(
+		'allocates the known decoded %s size once for a chunked response',
+		async (delivery) => {
+			const contents = new Uint8Array(256 * 1024 + 3).fill(42);
+			const input = delivery === 'gzip' ? gzipSync(contents) : contents;
+			const { api, allocations, copies } = createLoader({
+				fetch: async () =>
+					new Response(
+						new ReadableStream({
+							start(controller) {
+								for (let i = 0; i < input.length; i += 16 * 1024)
+									controller.enqueue(input.subarray(i, i + 16 * 1024));
+								controller.close();
+							}
+						})
+					)
+			});
+			const asset = delivery === 'raw' ? url : `${url}.gz`;
+			const result = await api.readBuffer(
+				asset,
+				undefined,
+				contents.length,
+				new AbortController().signal,
+				undefined,
+				{ bytes: contents.length }
+			);
+			assert.deepEqual(result, contents);
+			assert.equal(result.buffer.byteLength, contents.length);
+			assert.deepEqual(
+				allocations.filter((size) => size > 0),
+				[contents.length]
+			);
+			assert.deepEqual(copies, []);
+		}
+	);
+
+	it.each([url, `${url}.gz`])(
+		'bounds reservations and returns only the bytes received from %s',
+		async (asset) => {
+			const { api, allocations } = createLoader();
+			const expected = 256 * 1024;
+			const signal = new AbortController().signal;
+			const read = (limit: number, signal?: AbortSignal, receipt?: { bytes: number }) =>
+				api.readBuffer(asset, undefined, limit, signal, undefined, receipt);
+			const short = await read(expected, signal, { bytes: expected });
+			assert.deepEqual(short, wasm);
+			assert.equal(short.buffer.byteLength, wasm.length);
+			assert(allocations.includes(expected));
+
+			allocations.length = 0;
+			const overReservationLimit = 64 * 1024 * 1024 + 1;
+			const results = await Promise.all([
+				read(expected, signal),
+				read(overReservationLimit, signal, { bytes: overReservationLimit }),
+				read(expected, signal, { bytes: expected + 1 }),
+				read(expected, undefined, { bytes: expected })
+			]);
+			for (const result of results) {
+				assert.deepEqual(result, wasm);
+				assert.equal(result.buffer.byteLength, wasm.length);
+			}
+			assert(allocations.every((size) => size < expected));
+		}
+	);
+
+	it('keeps the decoded byte ceiling when reserving from a receipt', async () => {
+		const limit = 256 * 1024;
+		const compressed = gzipSync(new Uint8Array(limit + 1));
+		const { api } = createLoader({ fetch: async () => new Response(compressed) });
+		await assert.rejects(
+			api.readBuffer(`${url}.gz`, undefined, limit, new AbortController().signal, undefined, {
+				bytes: limit
+			}),
+			/byte limit/
+		);
+	});
+
+	it('can cancel a stalled read before reserving the known output size', async () => {
+		const reading = deferred<void>();
+		const controller = new AbortController();
+		const expected = 256 * 1024;
+		const { api, allocations } = createLoader({
+			fetch: async () =>
+				new Response(
+					new ReadableStream(
+						{
+							pull() {
+								reading.resolve();
+							}
+						},
+						{ highWaterMark: 0 }
+					)
+				)
+		});
+		const pending = api.readBuffer(url, undefined, expected, controller.signal, undefined, {
+			bytes: expected
+		});
+		const reason = new Error('cancel before receiving bytes');
+		await Promise.race([reading.promise, pending]);
+		controller.abort(reason);
+		await assert.rejects(pending, (error) => error === reason);
+		assert(!allocations.includes(expected));
 	});
 
 	it.each([url, `${url}.gz`])(

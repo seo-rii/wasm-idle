@@ -167,7 +167,8 @@ export async function createGccCompiler(
 							undefined,
 							receipt.bytes,
 							downloadSignal,
-							fetchImpl
+							fetchImpl,
+							receipt
 						);
 						await waitForRuntimeAssetOperation(
 							verifyRuntimeAssetIntegrity({ asset: url, bytes, expected: receipt }),
@@ -296,7 +297,14 @@ export async function createGccCompiler(
 		const files = new Map<string, Uint8Array>();
 		for (const receipt of receipts) {
 			const url = new URL(receipt.path, manifestUrl).href;
-			const bytes = await readBuffer(url, undefined, receipt.bytes, signal, fetchImpl);
+			const bytes = await readBuffer(
+				url,
+				undefined,
+				receipt.bytes,
+				signal,
+				fetchImpl,
+				receipt
+			);
 			await verifyRuntimeAssetIntegrity({ asset: url, bytes, expected: receipt });
 			if (disposed) throw new Error('GCC compiler is disposed');
 			files.set(`${gccStdModulesDirectory}/${receipt.path.split('/').at(-1)!}`, bytes);
