@@ -237,7 +237,8 @@ export async function executeBrowserLuaArtifact(
 		options.stderr?.(chunk);
 	};
 
-	const factory = getLuaFactory(options.wasmUrl);
+	// Wasmoon stores its filesystem on the factory rather than the Lua state.
+	const factory = new LuaFactory(normalizeWasmUrl(options.wasmUrl));
 	const lua = await factory.createEngine();
 	try {
 		lua.global.set('print', (...values: unknown[]) => {
