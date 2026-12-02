@@ -1015,7 +1015,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-objectivec/libgnustep-base.o.gz": {"sha256":"95fa3a5817a2a5c5b5f2073f1256886123259da0b492a2aa7d13058c5a5fb748","bytes":4060570,"encoding":"gzip","mediaType":"application/octet-stream","uncompressedSha256":"4022983db158350fe82ccd8c6eaf1c9e1305ee9233a6d7e3f9d5508a4f937aa7","uncompressedBytes":13557664},
 		"wasm-objectivec/libobjc.a": {"sha256":"1dde20d4ce78eed271ab725062ef25f1923b20d51384943c9b8f7177eb1fc2d9","bytes":190272,"mediaType":"application/octet-stream"},
 		"wasm-objectivec/runtime-build.json": {"sha256":"22a061daaabdf7301b1edffa20c31b6b6f677fc177899f41896c8fd5cefe9bac","bytes":2602,"mediaType":"application/json"},
-		"wasm-octave/runner-worker.js": {"sha256":"6efb48c22da84b1bbf627534b025a8929707406c974cb3a1d453104428945726","bytes":9387,"mediaType":"text/javascript"},
+		"wasm-octave/runner-worker.js": {"sha256":"11769f6b94ca47d57d03c76aed63be97615463ae2a085e2fce3e9dd88dacc3e4","bytes":9373,"mediaType":"text/javascript"},
 		"wasm-octave/runtime/bin/octave-cli-10.3.0": {"sha256":"a4a7bdbb2ee5b4284a34ee76864c591697ed131965b4f0daca1f1777c65e6303","bytes":541430,"mediaType":"application/octet-stream"},
 		"wasm-octave/runtime/bin/octave-cli-10.3.0.js": {"sha256":"a4a7bdbb2ee5b4284a34ee76864c591697ed131965b4f0daca1f1777c65e6303","bytes":541430,"mediaType":"text/javascript","deliveryPath":"wasm-octave/runtime/bin/octave-cli-10.3.0.js.gz"},
 		"wasm-octave/runtime/bin/octave-cli-10.3.0.js.gz": {"sha256":"72c38877ff26778a851125a0d49176e1fc19456e804a452712c093d1533ed378","bytes":124319,"encoding":"gzip","mediaType":"text/javascript","uncompressedSha256":"a4a7bdbb2ee5b4284a34ee76864c591697ed131965b4f0daca1f1777c65e6303","uncompressedBytes":541430},
