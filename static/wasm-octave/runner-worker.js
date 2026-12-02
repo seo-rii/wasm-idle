@@ -155,6 +155,10 @@ function isKnownOctaveShutdownError(value) {
 
 function finishSuccess() {
 	if (!currentRun || currentRun.sent) return;
+	if (currentRun.errorFile && fileExists(self.FS, currentRun.errorFile) && !fileExists(self.FS, currentRun.statusFile)) {
+		finishError(new Error(self.FS.readFile(currentRun.errorFile, { encoding: 'utf8' }) || 'Octave execution failed'));
+		return;
+	}
 	if (currentRun.statusFile && fileExists(self.FS, currentRun.statusFile)) {
 		const status = Number(self.FS.readFile(currentRun.statusFile, { encoding: 'utf8' }));
 		if (status !== 0) {
@@ -232,6 +236,7 @@ self.onmessage = async (event) => {
 	const entry = normalizePath(activePath) || 'main.m';
 	const driver = runDirectory + '/' + basename(entry);
 	const statusFile = runDirectory + '/exit-status';
+	const errorFile = runDirectory + '/uncaught-error';
 	const quote = (text) => "'" + text.replaceAll("'", "''") + "'";
 	try {
 		postProgress(2);
@@ -263,12 +268,6 @@ self.onmessage = async (event) => {
 			printErr(text) {
 				const message = String(text);
 				if (isKnownOctaveShutdownError(message)) return;
-				if (/^error:/i.test(message) || /\b(?:parse|syntax)\s+error\b/i.test(message)) {
-					currentRun.hadExecutionError = true;
-					currentRun.userError = currentRun.userError
-						? `${currentRun.userError}\n${message}`
-						: message;
-				}
 				outputLine(message);
 			},
 			stdin: createStdinReader(buffer, stdin, log),
@@ -326,9 +325,19 @@ warning('off', 'Octave:shadowed-function');
 addpath(${quote(helperDirectory)});
 warning(state.state, 'Octave:shadowed-function');
 clear state;
-source(${quote('/workspace/' + entry)});
+try
+  source(${quote('/workspace/' + entry)});
+  unlink(${quote(errorFile)});
+catch err
+  __wasm_idle_error_file__ = fopen(${quote(errorFile)}, 'w');
+  fputs(__wasm_idle_error_file__, err.message);
+  fclose(__wasm_idle_error_file__);
+  rethrow(err);
+end_try_catch
 `);
 					currentRun.statusFile = statusFile;
+					currentRun.errorFile = errorFile;
+					writeFile(FS, errorFile, 'Octave execution failed');
 					FS.chdir('/workspace');
 					postProgress(20);
 				}
