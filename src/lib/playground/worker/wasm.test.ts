@@ -11,6 +11,20 @@ describe('WASM worker', () => {
 		(globalThis as any).postMessage = vi.fn();
 	});
 
+	it('sizes raw WASI Unicode arguments in UTF-8 bytes', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: {
+				code: 'AGFzbQEAAAABCwJgAn9/AX9gAAF/AikBFndhc2lfc25hcHNob3RfcHJldmlldzEOYXJnc19zaXplc19nZXQAAAMCAQEFAwEAAQcRAgZtZW1vcnkCAARtYWluAAEKEAEOAEEAQQQQABpBBCgCAAs=',
+				args: ['abc', '한글']
+			}
+		});
+		const messages = (globalThis as any).postMessage.mock.calls.map(
+			([message]: [any]) => message
+		);
+		expect(messages).toContainEqual({ output: 'main=11\n' });
+	});
+
 	it('loads and executes zero-argument exports from a real WebAssembly binary', async () => {
 		await import('./wasm');
 		await (globalThis as any).self.onmessage({
