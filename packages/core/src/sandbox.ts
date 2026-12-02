@@ -229,7 +229,7 @@ const workspaceTextEncoder = new TextEncoder();
 // A broken adapter must never keep an otherwise usable binding permanently busy.
 const cancellationGraceMs = 1_000;
 
-function snapshotExecutionInputs<T extends SandboxExecutionOptions | ExecutionRequest>(
+export function snapshotExecutionInputs<T extends SandboxExecutionOptions | ExecutionRequest>(
 	options: T
 ): T {
 	const snapshot = { ...options };

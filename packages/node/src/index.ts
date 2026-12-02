@@ -1,5 +1,6 @@
 import {
 	createPlaygroundBinding,
+	snapshotExecutionInputs,
 	RuntimeConfigurationError,
 	type BoundSandbox,
 	type ExecutionRequest,
@@ -114,6 +115,20 @@ function reportNodeError(error: unknown, stderr: (chunk: string) => void): strin
 }
 
 export async function runWasmIdleInNode(options: NodeRunOptions): Promise<NodeRunResult> {
+	const execution = snapshotExecutionInputs(options.executionOptions ?? {});
+	options = {
+		...options,
+		args: options.args?.slice(),
+		executionOptions: {
+			...execution,
+			limits: execution.limits && { ...execution.limits },
+			workspaceLimits: execution.workspaceLimits && { ...execution.workspaceLimits },
+			workspaceFiles: execution.workspaceFiles?.map(file => ({
+				...file,
+				content: typeof file.content === 'string' ? file.content : Uint8Array.from(file.content)
+			}))
+		}
+	};
 	const sandbox = await loadBoundSandbox(options);
 	const stdout = options.stdout || ((chunk: string) => process.stdout.write(chunk));
 	const stderr = options.stderr || ((chunk: string) => process.stderr.write(chunk));
