@@ -484,6 +484,33 @@ describe('createAdapterDebugSessionController', () => {
 		expect(controller.error).toBe(currentFailure);
 	});
 
+	it('preserves the selected thread and frame for a secondary hinted stop', async () => {
+		const adapter = new FakeDebugAdapter();
+		adapter.threadsHandler = async () => [
+			{ id: 1, name: 'one' },
+			{ id: 2, name: 'two' }
+		];
+		adapter.stackTraceHandler = async (thread) =>
+			[0, 1].map((i) => ({ id: thread * 10 + i, name: 'frame', line: 1, column: 1 }));
+		const controller = createAdapterDebugSessionController(adapter);
+		adapter.emit({ type: 'stopped', reason: 'step', threadId: 1, preserveFocusHint: true });
+		await vi.waitFor(() => expect(controller.selectedFrameId).toBe(10));
+		await controller.selectFrame(11);
+		adapter.emit({
+			type: 'stopped',
+			reason: 'breakpoint',
+			threadId: 2,
+			preserveFocusHint: true
+		});
+		await Promise.resolve();
+		expect(controller.selectedThreadId).toBe(1);
+		expect(controller.selectedFrameId).toBe(11);
+		expect(controller.stoppedReason).toBe('step');
+		adapter.emit({ type: 'stopped', reason: 'breakpoint', threadId: 2 });
+		await vi.waitFor(() => expect(controller.selectedFrameId).toBe(20));
+		controller.dispose();
+	});
+
 	it('refreshes started threads without requiring another stopped event', async () => {
 		const adapter = new FakeDebugAdapter();
 		const threads = [{ id: 1, name: 'main' }];
