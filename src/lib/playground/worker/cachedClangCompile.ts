@@ -155,14 +155,20 @@ worker.onmessage = async ({ data }) => {
 				}
 			});
 		const stdout = output.join('');
-		worker.postMessage({
-			type: 'compiled',
-			artifact,
-			stdout,
-			diagnostics: extractCompilerDiagnostics(stdout),
-			stderr: '',
-			...buildingPrecompiledHeader(runtime)
-		});
+		// compileArtifact returns owned bytes. Transfer only a complete, unshared buffer.
+		const bytes = artifact.bytes;
+		const buffer = ArrayBuffer.isView(bytes) ? bytes.buffer : bytes;
+		worker.postMessage(
+			{
+				type: 'compiled',
+				artifact,
+				stdout,
+				diagnostics: extractCompilerDiagnostics(stdout),
+				stderr: '',
+				...buildingPrecompiledHeader(runtime)
+			},
+			buffer instanceof ArrayBuffer && bytes.byteLength === buffer.byteLength ? [buffer] : []
+		);
 	} catch (error) {
 		if (outputLimitError) return;
 		const stdout = output.join('');

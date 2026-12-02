@@ -347,6 +347,30 @@ describe('BrowserClangRuntime precompiled headers', () => {
 });
 
 describe('PCH content fingerprints', () => {
+	it('hashes exactly the visible bytes and snapshots them before returning', async () => {
+		const original = Uint8Array.of(0, 97, 98, 99, 0);
+		const visible = original.subarray(1, 4);
+		const digest = vi.spyOn(crypto.subtle, 'digest');
+		try {
+			const result = fingerprintPrecompiledHeaderBytes(visible);
+			visible.fill(0);
+			expect(await result).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+			expect((digest.mock.calls[0][1] as Uint8Array).buffer).toBe(original.buffer);
+		} finally {
+			digest.mockRestore();
+		}
+	});
+
+	it('also fingerprints views backed by shared or resizable memory', async () => {
+		for (const buffer of [new SharedArrayBuffer(5), new ArrayBuffer(5, { maxByteLength: 10 })]) {
+			const bytes = new Uint8Array(buffer, 1, 3);
+			bytes.set([97, 98, 99]);
+			await expect(fingerprintPrecompiledHeaderBytes(bytes)).resolves.toBe(
+				'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+			);
+		}
+	});
+
 	it('uses the loaded compiler Module digest without another cancellable download', async () => {
 		const compiler = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
 		const changedCompiler = Uint8Array.of(...compiler, 0, 2, 1, 120);
