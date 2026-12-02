@@ -120,3 +120,8 @@ it("support base64url in the browser Buffer implementation", async () => {
 	const result = await run("console.log(Buffer.from('a2V5','base64url').toString(),Buffer.byteLength('a2V5','base64url'),Buffer.from([251,255]).toString('base64url'));", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "key 3 -_8\n", exitCode: 0 });
 });
+
+it("return byte offsets for reverse UTF-16 Buffer searches", async () => {
+	const result = await run("const b=Buffer.from('abcb','utf16le');console.log(b.indexOf('b',0,'utf16le'),b.lastIndexOf('b',undefined,'utf16le'));", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "2 6\n", exitCode: 0 });
+});

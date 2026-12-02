@@ -26,6 +26,15 @@ diff --git a/index.js b/index.js
        case 'base64':
          return base64Slice(this, start, end)
  
+@@ -804,7 +808,7 @@
+           break
+         }
+       }
+-      if (found) return i
++      if (found) return i * indexSize
+     }
+   }
+ 
 @@ -917,6 +921,7 @@
          return asciiWrite(this, string, offset, length)
  
