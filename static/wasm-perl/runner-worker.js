@@ -618,13 +618,47 @@ function mountWorkspaceFiles(module, files, activePath) {
 	}
 }
 
+function createTerminalWriter(postOutput) {
+	const decoders = {
+		stdout: new TextDecoder('utf-8', { ignoreBOM: true }),
+		stderr: new TextDecoder('utf-8', { ignoreBOM: true })
+	};
+	const bytes = new Uint8Array(4096);
+	let channel = 'stdout';
+	let length = 0;
+	const flush = (end = false) => {
+		if (!length && !end) return;
+		const text = decoders[channel].decode(bytes.subarray(0, length), { stream: !end });
+		length = 0;
+		if (text) postOutput(text);
+	};
+	return {
+		write(nextChannel, byte) {
+			if (nextChannel !== channel) {
+				flush();
+				channel = nextChannel;
+			}
+			if (byte === null) {
+				flush(true);
+				return;
+			}
+			bytes[length++] = byte;
+			if (byte === 10 || length === bytes.length) flush();
+		},
+		flush,
+		finish() {
+			flush();
+			for (const decoder of Object.values(decoders)) {
+				const tail = decoder.decode();
+				if (tail) postOutput(tail);
+			}
+		}
+	};
+}
+
 function createHostModule(runtimePreflight, code, args, stdinReader, activePath, workspaceFiles, settle) {
 	let exitStatus;
-	const stdout = new TextDecoder('utf-8', { ignoreBOM: true });
-	const stderr = new TextDecoder('utf-8', { ignoreBOM: true });
-	const writeByte = (decoder, byte) => {
-		postOutput(byte === null ? decoder.decode() : decoder.decode(Uint8Array.of(byte), { stream: true }));
-	};
+	const terminal = createTerminalWriter(postOutput);
 	const dataBuffer = runtimePreflight.dataBytes.slice().buffer;
 	const module = {
 		noInitialRun: true,
@@ -646,17 +680,22 @@ function createHostModule(runtimePreflight, code, args, stdinReader, activePath,
 			return dataBuffer;
 		},
 		print(text) {
+			terminal.flush();
 			postOutput(normalizeOutput(String(text)));
 		},
 		printErr(text) {
+			terminal.flush();
 			postOutput(normalizeOutput(String(text)));
 		},
-		stdin: stdinReader,
+		stdin() {
+			terminal.flush();
+			return stdinReader();
+		},
 		stdout(byte) {
-			writeByte(stdout, byte);
+			terminal.write('stdout', byte);
 		},
 		stderr(byte) {
-			writeByte(stderr, byte);
+			terminal.write('stderr', byte);
 		},
 		onExit(status) {
 			exitStatus = status;
@@ -676,18 +715,18 @@ function createHostModule(runtimePreflight, code, args, stdinReader, activePath,
 				if (parts.length) module.FS_createPath('/', parts.join('/'), true, true);
 				module.FS_createDataFile(directory, name, encoder.encode(code), true, true);
 				const fileName = activePath;
-				const result = module.callMain([fileName, ...args]);
+				// The shipped glue resets this during startup; make the script's exit observable.
+				module.noExitRuntime = false;
+				const result = module.callMain(['--', fileName, ...args]);
 				const status = exitStatus ?? result;
-				postOutput(stdout.decode());
-				postOutput(stderr.decode());
+				terminal.finish();
 				if (typeof status === 'number' && status !== 0) {
 					settle.reject(new Error(`Perl exited with status ${status}.`));
 					return;
 				}
 				settle.resolve();
 			} catch (error) {
-				postOutput(stdout.decode());
-				postOutput(stderr.decode());
+				terminal.finish();
 				settle.reject(error);
 			}
 		}
