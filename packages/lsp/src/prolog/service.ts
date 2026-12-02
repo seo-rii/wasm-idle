@@ -127,7 +127,7 @@ function validatePrologWorkerConfig(config: PrologWorkerOptions): string | null 
 }
 
 const wordAt = (text: string, position: LspPosition) => {
-	const line = text.split('\n')[position.line] || '';
+	const line = text.split(/\r\n|[\r\n]/u)[position.line] || '';
 	const character = Math.max(0, Math.min(position.character, line.length));
 	const operator =
 		line.slice(character, character + 2).match(/^[:?]-/u) ??
