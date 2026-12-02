@@ -184,6 +184,11 @@ globalThis.importScripts = (scriptUrl) => {
     while (module.HEAPU8[end] !== 0) end += 1;
     const source = new TextDecoder().decode(module.HEAPU8.subarray(pointer, end));
     parentPort.postMessage({ harnessRunnerSource: source });
+    if (harnessMode === 'output-bytes') {
+      for (const byte of [0xef,0xbb,0xbf,0,0xf0,0x9f,0x99,0x82,0xe2]) module.stdout(byte);
+      module.stdout(null);
+      return 1;
+    }
     if (harnessMode === 'success-stderr' || harnessMode === 'failed-eval') {
       for (const byte of Buffer.from('diagnostic\\n')) module.stderr(byte);
       return harnessMode === 'failed-eval' ? 0 : 1;
@@ -302,6 +307,12 @@ describe('Julia runner worker', () => {
 		expect(success.map((message) => message.output || '').join('')).toBe('diagnostic\n');
 		const failure = await runHarness(executionRequest({ harnessMode: 'failed-eval' }));
 		expect(terminalMessage(failure)).toEqual({ error: 'diagnostic' });
+	});
+
+	it('preserves BOM, NUL and split UTF-8 and flushes an incomplete final sequence', async () => {
+		const messages = await runHarness(executionRequest({ harnessMode: 'output-bytes' }));
+		expect(terminalMessage(messages)).toEqual({ results: true });
+		expect(messages.map((message) => message.output || '').join('')).toBe('\uFEFF\0🙂\uFFFD');
 	});
 
 	it('keeps the canonical graph, legacy aliases, full generated profile, and runner pin current', async () => {

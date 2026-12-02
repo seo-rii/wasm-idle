@@ -634,7 +634,7 @@ function postOutputChunk(output) {
 }
 
 function createCharOutput(lines, onChunk = () => {}) {
-	const decoder = new TextDecoder();
+	const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	let line = '';
 	const flush = () => {
 		const tail = decoder.decode();
@@ -648,7 +648,6 @@ function createCharOutput(lines, onChunk = () => {}) {
 			flush();
 			return;
 		}
-		if (value === 0) return;
 		const text = decoder.decode(Uint8Array.of(value), { stream: true });
 		if (text) {
 			line += text;
