@@ -15,8 +15,8 @@ class FixtureWorker {
 	constructor() {
 		FixtureWorker.instances.push(this);
 	}
-	postMessage(message: Record<string, unknown>) {
-		message = structuredClone(message);
+	postMessage(message: Record<string, unknown>, transfer: ArrayBuffer[] = []) {
+		message = structuredClone(message, { transfer });
 		this.messages.push(message);
 		if (message.type === 'initialize')
 			queueMicrotask(() =>
@@ -63,17 +63,32 @@ describe('GCC Worker ownership and cancellation', () => {
 		'sends only the requested bytes of a %p workspace view',
 		async (BufferType) => {
 			const compiler = await createCrossGccWorker(options);
+			const transport = FixtureWorker.instances[0];
+			const post = vi.spyOn(transport, 'postMessage');
 			const storage = new Uint8Array(new BufferType(65536));
 			const contents = storage.subarray(1, 3);
 			contents.set([42, 7]);
-			const pending = compiler.compile({ code: '', files: [{ path: 'config.h', contents }] });
+			const pending = compiler.compile({
+				code: '',
+				files: [
+					{ path: 'config.h', contents },
+					{ path: 'alias.h', contents },
+					{ path: 'full.h', contents: storage }
+				]
+			});
 			contents.fill(24);
-			const message = FixtureWorker.instances[0].messages.at(-1)!;
-			const request = message.request as WasiGccCompileRequest;
+			const transfer = post.mock.calls[0][1]!;
+			// Shared buffers always need a private snapshot. Whole ordinary buffers stay caller-owned.
+			expect(transfer).toHaveLength(BufferType === SharedArrayBuffer ? 3 : 2);
+			expect(transfer.every((buffer) => buffer.byteLength === 0)).toBe(true);
+			expect(storage.byteLength).toBe(65536);
+			const request = transport.messages.at(-1)!.request as WasiGccCompileRequest;
 			const received = request.files![0].contents as Uint8Array;
 			expect(received).toEqual(Uint8Array.of(42, 7));
 			expect(received.buffer.byteLength).toBe(2);
 			expect(received.buffer).toBeInstanceOf(ArrayBuffer);
+			expect(request.files![1].contents).toEqual(received);
+			expect((request.files![2].contents as Uint8Array).subarray(1, 3)).toEqual(received);
 			compiler.dispose();
 			await expect(pending).rejects.toThrow(/disposed/u);
 		}
@@ -530,6 +545,7 @@ describe('GCC Worker ownership and cancellation', () => {
 		const pending = compiler.compile({
 			code: 'source',
 			language: 'c',
+			files: [{ path: 'library.bin', contents: bytes }],
 			linkInputs: [
 				{
 					path: 'library.o',
@@ -552,6 +568,9 @@ describe('GCC Worker ownership and cancellation', () => {
 		bytes.fill(255);
 		const message = transport.messages.at(-1)!;
 		const request = message.request as { linkInputs: { bytes: Uint8Array; sha256: string }[] };
+		expect((message.request as WasiGccCompileRequest).files![0].contents).toEqual(
+			Uint8Array.from(original)
+		);
 		expect(Array.from(request.linkInputs[0].bytes)).toEqual(original);
 		expect(request.linkInputs[0].bytes.buffer).toBeInstanceOf(ArrayBuffer);
 		expect(bytes.byteLength).toBe(8);

@@ -265,13 +265,17 @@ test(
 							multiple.stages.length !== 5
 						)
 							throw Error('Multiple-unit Worker request did not reach every stage');
-						const secondaryFailure = await compiler.compile({
+						const secondarySource = new TextEncoder()
+							.encode('x! synthetic secondary failure')
+							.subarray(1);
+						const secondaryRequest = compiler.compile({
 							code: 'Synthetic primary fixture',
-							files: [
-								{ path: 'helper.cpp', contents: '! synthetic secondary failure' }
-							],
+							files: [{ path: 'helper.cpp', contents: secondarySource }],
 							sources: ['helper.cpp']
 						});
+						// The worker must see the submitted slice, and its caller must retain ownership.
+						secondarySource.fill(0);
+						const secondaryFailure = await secondaryRequest;
 						if (
 							secondaryFailure.exitCode !== 9 ||
 							secondaryFailure.artifact ||
