@@ -204,6 +204,26 @@ async function registerWorkspaceFiles(
 	return setupSql.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
 }
 
+async function statements(db: { tokenize?(text: string): Promise<{ offsets: number[]; types: number[] }> }, code: string) {
+	if (!code.includes(';') || !db.tokenize) return [code];
+	// DuckDB token offsets are UTF-8 byte offsets, even for non-ASCII SQL.
+	const tokens = await db.tokenize(code);
+	const bytes = encoder.encode(code);
+	const decoder = new TextDecoder();
+	const parts: string[] = [];
+	let start = 0;
+	let hasToken = false;
+	for (const [i, at] of tokens.offsets.entries()) {
+		if (bytes[at] === 59 && tokens.types[i] === 3) {
+			if (hasToken) parts.push(decoder.decode(bytes.subarray(start, at + 1)));
+			start = at + 1;
+			hasToken = false;
+		} else if (tokens.types[i] !== 5) hasToken = true;
+	}
+	if (hasToken) parts.push(decoder.decode(bytes.subarray(start)));
+	return parts.length > 1 ? parts : [code];
+}
+
 self.onmessage = async (event: { data: any }) => {
 	const {
 		load,
@@ -265,14 +285,16 @@ self.onmessage = async (event: { data: any }) => {
 					label: 'DuckDB query started'
 				}
 			});
-			const table = queryDuckDbResult
-				? await queryDuckDbResult(
-						() => connection.useUnsafe((bindings, id) => bindings.runQuery(id, code)),
-						() => db.connect()
-					)
-				: await connection.query(code);
-			const output = formatTable(table);
-			if (output) postMessage({ output });
+			for (const statement of await statements(db, code)) {
+				const table = queryDuckDbResult
+					? await queryDuckDbResult(
+							() => connection.useUnsafe((bindings, id) => bindings.runQuery(id, statement)),
+							() => db.connect()
+						)
+					: await connection.query(statement);
+				const output = formatTable(table);
+				if (output) postMessage({ output });
+			}
 			if (log) {
 				console.log('[wasm-idle:duckdb-worker] exec settled');
 			}
