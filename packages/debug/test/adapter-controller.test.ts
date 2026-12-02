@@ -335,6 +335,22 @@ describe('createAdapterDebugSessionController', () => {
 		]);
 	});
 
+	it('retains separate breakpoints for virtual sources sharing a display path', async () => {
+		const adapter = new FakeDebugAdapter();
+		const controller = createAdapterDebugSessionController(adapter);
+		const first = { path: 'generated.c', sourceReference: 3 };
+		const second = { ...first, sourceReference: 5 };
+		await controller.setBreakpoints(first, [2]);
+		await controller.setBreakpoints(second, [7]);
+		expect(controller.breakpoints.map((b) => [b.source.sourceReference, b.line])).toEqual([
+			[3, 2],
+			[5, 7]
+		]);
+		await controller.setBreakpoints(first, []);
+		expect(controller.breakpoints).toMatchObject([{ source: second, line: 7 }]);
+		controller.dispose();
+	});
+
 	it('keeps resolved breakpoints source-aware and applies breakpoint events', async () => {
 		const adapter = new FakeDebugAdapter();
 		let nextId = 1;
@@ -466,6 +482,46 @@ describe('createAdapterDebugSessionController', () => {
 		};
 		await expect(controller.setBreakpoints(source, [11])).rejects.toBe(currentFailure);
 		expect(controller.error).toBe(currentFailure);
+	});
+
+	it('refreshes started threads without requiring another stopped event', async () => {
+		const adapter = new FakeDebugAdapter();
+		const threads = [{ id: 1, name: 'main' }];
+		adapter.threadsHandler = async () => [...threads];
+		const controller = createAdapterDebugSessionController(adapter);
+		adapter.emit({ type: 'stopped', reason: 'breakpoint', threadId: 1 });
+		await vi.waitFor(() => expect(controller.selectedThreadId).toBe(1));
+		threads.push({ id: 2, name: 'worker' });
+		adapter.emit({ type: 'thread', reason: 'started', threadId: 2 });
+		await vi.waitFor(() => expect(controller.threads).toEqual(threads));
+		expect(controller.selectedThreadId).toBe(1);
+		await controller.selectThread(2);
+		expect(controller.selectedThreadId).toBe(2);
+		controller.dispose();
+	});
+
+	it('keeps newly started threads when another thread exits during the refresh', async () => {
+		const adapter = new FakeDebugAdapter();
+		adapter.threadsHandler = async () => [
+			{ id: 1, name: 'main' },
+			{ id: 2, name: 'old' }
+		];
+		const controller = createAdapterDebugSessionController(adapter);
+		adapter.emit({ type: 'stopped', reason: 'breakpoint', threadId: 1 });
+		await vi.waitFor(() => expect(controller.selectedThreadId).toBe(1));
+		const refresh = deferred<DebugThread[]>();
+		adapter.threadsHandler = () => refresh.promise;
+		adapter.emit({ type: 'thread', reason: 'started', threadId: 3 });
+		adapter.emit({ type: 'thread', reason: 'exited', threadId: 2 });
+		refresh.resolve([
+			{ id: 1, name: 'main' },
+			{ id: 2, name: 'old' },
+			{ id: 3, name: 'new' }
+		]);
+		await vi.waitFor(() =>
+			expect(controller.threads.map((thread) => thread.id)).toEqual([1, 3])
+		);
+		controller.dispose();
 	});
 
 	it('loads newly selected threads and frames and delegates execution and inspection methods', async () => {
@@ -652,6 +708,26 @@ describe('createAdapterDebugSessionController', () => {
 		expect(adapter.transcript).toEqual(['threads', 'threads', 'stackTrace:2', 'scopes:20']);
 	});
 
+	it('keeps every variable when disjoint pages resolve in reverse order', async () => {
+		const adapter = new FakeDebugAdapter();
+		const controller = createAdapterDebugSessionController(adapter);
+		const later = deferred<DebugVariable[]>();
+		const values = ['a', 'b', 'c', 'd'].map((name) => ({
+			name,
+			value: name,
+			variablesReference: 0
+		}));
+		adapter.variablesHandler = async (_ref, start) =>
+			start === 2 ? values.slice(2) : later.promise;
+		const first = controller.loadVariableChildren(99, 0, 2);
+		await controller.loadVariableChildren(99, 2, 2);
+		expect(controller.variablesByReference.get(99)).toEqual(values.slice(2));
+		later.resolve(values.slice(0, 2));
+		await first;
+		expect(controller.variablesByReference.get(99)).toEqual(values);
+		controller.dispose();
+	});
+
 	it('does not store child variables that resolve after continue invalidates the stop', async () => {
 		const adapter = new FakeDebugAdapter();
 		adapter.threadsHandler = async () => [{ id: 1, name: 'main' }];
@@ -693,6 +769,29 @@ describe('createAdapterDebugSessionController', () => {
 		await expect(loading).resolves.toEqual([]);
 		expect(controller.variablesByReference.has(50)).toBe(false);
 		expect(controller.error).toBeNull();
+	});
+
+	it('keeps the selected paused thread when only a different thread continues', async () => {
+		const adapter = new FakeDebugAdapter();
+		adapter.threadsHandler = async () => [
+			{ id: 1, name: 'main' },
+			{ id: 2, name: 'io' }
+		];
+		adapter.stackTraceHandler = async () => [{ id: 10, name: 'frame', line: 1, column: 1 }];
+		const controller = createAdapterDebugSessionController(adapter);
+		adapter.emit({
+			type: 'stopped',
+			threadId: 1,
+			reason: 'breakpoint',
+			allThreadsStopped: false
+		});
+		adapter.emit({ type: 'continued', threadId: 2, allThreadsContinued: false });
+		await vi.waitFor(() => expect(controller.selectedFrameId).toBe(10));
+		expect(controller.selectedThreadId).toBe(1);
+		expect(controller.stoppedReason).toBe('breakpoint');
+		adapter.emit({ type: 'continued', threadId: 2, allThreadsContinued: true });
+		expect(controller.frames).toEqual([]);
+		controller.dispose();
 	});
 
 	it('does not clear a newer stop when an older resume request resolves late', async () => {

@@ -411,7 +411,7 @@ async function loadDefaultOcamlCompilerHost(
 }
 
 const wordAt = (text: string, position: LspPosition) => {
-	const line = text.split('\n')[position.line] || '';
+	const line = text.split(/\r\n|[\r\n]/u)[position.line] || '';
 	const character = Math.max(0, Math.min(position.character, line.length));
 	return (
 		(line.slice(0, character).match(/[A-Za-z_][A-Za-z0-9_']*$/u)?.[0] || '') +
@@ -454,12 +454,16 @@ export function createOcamlWorkerService(
 		const fileName = diagnostic.fileName ?? diagnostic.file;
 		if (!fileName) return true;
 		const normalized = normalizeWorkspacePath(fileName);
-		return normalized === activePath || basename(normalized) === basename(activePath);
+		return (
+			normalized === activePath ||
+			(!normalized.includes('/') && normalized === basename(activePath))
+		);
 	};
 
 	return {
 		name: 'wasm-idle-ocaml-lsp',
 		diagnosticDelay: 900,
+		workspaceDiagnostics: true,
 		capabilities: {
 			completionProvider: { triggerCharacters: ['.', '#'] },
 			hoverProvider: true
@@ -510,7 +514,7 @@ export function createOcamlWorkerService(
 				.map(diagnosticFor);
 			lastKey = key;
 			lastDiagnostics =
-				diagnostics.length || result.success
+				result.diagnostics?.length || result.success
 					? diagnostics
 					: [
 							{

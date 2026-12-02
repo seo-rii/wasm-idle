@@ -127,10 +127,14 @@ function validatePrologWorkerConfig(config: PrologWorkerOptions): string | null 
 }
 
 const wordAt = (text: string, position: LspPosition) => {
-	const line = text.split('\n')[position.line] || '';
+	const line = text.split(/\r\n|[\r\n]/u)[position.line] || '';
 	const character = Math.max(0, Math.min(position.character, line.length));
+	const operator =
+		line.slice(character, character + 2).match(/^[:?]-/u) ??
+		(character > 0 ? line.slice(character - 1, character + 1).match(/^[:?]-$/u) : null);
+	if (operator) return operator[0];
 	return (
-		(line.slice(0, character).match(/[:?][-]|[A-Za-z_][A-Za-z0-9_]*$/u)?.[0] || '') +
+		(line.slice(0, character).match(/[A-Za-z_][A-Za-z0-9_]*$/u)?.[0] || '') +
 		(line.slice(character).match(/^[A-Za-z0-9_]*/u)?.[0] || '')
 	);
 };

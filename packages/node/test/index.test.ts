@@ -1,3 +1,4 @@
+import type { PlaygroundBinding } from '@wasm-idle/core';
 import { createPlaygroundBinding, type ExecutionResult, type Sandbox } from '@wasm-idle/core';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -338,4 +339,18 @@ it('delivers complete stdin through execution options when write is unavailable'
 	});
 	expect(result).toMatchObject({ ok: true, result: 'hello' });
 	expect(sandbox.eof).not.toHaveBeenCalled();
+});
+
+it('cleans up acquired sandboxes when installing stdout fails', async () => {
+	const terminate = vi.fn();
+	const sandbox = {
+		set output(_value: unknown) { throw Error('sink unavailable'); },
+		clear: vi.fn(), terminate
+	};
+	const playground = { load: async () => sandbox } as unknown as PlaygroundBinding;
+	const options = { playground, language: 'C', code: '', request: { code: '' }, stderr: vi.fn() };
+	await expect(runWasmIdleInNode(options)).resolves.toMatchObject({ ok: false });
+	expect(terminate).toHaveBeenCalledTimes(1);
+	await expect(executeWasmIdleInNode(options)).rejects.toThrow('sink unavailable');
+	expect(terminate).toHaveBeenCalledTimes(2);
 });

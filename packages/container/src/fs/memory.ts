@@ -39,6 +39,13 @@ interface Description {
 
 interface Resolved { node: Inode; path: string; }
 
+const typedArrayName = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag
+)!.get!;
+function isByteArray(value: unknown): value is Uint8Array {
+  return ArrayBuffer.isView(value) && typedArrayName.call(value) === 'Uint8Array';
+}
+
 const encoder = new TextEncoder();
 const badUnicode = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 
@@ -149,13 +156,13 @@ export class MemoryFileSystem {
 
   private advanceGeneration(): void {
     this.revision++;
-    for (const listener of this.generationListeners) {
-      try { listener(this.revision); } catch { /* A listener never vetoes a completed mutation. */ }
-    }
     for (const observer of this.mutationObservers) {
       observer.generation = this.revision;
       if (observer.sources.size < 64 || observer.sources.has(this.mutationSource)) observer.sources.add(this.mutationSource);
       else observer.overflow = true;
+    }
+    for (const listener of this.generationListeners) {
+      try { listener(this.revision); } catch { /* A listener never vetoes a completed mutation. */ }
     }
   }
 
@@ -477,7 +484,7 @@ export class MemoryFileSystem {
 
   /** Validate capacity before replacing data; a failed write never truncates the old file. */
   writeFile(path: string, bytes: Uint8Array, options: PathOptions & { mode?: number } = {}): void {
-    if (!(bytes instanceof Uint8Array)) throw new FsError('EINVAL', 'File content must be Uint8Array');
+    if (!isByteArray(bytes)) throw new FsError('EINVAL', 'File content must be Uint8Array');
     if (options.mode !== undefined) checkMode(options.mode);
     let node: Inode;
     try { node = this.resolve(path, options).node; }
@@ -520,7 +527,7 @@ export class MemoryFileSystem {
   }, options: PathOptions & { createRoot?: boolean } = {}): void {
     if (!changes || !Array.isArray(changes.write) || !Array.isArray(changes.remove)) throw new FsError('EINVAL', 'Invalid file changes');
     for (const entry of changes.write) {
-      if (!entry || !(entry.bytes instanceof Uint8Array)) throw new FsError('EINVAL', 'File content must be Uint8Array');
+      if (!entry || !isByteArray(entry.bytes)) throw new FsError('EINVAL', 'File content must be Uint8Array');
       checkPath(entry.path);
     }
     for (const path of changes.remove) checkPath(path);
@@ -836,7 +843,7 @@ export class MemoryFileSystem {
 
   pwrite(fd: number, bytes: Uint8Array, offset: number): number {
     integer(offset, 'offset');
-    if (!(bytes instanceof Uint8Array)) throw new FsError('EINVAL', 'File content must be Uint8Array');
+    if (!isByteArray(bytes)) throw new FsError('EINVAL', 'File content must be Uint8Array');
     const description = this.descriptor(fd);
     if (!description.write) throw new FsError('EBADF', 'Descriptor is not writable');
     const { node } = description;
@@ -990,7 +997,7 @@ export class MemoryFileSystem {
         throw new FsError('EINVAL', 'Invalid virtual command entry');
       }
       if (entry.type === 'file') {
-        if (!(entry.data instanceof Uint8Array) || entry.target !== undefined) throw new FsError('EINVAL', 'Invalid file entry');
+        if (!isByteArray(entry.data) || entry.target !== undefined) throw new FsError('EINVAL', 'Invalid file entry');
         bytes += entry.data.length;
       } else if (entry.type === 'symlink') {
         checkPath(entry.target!);

@@ -1,3 +1,4 @@
+import { debugSourceKey } from './adapter/source.js';
 import { fromStore, get, writable } from 'svelte/store';
 
 import {
@@ -24,13 +25,6 @@ import {
 
 export type AdapterDebugOutput = Extract<DebugAdapterEvent, { type: 'output' }>;
 
-function debugSourceKey(source: DebugSource) {
-	if (source.path) return `path:${source.path}`;
-	if (source.sourceReference !== undefined) return `reference:${source.sourceReference}`;
-	if (source.name) return `name:${source.name}`;
-	return 'anonymous';
-}
-
 function normalizeError(error: unknown) {
 	return error instanceof Error ? error : new Error(String(error));
 }
@@ -38,6 +32,7 @@ function normalizeError(error: unknown) {
 export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 	const activeStore = writable(false);
 	const stoppedReasonStore = writable<string | null>(null);
+	let pendingStoppedThreadId: number | null = null;
 	const outputStore = writable<AdapterDebugOutput[]>([]);
 	const exitCodeStore = writable<number | null>(null);
 	const errorStore = writable<Error | null>(null);
@@ -67,9 +62,17 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 	let sessionGeneration = 0;
 	let stoppedGeneration = 0;
 	let frameRequestGeneration = 0;
+	let threadListVersion = 0;
+	let exitsDuringThreadRefresh: Set<number> | undefined;
 	let requestSequence = 0;
 	const breakpointRequestTokens = new Map<string, number>();
-	const variableRequestTokens = new Map<number, number>();
+	const variablePages = new Map<
+		number,
+		{
+			latestFull: number;
+			values: Map<number, { variable: DebugVariable; sequence: number }>;
+		}
+	>();
 
 	function isCurrentSession(token: number) {
 		return token === sessionGeneration;
@@ -80,6 +83,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 	}
 
 	function clearStoppedDetails(options: { preserveThreads?: boolean } = {}) {
+		pendingStoppedThreadId = null;
 		stoppedReasonStore.set(null);
 		if (!options.preserveThreads) {
 			threadsStore.set([]);
@@ -89,7 +93,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		selectedFrameIdStore.set(null);
 		scopesStore.set([]);
 		variablesByReferenceStore.set(new Map());
-		variableRequestTokens.clear();
+		variablePages.clear();
 	}
 
 	function resetForLaunch() {
@@ -200,25 +204,6 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		});
 	}
 
-	function mergeVariables(
-		variablesReference: number,
-		variables: DebugVariable[],
-		start?: number
-	) {
-		variablesByReferenceStore.update((current) => {
-			const next = new Map(current);
-			if (start === undefined) {
-				next.set(variablesReference, [...variables]);
-				return next;
-			}
-			const merged = [...(current.get(variablesReference) || [])];
-			const insertionIndex = Math.min(start, merged.length);
-			merged.splice(insertionIndex, variables.length, ...variables);
-			next.set(variablesReference, merged);
-			return next;
-		});
-	}
-
 	async function loadVariables(
 		variablesReference: number,
 		start: number | undefined,
@@ -226,17 +211,43 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		sessionToken: number,
 		stopToken: number
 	) {
-		const requestToken = ++requestSequence;
-		variableRequestTokens.set(variablesReference, requestToken);
+		const sequence = ++requestSequence;
+		const pages = variablePages.get(variablesReference) ?? {
+			latestFull: 0,
+			values: new Map<number, { variable: DebugVariable; sequence: number }>()
+		};
+		variablePages.set(variablesReference, pages);
 		const variables = await adapter.variables(variablesReference, start, count);
 		if (
 			!isCurrentStop(sessionToken, stopToken) ||
-			variableRequestTokens.get(variablesReference) !== requestToken
-		) {
+			variablePages.get(variablesReference) !== pages ||
+			sequence < pages.latestFull
+		)
 			return [];
+
+		// A complete list supersedes older pages, while newer page requests
+		// retain precedence at their own offsets regardless of response order.
+		if (start === undefined && count === undefined) {
+			pages.latestFull = sequence;
+			for (const [index, item] of pages.values) {
+				if (item.sequence < sequence) pages.values.delete(index);
+			}
 		}
-		mergeVariables(variablesReference, variables, start);
-		return variables;
+		let accepted = false;
+		variables.forEach((variable, offset) => {
+			const index = (start ?? 0) + offset;
+			if ((pages.values.get(index)?.sequence ?? 0) <= sequence) {
+				pages.values.set(index, { variable, sequence });
+				accepted = true;
+			}
+		});
+		const ordered = [...pages.values]
+			.sort(([left], [right]) => left - right)
+			.map(([, item]) => item.variable);
+		variablesByReferenceStore.update((current) =>
+			new Map(current).set(variablesReference, ordered)
+		);
+		return accepted ? variables : [];
 	}
 
 	async function loadScopesForFrame(
@@ -250,7 +261,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 			return;
 		scopesStore.set(scopes);
 		variablesByReferenceStore.set(new Map());
-		variableRequestTokens.clear();
+		variablePages.clear();
 	}
 
 	async function loadFramesForThread(
@@ -270,7 +281,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		selectedFrameIdStore.set(selectedFrameId);
 		scopesStore.set([]);
 		variablesByReferenceStore.set(new Map());
-		variableRequestTokens.clear();
+		variablePages.clear();
 		if (selectedFrameId !== null) {
 			await loadScopesForFrame(selectedFrameId, sessionToken, stopToken, frameRequest);
 		}
@@ -281,14 +292,17 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		sessionToken: number,
 		stopToken: number
 	) {
+		exitsDuringThreadRefresh = undefined;
+		const version = ++threadListVersion;
 		const threads = await adapter.threads();
 		if (!isCurrentStop(sessionToken, stopToken)) return;
-		threadsStore.set(threads);
+		if (threadListVersion === version) threadsStore.set(threads);
 		const selectedThreadId =
 			event.threadId !== undefined &&
 			(threads.length === 0 || threads.some((thread) => thread.id === event.threadId))
 				? event.threadId
 				: (threads[0]?.id ?? null);
+		pendingStoppedThreadId = null;
 		selectedThreadIdStore.set(selectedThreadId);
 		if (selectedThreadId !== null) {
 			await loadFramesForThread(selectedThreadId, sessionToken, stopToken);
@@ -302,12 +316,13 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		stoppedReasonStore.set(event.reason);
 		errorStore.set(null);
 		threadsStore.set([]);
+		pendingStoppedThreadId = event.threadId ?? null;
 		selectedThreadIdStore.set(null);
 		framesStore.set([]);
 		selectedFrameIdStore.set(null);
 		scopesStore.set([]);
 		variablesByReferenceStore.set(new Map());
-		variableRequestTokens.clear();
+		variablePages.clear();
 		void loadStoppedState(event, sessionToken, stopToken).catch((error: unknown) => {
 			if (isCurrentStop(sessionToken, stopToken)) recordError(error);
 		});
@@ -334,6 +349,14 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 			return;
 		}
 		if (event.type === 'continued') {
+			const selected = get(selectedThreadIdStore) ?? pendingStoppedThreadId;
+			if (
+				event.allThreadsContinued === false &&
+				selected !== null &&
+				selected !== event.threadId &&
+				get(stoppedReasonStore) !== null
+			)
+				return;
 			stoppedGeneration += 1;
 			activeStore.set(true);
 			if (event.threadId > 0) selectedThreadIdStore.set(event.threadId);
@@ -362,7 +385,29 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 			applyBreakpointEvent(event);
 			return;
 		}
+		if (event.type === 'thread' && event.reason === 'started') {
+			const session = sessionGeneration;
+			const version = ++threadListVersion;
+			const exited = new Set<number>();
+			exitsDuringThreadRefresh = exited;
+			void adapter
+				.threads()
+				.then((threads) => {
+					if (isCurrentSession(session) && threadListVersion === version)
+						threadsStore.set(threads.filter((thread) => !exited.has(thread.id)));
+				})
+				.catch((error: unknown) => {
+					if (isCurrentSession(session) && threadListVersion === version)
+						recordError(error);
+				})
+				.finally(() => {
+					if (exitsDuringThreadRefresh === exited) exitsDuringThreadRefresh = undefined;
+				});
+			return;
+		}
 		if (event.type === 'thread' && event.reason === 'exited') {
+			if (exitsDuringThreadRefresh) exitsDuringThreadRefresh.add(event.threadId);
+			else threadListVersion++;
 			threadsStore.update((threads) =>
 				threads.filter((thread) => thread.id !== event.threadId)
 			);
@@ -373,7 +418,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 				selectedFrameIdStore.set(null);
 				scopesStore.set([]);
 				variablesByReferenceStore.set(new Map());
-				variableRequestTokens.clear();
+				variablePages.clear();
 			}
 			return;
 		}
@@ -393,7 +438,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		selectedFrameIdStore.set(null);
 		scopesStore.set([]);
 		variablesByReferenceStore.set(new Map());
-		variableRequestTokens.clear();
+		variablePages.clear();
 		try {
 			await loadFramesForThread(threadId, sessionToken, stopToken);
 		} catch (error) {
@@ -411,7 +456,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		selectedFrameIdStore.set(frameId);
 		scopesStore.set([]);
 		variablesByReferenceStore.set(new Map());
-		variableRequestTokens.clear();
+		variablePages.clear();
 		try {
 			await loadScopesForFrame(frameId, sessionToken, stopToken);
 		} catch (error) {

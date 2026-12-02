@@ -19,6 +19,19 @@ function sandboxWithLifecycle(overrides: Partial<Sandbox> = {}): Sandbox {
 }
 
 describe('playground binding lifecycle', () => {
+	it('waits for a child disposal already in progress', async () => {
+		const gate = Promise.withResolvers<void>();
+		const binding = createPlaygroundBinding('', async () => sandboxWithLifecycle({ dispose: () => gate.promise }));
+		const child = await binding.load('C');
+		const releasing = child.dispose!();
+		let settled = false;
+		const closing = binding.dispose().then(() => { settled = true; });
+		await new Promise(resolve => setTimeout(resolve, 0));
+		expect(settled).toBe(false);
+		gate.resolve();
+		await Promise.all([closing, releasing]);
+	});
+
 	it('bounds disposal even if the adapter never completes cleanup', async () => {
 		vi.useFakeTimers();
 		const dispose = vi.fn(() => new Promise<void>(() => undefined));
@@ -43,6 +56,24 @@ describe('playground binding lifecycle', () => {
 		expect(dispose).toHaveBeenCalledOnce();
 	});
 
+	it('orders disposal after a pending restart', async () => {
+		const gate = Promise.withResolvers<void>();
+		const events: string[] = [];
+		const binding = createPlaygroundBinding('', async () => sandboxWithLifecycle({
+		  restart: async () => { await gate.promise; events.push('restart'); },
+		  terminate: () => { events.push('dispose'); }
+		}));
+		const child = await binding.load('C');
+		const restarting = child.restart!();
+		const closing = child.dispose!();
+		await new Promise(resolve => setTimeout(resolve, 0));
+		expect(events).toEqual([]);
+		gate.resolve();
+		await Promise.all([closing, restarting]);
+		expect(events).toEqual(['restart', 'dispose']);
+		await binding.dispose();
+	});
+
 	it('does not retain failed individual disposals in binding ownership', async () => {
 		const failure = new Error('dispose failed');
 		const dispose = vi.fn(async () => {
@@ -58,6 +89,16 @@ describe('playground binding lifecycle', () => {
 		// A retained failed disposal promise would make this reject again.
 		await expect(binding.dispose()).resolves.toBeUndefined();
 		expect(dispose).toHaveBeenCalledTimes(100);
+	});
+
+	it('runs and disposes a frozen adapter', async () => {
+		const adapter = Object.freeze(sandboxWithLifecycle());
+		const binding = createPlaygroundBinding('', async () => adapter);
+		const child = await binding.load('C');
+		await expect(child.run('', false)).resolves.toBe(true);
+		expect(adapter.run).toHaveBeenCalledOnce();
+		await binding.dispose();
+		expect(adapter.terminate).toHaveBeenCalledOnce();
 	});
 
 	it('allows prewarming again after the final consumer releases its language', async () => {
@@ -122,6 +163,20 @@ describe('playground binding lifecycle', () => {
 		expect(settled).toBe(false);
 		finishSecond();
 		await expect(disposed).rejects.toMatchObject({ errors: [firstError, secondError] });
+	});
+
+	it('accepts a new run after a transient listener setup error', async () => {
+		const adapter = sandboxWithLifecycle();
+		let unavailable = false;
+		Object.defineProperty(adapter, 'output', { set() { if (unavailable) throw Error('temporary sink failure'); } });
+		const binding = createPlaygroundBinding('', async () => adapter);
+		const child = await binding.load('C');
+		unavailable = true;
+		await expect(child.run('', false)).rejects.toThrow('temporary sink failure');
+		unavailable = false;
+		await expect(child.run('', false)).resolves.toBe(true);
+		expect(adapter.run).toHaveBeenCalledOnce();
+		await binding.dispose();
 	});
 
 	it('disposes every owned sandbox exactly once', async () => {

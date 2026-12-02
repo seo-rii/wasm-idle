@@ -75,7 +75,6 @@ function* readEntry(buffer: Uint8Array | ArrayBufferLike, pathEncoding?: 'utf-8'
 			ustar: str(8)
 		};
 
-		if (!entryInit.ustar) return;
 
 		const entry: Entry = {
 			...entryInit,
@@ -83,7 +82,7 @@ function* readEntry(buffer: Uint8Array | ArrayBufferLike, pathEncoding?: 'utf-8'
 			groupName: str(32),
 			devMajor: str(8),
 			devMinor: str(8),
-			filenamePrefix: str(155, headerPath)
+			filenamePrefix: entryInit.ustar ? str(155, headerPath) : ''
 		};
 
 		align();
@@ -118,7 +117,12 @@ function* readEntry(buffer: Uint8Array | ArrayBufferLike, pathEncoding?: 'utf-8'
 export default function untar(buffer: Uint8Array | ArrayBufferLike, memfs: TarFileSystem) {
 	for (const entry of readEntry(buffer, memfs.pathEncoding)) {
 		switch (entry.type) {
-			case '': // Regular file.
+			case '': // V7 uses a trailing slash for directory entries.
+				if (entry.filename.endsWith('/')) {
+					memfs.addDirectory(entry.filename);
+					break;
+				}
+				// Fall through for a regular file.
 			case '0': // Regular file.
 				memfs.addFile(entry.filename, (entry as FileEntry).contents);
 				break;

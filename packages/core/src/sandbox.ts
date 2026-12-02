@@ -400,7 +400,13 @@ function runSandboxOperation<T>(
 	operationState.active = true;
 	operationState.acceptOutput = true;
 	const generation = ++operationState.generation;
-	installSinks(generation);
+	try {
+		installSinks(generation);
+	} catch (error) {
+		operationState.active = false;
+		operationState.acceptOutput = false;
+		return Promise.reject(error);
+	}
 	operationState.outputBytes = 0;
 	operationState.diagnosticCount = 0;
 	operationState.maxOutputBytes = limits.maxOutputBytes;
@@ -687,8 +693,8 @@ function bindRuntimeAssets(
 			disposed = true;
 			operationState.acceptOutput = false;
 			operationState.onDispose?.();
-			onDispose?.();
 			const cleanup = Promise.resolve().then(async () => {
+				if (restarting) await restarting.catch(() => undefined);
 				if (sandbox.dispose) await sandbox.dispose();
 				else await sandbox.terminate();
 			});
@@ -711,7 +717,7 @@ function bindRuntimeAssets(
 						reject(error);
 					}
 				);
-			});
+			}).finally(onDispose);
 		}
 		return disposePromise;
 	};
@@ -720,7 +726,7 @@ function bindRuntimeAssets(
 		// Only a fresh instance from binding.load() may be used after this point.
 		void dispose().catch(() => undefined);
 	};
-	let restarting = false;
+	let restarting: Promise<void> | undefined;
 	const assertAvailable = () => {
 		if (disposed) {
 			throw new RuntimeConfigurationError('Cannot use a disposed sandbox', {
@@ -730,8 +736,20 @@ function bindRuntimeAssets(
 		if (restarting) throw new BusyError('A sandbox restart is already active', { phase: 'startup' });
 	};
 	installBoundarySinks();
-	return new Proxy(sandbox, {
-		get(target, prop) {
+	// Proxy methods wrap calls and therefore cannot shadow immutable own properties.
+	const descriptors = Object.getOwnPropertyDescriptors(sandbox);
+	const immutable = Object.values(descriptors).some(
+		(property) => !property.configurable && !property.writable && !property.set
+	);
+	const proxyTarget = immutable ? Object.create(Object.getPrototypeOf(sandbox)) : sandbox;
+	if (immutable) {
+		for (const key of Reflect.ownKeys(sandbox)) {
+			Object.defineProperty(proxyTarget, key, { ...Reflect.getOwnPropertyDescriptor(sandbox, key), configurable: true });
+		}
+	}
+	return new Proxy(proxyTarget, {
+		get(_target, prop) {
+			const target = sandbox;
 			if (prop === 'runtimeAssets') return runtimeAssets;
 			if (prop === 'trustProfile') return trustProfile;
 			if (prop === 'output') return outputSink;
@@ -763,14 +781,12 @@ function bindRuntimeAssets(
 							}
 						);
 					}
-					restarting = true;
-					try {
+					restarting = Promise.resolve().then(async () => {
 						installBoundarySinks();
 						if (target.restart) await target.restart();
 						else await target.clear();
-					} finally {
-						restarting = false;
-					}
+					}).finally(() => { restarting = undefined; });
+					await restarting;
 				};
 			}
 			if (prop === 'load') {
@@ -919,7 +935,8 @@ function bindRuntimeAssets(
 			const value = Reflect.get(target, prop);
 			return typeof value === 'function' ? value.bind(target) : value;
 		},
-		set(target, prop, value) {
+		set(_target, prop, value) {
+			const target = sandbox;
 			if (prop === 'output') {
 				outputSink = typeof value === 'function' ? value : undefined;
 				installBoundarySinks();

@@ -152,7 +152,7 @@ function validateJanetWorkerConfig(config: JanetWorkerOptions): string | null {
 }
 
 const wordAt = (text: string, position: LspPosition) => {
-	const line = text.split('\n')[position.line] || '';
+	const line = text.split(/\r\n|[\r\n]/u)[position.line] || '';
 	const character = Math.max(0, Math.min(position.character, line.length));
 	return (
 		(line.slice(0, character).match(/[A-Za-z_*+\-!?/<>=][A-Za-z0-9_*+\-!?/<>=]*$/u)?.[0] ||
@@ -276,7 +276,7 @@ export function createJanetWorkerService(
 		documentSymbols(document) {
 			const symbols = [];
 			const pattern =
-				/^\s*\((?:defn?|defmacro)\s+([A-Za-z_*+\-!?/<>=][A-Za-z0-9_*+\-!?/<>=]*)/gmu;
+				/^\s*\((?:defn?|defmacro)\s+([A-Za-z_.*+\-!?/<>=][A-Za-z0-9_.*+\-!?/<>=]*)/gmu;
 			for (const match of document.text.matchAll(pattern)) {
 				symbols.push(symbol(document.text, match[1], match.index || 0, match[0].length));
 			}

@@ -143,7 +143,7 @@ const diagnosticFor = (diagnostic: RSyntaxDiagnostic): LspDiagnostic => {
 };
 
 const wordAt = (text: string, position: LspPosition) => {
-	const line = text.split('\n')[position.line] || '';
+	const line = text.split(/\r\n|[\r\n]/u)[position.line] || '';
 	const character = Math.max(0, Math.min(position.character, line.length));
 	return (
 		(line.slice(0, character).match(/[A-Za-z.][A-Za-z0-9._]*$/u)?.[0] || '') +
@@ -206,18 +206,19 @@ export function createRWorkerService(
 		},
 		documentSymbols(document) {
 			const symbols = [];
-			const pattern = /^\s*([A-Za-z.][A-Za-z0-9._]*)\s*(?:<-|=)\s*function\s*\(/gmu;
+			const pattern = /^[ \t]*([A-Za-z.][A-Za-z0-9._]*)\s*(?:<-|=)\s*(?:function|\\)\s*\(/gmu;
 			for (const match of document.text.matchAll(pattern)) {
 				const offset = match.index || 0;
 				const start = positionAt(document.text, offset);
 				const end = positionAt(document.text, offset + match[0].length);
+				const nameOffset = offset + match[0].indexOf(match[1]);
 				symbols.push({
 					name: match[1],
 					kind: 12,
 					range: { start, end },
 					selectionRange: {
-						start,
-						end: { line: start.line, character: start.character + match[1].length }
+						start: positionAt(document.text, nameOffset),
+						end: positionAt(document.text, nameOffset + match[1].length)
 					}
 				});
 			}
