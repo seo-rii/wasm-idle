@@ -308,3 +308,21 @@ describe('playground binding lifecycle', () => {
 		expect(dispose).toHaveBeenCalledTimes(1);
 	});
 });
+
+it('rejects new operations while the adapter is restarting and permits them after failure', async () => {
+	let fail!: (error: Error) => void;
+	const adapter = sandboxWithLifecycle({
+		restart: () => new Promise<void>((_resolve, reject) => { fail = reject; })
+	});
+	const binding = createPlaygroundBinding('/runtime', async () => adapter);
+	const sandbox = await binding.load('C');
+	const restart = sandbox.restart!();
+	const busy = { code: 'busy' };
+	await expect(sandbox.run('', false)).rejects.toMatchObject(busy);
+	await expect(sandbox.load('')).rejects.toMatchObject(busy);
+	await expect(sandbox.restart!()).rejects.toMatchObject(busy);
+	fail(new Error('restart failed'));
+	await expect(restart).rejects.toThrow('restart failed');
+	await expect(sandbox.run('', false)).resolves.toBe(true);
+	await binding.dispose();
+});
