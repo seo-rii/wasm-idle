@@ -126,7 +126,7 @@ function readInitialStdin(code: string, initialStdin: unknown, log = true) {
 
 function buildRunnerSource(activePath: string, outputPath: string) {
 	return `
-(function() {
+base::tryCatch((function() {
   input <- base::file(${rString(stdinPath)}, open = "r")
   on.exit(try(base::close(input), silent = TRUE), add = TRUE)
   guest <- base::new.env(parent = base::globalenv())
@@ -135,6 +135,8 @@ function buildRunnerSource(activePath: string, outputPath: string) {
   originalDepth <- base::sink.number()
   originalMessage <- base::getConnection(base::sink.number(type = "message"))
   on.exit({
+    # Flush deferred R warnings while the native sinks still point to the output file.
+    .Internal(printDeferredWarnings())
     while (base::sink.number() > originalDepth) base::sink()
     base::sink(originalMessage, type = "message")
     base::close(output)
@@ -142,7 +144,8 @@ function buildRunnerSource(activePath: string, outputPath: string) {
   base::sink(output)
   base::sink(output, type = "message")
   source(${rString(`/workspace/${normalizeWorkspacePath(activePath)}`)}, local = guest, echo = FALSE, print.eval = FALSE)
-})()
+  NULL
+})(), error = base::identity)
 `;
 }
 
@@ -228,7 +231,7 @@ self.onmessage = async (event: { data: any }) => {
 		try {
 			const captured = await webR.globalShelter.captureR(buildRunnerSource(activePath, outputPath), {
 				captureStreams: true,
-				captureConditions: true,
+				captureConditions: false,
 				captureGraphics: false,
 				withAutoprint: false,
 				throwJsException: false
@@ -238,8 +241,8 @@ self.onmessage = async (event: { data: any }) => {
 			const output = captured.output || [];
 			const failure = output.findIndex((entry) => entry.type === 'error');
 			emitCapturedOutput(failure < 0 ? output : output.slice(0, failure));
-			if (failure >= 0) {
-				const condition = output[failure].data;
+			const condition = failure >= 0 ? output[failure].data : captured.result;
+			if (failure >= 0 || !(await condition.isNull())) {
 				throw new Error(await webR.evalRString('conditionMessage(condition)', { env: { condition } }));
 			}
 		} finally {

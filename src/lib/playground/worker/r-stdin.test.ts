@@ -37,7 +37,7 @@ describe('R worker terminal stdin', () => {
 					writeFile
 				},
 				globalShelter: {
-					captureR: async () => ({ output: [] }),
+					captureR: async () => ({ result: { isNull: async () => true }, output: [] }),
 					purge: async () => {}
 				}
 			}
@@ -60,10 +60,11 @@ describe('R worker terminal stdin', () => {
 		expect(postMessage).toHaveBeenCalledWith({ results: true });
 	});
 
-	it('publishes prior stdout and then reports a captured error', async () => {
+	it('publishes prior stdout and then reports the returned R condition', async () => {
 		const webR = (globalThis as any)[fixtureKey].webR;
 		webR.globalShelter.captureR = async () => ({
-			output: [{ type: 'stdout', data: 'before' }, { type: 'error', data: {} }]
+			result: { isNull: async () => false },
+			output: [{ type: 'stdout', data: 'before' }]
 		});
 		webR.evalRString = async () => 'ordinary failure';
 		await send({ code: 'stop("ordinary failure")', stdin: '', buffer: new SharedArrayBuffer(4096) });
