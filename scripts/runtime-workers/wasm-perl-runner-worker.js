@@ -619,6 +619,7 @@ function mountWorkspaceFiles(module, files, activePath) {
 }
 
 function createHostModule(runtimePreflight, code, args, stdinReader, activePath, workspaceFiles, settle) {
+	let exitStatus;
 	let stdoutBuffer = '';
 	let stderrBuffer = '';
 	const flushStdout = () => {
@@ -674,6 +675,9 @@ function createHostModule(runtimePreflight, code, args, stdinReader, activePath,
 			}
 			stderrBuffer += String.fromCharCode(codePoint);
 		},
+		onExit(status) {
+			exitStatus = status;
+		},
 		onAbort(reason) {
 			settle.reject(new Error(String(reason || 'Perl runtime aborted')));
 		},
@@ -688,7 +692,10 @@ function createHostModule(runtimePreflight, code, args, stdinReader, activePath,
 					// Some WebPerl builds create /tmp during startup.
 				}
 				module.FS_createDataFile('/tmp', fileBaseName, encoder.encode(code), true, true);
-				const status = module.callMain([fileName, ...args]);
+				// WebPerl enables noExitRuntime unconditionally while loading its glue.
+				module.noExitRuntime = false;
+				const result = module.callMain([fileName, ...args]);
+				const status = exitStatus ?? result;
 				flushStdout();
 				flushStderr();
 				if (typeof status === 'number' && status !== 0) {
