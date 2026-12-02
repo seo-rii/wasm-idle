@@ -86,10 +86,14 @@ function loadWorkspaceFiles(
 		const normalizedPath = normalizeWorkspacePath(file.path);
 		if (!normalizedPath || !normalizedPath.toLowerCase().endsWith('.sql')) continue;
 		if (normalizedPath === normalizedActivePath) continue;
-		const sql = typeof file.content === 'string'
-			? file.content
-			: new TextDecoder('utf-8', { fatal: true }).decode(file.content);
-		db.exec(sql);
+		try {
+			const sql = typeof file.content === 'string'
+				? file.content
+				: new TextDecoder('utf-8', { fatal: true }).decode(file.content);
+			db.exec(sql);
+		} catch (error) {
+			throw new Error(`${normalizedPath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+		}
 	}
 }
 

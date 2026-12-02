@@ -228,7 +228,11 @@ self.onmessage = async (event: { data: any }) => {
 			const normalizedActivePath = normalizeWorkspacePath(activePath || 'main.sql');
 			const input = new Blob([typeof stdin === 'string' ? stdin : '']);
 			for (const setup of collectSetupSql(normalizedActivePath, workspaceFiles)) {
-				await db.exec(setup.content, { blob: input });
+				try {
+					await db.exec(setup.content, { blob: input });
+				} catch (error) {
+					throw new Error(`${setup.path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+				}
 			}
 			// PGlite exposes caller-provided bytes as the server-side file /dev/blob, so
 			// `COPY ... FROM '/dev/blob'` and `pg_read_file('/dev/blob')` read program stdin.

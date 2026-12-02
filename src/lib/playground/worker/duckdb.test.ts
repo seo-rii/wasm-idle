@@ -367,7 +367,7 @@ describe('DuckDB worker', () => {
 		expect((globalThis as any).postMessage).not.toHaveBeenCalledWith({
 			progress: expect.objectContaining({ kind: 'ready' })
 		});
-		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ error: 'bad duckdb setup' });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ error: 'setup.sql: bad duckdb setup' });
 		expect(duckdbMock.query).toHaveBeenCalledOnce();
 		expect(duckdbMock.close).toHaveBeenCalledOnce();
 	});

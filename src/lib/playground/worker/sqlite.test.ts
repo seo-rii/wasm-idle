@@ -210,7 +210,7 @@ SELECT 'factorial_plus_bonus=' || 27 AS result;`,
 		expect((globalThis as any).postMessage).not.toHaveBeenCalledWith({
 			progress: expect.objectContaining({ kind: 'ready' })
 		});
-		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ error: 'bad sqlite setup' });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ error: 'setup.sql: bad sqlite setup' });
 		expect(exec).toHaveBeenCalledOnce();
 		expect(close).toHaveBeenCalledOnce();
 	});

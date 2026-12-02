@@ -250,7 +250,11 @@ self.onmessage = async (event: { data: any }) => {
 				);
 			}
 			for (const setup of setupSql) {
-				await connection.query(setup.content);
+				try {
+					await connection.query(setup.content);
+				} catch (error) {
+					throw new Error(`${setup.path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+				}
 			}
 			postMessage({
 				progress: {
