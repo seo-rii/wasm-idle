@@ -6,6 +6,7 @@ def __wasm_idle_make_workspace_imports():
     import importlib.machinery
     import importlib.util
     import json
+    import linecache
     import os
     import sys
 
@@ -73,6 +74,10 @@ def __wasm_idle_make_workspace_imports():
         workspace_sources = previous_sources | current_sources
         workspace_paths = previous_paths | current_paths
         cache_sources = workspace_sources | workspace_paths
+        # Warnings and inspect retain source text separately from the import caches.
+        for filename in list(linecache.cache):
+            if os.path.abspath(filename) in workspace_sources or os.path.realpath(filename) in workspace_paths:
+                linecache.cache.pop(filename, None)
         # Only modules backed by supplied workspace files belong to this run.
         # Keep interpreter, standard-library and installed-package state intact.
         for name, module in list(sys.modules.items()):
