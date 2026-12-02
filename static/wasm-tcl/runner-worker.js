@@ -930,17 +930,9 @@ function createStdinReader(stdin, channel) {
 }
 
 function createOutputWriter(postOutput) {
-	let buffer = '';
-	return (codePoint) => {
-		if (codePoint === null || codePoint === 10) {
-			if (codePoint === 10) buffer += '\n';
-			if (buffer) {
-				postOutput(buffer);
-				buffer = '';
-			}
-			return;
-		}
-		buffer += String.fromCharCode(codePoint);
+	const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+	return (byte) => {
+		postOutput(byte === null ? decoder.decode() : decoder.decode(Uint8Array.of(byte), { stream: true }));
 	};
 }
 

@@ -37,8 +37,8 @@ export const WASM_TCL_RUNTIME_PROFILE = {
 } as const;
 export const WASM_TCL_ASSET_VERSION = WASM_TCL_RUNTIME_PROFILE.manifestFingerprint;
 export const WASM_TCL_RUNNER_RECEIPT = {
-	bytes: 32959,
-	sha256: '72f5e1c9632c6d6d6019b49e255093f39db409f10b71a087759f80db04e873d6'
+	bytes: 32893,
+	sha256: '87a6f00766020df5383d0886cd44f6faee98159121bbcd9517f455c1b9fb2d4e'
 } as const;
 export const WASM_TCL_RUNTIME_BUNDLE = Object.freeze({
 	profile: WASM_TCL_RUNTIME_PROFILE,
