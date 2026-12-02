@@ -214,6 +214,31 @@ SELECT 'factorial_plus_bonus=' || 27 AS result;`,
 		expect(close).toHaveBeenCalledOnce();
 	});
 
+	it('finishes the iterator after a step failure without executing later statements', async () => {
+		const laterStep = vi.fn();
+		const next = vi.fn()
+			.mockReturnValueOnce({ value: { step: () => { throw new Error('first failure'); } } })
+			.mockReturnValueOnce({ value: { step: laterStep } })
+			.mockImplementationOnce(() => { throw new Error('later prepare failure'); });
+		const statements = { next, [Symbol.iterator]() { return this; } };
+		const close = vi.fn();
+		importRuntimeModuleMock.mockResolvedValue({
+			default: async () => ({
+				Database: class {
+					iterateStatements() { return statements; }
+					close = close;
+				}
+			}),
+			sqliteWasmUrl: '/sqlite.wasm'
+		});
+		await loadWorker();
+		await (globalThis as any).self.onmessage({ data: { code: 'test script' } });
+		expect(next).toHaveBeenCalledTimes(3);
+		expect(laterStep).not.toHaveBeenCalled();
+		expect(close).toHaveBeenCalledOnce();
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ error: 'first failure' });
+	});
+
 	it('reports SQLite execution failures as worker errors', async () => {
 		await loadWorker();
 		await (globalThis as any).self.onmessage({

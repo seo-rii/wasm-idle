@@ -15,7 +15,7 @@ interface QueryExecResult {
 
 interface Database {
 	exec(sql: string, params?: undefined, config?: { useBigInt: boolean }): QueryExecResult[];
-	iterateStatements(sql: string): Iterable<{
+	iterateStatements(sql: string): IterableIterator<{
 		step(): boolean;
 		get(params: undefined, options: { useBigInt: boolean }): unknown[];
 		getColumnNames(): string[];
@@ -150,15 +150,28 @@ self.onmessage = async (event: { data: any }) => {
 					`[wasm-idle:sqlite-worker] exec start bytes=${code.length} activePath=${activePath}`
 				);
 			}
-			for (const statement of db.iterateStatements(code)) {
-				const values: unknown[][] = [];
-				while (statement.step()) {
-					values.push(statement.get(undefined, { useBigInt: true }));
-				}
-				const columns = statement.getColumnNames();
+			const statements = db.iterateStatements(code);
+			try {
+				for (const statement of statements) {
+					const values: unknown[][] = [];
+					while (statement.step()) {
+						values.push(statement.get(undefined, { useBigInt: true }));
+					}
+					const columns = statement.getColumnNames();
 					if (columns.length) {
-					postMessage({ output: formatResult({ columns, values }) });
+						postMessage({ output: formatResult({ columns, values }) });
+					}
 				}
+			} catch (error) {
+				// sql.js releases the SQL buffer when next() reaches the end or fails to prepare.
+				try {
+					while (!statements.next().done) {
+						// Prepare the remaining statements without executing them.
+					}
+				} catch {
+					// Keep the original execution error.
+				}
+				throw error;
 			}
 			if (log) {
 				console.log('[wasm-idle:sqlite-worker] exec settled');
