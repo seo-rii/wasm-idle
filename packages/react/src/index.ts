@@ -36,9 +36,6 @@ export function useWasmIdlePlayground(
 	// The binding only calls the loader from load(), so follow the latest one instead of keying on
 	// it. An insertion effect updates it before any layout or passive effect can call load().
 	const loader = useRef(loadSandbox);
-	useInsertionEffect(() => {
-		loader.current = loadSandbox;
-	});
 	let assetsKey: unknown = runtimeAssets;
 	try {
 		assetsKey = createRuntimeAssetsKey(runtimeAssets);
@@ -62,6 +59,13 @@ export function useWasmIdlePlayground(
 			generation
 		]
 	);
+	useInsertionEffect(() => {
+		if (loader.current !== loadSandbox) {
+			loader.current = loadSandbox;
+			// Detach an unclaimed warm resource before layout effects can call load().
+			void owner.binding.cancelPrewarm?.().catch(() => {});
+		}
+	}, [owner, loadSandbox]);
 	// A hidden <Activity> releases the binding but keeps memoized state. Replace it while rendering
 	// the reveal, so effects committed with it never receive the released binding.
 	if (owner.disposed) recreate();

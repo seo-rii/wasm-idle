@@ -190,6 +190,30 @@ describe('useWasmIdlePlayground', () => {
 		await vi.waitFor(() => expect(first.dispose).toHaveBeenCalledTimes(1));
 	});
 
+	it('uses the newly committed loader after a different loader prewarmed the same language', async () => {
+		const rendered: PlaygroundBinding[] = [];
+		const old = createSandboxLoader();
+		const next = createSandboxLoader();
+		const render = (loadSandbox: SandboxLoader) => renderStrict(createElement(Playground, {
+			runtimeAssets: '/runtime', loadSandbox, rendered, options: { prewarm: true }
+		}));
+		const oldVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+		Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+		try {
+			await render(old.loadSandbox);
+			const binding = rendered.at(-1)!;
+			expect(await binding.prewarm!('C')).toBe(true);
+			await render(next.loadSandbox);
+			expect(rendered.at(-1)).toBe(binding);
+			await binding.load('C');
+			expect(next.loadSandbox).toHaveBeenCalledWith('C');
+			expect(old.terminate).toHaveBeenCalledOnce();
+		} finally {
+			if (oldVisibility) Object.defineProperty(document, 'visibilityState', oldVisibility);
+			else Reflect.deleteProperty(document, 'visibilityState');
+		}
+	});
+
 	it('reports invalid runtime assets from load() instead of during render', async () => {
 		const { loadSandbox } = createSandboxLoader();
 		const rendered: PlaygroundBinding[] = [];
