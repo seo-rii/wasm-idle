@@ -505,6 +505,13 @@ export async function createGccCompiler(
 				);
 			for (const stage of stages) {
 				if (disposed) throw new Error('GCC compiler is disposed');
+				if (stage.tool === 'ld' && manifest.target === 'x86_64-linux-gnu') {
+					// The last assembler has consumed its input and all workspace aliases.
+					// Release the assembly buffers before instantiating the static linker.
+					for (const producer of stages)
+						if (producer.tool === 'cc1' || producer.tool === 'cc1plus')
+							workspace.delete(producer.output);
+				}
 				const loaded = factories.get(stage.tool)!;
 				let exitCode = 0;
 				const start = performance.now();

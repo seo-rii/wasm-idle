@@ -39,6 +39,7 @@ const host = vi.hoisted(() => ({
 		pchCandidate?: Uint8Array;
 	}[],
 	sysrootFiles: [] as WeakRef<Uint8Array>[],
+	beforeLink: undefined as (() => Promise<void>) | undefined,
 	mode: '',
 	output: undefined as Uint8Array | undefined,
 	coverageSizes: [] as number[],
@@ -65,6 +66,7 @@ vi.mock('../src/module-loader.js', () => ({
 		revoke: vi.fn(),
 		factory: async (options: Record<string, unknown>) => {
 			const tool = new TextDecoder().decode(source).replace('synthetic-fixture:', '');
+			if (tool === 'ld' && host.beforeLink) await host.beforeLink();
 			// Real binutils Emscripten loaders retain their pre-package names.
 			(options.locateFile as Function)(
 				`${tool}${tool === 'as' || tool === 'ld' ? '-new' : ''}.wasm`
@@ -1179,6 +1181,41 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		}
 		expect(host.sysrootFiles.map((file) => file.deref())).toEqual([undefined]);
 		await expect(compiler.compile({ code: '' })).rejects.toThrow('disposed');
+	});
+
+	it('releases assembly buffers from earlier units before starting the x86 linker', async () => {
+		setFlagsFromString('--expose_gc');
+		const collect = runInNewContext('gc') as () => void;
+		setFlagsFromString('--no-expose_gc');
+		const compiler = await createCrossGccCompiler(bundle().options);
+		try {
+			const beforeLink = vi.fn(async () => {
+				const refs = ['program.s', 'program.1.s'].map(
+					(name) => new WeakRef(host.calls.at(-1)!.files.get('/workspace/' + name)!)
+				);
+				// Discard the synthetic host's inspection records so only the compiler can retain the bytes.
+				for (const call of host.calls) call.files.clear();
+				for (let attempt = 0; attempt < 3; attempt++) {
+					await new Promise<void>((resolve) => setImmediate(resolve));
+					collect();
+				}
+				expect(refs.map((ref) => ref.deref())).toEqual([undefined, undefined]);
+			});
+			host.beforeLink = beforeLink;
+			const result = await compiler.compile({
+				code: 'int main() {}',
+				files: [
+					{ path: 'lib.cpp', contents: 'int f() {}' },
+					{ path: 'other.c', contents: 'int g() {}' }
+				],
+				sources: ['lib.cpp', 'other.c']
+			});
+			expect(result.exitCode).toBe(0);
+			expect(beforeLink).toHaveBeenCalledOnce();
+		} finally {
+			host.beforeLink = undefined;
+			compiler.dispose();
+		}
 	});
 
 	it('validates the pinned WASI linker command ABI during loading', async () => {
