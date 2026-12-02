@@ -998,10 +998,15 @@ self.onmessage = async (event) => {
 		} catch (error) {
 			const tclMessage = error?.errorInfo || errorMessage(error);
 			throw new Error(tclMessage);
+		} finally {
+			// Tcl buffers its channels independently of the JavaScript byte sink.
+			runtime.interp.Eval('::catch {::flush stdout}; ::catch {::flush stderr}');
 		}
 		if (log) console.log('[wasm-idle:tcl-worker] run settled');
+		activeOutputWriter(null);
 		self.postMessage({ results: true });
 	} catch (error) {
+		activeOutputWriter?.(null);
 		if (log) console.error('[wasm-idle:tcl-worker] failed', error);
 		self.postMessage({ error: errorMessage(error) });
 	} finally {
