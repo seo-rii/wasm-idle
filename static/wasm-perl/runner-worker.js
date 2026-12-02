@@ -620,18 +620,10 @@ function mountWorkspaceFiles(module, files, activePath) {
 
 function createHostModule(runtimePreflight, code, args, stdinReader, activePath, workspaceFiles, settle) {
 	let exitStatus;
-	const stdoutBuffer = [];
-	const stderrBuffer = [];
-	const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
-	const flushStdout = () => {
-		if (!stdoutBuffer.length) return;
-		postOutput(decoder.decode(Uint8Array.from(stdoutBuffer)));
-		stdoutBuffer.length = 0;
-	};
-	const flushStderr = () => {
-		if (!stderrBuffer.length) return;
-		postOutput(decoder.decode(Uint8Array.from(stderrBuffer)));
-		stderrBuffer.length = 0;
+	const stdout = new TextDecoder('utf-8', { ignoreBOM: true });
+	const stderr = new TextDecoder('utf-8', { ignoreBOM: true });
+	const writeByte = (decoder, byte) => {
+		postOutput(byte === null ? decoder.decode() : decoder.decode(Uint8Array.of(byte), { stream: true }));
 	};
 	const dataBuffer = runtimePreflight.dataBytes.slice().buffer;
 	const module = {
@@ -660,21 +652,11 @@ function createHostModule(runtimePreflight, code, args, stdinReader, activePath,
 			postOutput(normalizeOutput(String(text)));
 		},
 		stdin: stdinReader,
-		stdout(codePoint) {
-			if (codePoint === null || codePoint === 10) {
-				if (codePoint === 10) stdoutBuffer.push(10);
-				flushStdout();
-				return;
-			}
-			stdoutBuffer.push(codePoint);
+		stdout(byte) {
+			writeByte(stdout, byte);
 		},
-		stderr(codePoint) {
-			if (codePoint === null || codePoint === 10) {
-				if (codePoint === 10) stderrBuffer.push(10);
-				flushStderr();
-				return;
-			}
-			stderrBuffer.push(codePoint);
+		stderr(byte) {
+			writeByte(stderr, byte);
 		},
 		onExit(status) {
 			exitStatus = status;
@@ -697,16 +679,16 @@ function createHostModule(runtimePreflight, code, args, stdinReader, activePath,
 				module.noExitRuntime = false;
 				const result = module.callMain([fileName, ...args]);
 				const status = exitStatus ?? result;
-				flushStdout();
-				flushStderr();
+				postOutput(stdout.decode());
+				postOutput(stderr.decode());
 				if (typeof status === 'number' && status !== 0) {
 					settle.reject(new Error(`Perl exited with status ${status}.`));
 					return;
 				}
 				settle.resolve();
 			} catch (error) {
-				flushStdout();
-				flushStderr();
+				postOutput(stdout.decode());
+				postOutput(stderr.decode());
 				settle.reject(error);
 			}
 		}

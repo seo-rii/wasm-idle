@@ -31,8 +31,8 @@ export const BUNDLED_PERL_RUNTIME_PROFILE = {
 export const BUNDLED_PERL_RUNTIME_BUNDLE = Object.freeze({
 	profile: BUNDLED_PERL_RUNTIME_PROFILE,
 	workerReceipt: {
-		bytes: 26074,
-		sha256: '281cfd43570334dedd33dd8b3cdc29faa288899b69d8fa1bb7ece6100fda0edc'
+		bytes: 25686,
+		sha256: 'eb6696123ea1add526bc87dde48a0bd67708b572189aa40a3dd2d85b8e3bfb8f'
 	}
 });
 export const BUNDLED_PERL_MANIFEST_FINGERPRINT = BUNDLED_PERL_RUNTIME_PROFILE.manifestFingerprint;

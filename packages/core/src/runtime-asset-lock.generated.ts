@@ -2187,7 +2187,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-perl/emperl.wasm": {"sha256":"f1d49c4514c7332a57992c4a2444fd6a56ae3b5e6651b4fd484852a641e5e4ec","bytes":3734063,"mediaType":"application/wasm","deliveryPath":"wasm-perl/emperl.wasm.gz"},
 		"wasm-perl/emperl.wasm.gz": {"sha256":"1375fdda3204cbcb9f21d182a0706bf8bac7acc1267366e87bccf9ac29310ca0","bytes":1186908,"encoding":"gzip","mediaType":"application/wasm","uncompressedSha256":"f1d49c4514c7332a57992c4a2444fd6a56ae3b5e6651b4fd484852a641e5e4ec","uncompressedBytes":3734063},
 		"wasm-perl/emperl.wasm.gz.bin": {"sha256":"1375fdda3204cbcb9f21d182a0706bf8bac7acc1267366e87bccf9ac29310ca0","bytes":1186908,"encoding":"gzip","mediaType":"application/wasm","uncompressedSha256":"f1d49c4514c7332a57992c4a2444fd6a56ae3b5e6651b4fd484852a641e5e4ec","uncompressedBytes":3734063},
-		"wasm-perl/runner-worker.js": {"sha256":"281cfd43570334dedd33dd8b3cdc29faa288899b69d8fa1bb7ece6100fda0edc","bytes":26074,"mediaType":"text/javascript"},
+		"wasm-perl/runner-worker.js": {"sha256":"eb6696123ea1add526bc87dde48a0bd67708b572189aa40a3dd2d85b8e3bfb8f","bytes":25686,"mediaType":"text/javascript"},
 		"wasm-perl/runtime-build.json": {"sha256":"f26d6631375c2625ee73f5de94e304834957d409e9a00d4cc3c4b52ea4e02c39","bytes":1796,"mediaType":"application/json"},
 		"wasm-perl/runtime-manifest.v1.json": {"sha256":"7ac9d669345ae46aadfd922fc4acaaa743a59d6a89e493b11249f9cf77ca31ef","bytes":384,"mediaType":"application/json"},
 		"wasm-perl/runtime-manifest.v2.json": {"sha256":"0254578c97d1bfb58432f96161ef5758a3bfbfde89d6cb00f867c80c8099ba96","bytes":3758,"mediaType":"application/json"},
