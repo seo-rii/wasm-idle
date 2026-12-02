@@ -196,7 +196,6 @@ export async function executeBrowserLuaArtifact(
 		factory.mountFileSync(module, '/workspace/' + file.path, file.content);
 	}
 	const lua = await factory.createEngine();
-	const fs = (await factory.getLuaModule()).module.FS;
 	// The Wasmoon build exports the descriptor table, but not getStream().
 	const { streams } = fs as typeof fs & { streams: Parameters<typeof fs.write>[0][] };
 	const [stdinStream, stdoutStream, stderrStream] = streams;
