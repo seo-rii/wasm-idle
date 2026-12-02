@@ -25,6 +25,39 @@ const PAGE_SIZE = 50;
 const MAX_DEPTH = 8;
 const MAX_ROWS = 500;
 
+interface TokenizedModel {
+	tokenization?: {
+		getLineTokens(line: number): {
+			findTokenIndexAtOffset(offset: number): number;
+			getStandardTokenType(index: number): number;
+		};
+	};
+}
+
+function isCodePosition(
+	Monaco: typeof monaco,
+	model: monaco.editor.ITextModel,
+	position: monaco.IPosition
+) {
+	const offset = position.column - 1;
+	const tokens = (model as TokenizedModel).tokenization?.getLineTokens(position.lineNumber);
+	if (tokens) {
+		// Monaco's standard token types are Other (0), Comment (1), String (2) and RegEx (3).
+		return tokens.getStandardTokenType(tokens.findTokenIndexAtOffset(offset)) === 0;
+	}
+	const line =
+		Monaco.editor.tokenize(
+			model.getLineContent(position.lineNumber),
+			model.getLanguageId()
+		)[0] ?? [];
+	let type = '';
+	for (const token of line) {
+		if (token.offset > offset) break;
+		type = token.type;
+	}
+	return !type.split('.').some((part) => ['string', 'comment', 'regexp'].includes(part));
+}
+
 /** A variable path only; expression evaluation remains owned by the debug controller. */
 export function debugHoverExpression(line: string, column: number): string | null {
 	if (!Number.isSafeInteger(column) || column < 1 || column > line.length + 1) return null;
@@ -247,7 +280,7 @@ export function attachMonacoDebugHover(
 				model.getLineContent(position.lineNumber),
 				position.column
 			);
-			if (!expression) {
+			if (!expression || !isCodePosition(Monaco, model, position)) {
 				hideSoon();
 				return;
 			}
