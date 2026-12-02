@@ -1,4 +1,4 @@
-import { waitForRuntimeAssetOperation } from './runtime-asset-operation.js';
+import { runtimeAbortReason as abortReason, waitForRuntimeAssetOperation } from './runtime-asset-operation.js';
 
 type SharedAssetOperation = {
 	controller: AbortController;
@@ -13,9 +13,6 @@ type SharedAssetOperation = {
 export interface RuntimeAssetCacheConsumer {
 	setRuntimeAssetCache(cache: RuntimeAssetCache): void;
 }
-
-const abortReason = (signal: AbortSignal) =>
-	signal.reason ?? new DOMException('Runtime asset load aborted', 'AbortError');
 
 /** Immutable bootstrap assets only: never store a worker, Wasm instance, or user filesystem. */
 export class RuntimeAssetCache {
