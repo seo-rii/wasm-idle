@@ -297,6 +297,19 @@ it('validate intermediate directories before resolving virtual paths', async () 
 	expect(result).toEqual({ stdout: 'ENOTDIR\nfalse\nENOENT\nfalse\n', stderr: '', exitCode: 0 });
 });
 
+it('return directory entries for withFileTypes requests', async () => {
+	const compiled = await compileTypeScript({
+		code: "const fs=require('fs');const a=fs.readdirSync('d',{withFileTypes:true});console.log(typeof a[0],a[0].name,typeof a[0].isFile==='function'&&a[0].isFile());",
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {
+		files: [{ path: 'd/a.txt', content: '' }]
+	});
+	expect(result).toEqual({ stdout: 'object a.txt true\n', stderr: '', exitCode: 0 });
+});
+
 it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
 	const compiled = await compileTypeScript({
 		language: 'javascript',

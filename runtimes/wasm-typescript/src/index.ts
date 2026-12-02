@@ -535,7 +535,8 @@ function createFsModule(options: GuestRuntimeOptions) {
 		};
 	}
 
-	function readdirSync(pathLike: string | number | URL) {
+	type DirectoryOptions = { withFileTypes?: boolean };
+	function readdirSync(pathLike: string | number | URL, options?: DirectoryOptions) {
 		const rawPath = toFileString(pathLike);
 		if (typeof pathLike === 'number')
 			throw Object.assign(new TypeError('Directory paths must be strings or URLs'), {
@@ -552,7 +553,22 @@ function createFsModule(options: GuestRuntimeOptions) {
 			const rest = key.slice(prefix.length);
 			if (rest) names.add(rest.split('/', 1)[0]!);
 		}
-		return [...names].sort();
+		const sorted = [...names].sort();
+		if (!options?.withFileTypes) return sorted;
+		return sorted.map((name) => {
+			const directory = directories.has(prefix + name);
+			return {
+				name,
+				parentPath: rawPath,
+				isFile: () => !directory,
+				isDirectory: () => directory,
+				isSymbolicLink: () => false,
+				isBlockDevice: () => false,
+				isCharacterDevice: () => false,
+				isFIFO: () => false,
+				isSocket: () => false
+			};
+		});
 	}
 
 	const promises = {
@@ -563,7 +579,8 @@ function createFsModule(options: GuestRuntimeOptions) {
 			data: string | Uint8Array,
 			encodingOption?: EncodingOption
 		) => writeFileSync(pathLike, data, encodingOption),
-		readdir: async (pathLike: string | number | URL) => readdirSync(pathLike)
+		readdir: async (pathLike: string | number | URL, options?: DirectoryOptions) =>
+			readdirSync(pathLike, options)
 	};
 
 	return {
