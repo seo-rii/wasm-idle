@@ -206,7 +206,7 @@ export function createRWorkerService(
 		},
 		documentSymbols(document) {
 			const symbols = [];
-			const pattern = /^[ \t]*([A-Za-z.][A-Za-z0-9._]*)\s*(?:<-|=)\s*function\s*\(/gmu;
+			const pattern = /^[ \t]*([A-Za-z.][A-Za-z0-9._]*)\s*(?:<-|=)\s*(?:function|\\)\s*\(/gmu;
 			for (const match of document.text.matchAll(pattern)) {
 				const offset = match.index || 0;
 				const start = positionAt(document.text, offset);
