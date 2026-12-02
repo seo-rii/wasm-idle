@@ -152,13 +152,16 @@ export class Container {
       controller.signal.removeEventListener('abort', onAbort);
       inputClosed = true; inputChunks.length = 0;
       inputReject(new ContainerError('ABORTED', 'Command stopped'));
+      // Disposal may release or reuse the adapter's result buffers.
+      const stdoutBytes = output ? Uint8Array.from(output.stdout) : new Uint8Array();
+      const stderrBytes = output ? Uint8Array.from(output.stderr) : new Uint8Array();
       try { const ending = runtime; runtime = undefined; await ending?.dispose(); }
       catch { result = { code: null, reason: 'runtime-error' }; }
       finally {
         lease?.discard();
         liveLease?.release();
         lease = undefined; liveLease = undefined;
-        stdoutResolve(output?.stdout ?? new Uint8Array()); stderrResolve(output?.stderr ?? new Uint8Array());
+        stdoutResolve(stdoutBytes); stderrResolve(stderrBytes);
         this.#processes.delete(pid);
         lifecycle.finish(result);
       }
@@ -313,7 +316,7 @@ export class Container {
           const { value, done } = await reader.read(); if (done) break;
           captured += value.length;
           if (captured > max) throw new ContainerError('CAPTURE_LIMIT', 'Combined stdout/stderr capture exceeds its limit');
-          chunks.push(value); size += value.length;
+          chunks.push(Uint8Array.from(value)); size += value.length;
         }
         const result = new Uint8Array(size); let offset = 0;
         for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length; }
