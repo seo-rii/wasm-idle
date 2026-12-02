@@ -83,6 +83,9 @@ worker.onmessage = async ({ data }) => {
 			].map(([asset, url]) => [url, asset])
 		);
 		class CachedRuntime extends BrowserClangRuntime {
+			// Each unit compiles once in this worker. Skip the object cache's preprocessing pass.
+			override cacheTranslationUnits = false;
+
 			async getCompilerFingerprint() {
 				// This worker is selected only for the bundled, integrity-checked host profile.
 				return BUNDLED_CLANG_ASSET_INTEGRITY['bin/clang.wasm.gz'].sha256;
