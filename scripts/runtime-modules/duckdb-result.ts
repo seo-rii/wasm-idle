@@ -1,5 +1,5 @@
 import type { AsyncDuckDBConnection } from '@duckdb/duckdb-wasm';
-import { RecordBatchReader, Table, Type } from 'apache-arrow';
+import { RecordBatchReader, Table, Type, type Timestamp } from 'apache-arrow';
 
 type ResultTable = Awaited<ReturnType<AsyncDuckDBConnection['query']>>;
 type MaybePromise<T> = T | Promise<T>;
@@ -33,15 +33,17 @@ const displayTypes = new Set<Type>([
 
 export async function queryDuckDbResult(
 	readResult: () => MaybePromise<Uint8Array>,
-	openDisplay: () => MaybePromise<DisplayConnection>
+	openDisplay: () => MaybePromise<DisplayConnection>,
+	sessionTimeZone?: () => MaybePromise<string>
 ) {
 	// Binding a query can itself consume a sequence, even in DESCRIBE or EXPLAIN.
 	// Execute the user's SQL once and format only the returned Arrow values.
 	const file = await readResult();
 	const reader = RecordBatchReader.from(file).open();
 	const fields = reader.schema.fields.slice();
+	const zoned = fields.map((field) => field.type.typeId === Type.Timestamp && Boolean((field.type as Timestamp).timezone));
 	const format = fields.map(
-		(field) => displayTypes.has(field.type.typeId) || field.metadata.has('ARROW:extension:name')
+		(field, i) => (zoned[i] && Boolean(sessionTimeZone)) || displayTypes.has(field.type.typeId) || field.metadata.has('ARROW:extension:name')
 	);
 	let table: ResultTable;
 	if (format.some(Boolean)) {
@@ -51,6 +53,10 @@ export async function queryDuckDbResult(
 			// result even when formatting fails or the user's transaction is open.
 			const name = 'wasm_idle_result_' + crypto.getRandomValues(new Uint32Array(4)).join('_');
 			await display.query('BEGIN');
+			if (sessionTimeZone && zoned.some(Boolean)) {
+				const zone = await sessionTimeZone();
+				await display.query("SET TimeZone = '" + zone.replaceAll("'", "''") + "'");
+			}
 			await display.insertArrowFromIPCStream(resultStream(file), { name });
 			const aliases = fields.map((_, i) => 'c' + i);
 			const projection = aliases.map((alias, i) =>

@@ -17,7 +17,8 @@ interface DuckDbRuntimeModule {
 	bundles: Record<string, { mainModule: string; mainWorker?: string; pthreadWorker?: string }>;
 	queryDuckDbResult?: (
 		readResult: () => Promise<Uint8Array>,
-		openDisplay: () => Promise<AsyncDuckDBConnection>
+		openDisplay: () => Promise<AsyncDuckDBConnection>,
+		sessionTimeZone?: () => Promise<string>
 	) => Promise<Parameters<typeof formatTable>[0]>;
 }
 
@@ -289,7 +290,8 @@ self.onmessage = async (event: { data: any }) => {
 				const table = queryDuckDbResult
 					? await queryDuckDbResult(
 							() => connection.useUnsafe((bindings, id) => bindings.runQuery(id, statement)),
-							() => db.connect()
+							() => db.connect(),
+							async () => String((await connection.query("SELECT current_setting('TimeZone')")).getChildAt(0)?.get(0))
 						)
 					: await connection.query(statement);
 				const output = formatTable(table);
