@@ -154,6 +154,21 @@ describe('useWasmIdlePlayground', () => {
 		expect(loadSandbox).toHaveBeenLastCalledWith('C');
 	});
 
+	it('keeps a running sandbox when a render only reorders option properties', async () => {
+		const { loadSandbox, terminate } = createSandboxLoader();
+		const rendered: PlaygroundBinding[] = [];
+		const render = (options: PlaygroundBindingOptions) => renderStrict(createElement(Playground, {
+			runtimeAssets: '/runtime', loadSandbox, rendered, options
+		}));
+		await render({ persistentCache: { maxBytes: 1024, maxEntries: 2 } });
+		const first = rendered.at(-1)!;
+		const sandbox = await first.load('C');
+		await render({ persistentCache: { maxEntries: 2, maxBytes: 1024 } });
+		expect(rendered.at(-1)).toBe(first);
+		await expect(sandbox.run('', false)).resolves.toBe(true);
+		expect(terminate).not.toHaveBeenCalled();
+	});
+
 	it('keeps the binding when re-rendered with equal inline arguments', async () => {
 		const { loadSandbox } = createSandboxLoader();
 		const latestLoadSandbox = createSandboxLoader().loadSandbox;
