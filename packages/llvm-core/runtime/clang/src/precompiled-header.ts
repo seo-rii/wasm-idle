@@ -29,8 +29,14 @@ export async function fingerprintPrecompiledHeaderBytes(
 	bytes: Uint8Array
 ): Promise<string | undefined> {
 	try {
+		// WebCrypto snapshots fixed buffers on entry. Shared and resizable buffers need a copy.
+		const buffer = bytes.buffer;
+		const input =
+			buffer instanceof ArrayBuffer && !('resizable' in buffer && buffer.resizable)
+				? new Uint8Array(buffer, bytes.byteOffset, bytes.byteLength)
+				: Uint8Array.from(bytes);
 		return Array.from(
-			new Uint8Array(await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer)),
+			new Uint8Array(await crypto.subtle.digest('SHA-256', input)),
 			(byte) => byte.toString(16).padStart(2, '0')
 		).join('');
 	} catch {
