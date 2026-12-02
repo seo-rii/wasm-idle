@@ -7,6 +7,7 @@ def __wasm_idle_make_script_process():
     import sys
     import sysconfig
     import traceback
+    import warnings
     from contextlib import contextmanager
 
     # Python and installed packages remain loaded between runs. Their shutdown
@@ -76,7 +77,7 @@ def __wasm_idle_make_script_process():
         status = [0]
         sys.argv = [filename]
         try:
-            with script_exit_callbacks():
+            with warnings.catch_warnings(), script_exit_callbacks():
                 try:
                     yield status
                 except SystemExit as stop:
