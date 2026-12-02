@@ -156,7 +156,7 @@ const tokenizeDebugExpression = (source: string, language: ExpressionLanguage) =
 
 function numericValue(source: string, language: ExpressionLanguage, variableType?: string) {
 	if (
-		language === 'cpp' &&
+		language !== 'default' &&
 		/^[+-]?\d+$/u.test(source) &&
 		!/\b(?:float|double)\b/u.test(variableType ?? '')
 	)
@@ -503,15 +503,14 @@ export const evaluateDebugExpressionWithResolver = (
 				return left;
 			}
 			cursor += 1;
-			const right = parseUnary();
+			let right = parseUnary();
 			if (!evaluationEnabled) continue;
 			if (language === 'python' && (typeof left === 'string' || typeof right === 'string')) {
 				const string = typeof left === 'string' ? left : (right as string);
 				const count = typeof left === 'string' ? right : left;
 				if (
 					operator.value !== '*' ||
-					(typeof count !== 'boolean' &&
-						(typeof count !== 'number' || !Number.isSafeInteger(count)))
+					(typeof count !== 'boolean' && typeof count !== 'bigint')
 				)
 					throw new Error('invalid string operand');
 				if (string.length * Number(count) > 1_000_000)
@@ -525,10 +524,19 @@ export const evaluateDebugExpressionWithResolver = (
 				Number(right) === 0
 			)
 				throw new Error('division by zero');
+			if (language !== 'default' && typeof left === 'boolean') left = BigInt(left);
+			if (language !== 'default' && typeof right === 'boolean') right = BigInt(right);
 			if (typeof left === 'bigint' && typeof right === 'bigint') {
 				if (operator.value === '*') left *= right;
-				else if (operator.value === '/') left /= right;
-				else left %= right;
+				else if (operator.value === '/')
+					left = language === 'python' ? Number(left) / Number(right) : left / right;
+				else {
+					const remainder: bigint = left % right;
+					left =
+						language === 'python' && remainder !== 0n && remainder < 0n !== right < 0n
+							? remainder + right
+							: remainder;
+				}
 				continue;
 			}
 			if (operator.value === '*') left = Number(left) * Number(right);
@@ -549,7 +557,7 @@ export const evaluateDebugExpressionWithResolver = (
 			const operator = tokens[cursor];
 			if (operator?.type !== 'operator' || !['+', '-'].includes(operator.value)) return left;
 			cursor += 1;
-			const right = parseMul();
+			let right = parseMul();
 			if (!evaluationEnabled) continue;
 			if (
 				language === 'python' &&
@@ -557,6 +565,8 @@ export const evaluateDebugExpressionWithResolver = (
 				(operator.value !== '+' || typeof left !== 'string' || typeof right !== 'string')
 			)
 				throw new Error('invalid string operand');
+			if (language !== 'default' && typeof left === 'boolean') left = BigInt(left);
+			if (language !== 'default' && typeof right === 'boolean') right = BigInt(right);
 			if (typeof left === 'bigint' && typeof right === 'bigint') {
 				left = operator.value === '+' ? left + right : left - right;
 				continue;
