@@ -198,10 +198,16 @@ self.onmessage = async ({ data }) => {
 			: createBufferedStdinReader(data.stdin);
 		url = URL.createObjectURL(new Blob([payload['gp.mjs']], { type: 'text/javascript' }));
 		const { default: createPari } = await import(url);
-		const gp = await createPari({
+		let gp;
+		gp = await createPari({
 			noInitialRun: true,
 			stdin,
-			stdout: stdout.byte,
+			stdout(byte) {
+				stdout.byte(byte);
+				// The embedding API appends a display newline when its output
+				// state says a line is unfinished. Script output is already exact.
+				gp?._pari_set_last_newline(1);
+			},
 			stderr: stderr.byte,
 			print: stdout.line,
 			printErr: stderr.line,
