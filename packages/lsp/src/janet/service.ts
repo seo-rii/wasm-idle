@@ -276,7 +276,7 @@ export function createJanetWorkerService(
 		documentSymbols(document) {
 			const symbols = [];
 			const pattern =
-				/^\s*\((?:defn?|defmacro)\s+([A-Za-z_*+\-!?/<>=][A-Za-z0-9_*+\-!?/<>=]*)/gmu;
+				/^\s*\((?:defn?|defmacro)\s+([A-Za-z_.*+\-!?/<>=][A-Za-z0-9_.*+\-!?/<>=]*)/gmu;
 			for (const match of document.text.matchAll(pattern)) {
 				symbols.push(symbol(document.text, match[1], match.index || 0, match[0].length));
 			}
