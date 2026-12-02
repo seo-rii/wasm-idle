@@ -506,6 +506,9 @@ function createFsModule(options: GuestRuntimeOptions) {
 	}
 
 	function readFileSync(pathLike: FilePath, encodingOption?: EncodingOption) {
+		const encoding = resolveEncoding(encodingOption);
+		if (encoding !== null && !Buffer.isEncoding(encoding))
+			throw Object.assign(new TypeError('Unknown encoding: ' + encoding), { code: 'ERR_INVALID_ARG_VALUE' });
 		const flag = typeof encodingOption === 'object' ? encodingOption?.flag ?? 'r' : 'r';
 		if (!/^(?:r[s]?|sr|w[x]?|xw|a[xs]?|[xs]a)\+?$/.test(flag))
 			throw makeNodeError('ERR_INVALID_ARG_VALUE', 'open', toFileString(pathLike));
@@ -515,7 +518,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 				writeFileSync(pathLike, '', { flag });
 			if (!flag.includes('+')) throw makeNodeError('EBADF', 'read', toFileString(pathLike));
 		}
-		return encodeFileResult(lookup(pathLike), resolveEncoding(encodingOption));
+		return encodeFileResult(lookup(pathLike), encoding);
 	}
 
 	function readLineSync(pathLike: FilePath = 0) {

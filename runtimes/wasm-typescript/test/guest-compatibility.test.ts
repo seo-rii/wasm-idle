@@ -50,3 +50,8 @@ it("apply file opening modes when reading virtual files", async () => {
 	const result = await run("const f=require('fs');console.log(JSON.stringify(f.readFileSync('new',{encoding:'utf8',flag:'a+'})),f.existsSync('new'));f.writeFileSync('new','old');console.log(JSON.stringify(f.readFileSync('new',{encoding:'utf8',flag:'w+'})));", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "\"\" true\n\"\"\n", exitCode: 0 });
 });
+
+it("validate read encodings before consuming input or opening files", async () => {
+	const result = await run("const f=require('fs');try{f.readFileSync(0,'invalid-codec')}catch(e){console.log(e.code)}console.log(f.readFileSync(0,'utf8'));", "lesson.cjs", {"input": "alpha"}, "javascript");
+	expect(result).toMatchObject({ stdout: "ERR_INVALID_ARG_VALUE\nalpha\n", exitCode: 0 });
+});
