@@ -446,6 +446,27 @@ describe('Clang profiled sysroot consumption', () => {
 		assert.deepEqual(order, ['base', 'addon', 'run']);
 	});
 
+	it('builds one workspace key per WASI artifact and honors custom compileLink overrides', async () => {
+		const runtime = new ArtifactRuntime({ runtimeBaseUrl, manifest: profileManifest });
+		await runtime.ready;
+		runtime.run = vi.fn(async () => null);
+		const workspace = vi.fn(() => []);
+		const build = () =>
+			runtime.compileArtifact('int main() {}', {
+				language: 'C',
+				get workspaceFiles() {
+					return workspace();
+				}
+			});
+		const first = await build();
+		const cached = await build();
+		assert.equal(cached.wasm, first.wasm);
+		assert.equal(workspace.mock.calls.length, 2);
+		const override = vi.spyOn(runtime, 'compileLink').mockResolvedValue(first.wasm!);
+		assert.equal((await build()).wasm, first.wasm);
+		assert.equal(override.mock.calls.length, 1);
+	});
+
 	it.each([Clang, ArtifactRuntime])(
 		'selects the source language by filename when a C helper is active in a mixed project',
 		async (Runtime) => {

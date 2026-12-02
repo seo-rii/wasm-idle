@@ -255,7 +255,10 @@ export default class ArtifactRuntime extends Runtime {
 	}
 
 	override async compileLink(code: string, options: BrowserClangRuntimeRunOptions = {}) {
-		const linked = await this.buildBytes(code, options);
+		return this.compileLinkedModule(await this.buildBytes(code, options));
+	}
+
+	private async compileLinkedModule(linked: LinkedArtifact) {
 		try {
 			if (!linked.module) {
 				linked.module = await this.hostLogAsync(
@@ -279,7 +282,14 @@ export default class ArtifactRuntime extends Runtime {
 		// the existing ready-to-execute Module contract and can reuse its compilation.
 		const linked = await this.buildBytes(code, options);
 		const debugMode = resolveDebugMode(options);
-		const wasm = debugMode === 'lldb' ? undefined : await this.compileLink(code, options);
+		let wasm: WebAssembly.Module | undefined;
+		if (debugMode !== 'lldb') {
+			// BrowserClangRuntime is public. Preserve dispatch for custom compileLink overrides.
+			wasm =
+				this.compileLink === ArtifactRuntime.prototype.compileLink
+					? await this.compileLinkedModule(linked)
+					: await this.compileLink(code, options);
+		}
 		const bytes = Uint8Array.from(linked.bytes);
 		const language = options.language || 'CPP';
 		return {
