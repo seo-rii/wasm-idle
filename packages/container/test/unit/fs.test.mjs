@@ -722,3 +722,17 @@ test('granting execute permission preserves file contents and mtime', () => {
   assert.equal(text(fs.readFile('out')), 'program');
   assert.equal(fs.grantExecutable(version), false);
 });
+
+test('synchronous generation snapshots include the published write metadata', () => {
+  const fs = new MemoryFileSystem();
+  fs.writeFile('entry', bytes('before'));
+  fs.setTimes('entry', { mtimeMs: 123 });
+  let snapshot, version;
+  fs.onGenerationChange(() => {
+    snapshot = fs.exportSnapshot();
+    version = fs.captureFileVersion('entry');
+  });
+  fs.writeFile('entry', bytes('after'));
+  assert.deepEqual(snapshot, fs.exportSnapshot());
+  assert.equal(version, fs.captureFileVersion('entry'));
+});
