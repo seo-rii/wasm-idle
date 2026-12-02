@@ -1,5 +1,5 @@
 import type { AsyncDuckDBConnection } from '@duckdb/duckdb-wasm';
-import { RecordBatchReader, Table, Type, type Timestamp, type Float, Precision } from 'apache-arrow';
+import { RecordBatchReader, Table, Type, type Timestamp } from 'apache-arrow';
 
 type ResultTable = Awaited<ReturnType<AsyncDuckDBConnection['query']>>;
 type MaybePromise<T> = T | Promise<T>;
@@ -22,6 +22,7 @@ function resultStream(file: Uint8Array) {
 }
 
 const displayTypes = new Set<Type>([
+	Type.Float,
 	Type.Time,
 	Type.Interval,
 	Type.List,
@@ -43,7 +44,7 @@ export async function queryDuckDbResult(
 	const fields = reader.schema.fields.slice();
 	const zoned = fields.map((field) => field.type.typeId === Type.Timestamp && Boolean((field.type as Timestamp).timezone));
 	const format = fields.map(
-		(field, i) => (field.type.typeId === Type.Float && (field.type as Float).precision === Precision.SINGLE) || (zoned[i] && Boolean(sessionTimeZone)) || displayTypes.has(field.type.typeId) || field.metadata.has('ARROW:extension:name')
+		(field, i) => (zoned[i] && Boolean(sessionTimeZone)) || displayTypes.has(field.type.typeId) || field.metadata.has('ARROW:extension:name')
 	);
 	let table: ResultTable;
 	if (format.some(Boolean)) {

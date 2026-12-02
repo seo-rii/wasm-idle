@@ -43,8 +43,8 @@
     },
     {
       "path": "runtime.mjs",
-      "bytes": 206899,
-      "sha256": "7fc34b0c2dc85781d2c52691e2a469806067e05f44c587a27dfaf351a63b623c"
+      "bytes": 206853,
+      "sha256": "77942ed21fd21460d9c75f946a7cb17b3d79678a3f856022ad37156c04a72a2f"
     }
   ]
 }
