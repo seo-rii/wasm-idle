@@ -6,6 +6,7 @@ import {
 	parse,
 	Source,
 	validate,
+	validateSchema,
 	type GraphQLSchema
 } from 'graphql';
 import {
@@ -107,7 +108,6 @@ export function createGraphqlWorkerService(): WorkerLanguageService {
 				const ast = parse(
 					new Source(document.text, document.uri.split('/').pop() || 'main.graphql')
 				);
-				if (!workspace) return schema ? validate(schema, ast).map(diagnosticFor) : [];
 				const operations = ast.definitions.filter(isExecutableDefinitionNode);
 				const definitions = ast.definitions.filter(
 					(node) => !isExecutableDefinitionNode(node)
@@ -115,7 +115,9 @@ export function createGraphqlWorkerService(): WorkerLanguageService {
 				let activeSchema = schema;
 				if (definitions.length) {
 					activeSchema = buildASTSchema({ ...ast, definitions });
-				} else {
+					const errors = validateSchema(activeSchema);
+					if (errors.length) return errors.map(diagnosticFor);
+				} else if (workspace) {
 					const rootPath = uriToPath(
 						workspaceRootUri ?? context.rootUri ?? 'file:///workspace'
 					);
