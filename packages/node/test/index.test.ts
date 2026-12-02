@@ -1,5 +1,5 @@
 import type { PlaygroundBinding } from '@wasm-idle/core';
-import { createPlaygroundBinding, type ExecutionResult, type Sandbox } from '@wasm-idle/core';
+import { createPlaygroundBinding, DEFAULT_RESTRICTED_RUNTIME_TRUST_PROFILE, type ExecutionResult, type Sandbox } from '@wasm-idle/core';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -21,6 +21,49 @@ function createSandbox(run: Sandbox['run']): Sandbox {
 }
 
 describe('runWasmIdleInNode', () => {
+	it('keeps cache and runtime options fixed while the adapter loads', async () => {
+		const persistentCache = { enabled: true, namespace: 'first' };
+		const runtimeRequirements = {
+			pageOrigin: 'https://host.test', wasmMemoryBytes: 1024, networkUrls: ['https://example.test/first']
+		};
+		const run = vi.fn<Sandbox['run']>(async () => true);
+		const sandbox = createSandbox(run);
+		sandbox.load = async () => {
+			persistentCache.namespace = 'second';
+			runtimeRequirements.wasmMemoryBytes = 2048;
+			runtimeRequirements.networkUrls[0] = 'https://example.test/second';
+		};
+		const playground = createPlaygroundBinding('', async () => sandbox, {
+			trustProfile: {
+				...DEFAULT_RESTRICTED_RUNTIME_TRUST_PROFILE,
+				network: { mode: 'allowlist', allowedOrigins: ['https://example.test'] }
+			}
+		});
+		try {
+			const result = await runWasmIdleInNode({
+				language: 'C', code: '', playground, executionOptions: { persistentCache, runtimeRequirements }
+			});
+			expect(result.ok).toBe(true);
+			expect(run.mock.calls[0]?.[5]).toMatchObject({
+				persistentCache: { namespace: 'first' },
+				runtimeRequirements: { wasmMemoryBytes: 1024, networkUrls: ['https://example.test/first'] }
+			});
+		} finally {
+			await playground.dispose();
+		}
+	});
+
+	it('leaves unsupported workspace content for the normal workspace validator', async () => {
+		const sandbox = createSandbox(vi.fn(async () => true));
+		const result = await runWasmIdleInNode({
+			language: 'C', code: '', loadSandbox: async () => sandbox, stderr: vi.fn(),
+			executionOptions: { workspaceFiles: [{ path: 'data', content: [65] as unknown as Uint8Array }] }
+		});
+		expect(result.ok).toBe(false);
+		expect(result.error).toMatchObject({ code: 'invalid-content' });
+		expect(sandbox.load).not.toHaveBeenCalled();
+	});
+
 	it('reads and writes class-backed accessors on their owning sandbox', async () => {
 		class TimedSandbox {
 			#elapsed = 0;

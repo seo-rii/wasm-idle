@@ -86,6 +86,10 @@ async function loadExternalAnalyzer(options: FortranWorkerOptions): Promise<Fort
 const wordAt = (text: string, position: LspPosition) => {
 	const line = text.split('\n')[position.line] || '';
 	const character = Math.max(0, Math.min(position.character, line.length));
+	for (const phrase of line.matchAll(/\bimplicit[ \t]+none\b/giu)) {
+		if (phrase.index <= character && character < phrase.index + phrase[0].length)
+			return 'implicit none';
+	}
 	return (
 		(line.slice(0, character).match(/[A-Za-z_][A-Za-z0-9_]*$/u)?.[0] || '') +
 		(line.slice(character).match(/^[A-Za-z0-9_]*/u)?.[0] || '')
@@ -110,8 +114,7 @@ export function createFortranWorkerService(
 	loadAnalyzer: LoadFortranAnalyzer = loadExternalAnalyzer
 ): WorkerLanguageService {
 	let analyzer: FortranAnalyzer | null = null;
-	let lastKey = '';
-	let lastDiagnostics: LspDiagnostic[] = [];
+	let cached: { key: string; diagnostics: Promise<LspDiagnostic[]> } | undefined;
 
 	return {
 		name: 'wasm-idle-fortran-lsp',
@@ -125,18 +128,22 @@ export function createFortranWorkerService(
 			const config = (options || {}) as FortranWorkerOptions;
 			context.reportProgress('load-fortran-analyzer');
 			analyzer = await loadAnalyzer(config);
+			cached = undefined;
 		},
 		async diagnostics(document) {
 			if (!analyzer) return [];
 			const key = `${document.uri}\n${document.text}`;
-			if (key === lastKey) return lastDiagnostics;
-			lastKey = key;
-			const diagnostics = await analyzer.analyze(
-				document.text,
-				document.uri.split('/').pop() || 'main.f90'
-			);
-			lastDiagnostics = diagnostics.map(diagnosticFor);
-			return lastDiagnostics;
+			if (cached?.key === key) return cached.diagnostics;
+			const diagnostics = Promise.resolve(
+				analyzer.analyze(document.text, document.uri.split('/').pop() || 'main.f90')
+			).then((result) => result.map(diagnosticFor));
+			cached = { key, diagnostics };
+			try {
+				return await diagnostics;
+			} catch (error) {
+				if (cached?.diagnostics === diagnostics) cached = undefined;
+				throw error;
+			}
 		},
 		completion() {
 			return {
@@ -151,7 +158,7 @@ export function createFortranWorkerService(
 		hover(document, position) {
 			const word = wordAt(document.text, position);
 			const description = FORTRAN_HOVER[word];
-			if (!description) return null;
+			if (typeof description !== 'string') return null;
 			return {
 				contents: {
 					kind: 'markdown',
@@ -180,6 +187,7 @@ export function createFortranWorkerService(
 			return symbols;
 		},
 		async dispose() {
+			cached = undefined;
 			await analyzer?.dispose?.();
 			analyzer = null;
 		}

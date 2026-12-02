@@ -140,14 +140,14 @@ self.onmessage = async ({ data }) => {
 				while ((byte = readByte()) !== null && byte !== 10) bytes.push(byte);
 				if (!bytes.length && byte === null) return null;
 				if (bytes.at(-1) === 13 && byte === 10) bytes.pop();
-				return new TextDecoder().decode(Uint8Array.from(bytes));
+				return new TextDecoder('utf-8', { ignoreBOM: true }).decode(Uint8Array.from(bytes));
 			},
 			nextByte: readByte,
 			upToEnd() {
 				const bytes = [];
 				let byte;
 				while ((byte = readByte()) !== null) bytes.push(byte);
-				return new TextDecoder().decode(Uint8Array.from(bytes));
+				return new TextDecoder('utf-8', { ignoreBOM: true }).decode(Uint8Array.from(bytes));
 			}
 		});
 		for (const [name, stream] of [

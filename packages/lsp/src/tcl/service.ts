@@ -299,7 +299,7 @@ export function createTclWorkerService(runDiagnostics?: RunTclDiagnostics): Work
 		hover(document, position) {
 			const word = wordAt(document.text, position);
 			const description = TCL_HOVER[word];
-			if (!description) return null;
+			if (typeof description !== 'string') return null;
 			return {
 				contents: {
 					kind: 'markdown',
@@ -310,7 +310,8 @@ export function createTclWorkerService(runDiagnostics?: RunTclDiagnostics): Work
 		documentSymbols(document) {
 			const symbols = [];
 			const source = tclOutlineSource(document.text);
-			const pattern = /^[ \t]*proc[ \t]+([A-Za-z_][A-Za-z0-9_:.-]*)(?=[ \t]+[^\s;])/gmu;
+			const pattern =
+				/^[ \t]*proc[ \t]+((?:::)?[A-Za-z_][A-Za-z0-9_:.-]*)(?=[ \t]+[^\s;])/gmu;
 			for (const match of source.matchAll(pattern)) {
 				const name = match[1];
 				const nameOffset = (match.index || 0) + match[0].lastIndexOf(name);

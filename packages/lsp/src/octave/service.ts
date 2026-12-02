@@ -199,7 +199,7 @@ export function createOctaveWorkerService(
 		hover(document, position) {
 			const word = wordAt(document.text, position);
 			const description = OCTAVE_HOVER[word];
-			if (!description) return null;
+			if (typeof description !== 'string') return null;
 			return {
 				contents: {
 					kind: 'markdown',
@@ -217,7 +217,8 @@ export function createOctaveWorkerService(
 				const nameOffset = (match.index || 0) + match[0].lastIndexOf(name);
 				symbols.push(symbol(document.text, name, nameOffset, name.length));
 			}
-			const classPattern = /^\s*classdef\s+([A-Za-z_][A-Za-z0-9_]*)/gmu;
+			const classPattern =
+				/^[ \t]*classdef\b[ \t]*(?:\([^)\r\n]*\)[ \t]*)?([A-Za-z_][A-Za-z0-9_]*)/gmu;
 			for (const match of source.matchAll(classPattern)) {
 				const name = match[1];
 				const nameOffset = (match.index || 0) + match[0].lastIndexOf(name);

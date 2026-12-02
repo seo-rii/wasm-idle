@@ -14,6 +14,7 @@ const selectInlinePythonLocals = (lineText: string, locals: DebugVariable[]) => 
 
 export const pythonDebugLanguageAdapter: DebugLanguageAdapter = {
 	id: 'python',
-	evaluateExpression: evaluateDebugExpression,
+	evaluateExpression: (expression, locals) =>
+		evaluateDebugExpression(expression, locals, 'python'),
 	selectInlineLocals: selectInlinePythonLocals
 };

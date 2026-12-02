@@ -1,3 +1,4 @@
+import { sqlField } from './sqlField';
 import { workspaceFileError } from '$lib/playground/options';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
 
@@ -14,6 +15,7 @@ interface QueryExecResult {
 }
 
 interface Database {
+	prepare(sql: string): { get(params: number[]): unknown[]; free(): boolean };
 	exec(sql: string, params?: undefined, config?: { useBigInt: boolean }): QueryExecResult[];
 	iterateStatements(sql: string): IterableIterator<{
 		step(): boolean;
@@ -67,9 +69,9 @@ function stringifyCell(value: unknown) {
 }
 
 function formatResult(result: QueryExecResult) {
-	const lines = [result.columns.join('\t')];
+	const lines = [result.columns.map(sqlField).join('\t')];
 	for (const row of result.values) {
-		lines.push(row.map(stringifyCell).join('\t'));
+		lines.push(row.map(value => sqlField(stringifyCell(value))).join('\t'));
 	}
 	return `${lines.join('\n')}\n`;
 }
@@ -135,6 +137,13 @@ self.onmessage = async (event: { data: any }) => {
 		}
 
 		const db = new SQL.Database();
+		let realFormatter: ReturnType<Database['prepare']> | undefined;
+		const realText = (value: number) => {
+			// sql.js returns INTEGER as bigint. Ask SQLite to render its REAL values,
+			// including whole-valued doubles and numbers written in exponent notation.
+			realFormatter ??= db.prepare('SELECT CAST(CAST(? AS REAL) AS TEXT)');
+			return String(realFormatter.get([value])[0]);
+		};
 		try {
 			loadWorkspaceFiles(db, workspaceFiles, activePath);
 			postMessage({
@@ -155,7 +164,8 @@ self.onmessage = async (event: { data: any }) => {
 				for (const statement of statements) {
 					const values: unknown[][] = [];
 					while (statement.step()) {
-						values.push(statement.get(undefined, { useBigInt: true }));
+						const row = statement.get(undefined, { useBigInt: true });
+						values.push(row.map(value => typeof value === 'number' ? realText(value) : value));
 					}
 					const columns = statement.getColumnNames();
 					if (columns.length) {
@@ -177,6 +187,7 @@ self.onmessage = async (event: { data: any }) => {
 				console.log('[wasm-idle:sqlite-worker] exec settled');
 			}
 		} finally {
+			realFormatter?.free();
 			db.close();
 		}
 		postMessage({ results: true });

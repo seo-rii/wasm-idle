@@ -1,5 +1,6 @@
 import {
 	createPlaygroundBinding,
+	snapshotExecutionInputs,
 	RuntimeConfigurationError,
 	type BoundSandbox,
 	type ExecutionRequest,
@@ -11,6 +12,7 @@ import {
 	type SandboxRuntimeAssets
 } from '@wasm-idle/core';
 import { pathToFileURL } from 'node:url';
+import { isUint8Array } from 'node:util/types';
 
 export interface NodeSandboxOptions {
 	language: string;
@@ -114,6 +116,20 @@ function reportNodeError(error: unknown, stderr: (chunk: string) => void): strin
 }
 
 export async function runWasmIdleInNode(options: NodeRunOptions): Promise<NodeRunResult> {
+	const execution = snapshotExecutionInputs(options.executionOptions ?? {});
+	options = {
+		...options,
+		args: options.args?.slice(),
+		executionOptions: {
+			...execution,
+			limits: execution.limits && { ...execution.limits },
+			workspaceLimits: execution.workspaceLimits && { ...execution.workspaceLimits },
+			workspaceFiles: execution.workspaceFiles?.map(file => ({
+				...file,
+				content: isUint8Array(file.content) ? new Uint8Array(file.content) : file.content
+			}))
+		}
+	};
 	const sandbox = await loadBoundSandbox(options);
 	const stdout = options.stdout || ((chunk: string) => process.stdout.write(chunk));
 	const stderr = options.stderr || ((chunk: string) => process.stderr.write(chunk));

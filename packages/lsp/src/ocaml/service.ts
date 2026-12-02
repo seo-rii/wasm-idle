@@ -549,7 +549,7 @@ export function createOcamlWorkerService(
 		hover(document, position) {
 			const word = wordAt(document.text, position);
 			const description = OCAML_HOVER[word];
-			if (!description) return null;
+			if (typeof description !== 'string') return null;
 			return {
 				contents: {
 					kind: 'markdown',

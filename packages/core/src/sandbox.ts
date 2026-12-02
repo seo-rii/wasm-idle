@@ -229,7 +229,7 @@ const workspaceTextEncoder = new TextEncoder();
 // A broken adapter must never keep an otherwise usable binding permanently busy.
 const cancellationGraceMs = 1_000;
 
-function snapshotExecutionInputs<T extends SandboxExecutionOptions | ExecutionRequest>(
+export function snapshotExecutionInputs<T extends SandboxExecutionOptions | ExecutionRequest>(
 	options: T
 ): T {
 	const snapshot = { ...options };
@@ -237,6 +237,14 @@ function snapshotExecutionInputs<T extends SandboxExecutionOptions | ExecutionRe
 	for (const name of ['args', 'compileArgs', 'programArgs', 'breakpoints']) {
 		const value = values[name];
 		if (Array.isArray(value)) values[name] = value.slice();
+	}
+	if (values.persistentCache) values.persistentCache = { ...values.persistentCache };
+	if (values.runtimeRequirements) {
+		const requirements = values.runtimeRequirements;
+		values.runtimeRequirements = {
+			...requirements,
+			...(requirements.networkUrls && { networkUrls: [...requirements.networkUrls] })
+		};
 	}
 	if (values.debugSteppingOptions)
 		values.debugSteppingOptions = { ...values.debugSteppingOptions };
@@ -619,8 +627,8 @@ function bindRuntimeAssets(
 	};
 	let previousOutputEndedInHighSurrogate = false;
 	let previousOutputGeneration = -1;
-	let outputSink = sandbox.output;
-	let diagnosticSink = sandbox.oncompilerdiagnostic;
+	let outputSink = sandbox.output?.bind(sandbox);
+	let diagnosticSink = sandbox.oncompilerdiagnostic?.bind(sandbox);
 	const emitOutput = (generation: number, data: string) => {
 		if (disposed || !operationState.acceptOutput || operationState.generation !== generation)
 			return;
@@ -934,6 +942,12 @@ function bindRuntimeAssets(
 			}
 			const value = Reflect.get(target, prop);
 			return typeof value === 'function' ? value.bind(target) : value;
+		},
+		deleteProperty(target, prop) {
+			if (!Reflect.deleteProperty(sandbox, prop)) return false;
+			if (prop === 'output') outputSink = undefined;
+			if (prop === 'oncompilerdiagnostic') diagnosticSink = undefined;
+			return target === sandbox || Reflect.deleteProperty(target, prop);
 		},
 		set(_target, prop, value) {
 			const target = sandbox;

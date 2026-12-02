@@ -2,7 +2,6 @@ const SEQUENCE_INDEX = 0;
 const LENGTH_INDEX = 1;
 const HEADER_BYTES = Int32Array.BYTES_PER_ELEMENT * 2;
 const EOF_LENGTH = -1;
-const stdoutDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
 const stdinDecoder = new TextDecoder();
 
@@ -36,10 +35,6 @@ function dirname(value) {
 
 function basename(value) {
 	return value.split('/').pop() || value;
-}
-
-function octaveString(value) {
-	return `'${String(value).replaceAll("'", "''")}'`;
 }
 
 function mkdirp(FS, absolutePath) {
@@ -123,6 +118,7 @@ function createStdinReader(buffer, initialStdin, log) {
 			} else if (typeof initialStdin === 'string' && initialInputExhausted) {
 				return null;
 			} else if (control) {
+				currentRun?.terminal.flushPrompt();
 				const chunk = waitForBufferedStdin(control);
 				if (log) {
 					console.log(
@@ -143,23 +139,70 @@ function createStdinReader(buffer, initialStdin, log) {
 	};
 }
 
-function buildRunnerSource(activePath, args, hasInjectedStdin) {
-	const normalizedActivePath = normalizePath(activePath) || 'main.m';
-	const argsSource = args.map(octaveString).join(', ');
-	return [
-		`__wasm_idle_argv__ = {${argsSource}};`,
-		hasInjectedStdin
-			? `stdin = fopen(${octaveString('/workspace/.wasm-idle-stdin')}, 'r');`
-			: '',
-		`source(${octaveString(`/workspace/${normalizedActivePath}`)});`
-	]
-		.filter(Boolean)
-		.join('\n');
-}
-
 function outputLine(text) {
 	if (currentRun?.diagnose) return;
 	self.postMessage({ output: `${String(text)}\n` });
+}
+
+function terminalWriter() {
+	const decoders = {
+		stdout: new TextDecoder('utf-8', { ignoreBOM: true }),
+		stderr: new TextDecoder('utf-8', { ignoreBOM: true })
+	};
+	const bytes = new Uint8Array(4096);
+	const teardownLine = 'fatal error: octave interpreter context missing\n';
+	let channel = 'stdout';
+	let length = 0;
+	let pending = '';
+
+	function emit(output) {
+		if (!output) return;
+		if (channel === 'stderr') {
+			const diagnostic = output.match(/^error: (?:parse|syntax) error near line [^\n]+/m);
+			if (diagnostic) currentRun.parseDiagnostic = diagnostic[0];
+		}
+		if (!currentRun?.diagnose) self.postMessage({ output });
+	}
+
+	function flush(end = false) {
+		const output = pending + decoders[channel].decode(bytes.subarray(0, length), { stream: !end });
+		length = 0;
+		pending = '';
+		if (channel === 'stderr') {
+			// This build appends its teardown diagnostic to fd 2 even when the
+			// last program write has no newline. Keep only a possible suffix.
+			for (let n = Math.min(teardownLine.length, output.length); n > 0; n--) {
+				if (!output.endsWith(teardownLine.slice(0, n))) continue;
+				pending = output.slice(-n);
+				break;
+			}
+		}
+		emit(output.slice(0, output.length - pending.length));
+	}
+
+	function flushPrompt() {
+		flush();
+		emit(pending);
+		pending = '';
+	}
+
+	return {
+		flushPrompt,
+		write(stream, value) {
+			if (stream !== channel) {
+				flushPrompt();
+				channel = stream;
+			}
+			if (value == null) return flush();
+			bytes[length++] = value;
+			if (value === 10 || length === bytes.length) flush();
+		},
+		finish() {
+			flush(true);
+			if (pending !== teardownLine) emit(pending);
+			for (const decoder of Object.values(decoders)) emit(decoder.decode());
+		}
+	};
 }
 
 function isKnownOctaveShutdownError(value) {
@@ -173,6 +216,19 @@ function isKnownOctaveShutdownError(value) {
 
 function finishSuccess() {
 	if (!currentRun || currentRun.sent) return;
+	if (currentRun.errorFile && fileExists(self.FS, currentRun.errorFile) && !fileExists(self.FS, currentRun.statusFile)) {
+		const detail = self.FS.readFile(currentRun.errorFile, { encoding: 'utf8' });
+		finishError(new Error(detail === 'Octave execution failed' ? currentRun.parseDiagnostic || detail : detail));
+		return;
+	}
+	if (currentRun.statusFile && fileExists(self.FS, currentRun.statusFile)) {
+		const status = Number(self.FS.readFile(currentRun.statusFile, { encoding: 'utf8' }));
+		if (status !== 0) {
+			finishError(new Error(`Octave exited with status ${status}.`));
+			return;
+		}
+	}
+	currentRun.terminal.finish();
 	currentRun.sent = true;
 	postProgress(100);
 	self.postMessage({ results: true });
@@ -180,6 +236,7 @@ function finishSuccess() {
 
 function finishError(error) {
 	if (!currentRun || currentRun.sent) return;
+	currentRun.terminal.finish();
 	currentRun.sent = true;
 	const fallbackMessage = error?.message || String(error || 'Octave execution failed');
 	self.postMessage({ error: currentRun.userError || fallbackMessage });
@@ -233,12 +290,19 @@ self.onmessage = async (event) => {
 	} = event.data || {};
 
 	currentRun = {
+		terminal: terminalWriter(),
 		hadExecutionError: false,
 		diagnose: !!diagnose,
 		sent: false,
 		userError: ''
 	};
 
+	const runDirectory = '/tmp/wasm-idle-octave-' + crypto.randomUUID();
+	const entry = normalizePath(activePath) || 'main.m';
+	const driver = runDirectory + '/' + basename(entry);
+	const statusFile = runDirectory + '/exit-status';
+	const errorFile = runDirectory + '/uncaught-error';
+	const quote = (text) => "'" + text.replaceAll("'", "''") + "'";
 	try {
 		postProgress(2);
 		const manifest = await loadManifest(manifestUrl);
@@ -249,7 +313,6 @@ self.onmessage = async (event) => {
 		const filePaths = files
 			.map((file) => (typeof file === 'string' ? file : file.path))
 			.filter(Boolean);
-		const hasInjectedStdin = typeof stdin === 'string';
 		postProgress(8);
 
 		self.Module = {
@@ -257,24 +320,21 @@ self.onmessage = async (event) => {
 				'--no-gui',
 				'--quiet',
 				'--no-init-file',
-				'--eval',
-				buildRunnerSource(activePath, args, hasInjectedStdin)
+				'--',
+				driver,
+				...args
 			],
 			thisProgram: '/bin/octave-cli-10.3.0',
 			locateFile(fileName) {
 				const match = filePaths.find((filePath) => basename(filePath) === fileName);
 				return assetUrl(runtimeBaseUrl, assetVersion, match || `bin/${fileName}`);
 			},
+			stdout: (byte) => currentRun.terminal.write('stdout', byte),
+			stderr: (byte) => currentRun.terminal.write('stderr', byte),
 			print: outputLine,
 			printErr(text) {
 				const message = String(text);
 				if (isKnownOctaveShutdownError(message)) return;
-				if (/^error:/i.test(message) || /\b(?:parse|syntax)\s+error\b/i.test(message)) {
-					currentRun.hadExecutionError = true;
-					currentRun.userError = currentRun.userError
-						? `${currentRun.userError}\n${message}`
-						: message;
-				}
 				outputLine(message);
 			},
 			stdin: createStdinReader(buffer, stdin, log),
@@ -302,11 +362,74 @@ self.onmessage = async (event) => {
 						if (!normalized) continue;
 						writeFile(FS, `/workspace/${normalized}`, file.content || '');
 					}
-					if (hasInjectedStdin) {
-						writeFile(FS, '/workspace/.wasm-idle-stdin', stdin);
-					}
 					const normalizedActivePath = normalizePath(activePath) || 'main.m';
 					writeFile(FS, `/workspace/${normalizedActivePath}`, code || '');
+					// This packaged Octave aborts during final teardown, before its
+					// C exit status reaches Emscripten. Record explicit guest exits
+					// before invoking Octave's real termination primitive.
+					const helperDirectory = runDirectory + '/functions';
+					// Octave's interactive readline and its file stream use different
+					// lookahead buffers for fd 0. Buffered jobs must consume one cursor.
+					if (typeof stdin === 'string') {
+						writeFile(FS, helperDirectory + '/input.m', `function value = input(prompt, mode)
+  if (nargin < 1 || nargin > 2 || ! ischar(prompt))
+    error("usage: input (prompt [, s])");
+  endif
+  if (nargin == 2 && ! strcmp(mode, 's'))
+    error("input: second argument must be 's'");
+  endif
+  fputs(stdout, prompt);
+  fflush(stdout);
+  line = fgetl(stdin);
+  if (! ischar(line))
+    error("input: reading user-input failed!");
+  elseif (nargin == 2)
+    value = line;
+  elseif (isempty(line) || all(isspace(line)))
+    value = [];
+  else
+    value = evalin('caller', line);
+  endif
+endfunction
+`);
+					}
+					for (const name of ['exit', 'quit']) {
+						writeFile(FS, helperDirectory + '/' + name + '.m', `function ${name}(varargin)
+  value = 0;
+  if (!isempty(varargin) && isnumeric(varargin{1}) && isscalar(varargin{1}))
+    value = fix(varargin{1});
+  endif
+  fid = fopen(${quote(statusFile)}, 'w');
+  fprintf(fid, '%d', value);
+  fclose(fid);
+  try
+    builtin('${name}', varargin{:});
+  catch err
+    unlink(${quote(statusFile)});
+    rethrow(err);
+  end_try_catch
+  unlink(${quote(statusFile)});
+endfunction
+`);
+					}
+					writeFile(FS, driver, `state = warning('query', 'Octave:shadowed-function');
+warning('off', 'Octave:shadowed-function');
+addpath(${quote(helperDirectory)});
+warning(state.state, 'Octave:shadowed-function');
+clear state;
+try
+  source(${quote('/workspace/' + entry)});
+  unlink(${quote(errorFile)});
+catch err
+  __wasm_idle_error_file__ = fopen(${quote(errorFile)}, 'w');
+  fputs(__wasm_idle_error_file__, err.message);
+  fclose(__wasm_idle_error_file__);
+  rethrow(err);
+end_try_catch
+`);
+					currentRun.statusFile = statusFile;
+					currentRun.errorFile = errorFile;
+					writeFile(FS, errorFile, 'Octave execution failed');
 					FS.chdir('/workspace');
 					postProgress(20);
 				}

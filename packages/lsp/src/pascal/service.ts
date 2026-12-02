@@ -359,7 +359,7 @@ export function createPascalWorkerService(
 				(line.slice(0, character).match(/[A-Za-z_][A-Za-z0-9_]*$/u)?.[0] || '') +
 				(line.slice(character).match(/^[A-Za-z0-9_]*/u)?.[0] || '');
 			const description = PASCAL_HOVER[word.toLowerCase()];
-			if (!description) return null;
+			if (typeof description !== 'string') return null;
 			return {
 				contents: {
 					kind: 'markdown',
@@ -370,7 +370,8 @@ export function createPascalWorkerService(
 		documentSymbols(document) {
 			const symbols = [];
 			const source = pascalOutlineSource(document.text);
-			const pattern = /^\s*(program|unit|procedure|function)\s+([A-Za-z_][A-Za-z0-9_]*)/gimu;
+			const pattern =
+				/^\s*(program|unit|procedure|function)\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)/gimu;
 			for (const match of source.matchAll(pattern)) {
 				const name = match[2];
 				const nameOffset = (match.index || 0) + match[0].lastIndexOf(name);

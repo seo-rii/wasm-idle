@@ -107,6 +107,10 @@ SELECT 'engine=' || split_part(version(), ' ', 1) AS engine;`;
 const phpStdinSource = `<?php namespace WasmIdleProbe;
 if (__LINE__ !== 2) throw new \\RuntimeException("Source line changed");
 function count($value) { throw new \\RuntimeException("Unexpected namespace count"); }
+$output = fopen('php://output', 'wb');
+$temp = fopen('php://temp', 'w+b');
+if (stream_get_meta_data($output)['seekable'] || stream_get_meta_data($temp)['stream_type'] !== 'TEMP')
+    throw new \\RuntimeException("Incorrect native PHP stream metadata");
 $input = trim(require __DIR__ . '/reader.php');
 echo "main=", $input, "\\n";`;
 

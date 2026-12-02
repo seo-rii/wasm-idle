@@ -314,6 +314,7 @@ const markdownDiagnostics = (document: LspDocument): LspDiagnostic[] => {
 	const headingSlugs = new Set(markdownHeadings(document, tokens).map((heading) => heading.slug));
 	const doc = documentFrom(document);
 	const definitions = new Map<string, MarkdownToken>();
+	const reportedDefinitions = new Set<MarkdownToken>();
 	for (const token of tokens) {
 		const label = token.meta?.label;
 		if (token.type === 'reference_definition' && token.map && label && !definitions.has(label))
@@ -338,6 +339,10 @@ const markdownDiagnostics = (document: LspDocument): LspDiagnostic[] => {
 			const slug = decodeMarkdownAnchor(href.slice(1));
 			if (headingSlugs.has(slug)) continue;
 			const definition = link.meta?.label && definitions.get(link.meta.label);
+			if (definition) {
+				if (reportedDefinitions.has(definition)) continue;
+				reportedDefinitions.add(definition);
+			}
 			const range = definition
 				? markdownLinkRange(doc, definition, href)
 				: inlineDestinationRange(doc, token, link);

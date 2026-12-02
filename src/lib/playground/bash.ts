@@ -189,7 +189,7 @@ class Bash implements Sandbox {
 		});
 		const operation: BashOperation = {
 			config: null,
-			decoders: { stderr: new TextDecoder(), stdout: new TextDecoder() },
+			decoders: { stderr: new TextDecoder('utf-8', { ignoreBOM: true }), stdout: new TextDecoder('utf-8', { ignoreBOM: true }) },
 			handle: null,
 			kind: 'load',
 			outputBytes: 0,
@@ -296,7 +296,7 @@ class Bash implements Sandbox {
 		});
 		const operation: BashOperation = {
 			config: this.loadedConfig,
-			decoders: { stderr: new TextDecoder(), stdout: new TextDecoder() },
+			decoders: { stderr: new TextDecoder('utf-8', { ignoreBOM: true }), stdout: new TextDecoder('utf-8', { ignoreBOM: true }) },
 			handle: null,
 			kind: 'run',
 			outputBytes: 0,

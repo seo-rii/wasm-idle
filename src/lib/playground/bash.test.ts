@@ -288,12 +288,7 @@ describe('Bash sandbox', () => {
 			fromFile.mock.invocationCallOrder[0]!
 		);
 		expect(commandRun).toHaveBeenCalledWith({
-			args: [
-				'-c',
-				'read number; printf "main=%s arg=%s\\n" "$((number + 5))" "$1"',
-				'script.sh',
-				'demo'
-			],
+			args: ['--', '/workspace/script.sh', 'demo'],
 			mount: {
 				'/workspace': {
 					'script.sh': 'read number; printf "main=%s arg=%s\\n" "$((number + 5))" "$1"'
@@ -1234,7 +1229,7 @@ describe('Bash sandbox', () => {
 			stdin: 1
 		});
 		expect(commandRun).toHaveBeenCalledWith({
-			args: ['-c', 'source ../lib/original.sh', 'scripts/original.sh', 'original-arg'],
+			args: ['--', '/workspace/scripts/original.sh', 'original-arg'],
 			mount: {
 				'/workspace': {
 					'lib/original.sh': 'value=original',
@@ -2079,7 +2074,7 @@ describe('Bash sandbox', () => {
 
 		expect(commandRun).toHaveBeenCalledWith(
 			expect.objectContaining({
-				args: ['-c', 'source lib/helper.sh; helper', 'scripts/main.sh'],
+				args: ['--', '/workspace/scripts/main.sh'],
 				mount: {
 					'/workspace': {
 						'lib/helper.sh': 'helper() { printf "helper\\n"; }',

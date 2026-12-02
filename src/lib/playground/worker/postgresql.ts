@@ -1,3 +1,4 @@
+import { sqlField } from './sqlField';
 import type { WorkspaceFile } from '@wasm-idle/core';
 import { workspaceFileError } from '$lib/playground/options';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
@@ -17,6 +18,7 @@ interface PostgresqlProtocolMessage {
 	name: string;
 	fields?: unknown[];
 	chunk?: Uint8Array;
+	binary?: boolean;
 	message?: string;
 	severity?: string;
 	detail?: string;
@@ -25,7 +27,7 @@ interface PostgresqlProtocolMessage {
 }
 
 interface PGliteInstance {
-	exec(query: string, options?: { blob: Blob }): Promise<unknown>;
+	exec(query: string, options?: { blob: Blob; onNotice?: (notice: PostgresqlProtocolMessage) => void }): Promise<unknown>;
 	execProtocol(
 		message: Uint8Array,
 		options?: { throwOnError?: boolean }
@@ -161,18 +163,31 @@ function formatServerMessage(message: PostgresqlProtocolMessage) {
 function renderMessages(messages: PostgresqlProtocolMessage[]) {
 	const chunks: string[] = [];
 	let error: PostgresqlProtocolMessage | null = null;
+	let binaryCopy = false;
 	for (const message of messages) {
 		switch (message.name) {
 			case 'rowDescription':
 				chunks.push(
-					`${((message.fields || []) as { name: string }[]).map((field) => field.name).join('\t')}\n`
+					`${((message.fields || []) as { name: string }[]).map((field) => sqlField(field.name)).join('\t')}\n`
 				);
 				break;
 			case 'dataRow':
-				chunks.push(`${(message.fields || []).map(stringifyCell).join('\t')}\n`);
+				chunks.push(`${(message.fields || []).map(value => sqlField(stringifyCell(value))).join('\t')}\n`);
+				break;
+			case 'copyOutResponse':
+				binaryCopy = Boolean(message.binary);
+				if (binaryCopy) chunks.push('\\x');
+				break;
+			case 'copyDone':
+				if (binaryCopy) chunks.push('\n');
+				binaryCopy = false;
 				break;
 			case 'copyData':
-				if (message.chunk) chunks.push(decoder.decode(message.chunk));
+				if (message.chunk) {
+					chunks.push(binaryCopy
+						? Array.from(message.chunk, byte => byte.toString(16).padStart(2, '0')).join('')
+						: decoder.decode(message.chunk));
+				}
 				break;
 			case 'notice':
 				chunks.push(`${formatServerMessage(message)}\n`);
@@ -232,7 +247,10 @@ self.onmessage = async (event: { data: any }) => {
 						typeof setup.content === 'string'
 							? setup.content
 							: new TextDecoder('utf-8', { fatal: true }).decode(setup.content);
-					await db.exec(sql, { blob: input });
+					await db.exec(sql, {
+						blob: input,
+						onNotice: notice => postMessage({ output: formatServerMessage(notice) + '\n' })
+					});
 				} catch (error) {
 					const position = Number((error as {position?: unknown} | null)?.position);
 					if (sql !== undefined && Number.isSafeInteger(position) && position > 0) {
