@@ -482,11 +482,12 @@ describe('compile-only x86-64 Clang host', () => {
 			const files = [{ path: 'data', contents: bytes }];
 			expect(() => compiler.compile({ code: '12345', files })).toThrow('workspace exceeds');
 			expect(from.mock.calls.some(([source]) => source === bytes)).toBe(false);
-			for (const text of ['ééa', '한aa', '😀a', '\ud800aa']) {
+			for (const text of ['ééa', '한aa', '😀a', '\ud800aa', 'aaaé', 'a😀']) {
 				expect(() => compiler.compile({ code: '', files: [...files, { path: 'more', contents: text }] })).toThrow('workspace exceeds');
 				expect(encode.mock.calls.some(([source]) => source === text)).toBe(false);
 			}
 			expect(compiler.compile({ code: '😀', files }).exitCode).toBe(0);
+			expect(compiler.compile({ code: '', files: [...files, { path: 'more', contents: 'a\udc00' }] }).exitCode).toBe(0);
 		} finally { compiler.dispose(); }
 	});
 

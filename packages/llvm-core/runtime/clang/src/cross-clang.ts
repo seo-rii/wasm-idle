@@ -262,12 +262,16 @@ function workspaceBuffer(contents: string | Uint8Array, remaining: number): Arra
 		// Each UTF-16 code unit needs at most three UTF-8 bytes. Only scan text
 		// near the limit, before allocating the encoded source.
 		if (contents.length * 3 > remaining) {
-			let size = contents.length;
-			for (const character of contents) {
-				const first = character.charCodeAt(0);
-				// A surrogate pair needs four bytes for its two code units.
-				size += first < 0x80 ? 0 : first < 0x800 ? 1 : 2;
-				if (size > remaining) throw new Error('Cross Clang workspace exceeds its limit');
+			const firstNonAscii = contents.search(/[^\x00-\x7f]/u);
+			if (firstNonAscii >= 0) {
+				let size = contents.length;
+				for (let i = firstNonAscii; i < contents.length; i++) {
+					const point = contents.codePointAt(i)!;
+					size += point < 0x80 ? 0 : point < 0x800 ? 1 : 2;
+					if (size > remaining) throw new Error('Cross Clang workspace exceeds its limit');
+					// A surrogate pair takes four UTF-8 bytes for two counted code units.
+					if (point > 0xffff) i++;
+				}
 			}
 		}
 		return encoder.encode(contents).buffer;
