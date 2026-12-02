@@ -108,6 +108,19 @@ describe('official GraphQL execution', () => {
 		});
 	});
 
+	it.each<[string | Uint8Array, number]>([
+		['type Query {\n  x: InputOnly\n}\ninput InputOnly { y: Int }', 2],
+		[Uint8Array.of(0xff), 1]
+	])('locates invalid workspace schema content in its source file', (content, lineNumber) => {
+		const run = executeGraphql({
+			code: '{ x }',
+			activePath: 'app/main.graphql',
+			workspaceFiles: [{ path: 'app/schema.graphql', content }]
+		});
+		expect(run.ok).toBe(false);
+		expect(run.diagnostics[0]).toMatchObject({ fileName: 'app/schema.graphql', lineNumber });
+	});
+
 	it('rejects subscriptions, missing schemas and unsupported program arguments', () => {
 		expect(executeGraphql({ code: '{ x }' }).diagnostics[0].message).toContain(
 			'schema missing'

@@ -7,6 +7,7 @@ import {
 	getOperationAST,
 	parse,
 	validate,
+	validateSchema,
 	type DocumentNode,
 	type ExecutionResult
 } from 'graphql';
@@ -69,6 +70,7 @@ export function executeGraphql(
 	onExecutionReady: () => void = () => undefined
 ): GraphqlRunResult {
 	const activePath = request.activePath || 'main.graphql';
+	let diagnosticPath = activePath;
 	let errors: readonly GraphQLError[] = [];
 	let result: ExecutionResult;
 	try {
@@ -106,6 +108,7 @@ export function executeGraphql(
 					'GraphQL schema missing: include SDL in the source or add schema.graphql to the workspace.'
 				);
 			}
+			diagnosticPath = schemaFile.path;
 			const schemaText = typeof schemaFile.content === 'string'
 				? schemaFile.content
 				: new TextDecoder('utf-8', { fatal: true }).decode(schemaFile.content);
@@ -116,7 +119,11 @@ export function executeGraphql(
 			result = { errors };
 		} else {
 			const schema = buildASTSchema(schemaDocument, { assumeValidSDL: true });
-			errors = validate(schema, executable);
+			errors = validateSchema(schema);
+			if (!errors.length) {
+				diagnosticPath = activePath;
+				errors = validate(schema, executable);
+			}
 			if (errors.length) {
 				result = { errors };
 			} else {
@@ -153,7 +160,7 @@ export function executeGraphql(
 		result,
 		ok: errors.length === 0,
 		diagnostics: errors.flatMap((error) => {
-			const fileName = error.source?.name || error.nodes?.[0]?.loc?.source.name || activePath;
+			const fileName = error.source?.name || error.nodes?.[0]?.loc?.source.name || diagnosticPath;
 			return (error.locations?.length ? error.locations : [{ line: 1, column: 1 }]).map(
 				(location) => ({
 					fileName,
