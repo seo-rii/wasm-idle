@@ -672,7 +672,7 @@ function cString(module, text) {
 }
 
 function juliaString(text) {
-	return JSON.stringify(String(text || ''));
+	return JSON.stringify(String(text || '')).replaceAll('$', '\\$');
 }
 
 function buildRunnerSource(code, stdin, activePath, streaming) {

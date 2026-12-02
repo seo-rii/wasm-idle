@@ -276,6 +276,21 @@ async function runConcurrent(requests: Record<string, unknown>[]) {
 }
 
 describe('Julia runner worker', () => {
+	it('quotes source, stdin and filenames as literal Julia strings', async () => {
+		const messages = await runHarness(
+			executionRequest({
+				code: 'x = 41; println("v=$x")',
+				stdin: 'price $5',
+				activePath: 'src/$file.jl'
+			})
+		);
+		const source = messages.find((message) => message.harnessRunnerSource)?.harnessRunnerSource;
+		expect(source).toContain(String.raw`IOBuffer("price \$5")`);
+		expect(source).toContain(
+			String.raw`Base.include_string(Main, "x = 41; println(\"v=\$x\")", "src/\$file.jl")`
+		);
+	});
+
 	it('keeps the canonical graph, legacy aliases, full generated profile, and runner pin current', async () => {
 		const source = await readFile(workerSourceUrl, 'utf8');
 		const publishedWorker = await readFile(staticWorkerUrl, 'utf8');
