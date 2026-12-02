@@ -275,7 +275,7 @@ interface PreparedRubyExecution {
 	activate(initial: string | null, provider: () => string | null): void;
 	hasOutput(): { stdout: boolean; stderr: boolean };
 	mountActiveSource(source: string): void;
-	flushOutput?(): void;
+	flushOutput(): void;
 }
 const defaultContext = (golfscript = false): RubyExecutionContext => ({
 	args: [],
@@ -369,14 +369,10 @@ async function initializeRubyExecution(
 		stdout: (output: string) => emit(output, false),
 		stderr: (output: string) => emit(output, true)
 	});
-	// Ruby's default printer decodes each write separately and removes leading BOMs.
-	// GolfScript preserves the original CLI's bytes across writes and across iovecs.
-	const golfscriptDecoders = loaded.golfscriptBytes
-		? {
-				stdout: new TextDecoder('utf-8', { ignoreBOM: true }),
-				stderr: new TextDecoder('utf-8', { ignoreBOM: true })
-			}
-		: undefined;
+	const outputDecoders = {
+		stdout: new TextDecoder('utf-8', { ignoreBOM: true }),
+		stderr: new TextDecoder('utf-8', { ignoreBOM: true })
+	};
 	let printerMemory: WebAssembly.Memory | undefined;
 	const rubyStdin = createRubyStdin(runtime, initial, provider, deferred);
 	const { File, OpenFile, PreopenDirectory, WASI } = runtime.wasiShim;
@@ -435,7 +431,6 @@ async function initializeRubyExecution(
 			args: ['ruby.wasm', '-EUTF-8', '-e_=0', '--', ...snapshot.args],
 			addToImports(imports: WebAssembly.Imports) {
 				printer.addToImports(imports);
-				if (!golfscriptDecoders) return;
 				const wasiImports = imports.wasi_snapshot_preview1 as Record<string, any>;
 				const defaultFdWrite = wasiImports.fd_write;
 				wasiImports.fd_write = (
@@ -448,8 +443,7 @@ async function initializeRubyExecution(
 					if (!printerMemory) throw new Error('Ruby output memory is not set.');
 					// Recreate the view after memory growth, which detaches the previous buffer.
 					const memory = new DataView(printerMemory.buffer);
-					const decoder =
-						fd === 1 ? golfscriptDecoders.stdout : golfscriptDecoders.stderr;
+					const decoder = fd === 1 ? outputDecoders.stdout : outputDecoders.stderr;
 					let written = 0;
 					let output = '';
 					for (let index = 0; index < iovsLength; index += 1) {
@@ -467,7 +461,7 @@ async function initializeRubyExecution(
 			},
 			setMemory(memory: WebAssembly.Memory) {
 				printer.setMemory(memory);
-				if (golfscriptDecoders) printerMemory = memory;
+				printerMemory = memory;
 			}
 		}));
 	} finally {
@@ -488,10 +482,8 @@ async function initializeRubyExecution(
 		},
 		hasOutput: () => ({ stdout: hasStdout, stderr: hasStderr }),
 		flushOutput() {
-			if (golfscriptDecoders) {
-				emit(golfscriptDecoders.stdout.decode(), false);
-				emit(golfscriptDecoders.stderr.decode(), true);
-			}
+			emit(outputDecoders.stdout.decode(), false);
+			emit(outputDecoders.stderr.decode(), true);
 		},
 		mountActiveSource(source: string) {
 			const parts = normalizeWorkspacePath(snapshot.activePath).split('/');
@@ -533,6 +525,7 @@ self.onmessage = async (event: { data: any }) => {
 		log
 	} = message;
 	let ownsRuntimeState = false;
+	let execution: PreparedRubyExecution | null = null;
 	try {
 		if (Object.prototype.hasOwnProperty.call(message, 'load')) {
 			const actualKeys = Object.keys(message).sort();
@@ -618,7 +611,7 @@ self.onmessage = async (event: { data: any }) => {
 			return chunk;
 		};
 		// Claim before evaluation. A VM which has run user code is never cached.
-		let execution = preparedExecution;
+		execution = preparedExecution;
 		preparedExecution = null;
 		if (execution) execution.activate(initialStdin, requestInput);
 		else
@@ -650,8 +643,7 @@ self.onmessage = async (event: { data: any }) => {
 			const argv = [`/${normalizeWorkspacePath(activePath)}`, ...args]
 				.map((value: string) => `'${value.replace(/\\/gu, '\\\\').replace(/'/gu, "\\'")}'`)
 				.join(', ');
-			try {
-				vm.eval(`ARGV.replace([${argv}])
+			vm.eval(`ARGV.replace([${argv}])
 STDIN.define_singleton_method(:isatty) { false }
 $0 = 'golfscript.rb'
 begin
@@ -660,9 +652,6 @@ ensure
   STDOUT.flush
   STDERR.flush
 end`);
-			} finally {
-				execution.flushOutput!();
-			}
 		} else if (message.rubyDebug) {
 			const debug = message.rubyDebug;
 			exitCode = await executeRubyTracepoint(
@@ -693,6 +682,7 @@ end`);
   eval(JSON.parse(${source}), TOPLEVEL_BINDING, ${path}, 1)
 end`));
 		}
+		execution.flushOutput();
 		if (log) {
 			console.log(
 				`[wasm-idle:ruby-worker] eval settled stdout=${String(execution.hasOutput().stdout)} stderr=${String(execution.hasOutput().stderr)}`
@@ -700,6 +690,7 @@ end`));
 		}
 		postMessage(exitCode ? { results: false, exitCode } : { results: true });
 	} catch (error: any) {
+		execution?.flushOutput();
 		if (log) {
 			console.error('[wasm-idle:ruby-worker] failed', error);
 		}
