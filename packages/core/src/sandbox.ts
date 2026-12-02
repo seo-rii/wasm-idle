@@ -619,8 +619,8 @@ function bindRuntimeAssets(
 	};
 	let previousOutputEndedInHighSurrogate = false;
 	let previousOutputGeneration = -1;
-	let outputSink = sandbox.output;
-	let diagnosticSink = sandbox.oncompilerdiagnostic;
+	let outputSink = sandbox.output?.bind(sandbox);
+	let diagnosticSink = sandbox.oncompilerdiagnostic?.bind(sandbox);
 	const emitOutput = (generation: number, data: string) => {
 		if (disposed || !operationState.acceptOutput || operationState.generation !== generation)
 			return;
