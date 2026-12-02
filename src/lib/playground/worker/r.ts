@@ -5,10 +5,12 @@ import type { SandboxWorkspaceFile } from '$lib/playground/options';
 declare var self: any;
 
 const encoder = new TextEncoder();
+const stdinPath = '/tmp/wasm-idle-stdin';
 
 let stdinBufferR: Int32Array | null = null;
 let baseUrl = '';
 let loadedBaseUrl = '';
+let loadedArgs = '[]';
 let webRPromise: Promise<WebR> | null = null;
 
 function postProgress(percent: number) {
@@ -57,14 +59,16 @@ async function writeWorkspaceFile(webR: WebR, path: string, content: string) {
 	await webR.FS.writeFile(fullPath, encoder.encode(content));
 }
 
-async function loadWebR(url: string, log = true) {
+async function loadWebR(url: string, log = true, args?: string[]) {
 	if (!url) {
 		throw new Error('R runtime is not configured. Set runtimeAssets.r.baseUrl.');
 	}
-	if (loadedBaseUrl === url && webRPromise) {
+	const argsKey = JSON.stringify(args ?? []);
+	if (loadedBaseUrl === url && webRPromise && (!args || argsKey === loadedArgs)) {
 		return await webRPromise;
 	}
 	loadedBaseUrl = url;
+	loadedArgs = argsKey;
 	webRPromise?.then((runtime) => runtime.close()).catch(() => {});
 	webRPromise = (async () => {
 		postProgress(5);
@@ -77,6 +81,7 @@ async function loadWebR(url: string, log = true) {
 			serviceWorkerUrl: url,
 			channelType: ChannelType.PostMessage,
 			interactive: false,
+			RArgs: args?.length ? ['--args', ...args] : [],
 			REnv: {
 				R_HOME: '/usr/lib/R',
 				R_ENABLE_JIT: '0'
@@ -119,16 +124,25 @@ function readInitialStdin(code: string, initialStdin: unknown, log = true) {
 	}
 }
 
-function buildRunnerSource(activePath: string, args: string[]) {
-	const argsSource = args.map(rString).join(', ');
+function buildRunnerSource(activePath: string, outputPath: string) {
 	return `
-.wasm_idle_stdin_path <- "/workspace/.stdin"
-stdin <- function() file(.wasm_idle_stdin_path, open = "r")
-.wasm_idle_args <- c(${argsSource})
-commandArgs <- function(trailingOnly = FALSE) {
-  if (trailingOnly) .wasm_idle_args else c("R", .wasm_idle_args)
-}
-source(${rString(`/workspace/${normalizeWorkspacePath(activePath)}`)}, local = TRUE, echo = FALSE, print.eval = FALSE)
+(function() {
+  input <- base::file(${rString(stdinPath)}, open = "r")
+  on.exit(try(base::close(input), silent = TRUE), add = TRUE)
+  guest <- base::new.env(parent = base::globalenv())
+  guest$stdin <- function() input
+  output <- base::file(${rString(outputPath)}, open = "wt")
+  originalDepth <- base::sink.number()
+  originalMessage <- base::getConnection(base::sink.number(type = "message"))
+  on.exit({
+    while (base::sink.number() > originalDepth) base::sink()
+    base::sink(originalMessage, type = "message")
+    base::close(output)
+  }, add = TRUE)
+  base::sink(output)
+  base::sink(output, type = "message")
+  source(${rString(`/workspace/${normalizeWorkspacePath(activePath)}`)}, local = guest, echo = FALSE, print.eval = FALSE)
+})()
 `;
 }
 
@@ -173,7 +187,7 @@ self.onmessage = async (event: { data: any }) => {
 		}
 
 		stdinBufferR = new Int32Array(buffer);
-		const webR = await loadWebR(baseUrl, log);
+		const webR = await loadWebR(baseUrl, log, prepare ? undefined : args);
 
 		if (prepare) {
 			await webR.evalRVoid(`parse(text = ${rString(code)})`, {
@@ -186,12 +200,14 @@ self.onmessage = async (event: { data: any }) => {
 		}
 
 		await mkdirp(webR, 'workspace');
+		await webR.evalRVoid('setwd("/workspace")');
+		await webR.evalRVoid('unlink(list.files("/workspace", all.files = TRUE, full.names = TRUE, no.. = TRUE), recursive = TRUE, force = TRUE)');
 		for (const file of workspaceFiles as SandboxWorkspaceFile[]) {
 			await writeWorkspaceFile(webR, file.path, file.content);
 		}
 		await writeWorkspaceFile(webR, activePath, code);
 		await webR.FS.writeFile(
-			'/workspace/.stdin',
+			stdinPath,
 			encoder.encode(readInitialStdin(code, stdin, log))
 		);
 
@@ -208,17 +224,30 @@ self.onmessage = async (event: { data: any }) => {
 				label: 'R program started'
 			}
 		});
-		const captured = await webR.globalShelter.captureR(buildRunnerSource(activePath, args), {
-			captureStreams: true,
-			captureConditions: true,
-			captureGraphics: false,
-			withAutoprint: false,
-			throwJsException: true
-		});
-		emitCapturedOutput(captured.output || []);
-		await webR.globalShelter.purge();
+		const outputPath = `/tmp/wasm-idle-output-${crypto.randomUUID()}`;
+		try {
+			const captured = await webR.globalShelter.captureR(buildRunnerSource(activePath, outputPath), {
+				captureStreams: true,
+				captureConditions: true,
+				captureGraphics: false,
+				withAutoprint: false,
+				throwJsException: false
+			});
+			const bytes = await webR.FS.readFile(outputPath);
+			if (bytes.length) postMessage({ output: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) });
+			const output = captured.output || [];
+			const failure = output.findIndex((entry) => entry.type === 'error');
+			emitCapturedOutput(failure < 0 ? output : output.slice(0, failure));
+			if (failure >= 0) {
+				const condition = output[failure].data;
+				throw new Error(await webR.evalRString('conditionMessage(condition)', { env: { condition } }));
+			}
+		} finally {
+			await webR.FS.unlink(outputPath).catch(() => undefined);
+			await webR.globalShelter.purge();
+		}
 		if (log) {
-			console.log(`[wasm-idle:r-worker] eval settled output=${captured.output?.length || 0}`);
+			console.log('[wasm-idle:r-worker] eval settled');
 		}
 		postMessage({ results: true });
 	} catch (error: any) {
