@@ -22,6 +22,7 @@ import {
 	matchesGccPchWorkspace,
 	watchGccPchWorkspace,
 	requireGccDirectoryTraversal,
+	writeGccWorkspaceFile,
 	type GccSysrootDirectory
 } from './sysroot-fs.js';
 import { wasiGccCompilePlan } from './wasi-plan.js';
@@ -606,12 +607,9 @@ export async function createGccCompiler(
 					// The x86 plan owns private snapshots of user files and prior stage
 					// outputs. Its tools only write to distinct, reserved output paths.
 					// Keep all inputs visible for #include, .include and .incbin.
-					module.FS.writeFile(path, bytes, {
-						canOwn: manifest.target === 'x86_64-linux-gnu'
-					});
-					// Recreating a tool's MEMFS must preserve the input's __TIMESTAMP__.
 					if (manifest.target === 'x86_64-linux-gnu')
-						module.FS.utime(path, workspaceTime, workspaceTime);
+						writeGccWorkspaceFile(module.FS, path, bytes, workspaceTime);
+					else module.FS.writeFile(path, bytes, { canOwn: false });
 				}
 				if (moduleFiles && stage.tool === 'cc1plus') {
 					module.FS.mkdirTree(gccStdModulesDirectory);

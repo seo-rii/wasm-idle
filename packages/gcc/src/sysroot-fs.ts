@@ -14,11 +14,46 @@ interface SysrootStream {
 }
 
 // Emscripten errno values (wasi-libc numbering), as used by its own MEMFS and WORKERFS.
-const EINVAL = 28,
+const EEXIST = 20,
+	EINVAL = 28,
 	ENOENT = 44,
 	EROFS = 69;
 const directoryMode = 0o40555,
 	fileMode = 0o100444;
+
+// Each stage starts with a fresh MEMFS. Open the newly created node directly to avoid
+// looking up the full path again for the write and the workspace's stable timestamps.
+export function writeGccWorkspaceFile(
+	fs: GccFileSystem,
+	path: string,
+	bytes: Uint8Array,
+	timestamp: number
+) {
+	if (fs.create && fs.open && fs.write && fs.close) {
+		let node: GccFileSystemNode | undefined;
+		try {
+			node = fs.create(path);
+		} catch (error) {
+			if (!(error instanceof fs.ErrnoError) || (error as { errno?: number }).errno !== EEXIST)
+				throw error;
+		}
+		if (node) {
+			const stream = fs.open(node, 'r+');
+			try {
+				fs.write(stream, bytes, 0, bytes.byteLength, 0, true);
+			} finally {
+				fs.close(stream);
+			}
+			if (typeof node.atime === 'number' && typeof node.mtime === 'number')
+				node.atime = node.mtime = timestamp;
+			else fs.utime(path, timestamp, timestamp);
+			return;
+		}
+	}
+	// Reduced FS interfaces and existing paths retain writeFile's overwrite semantics.
+	fs.writeFile(path, bytes, { canOwn: true });
+	fs.utime(path, timestamp, timestamp);
+}
 
 // Emscripten 4 skips directory checks for dot components and trailing slashes.
 export function requireGccDirectoryTraversal(fs: GccFileSystem) {
