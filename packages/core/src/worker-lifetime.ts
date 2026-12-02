@@ -158,7 +158,14 @@ export class RuntimeWorkerLifetimeController<Worker, Context = void> {
 		}
 		entry.idleTimer = setTimeout(() => {
 			entry.idleTimer = undefined;
-			if (!entry.busy && this.entries.includes(entry)) this.removeAndDispose(entry);
+			if (!entry.busy && this.entries.includes(entry)) {
+				try {
+					this.removeAndDispose(entry);
+				} catch (error) {
+					// Scheduled eviction can no longer report errors to the caller of release().
+					console.error('Idle runtime worker cleanup failed', error);
+				}
+			}
 		}, this.policy.idleTimeoutMs);
 	}
 
