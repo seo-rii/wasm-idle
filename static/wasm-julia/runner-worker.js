@@ -634,7 +634,7 @@ function postOutputChunk(output) {
 }
 
 function createCharOutput(lines, onChunk = () => {}) {
-	const decoder = new TextDecoder();
+	const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	let line = '';
 	const flush = () => {
 		const tail = decoder.decode();
@@ -648,7 +648,6 @@ function createCharOutput(lines, onChunk = () => {}) {
 			flush();
 			return;
 		}
-		if (value === 0) return;
 		const text = decoder.decode(Uint8Array.of(value), { stream: true });
 		if (text) {
 			line += text;
@@ -672,19 +671,20 @@ function cString(module, text) {
 }
 
 function juliaString(text) {
-	return JSON.stringify(String(text || ''));
+	return JSON.stringify(String(text || '')).replaceAll('$', '\\$');
 }
 
 function buildRunnerSource(code, stdin, activePath, streaming) {
 	const stdinSource = streaming ? 'open("/dev/stdin", "r")' : `IOBuffer(${juliaString(stdin)})`;
 	const stdinSetup = `import Base: readline, readlines, read, eachline
 const __wasm_idle_stdin = ${stdinSource}
-readline() = Base.readline(__wasm_idle_stdin)
-readline(::typeof(stdin)) = Base.readline(__wasm_idle_stdin)
+readline(; keep::Bool=false) = Base.readline(__wasm_idle_stdin; keep=keep)
+readline(::typeof(stdin); keep::Bool=false) = Base.readline(__wasm_idle_stdin; keep=keep)
 readlines() = Base.readlines(__wasm_idle_stdin)
 readlines(::typeof(stdin)) = Base.readlines(__wasm_idle_stdin)
 read() = Base.read(__wasm_idle_stdin, String)
 read(::typeof(stdin)) = Base.read(__wasm_idle_stdin)
+read(::typeof(stdin), n::Integer) = Base.read(__wasm_idle_stdin, n)
 read(::typeof(stdin), ::Type{String}) = Base.read(__wasm_idle_stdin, String)
 eachline() = Base.eachline(__wasm_idle_stdin)
 eachline(::typeof(stdin)) = Base.eachline(__wasm_idle_stdin)`;
@@ -700,7 +700,8 @@ end`;
 
 async function initializeJuliaRuntime(verified, stdinReader, stdout, stderr) {
 	const stdoutDevice = createCharOutput(stdout, postOutputChunk);
-	const stderrDevice = createCharOutput(stderr);
+	const stderrDevice = createCharOutput(stderr, postOutputChunk);
+	let initializing = true;
 	const verifiedWasmPath = 'wasm-idle-verified:julia.wasm';
 	const verifiedDataPath = 'wasm-idle-verified:julia.data';
 	const module = {
@@ -732,7 +733,18 @@ async function initializeJuliaRuntime(verified, stdinReader, stdout, stderr) {
 			stdout.push(output);
 			postOutput([output]);
 		},
-		printErr: (text) => stderr.push(String(text)),
+		printErr: (text) => {
+			const line = String(text);
+			if (
+				initializing &&
+				line.startsWith(
+					'file packager has copied file data into memory, but in memory growth we are forced to copy it again'
+				)
+			)
+				return;
+			stderr.push(line);
+			postOutput([line]);
+		},
 		stdin: stdinReader,
 		stdout: stdoutDevice,
 		stderr: stderrDevice
@@ -762,6 +774,7 @@ async function initializeJuliaRuntime(verified, stdinReader, stdout, stderr) {
 			reject(error);
 		}
 	});
+	initializing = false;
 	return {
 		module: initializedModule,
 		finishOutput() {
@@ -791,8 +804,9 @@ async function runVerifiedJulia(
 		finishOutput = runtime.finishOutput;
 		const runnerSource = buildRunnerSource(code, stdin, activePath, stdinChannel !== undefined);
 		const sourcePointer = cString(module, runnerSource);
+		let result;
 		try {
-			module._jl_eval_string(sourcePointer);
+			result = module._jl_eval_string(sourcePointer);
 		} finally {
 			module._free(sourcePointer);
 		}
@@ -801,14 +815,7 @@ async function runVerifiedJulia(
 			typeof module._jl_exception_occurred === 'function'
 				? module._jl_exception_occurred()
 				: 0;
-		const filteredStderr = stderr.filter(
-			(line) =>
-				!line.includes(
-					'file packager has copied file data into memory, but in memory growth we are forced to copy it again'
-				)
-		);
-		if (filteredStderr.length > 0) throw new Error(filteredStderr.join('\n'));
-		if (exception) throw new Error('Julia execution failed.');
+		if (!result || exception) throw new Error(stderr.join('\n') || 'Julia execution failed.');
 	} catch (error) {
 		failure = error;
 	}
@@ -867,7 +874,7 @@ self.onmessage = async (event) => {
 		if (log) console.log('[wasm-idle:julia-worker] run settled');
 		self.postMessage({ results: true });
 	} catch (error) {
-		const message = stderr.length > 0 ? stderr.join('\n') : errorMessage(error);
+		const message = errorMessage(error);
 		if (log) console.error('[wasm-idle:julia-worker] failed', error);
 		self.postMessage({ error: message });
 	} finally {

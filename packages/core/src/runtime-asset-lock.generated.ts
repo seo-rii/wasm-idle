@@ -927,7 +927,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-julia/julia.wasm": {"sha256":"027467183dff7f2e91574da93dbd1ea82f6875be1636d786212bb3c1b3538d45","bytes":2573366,"mediaType":"application/wasm","deliveryPath":"wasm-julia/julia.wasm.gz"},
 		"wasm-julia/julia.wasm.gz": {"sha256":"590d2e91f5360ab663b8a640c51007d3112064ad0c79e347eac85d87c010fddf","bytes":858693,"encoding":"gzip","mediaType":"application/wasm","uncompressedSha256":"027467183dff7f2e91574da93dbd1ea82f6875be1636d786212bb3c1b3538d45","uncompressedBytes":2573366},
 		"wasm-julia/julia.wasm.gz.bin": {"sha256":"590d2e91f5360ab663b8a640c51007d3112064ad0c79e347eac85d87c010fddf","bytes":858693,"encoding":"gzip","mediaType":"application/wasm","uncompressedSha256":"027467183dff7f2e91574da93dbd1ea82f6875be1636d786212bb3c1b3538d45","uncompressedBytes":2573366},
-		"wasm-julia/runner-worker.js": {"sha256":"be54f29775bd5e81560e93834b5783c94046109d53612cd547db5cda1563aa4e","bytes":28510,"mediaType":"text/javascript"},
+		"wasm-julia/runner-worker.js": {"sha256":"cb7d148ec69883180390c374f4a36ad55d82bbd0a48cfece2731160e1a820f18","bytes":28707,"mediaType":"text/javascript"},
 		"wasm-julia/runtime-build.json": {"sha256":"50670b9ecb180109dc875738069abe4db0fae3286c03e36fd73c5aff22c8a4ba","bytes":2426,"mediaType":"application/json"},
 		"wasm-julia/runtime-manifest.v1.json": {"sha256":"ba7fef86ffb24c28dfe6dffe53e6f3f538b0f5e90929fae20ec6ba88934cf261","bytes":280,"mediaType":"application/json"},
 		"wasm-julia/runtime-manifest.v2.json": {"sha256":"72984da57e0474eb1922b138564d02558624442a3e169a0f302ee5c31073ef47","bytes":4130,"mediaType":"application/json"},
