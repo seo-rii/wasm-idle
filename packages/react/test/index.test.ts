@@ -154,6 +154,21 @@ describe('useWasmIdlePlayground', () => {
 		expect(loadSandbox).toHaveBeenLastCalledWith('C');
 	});
 
+	it('keeps a running sandbox when a render only reorders option properties', async () => {
+		const { loadSandbox, terminate } = createSandboxLoader();
+		const rendered: PlaygroundBinding[] = [];
+		const render = (options: PlaygroundBindingOptions) => renderStrict(createElement(Playground, {
+			runtimeAssets: '/runtime', loadSandbox, rendered, options
+		}));
+		await render({ persistentCache: { maxBytes: 1024, maxEntries: 2 } });
+		const first = rendered.at(-1)!;
+		const sandbox = await first.load('C');
+		await render({ persistentCache: { maxEntries: 2, maxBytes: 1024 } });
+		expect(rendered.at(-1)).toBe(first);
+		await expect(sandbox.run('', false)).resolves.toBe(true);
+		expect(terminate).not.toHaveBeenCalled();
+	});
+
 	it('keeps the binding when re-rendered with equal inline arguments', async () => {
 		const { loadSandbox } = createSandboxLoader();
 		const latestLoadSandbox = createSandboxLoader().loadSandbox;
@@ -188,6 +203,30 @@ describe('useWasmIdlePlayground', () => {
 
 		expect(rendered.at(-1)).not.toBe(first);
 		await vi.waitFor(() => expect(first.dispose).toHaveBeenCalledTimes(1));
+	});
+
+	it('uses the newly committed loader after a different loader prewarmed the same language', async () => {
+		const rendered: PlaygroundBinding[] = [];
+		const old = createSandboxLoader();
+		const next = createSandboxLoader();
+		const render = (loadSandbox: SandboxLoader) => renderStrict(createElement(Playground, {
+			runtimeAssets: '/runtime', loadSandbox, rendered, options: { prewarm: true }
+		}));
+		const oldVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+		Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+		try {
+			await render(old.loadSandbox);
+			const binding = rendered.at(-1)!;
+			expect(await binding.prewarm!('C')).toBe(true);
+			await render(next.loadSandbox);
+			expect(rendered.at(-1)).toBe(binding);
+			await binding.load('C');
+			expect(next.loadSandbox).toHaveBeenCalledWith('C');
+			expect(old.terminate).toHaveBeenCalledOnce();
+		} finally {
+			if (oldVisibility) Object.defineProperty(document, 'visibilityState', oldVisibility);
+			else Reflect.deleteProperty(document, 'visibilityState');
+		}
 	});
 
 	it('reports invalid runtime assets from load() instead of during render', async () => {
@@ -396,5 +435,26 @@ describe('useWasmIdleHost', () => {
 
 		expect(failure).toBeInstanceOf(AggregateError);
 		expect((failure as AggregateError).errors).toEqual([terminalError, bindingError]);
+	});
+});
+
+it('shares pending terminal destruction between concurrent dispose callers', async () => {
+	const rendered: ReactWasmIdleHost[] = [];
+	const { loadSandbox } = createSandboxLoader();
+	await renderStrict(createElement(Host, { loadSandbox, rendered }));
+	const host = rendered.at(-1)!;
+	let fail!: (error: Error) => void;
+	const terminal = { destroy: vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject; })) };
+	await act(async () => host.setTerminal(terminal as never));
+	await act(async () => {
+		const first = host.dispose().catch((error: unknown) => error);
+		let settled = false;
+		const second = host.dispose().catch((error: unknown) => error).finally(() => { settled = true; });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(settled).toBe(false);
+		const error = new Error('terminal destruction failed');
+		fail(error);
+		await expect(Promise.all([first, second])).resolves.toEqual([error, error]);
+		expect(terminal.destroy).toHaveBeenCalledOnce();
 	});
 });

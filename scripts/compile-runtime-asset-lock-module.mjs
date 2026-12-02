@@ -18,6 +18,7 @@ export function compileRuntimeAssetLockModule(outfile = output) {
 		target: 'es2022',
 		// Keep the pure initializer annotation so consumers can omit the table from their initial chunk.
 		minifySyntax: true,
+		minifyWhitespace: true,
 		sourcemap: true,
 		sourcesContent: false,
 		legalComments: 'inline'

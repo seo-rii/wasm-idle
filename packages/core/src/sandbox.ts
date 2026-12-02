@@ -611,13 +611,27 @@ function bindRuntimeAssets(
 		phase: 'execute',
 		limitExceeded: false
 	};
+	let previousOutputEndedInHighSurrogate = false;
+	let previousOutputGeneration = -1;
 	let outputSink = sandbox.output;
 	let diagnosticSink = sandbox.oncompilerdiagnostic;
 	const emitOutput = (generation: number, data: string) => {
 		if (disposed || !operationState.acceptOutput || operationState.generation !== generation)
 			return;
 		if (operationState.limitExceeded) return;
-		const actual = operationState.outputBytes + workspaceTextEncoder.encode(data).byteLength;
+		let bytes = workspaceTextEncoder.encode(data).byteLength;
+		if (data.length) {
+			const first = data.charCodeAt(0);
+			if (previousOutputGeneration === generation && previousOutputEndedInHighSurrogate &&
+				first >= 0xdc00 && first <= 0xdfff) {
+				// The pair encodes to four bytes; separately encoded halves use six.
+				bytes -= 2;
+			}
+			const last = data.charCodeAt(data.length - 1);
+			previousOutputEndedInHighSurrogate = last >= 0xd800 && last <= 0xdbff;
+			previousOutputGeneration = generation;
+		}
+		const actual = operationState.outputBytes + bytes;
 		if (actual > operationState.maxOutputBytes) {
 			operationState.outputBytes = actual;
 			operationState.limitExceeded = true;
@@ -660,8 +674,13 @@ function bindRuntimeAssets(
 		diagnosticSink?.(diagnostic);
 	};
 	const installBoundarySinks = (generation = operationState.generation) => {
-		sandbox.output = (data) => emitOutput(generation, data);
-		sandbox.oncompilerdiagnostic = (diagnostic) => emitDiagnostic(generation, diagnostic);
+		const extensible = Object.isExtensible(sandbox);
+		if (extensible || 'output' in sandbox) {
+			sandbox.output = (data) => emitOutput(generation, data);
+		}
+		if (extensible || 'oncompilerdiagnostic' in sandbox) {
+			sandbox.oncompilerdiagnostic = (diagnostic) => emitDiagnostic(generation, diagnostic);
+		}
 	};
 	const dispose = () => {
 		if (!disposePromise) {
@@ -701,12 +720,14 @@ function bindRuntimeAssets(
 		// Only a fresh instance from binding.load() may be used after this point.
 		void dispose().catch(() => undefined);
 	};
-	const assertNotDisposed = () => {
+	let restarting = false;
+	const assertAvailable = () => {
 		if (disposed) {
 			throw new RuntimeConfigurationError('Cannot use a disposed sandbox', {
 				phase: 'dispose'
 			});
 		}
+		if (restarting) throw new BusyError('A sandbox restart is already active', { phase: 'startup' });
 	};
 	installBoundarySinks();
 	return new Proxy(sandbox, {
@@ -733,7 +754,7 @@ function bindRuntimeAssets(
 			}
 			if (prop === 'restart') {
 				return async () => {
-					assertNotDisposed();
+					assertAvailable();
 					if (operationState.active) {
 						throw new BusyError(
 							'Cannot restart a runtime while an operation is active',
@@ -742,9 +763,14 @@ function bindRuntimeAssets(
 							}
 						);
 					}
-					installBoundarySinks();
-					if (target.restart) await target.restart();
-					else await target.clear();
+					restarting = true;
+					try {
+						installBoundarySinks();
+						if (target.restart) await target.restart();
+						else await target.clear();
+					} finally {
+						restarting = false;
+					}
 				};
 			}
 			if (prop === 'load') {
@@ -755,7 +781,7 @@ function bindRuntimeAssets(
 					options: SandboxExecutionOptions = {},
 					progress?: SandboxProgress
 				) => {
-					assertNotDisposed();
+					assertAvailable();
 					const executionArgs = args.slice();
 					const snapshot = snapshotExecutionInputs(options);
 					const validated = validateSandboxExecutionOptions(
@@ -792,7 +818,7 @@ function bindRuntimeAssets(
 			const execute = target.execute;
 			if (prop === 'execute' && execute) {
 				return async (request: ExecutionRequest) => {
-					assertNotDisposed();
+					assertAvailable();
 					// Copy caller-owned values before validation and the asynchronous dispatch.
 					const snapshot = snapshotExecutionInputs(request);
 					const validated = validateSandboxExecutionOptions(
@@ -854,7 +880,7 @@ function bindRuntimeAssets(
 					args?: string[],
 					options: SandboxExecutionOptions = {}
 				) => {
-					assertNotDisposed();
+					assertAvailable();
 					const executionArgs = args?.slice();
 					const snapshot = snapshotExecutionInputs(options);
 					const validated = validateSandboxExecutionOptions(
@@ -935,21 +961,33 @@ export function createPlaygroundBinding(
 		return normalized;
 	};
 	const create = async (language: string) => {
-		const sandbox = bindRuntimeAssets(
-			await loadSandbox(language),
-			runtimeAssets,
-			trustProfile,
-			options.persistentCache,
-			() => {
-				sandboxes.delete(sandbox);
-				const cacheKey = claimedSandboxes.get(sandbox);
-				if (cacheKey === undefined) return;
-				claimedSandboxes.delete(sandbox);
-				const remaining = (claimedKeys.get(cacheKey) ?? 1) - 1;
-				if (remaining > 0) claimedKeys.set(cacheKey, remaining);
-				else claimedKeys.delete(cacheKey);
+		const adapter = await loadSandbox(language);
+		let sandbox: BoundSandbox;
+		try {
+			sandbox = bindRuntimeAssets(
+				adapter,
+				runtimeAssets,
+				trustProfile,
+				options.persistentCache,
+				() => {
+					sandboxes.delete(sandbox);
+					const cacheKey = claimedSandboxes.get(sandbox);
+					if (cacheKey === undefined) return;
+					claimedSandboxes.delete(sandbox);
+					const remaining = (claimedKeys.get(cacheKey) ?? 1) - 1;
+					if (remaining > 0) claimedKeys.set(cacheKey, remaining);
+					else claimedKeys.delete(cacheKey);
+				}
+			);
+		} catch (error) {
+			try {
+				if (adapter.dispose) await adapter.dispose();
+				else await adapter.terminate();
+			} catch (cleanupError) {
+				throw new AggregateError([error, cleanupError], 'Failed to bind and dispose sandbox', { cause: error });
 			}
-		);
+			throw error;
+		}
 		if (disposed) {
 			if (sandbox.dispose) await sandbox.dispose();
 			else await sandbox.terminate();

@@ -193,11 +193,12 @@ export function createWasiHost(options: HostOptions) {
     fd_close: (fd) => { if (standard.delete(fd)) { stdio.close?.(fd); return 0; } options.fs.close(handle(fd).fd); handles.delete(fd); return 0; },
     fd_seek: (fd, offset, whence, ptr) => {
       span(ptr, 8); if (whence < 0 || whence > 2) throw new WasiFault(28);
+      if (standard.has(fd)) return 70; // ESPIPE: an open byte stream has no position.
       const right = whence === 1 && offset === 0n ? FD_TELL : FD_SEEK;
       const position = options.fs.seek(handle(fd, right).fd, safeOffset(offset), (['set', 'cur', 'end'] as const)[whence]!);
       view(ptr, 8).setBigUint64(0, BigInt(position), true); return 0;
     },
-    fd_tell: (fd, ptr) => { view(ptr, 8).setBigUint64(0, BigInt(options.fs.tell(handle(fd, FD_TELL).fd)), true); return 0; },
+    fd_tell: (fd, ptr) => { if (standard.has(fd)) return 70; view(ptr, 8).setBigUint64(0, BigInt(options.fs.tell(handle(fd, FD_TELL).fd)), true); return 0; },
     fd_fdstat_get: (fd, ptr) => {
       span(ptr, 24); const h = standard.has(fd) ? undefined : handle(fd);
       const v = view(ptr, 24); span(ptr, 24).fill(0);
@@ -273,7 +274,7 @@ export function createWasiHost(options: HostOptions) {
       put32(result, written); return 0;
     },
     random_get: (ptr, length) => { const data = span(ptr, length); for (let i = 0; i < data.length; i += 65536) crypto.getRandomValues(data.subarray(i, i + 65536)); return 0; },
-    clock_time_get: (clock, _precision, ptr) => { if (clock !== 0 && clock !== 1) return 28; const n = clock === 0 ? Date.now() : performance.now(); view(ptr, 8).setBigUint64(0, BigInt(Math.trunc(n * 1e6)), true); return 0; },
+    clock_time_get: (clock, _precision, ptr) => { if (clock !== 0 && clock !== 1) return 28; const ns = clock === 0 ? BigInt(Date.now()) * 1000000n : BigInt(Math.trunc(performance.now() * 1e6)); view(ptr, 8).setBigUint64(0, ns, true); return 0; },
     clock_res_get: (clock, ptr) => { if (clock !== 0 && clock !== 1) return 28; view(ptr, 8).setBigUint64(0, 1000000n, true); return 0; },
     sched_yield: () => 0,
     // Unsupported sync, metadata mutation, process and polling are explicit errno failures.

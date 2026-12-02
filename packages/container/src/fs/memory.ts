@@ -242,12 +242,12 @@ export class MemoryFileSystem {
   }
 
   private changed(...nodes: Inode[]): void {
-    this.advanceGeneration();
     const now = Date.now();
     for (const node of nodes) {
       node.mtimeMs = node.ctimeMs = now;
       this.invalidateVersion(node);
     }
+    this.advanceGeneration();
   }
 
   private invalidateVersion(node: Inode, descendants = false): void {
@@ -278,7 +278,13 @@ export class MemoryFileSystem {
     if (!node || !this.nodes.has(node) || !node.linked || node.version !== version || node.command) return false;
     this.writable(node);
     const mode = node.mode | ((node.mode & 0o444) >> 2);
-    if (mode !== node.mode) { node.mode = mode; this.changed(node); this.notifyFile(node); }
+    if (mode !== node.mode) {
+      node.mode = mode;
+      node.ctimeMs = Date.now();
+      this.invalidateVersion(node);
+      this.advanceGeneration();
+      this.notifyFile(node);
+    }
     return true;
   }
 
@@ -439,8 +445,8 @@ export class MemoryFileSystem {
     if (values.atimeMs !== undefined) node.atimeMs = values.atimeMs === 'now' ? now : values.atimeMs;
     if (values.mtimeMs !== undefined) node.mtimeMs = values.mtimeMs === 'now' ? now : values.mtimeMs;
     node.ctimeMs = now;
-    this.advanceGeneration();
     this.invalidateVersion(node);
+    this.advanceGeneration();
     this.notifyFile(node);
   }
 
@@ -665,6 +671,7 @@ export class MemoryFileSystem {
     if (path.endsWith('/')) throw new FsError('ENOTDIR', 'Trailing slash requires a directory');
     parent.node.children.delete(parent.name);
     node.linked = false;
+    node.ctimeMs = Date.now();
     node.parent = undefined;
     this.invalidateVersion(node);
     this.release(node);
@@ -682,6 +689,7 @@ export class MemoryFileSystem {
     if (node.children.size) throw new FsError('ENOTEMPTY', 'Directory is not empty');
     parent.node.children.delete(parent.name);
     node.linked = false;
+    node.ctimeMs = Date.now();
     node.parent = undefined;
     this.invalidateVersion(node);
     this.release(node);
@@ -715,16 +723,17 @@ export class MemoryFileSystem {
       if (old.type !== 'directory' && node.type === 'directory') throw new FsError('ENOTDIR', 'Destination is not a directory');
       if (old.children.size) throw new FsError('ENOTEMPTY', 'Destination directory is not empty');
       old.linked = false;
+      old.ctimeMs = Date.now();
       old.parent = undefined;
       this.invalidateVersion(old, true);
       this.release(old);
     }
     source.node.children.delete(source.name);
     this.attach(destination.node, destination.name, node);
-    this.changed(source.node, destination.node);
     // The inode's name changed, but its contents and modification time did not.
-    node.ctimeMs = source.node.ctimeMs;
+    node.ctimeMs = Date.now();
     this.invalidateVersion(node, true);
+    this.changed(source.node, destination.node);
     this.notify({ kind: 'rename', path: `${destination.path === '/' ? '' : destination.path}/${destination.name}`, previousPath: sourcePath, inode: node.inode });
   }
 

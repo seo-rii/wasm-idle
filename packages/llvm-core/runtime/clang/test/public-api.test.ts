@@ -98,11 +98,11 @@ vi.mock('@bjorn3/browser_wasi_shim', () => {
 	}
 	class MockPreopenDirectory extends MockFd {
 		path: string;
-		contents: Map<string, unknown>;
+		dir: MockDirectory;
 		constructor(path: string, contents: Map<string, unknown>) {
 			super();
 			this.path = path;
-			this.contents = contents;
+			this.dir = new MockDirectory(contents);
 		}
 	}
 	class MockWASI {

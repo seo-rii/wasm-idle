@@ -85,11 +85,7 @@ export function createRuntimeSession(
 				runtimeAssets,
 				async (target) => {
 					if (closed || disposed) throw stale();
-					const selected = session.selectLanguage(target);
 					const selectedEpoch = epoch;
-					await selected;
-					if (closed || disposed || epoch !== selectedEpoch) throw stale();
-					lease.epoch = selectedEpoch;
 					const cache = assetCache;
 					const artifacts = artifactCache;
 					const sandbox = (await playground(target)) as Sandbox &
@@ -112,6 +108,17 @@ export function createRuntimeSession(
 			return new Proxy(binding, {
 				get(target, property) {
 					if (property === 'dispose') return lease.dispose;
+					if (property === 'load') return async (language: string) => {
+						if (closed || disposed) throw stale();
+						const normalized = normalizeLanguageId(language);
+						if (!normalized) return target.load(language);
+						const selected = session.selectLanguage(normalized);
+						const selectedEpoch = epoch;
+						await selected;
+						if (closed || disposed || epoch !== selectedEpoch) throw stale();
+						lease.epoch = selectedEpoch;
+						return target.load(normalized);
+					};
 					const value = Reflect.get(target, property);
 					return typeof value === 'function' ? value.bind(target) : value;
 				}
