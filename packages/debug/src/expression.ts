@@ -481,9 +481,23 @@ export const evaluateDebugExpressionWithResolver = (
 			}
 			cursor += 1;
 			const right = parseUnary();
+			if (!evaluationEnabled) continue;
+			if (
+				language === 'python' &&
+				(operator.value === '/' || operator.value === '%') &&
+				Number(right) === 0
+			)
+				throw new Error('division by zero');
 			if (operator.value === '*') left = Number(left) * Number(right);
 			if (operator.value === '/') left = Number(left) / Number(right);
-			if (operator.value === '%') left = Number(left) % Number(right);
+			if (operator.value === '%') {
+				const divisor = Number(right);
+				const remainder = Number(left) % divisor;
+				left =
+					language === 'python' && remainder !== 0 && remainder < 0 !== divisor < 0
+						? remainder + divisor
+						: remainder;
+			}
 		}
 	};
 	const parseAdd = (): DebugExpressionValue => {
