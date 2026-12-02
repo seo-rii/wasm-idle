@@ -22,8 +22,8 @@ export const WASM_JANET_RUNTIME_PROFILE = {
 export const WASM_JANET_RUNTIME_BUNDLE = Object.freeze({
 	profile: WASM_JANET_RUNTIME_PROFILE,
 	workerReceipt: {
-		bytes: 22376,
-		sha256: '739e240998d816b6ea6306c48742a61a1ac66520dc63af0f9ff62ddd96614448'
+		bytes: 22682,
+		sha256: '74eb5f3f0b3e49678c35e83f898d6181a325d3814140c71136b2149eefe71e53'
 	}
 });
 export const WASM_JANET_ASSET_VERSION = WASM_JANET_RUNTIME_PROFILE.manifestFingerprint;
