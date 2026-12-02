@@ -258,6 +258,11 @@ self.onmessage = async (event: { data: any }) => {
 					throwOnError: false
 				});
 				rendered = renderMessages(result.messages);
+				// A simple-query response ends in ReadyForQuery. PGlite's UTF-8 decoder
+				// can stop mid-row when a script switches the client encoding.
+				if (!rendered.error && !result.messages.some((message) => message.name === 'readyForQuery')) {
+					throw new Error('Incomplete PostgreSQL response. Use UTF8 for client_encoding so the browser can read every row.');
+				}
 			} finally {
 				await db._cleanupBlob().catch(() => {});
 			}
