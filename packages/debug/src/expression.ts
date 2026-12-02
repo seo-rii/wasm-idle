@@ -56,7 +56,11 @@ const isDebugExpressionObjectValue = (
 	!Array.isArray(value) &&
 	(value as DebugExpressionObjectValue).__debugExpressionKind === 'object';
 
-const parseQuotedValue = (text: string, start: number): { value: string; next: number } => {
+const parseQuotedValue = (
+	text: string,
+	start: number,
+	language: ExpressionLanguage = 'default'
+): { value: string; next: number } => {
 	const quote = text[start];
 	if (quote !== "'" && quote !== '"') throw new Error('expected quoted string');
 	let index = start + 1;
@@ -67,6 +71,15 @@ const parseQuotedValue = (text: string, start: number): { value: string; next: n
 		if (character === '\\') {
 			const escaped = text[index + 1];
 			if (!escaped) throw new Error('unterminated string literal');
+			if (language === 'python' && (escaped === 'x' || escaped === 'u' || escaped === 'U')) {
+				const width = escaped === 'x' ? 2 : escaped === 'u' ? 4 : 8;
+				const digits = text.slice(index + 2, index + 2 + width);
+				if (digits.length !== width || !/^[0-9a-f]+$/iu.test(digits))
+					throw new Error('invalid hexadecimal escape');
+				value += String.fromCodePoint(Number.parseInt(digits, 16));
+				index += 2 + width;
+				continue;
+			}
 			if (escaped === 'n') value += '\n';
 			else if (escaped === 'r') value += '\r';
 			else if (escaped === 't') value += '\t';
@@ -112,7 +125,7 @@ const tokenizeDebugExpression = (source: string, language: ExpressionLanguage) =
 			continue;
 		}
 		if (character === "'" || character === '"') {
-			const parsed = parseQuotedValue(source, index);
+			const parsed = parseQuotedValue(source, index, language);
 			tokens.push({ type: 'string', value: parsed.value });
 			index = parsed.next;
 			continue;
@@ -232,7 +245,7 @@ const parseDebugPreviewValueAt = (
 			if (text.startsWith('...', index)) throw new Error('unavailable');
 			let key = '';
 			if (text[index] === "'" || text[index] === '"') {
-				const parsedKey = parseQuotedValue(text, index);
+				const parsedKey = parseQuotedValue(text, index, language);
 				key = parsedKey.value;
 				index = parsedKey.next;
 			} else {
@@ -256,7 +269,7 @@ const parseDebugPreviewValueAt = (
 			throw new Error('unsupported object preview');
 		}
 	}
-	if (character === "'" || character === '"') return parseQuotedValue(text, index);
+	if (character === "'" || character === '"') return parseQuotedValue(text, index, language);
 	if (text.startsWith('true', index)) return { value: true, next: index + 4 };
 	if (text.startsWith('false', index)) return { value: false, next: index + 5 };
 	if (text.startsWith('True', index)) return { value: true, next: index + 4 };
