@@ -25,3 +25,8 @@ it("preserve literal backslashes in POSIX virtual paths", async () => {
 	const result = await run("const f=require('fs'); f.writeFileSync('book\\\\notes','A');f.writeFileSync('book/notes','B');console.log(f.readFileSync('book\\\\notes','utf8'),f.readFileSync('book/notes','utf8'));", "lesson.cjs", {"files": [{"path": "book/example", "content": ""}]}, "javascript");
 	expect(result).toMatchObject({ stdout: "A B\n", exitCode: 0 });
 });
+
+it("preserve byte path identities and reject invalid filesystem paths", async () => {
+	const result = await run("const f=require('fs');for(const b of [254,255])f.writeFileSync(Buffer.from([b]),String(b));console.log(f.readFileSync(Buffer.from([254]),'utf8'),f.readFileSync(Buffer.from([255]),'utf8'));try{f.writeFileSync(null,'bad')}catch(e){console.log(e.code)}console.log(f.existsSync('null'));", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "254 255\nERR_INVALID_ARG_TYPE\nfalse\n", exitCode: 0 });
+});

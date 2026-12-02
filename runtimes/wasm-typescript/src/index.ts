@@ -353,7 +353,27 @@ function resolveEncoding(option: EncodingOption): BufferEncoding | null {
 	return null;
 }
 
-function toFileString(value: string | number | URL) {
+type FilePath = string | number | URL | Uint8Array;
+
+// Valid UTF-8 never decodes to an unpaired surrogate.
+function bytePath(bytes: Uint8Array) {
+	let result = '';
+	const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+	for (let i = 0; i < bytes.length;) {
+		const first = bytes[i]!;
+		const length = first < 128 ? 1 : first < 224 ? 2 : first < 240 ? 3 : 4;
+		try {
+			result += decoder.decode(bytes.subarray(i, i + length));
+			i += length;
+		} catch {
+			result += String.fromCharCode(0xdc00 + first);
+			i++;
+		}
+	}
+	return result;
+}
+
+function toFileString(value: FilePath) {
 	if (value === '') throw makeNodeError('ENOENT', 'open', value);
 	if (typeof value === 'number') return String(value);
 	if (value instanceof URL) {
@@ -362,7 +382,12 @@ function toFileString(value: string | number | URL) {
 			throw new TypeError('Invalid local file URL');
 		return decodeURIComponent(value.pathname);
 	}
-	return String(value);
+	if (typeof value === 'string') return /[\uD800-\uDFFF]/u.test(value) ? Buffer.from(value).toString('utf8') : value;
+	if (ArrayBuffer.isView(value) && Object.prototype.toString.call(value) === '[object Uint8Array]')
+		return bytePath(value);
+	throw Object.assign(new TypeError('Expected a file path string, Buffer, or file URL'), {
+		code: 'ERR_INVALID_ARG_TYPE'
+	});
 }
 
 function makeNodeError(code: string, syscall: string, path: string): Error & { code: string } {
@@ -440,7 +465,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 		}
 	}
 
-	function isStdin(pathLike: string | number | URL) {
+	function isStdin(pathLike: FilePath) {
 		const path = toFileString(pathLike);
 		return pathLike === 0 || path === '/dev/stdin' || path === 'dev/stdin';
 	}
@@ -459,7 +484,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 		return current;
 	}
 
-	function lookup(pathLike: string | number | URL) {
+	function lookup(pathLike: FilePath) {
 		const rawPath = toFileString(pathLike);
 		if (isStdin(pathLike)) return readAllStdin();
 		if (typeof pathLike === 'number') throw makeNodeError('EBADF', 'read', rawPath);
@@ -469,11 +494,11 @@ function createFsModule(options: GuestRuntimeOptions) {
 		throw makeNodeError('ENOENT', 'open', rawPath);
 	}
 
-	function readFileSync(pathLike: string | number | URL, encodingOption?: EncodingOption) {
+	function readFileSync(pathLike: FilePath, encodingOption?: EncodingOption) {
 		return encodeFileResult(lookup(pathLike), resolveEncoding(encodingOption));
 	}
 
-	function readLineSync(pathLike: string | number | URL = 0) {
+	function readLineSync(pathLike: FilePath = 0) {
 		const rawPath = toFileString(pathLike);
 		if (!isStdin(pathLike)) {
 			throw makeNodeError('EINVAL', 'read', rawPath);
@@ -495,7 +520,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 	}
 
 	function writeFileSync(
-		pathLike: string | number | URL,
+		pathLike: FilePath,
 		data: string | ArrayBufferView,
 		encodingOption?: EncodingOption
 	) {
@@ -543,7 +568,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 		else files.set(normalized, bytes);
 	}
 
-	function existsSync(pathLike: string | number | URL) {
+	function existsSync(pathLike: FilePath) {
 		if (typeof pathLike === 'number') return false;
 		try {
 			if (isStdin(pathLike)) return true;
@@ -554,7 +579,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 		}
 	}
 
-	function statSync(pathLike: string | number | URL) {
+	function statSync(pathLike: FilePath) {
 		const stdin = isStdin(pathLike);
 		const directory = !stdin && directories.has(lookupPath(toFileString(pathLike), 'stat'));
 		const content = directory || stdin ? '' : lookup(pathLike);
@@ -567,7 +592,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 	}
 
 	type DirectoryOptions = { withFileTypes?: boolean };
-	function readdirSync(pathLike: string | number | URL, options?: DirectoryOptions) {
+	function readdirSync(pathLike: FilePath, options?: DirectoryOptions) {
 		const rawPath = toFileString(pathLike);
 		if (typeof pathLike === 'number')
 			throw Object.assign(new TypeError('Directory paths must be strings or URLs'), {
@@ -603,14 +628,14 @@ function createFsModule(options: GuestRuntimeOptions) {
 	}
 
 	const promises = {
-		readFile: async (pathLike: string | number | URL, encodingOption?: EncodingOption) =>
+		readFile: async (pathLike: FilePath, encodingOption?: EncodingOption) =>
 			readFileSync(pathLike, encodingOption),
 		writeFile: async (
-			pathLike: string | number | URL,
+			pathLike: FilePath,
 			data: string | ArrayBufferView,
 			encodingOption?: EncodingOption
 		) => writeFileSync(pathLike, data, encodingOption),
-		readdir: async (pathLike: string | number | URL, options?: DirectoryOptions) =>
+		readdir: async (pathLike: FilePath, options?: DirectoryOptions) =>
 			readdirSync(pathLike, options)
 	};
 
