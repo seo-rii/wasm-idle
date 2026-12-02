@@ -130,6 +130,21 @@ describe('untar', () => {
 		expect(addFile).not.toHaveBeenCalled();
 	});
 
+	it('uses PAX paths when a placeholder cuts a UTF-8 character in half', () => {
+		const name = 'a'.repeat(99) + '한.txt';
+		const record = encoder.encode(`116 path=${name}\n`);
+		expect(record).toHaveLength(116);
+		const addFile = vi.fn();
+		untar(createTar([
+			createTarEntry({ name, type: 'x', contents: record }),
+			createTarEntry({ name, type: '0', contents: encoder.encode('hello') }),
+			createTarEntry({ name: 'next.txt', type: '0' })
+		]), { pathEncoding: 'utf-8', addDirectory: vi.fn(), addFile });
+		expect(addFile.mock.calls.map(([path, bytes]) => [path, decoder.decode(bytes)])).toEqual([
+			[name, 'hello'], ['next.txt', '']
+		]);
+	});
+
 	it('reads GNU long names and ustar filename prefixes', () => {
 		// GNU tar also writes the first 100 bytes into the following file header.
 		// Here that short field ends after the first byte of 한.

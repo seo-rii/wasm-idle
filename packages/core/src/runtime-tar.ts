@@ -84,8 +84,11 @@ function* readEntry(buffer: Uint8Array | ArrayBufferLike, pathEncoding?: 'utf-8'
 	while (offset + 512 <= u8.length) {
 		const headerOffset = offset;
 		if (u8.subarray(offset, offset + 512).every((byte) => byte === 0)) return;
-		// GNU long names supersede the fixed fields, which can end mid-character.
-		const headerPath = nextFilename ? readStr : readPath;
+		// GNU/PAX names can supersede a fixed header ending in half a UTF-8 character.
+		// Metadata entries also have placeholder names of their own that are never installed.
+		const paxPath = localPax.get('path') ?? globalPax.get('path');
+		const typeFlag = readStr(u8, headerOffset + 156, 1);
+		const headerPath = nextFilename || paxPath || ['L', 'x', 'g'].includes(typeFlag) ? readStr : readPath;
 		const entryInit: EntryInit = {
 			filename: str(100, headerPath),
 			mode: oct(8),
@@ -146,7 +149,7 @@ function* readEntry(buffer: Uint8Array | ArrayBufferLike, pathEncoding?: 'utf-8'
 		}
 
 		entry.filename =
-			(localPax.get('path') ?? globalPax.get('path')) || nextFilename ||
+			paxPath || nextFilename ||
 			(entry.filenamePrefix ? `${entry.filenamePrefix}/${entry.filename}` : entry.filename);
 		nextFilename = '';
 		localPax.clear();
