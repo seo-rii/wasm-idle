@@ -81,7 +81,7 @@ const parseQuotedValue = (text: string, start: number): { value: string; next: n
 	throw new Error('unterminated string literal');
 };
 
-const tokenizeDebugExpression = (source: string) => {
+const tokenizeDebugExpression = (source: string, language: ExpressionLanguage) => {
 	const tokens: Token[] = [];
 	for (let index = 0; index < source.length;) {
 		const character = source[index];
@@ -142,7 +142,7 @@ const tokenizeDebugExpression = (source: string) => {
 			} else if (identifier[0] === 'or') {
 				tokens.push({ type: 'operator', value: '||' });
 			} else if (identifier[0] === 'not') {
-				tokens.push({ type: 'operator', value: '!' });
+				tokens.push({ type: 'operator', value: language === 'python' ? 'not' : '!' });
 			} else {
 				tokens.push({ type: 'identifier', value: identifier[0] });
 			}
@@ -344,7 +344,7 @@ export const evaluateDebugExpressionWithResolver = (
 ) => {
 	const source = expression.trim();
 	if (!source) throw new Error('empty expression');
-	const tokens = tokenizeDebugExpression(source);
+	const tokens = tokenizeDebugExpression(source, language);
 	const parsedValues = new Map<string, DebugExpressionValue>();
 	const resolveIdentifierValue = (name: string): DebugExpressionValue => {
 		if (parsedValues.has(name)) return parsedValues.get(name)!;
@@ -503,48 +503,72 @@ export const evaluateDebugExpressionWithResolver = (
 			if (operator.value === '-') left = Number(left) - Number(right);
 		}
 	};
-	const parseCompare = (): DebugExpressionValue => {
-		let left = parseAdd();
-		while (true) {
-			const operator = tokens[cursor];
-			if (operator?.type !== 'operator' || !['<', '<=', '>', '>='].includes(operator.value)) {
-				return left;
-			}
-			cursor += 1;
-			const right = parseAdd();
-			const leftValue =
-				typeof left === 'string' && typeof right === 'string' ? left : Number(left);
-			const rightValue =
-				typeof left === 'string' && typeof right === 'string' ? right : Number(right);
-			if (operator.value === '<') left = leftValue < rightValue;
-			if (operator.value === '<=') left = leftValue <= rightValue;
-			if (operator.value === '>') left = leftValue > rightValue;
-			if (operator.value === '>=') left = leftValue >= rightValue;
+	const compare = (
+		left: DebugExpressionValue,
+		right: DebugExpressionValue,
+		operator: string
+	): boolean => {
+		if (operator === '==') return left === right;
+		if (operator === '!=') return left !== right;
+		const strings = typeof left === 'string' && typeof right === 'string';
+		const a = strings ? left : Number(left);
+		const b = strings ? right : Number(right);
+		switch (operator) {
+			case '<':
+				return a < b;
+			case '<=':
+				return a <= b;
+			case '>':
+				return a > b;
+			default:
+				return a >= b;
 		}
 	};
-	const parseEquality = (): DebugExpressionValue => {
-		let left = parseCompare();
-		while (true) {
-			const operator = tokens[cursor];
-			if (operator?.type !== 'operator' || !['==', '!='].includes(operator.value))
-				return left;
-			cursor += 1;
-			const right = parseCompare();
-			if (operator.value === '==') left = left === right;
-			if (operator.value === '!=') left = left !== right;
+	const ordering = ['<', '<=', '>', '>='];
+	const equality = ['==', '!='];
+	const parseComparison = (
+		readOperand: () => DebugExpressionValue,
+		operators: string[],
+		chained: boolean
+	) => {
+		let left = readOperand();
+		let result: boolean | undefined;
+		for (;;) {
+			const token = tokens[cursor];
+			if (token?.type !== 'operator' || !operators.includes(token.value))
+				return result ?? left;
+			cursor++;
+			if (chained && result === false) {
+				parseWithoutEvaluation(readOperand);
+				continue;
+			}
+			const right = readOperand();
+			result = compare(left, right, token.value);
+			left = chained ? right : result;
 		}
+	};
+	const parseOrdering = () => parseComparison(parseAdd, ordering, false);
+	const pythonComparisons = [...ordering, ...equality];
+	const parseCondition = (): DebugExpressionValue => {
+		const token = tokens[cursor];
+		if (language !== 'python') return parseComparison(parseOrdering, equality, false);
+		if (token?.type === 'operator' && token.value === 'not') {
+			cursor++;
+			return !truthy(parseCondition());
+		}
+		return parseComparison(parseAdd, pythonComparisons, true);
 	};
 	const parseAnd = (): DebugExpressionValue => {
-		let left = parseEquality();
+		let left = parseCondition();
 		while (true) {
 			const operator = tokens[cursor];
 			if (!operator || operator.type !== 'operator' || operator.value !== '&&') break;
 			cursor += 1;
 			if (evaluationEnabled && truthy(left)) {
-				const right = parseEquality();
+				const right = parseCondition();
 				left = language === 'python' ? right : truthy(right);
 			} else {
-				parseWithoutEvaluation(parseEquality);
+				parseWithoutEvaluation(parseCondition);
 				if (language !== 'python') left = false;
 			}
 		}
