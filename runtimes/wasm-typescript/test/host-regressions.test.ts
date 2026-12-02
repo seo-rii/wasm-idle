@@ -284,6 +284,19 @@ it('route standard file descriptors to their output streams', async () => {
 	expect(result).toEqual({ stdout: 'hellofalse false\n', stderr: 'warning', exitCode: 0 });
 });
 
+it('validate intermediate directories before resolving virtual paths', async () => {
+	const compiled = await compileTypeScript({
+		code: "const fs=require('fs'); for(const name of ['note.txt/','missing/../note.txt']) {try {console.log(fs.readFileSync(name,'utf8'));} catch(e){console.log(e.code)} console.log(fs.existsSync(name));}",
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {
+		files: [{ path: 'note.txt', content: 'A' }]
+	});
+	expect(result).toEqual({ stdout: 'ENOTDIR\nfalse\nENOENT\nfalse\n', stderr: '', exitCode: 0 });
+});
+
 it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
 	const compiled = await compileTypeScript({
 		language: 'javascript',

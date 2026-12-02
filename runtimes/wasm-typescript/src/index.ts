@@ -423,11 +423,25 @@ function createFsModule(options: GuestRuntimeOptions) {
 		return pathLike === 0 || path === '/dev/stdin' || path === 'dev/stdin';
 	}
 
+	function lookupPath(rawPath: string, syscall: string) {
+		if (!rawPath) throw makeNodeError('ENOENT', syscall, rawPath);
+		const parts = rawPath.replaceAll('\\', '/').split('/');
+		let current = '/';
+		for (const part of parts) {
+			if (!directories.has(current))
+				throw makeNodeError(files.has(current) ? 'ENOTDIR' : 'ENOENT', syscall, rawPath);
+			if (part === '..') current = dirname(current);
+			else if (part && part !== '.')
+				current = current === '/' ? '/' + part : current + '/' + part;
+		}
+		return current;
+	}
+
 	function lookup(pathLike: string | number | URL) {
 		const rawPath = toFileString(pathLike);
 		if (isStdin(pathLike)) return readAllStdin();
 		if (typeof pathLike === 'number') throw makeNodeError('EBADF', 'read', rawPath);
-		const normalized = resolvePath('/', rawPath);
+		const normalized = lookupPath(rawPath, 'open');
 		if (files.has(normalized)) return files.get(normalized)!;
 		if (directories.has(normalized)) throw makeNodeError('EISDIR', 'read', rawPath);
 		throw makeNodeError('ENOENT', 'open', rawPath);
@@ -501,8 +515,9 @@ function createFsModule(options: GuestRuntimeOptions) {
 	function existsSync(pathLike: string | number | URL) {
 		if (typeof pathLike === 'number') return false;
 		try {
-			const normalized = resolvePath('/', toFileString(pathLike));
-			return isStdin(pathLike) || directories.has(normalized) || files.has(normalized);
+			if (isStdin(pathLike)) return true;
+			const normalized = lookupPath(toFileString(pathLike), 'access');
+			return directories.has(normalized) || files.has(normalized);
 		} catch {
 			return false;
 		}
@@ -510,7 +525,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 
 	function statSync(pathLike: string | number | URL) {
 		const stdin = isStdin(pathLike);
-		const directory = !stdin && directories.has(resolvePath('/', toFileString(pathLike)));
+		const directory = !stdin && directories.has(lookupPath(toFileString(pathLike), 'stat'));
 		const content = directory || stdin ? '' : lookup(pathLike);
 		return {
 			isFile: () => !directory && !stdin,
@@ -526,7 +541,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 			throw Object.assign(new TypeError('Directory paths must be strings or URLs'), {
 				code: 'ERR_INVALID_ARG_TYPE'
 			});
-		const normalized = resolvePath('/', rawPath);
+		const normalized = lookupPath(rawPath, 'scandir');
 		const prefix = normalized === '/' ? '/' : `${normalized.replace(/\/$/, '')}/`;
 		if (!directories.has(normalized)) {
 			throw makeNodeError(files.has(normalized) ? 'ENOTDIR' : 'ENOENT', 'scandir', rawPath);
