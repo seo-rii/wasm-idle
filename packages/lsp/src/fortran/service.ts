@@ -86,6 +86,10 @@ async function loadExternalAnalyzer(options: FortranWorkerOptions): Promise<Fort
 const wordAt = (text: string, position: LspPosition) => {
 	const line = text.split('\n')[position.line] || '';
 	const character = Math.max(0, Math.min(position.character, line.length));
+	for (const phrase of line.matchAll(/\bimplicit[ \t]+none\b/giu)) {
+		if (phrase.index <= character && character < phrase.index + phrase[0].length)
+			return 'implicit none';
+	}
 	return (
 		(line.slice(0, character).match(/[A-Za-z_][A-Za-z0-9_]*$/u)?.[0] || '') +
 		(line.slice(character).match(/^[A-Za-z0-9_]*/u)?.[0] || '')
