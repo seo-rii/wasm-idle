@@ -652,6 +652,55 @@ describe('WebAssembly loading utilities', () => {
 		).rejects.toThrow('fixture manifest is not valid JSON');
 	});
 
+	it('returns an independent exact-size array for each cancellable raw read', async () => {
+		const url = 'https://cdn.test/raw.bin';
+		const source = Uint8Array.of(42, 43);
+		const signal = new AbortController().signal;
+		const fetchStream = async () => new Response(
+			new ReadableStream({
+				start(controller) {
+					controller.enqueue(source);
+					controller.close();
+				}
+			})
+		);
+		// The stream accumulator is exact at the first limit and has spare capacity at the second.
+		for (const limit of [2, 64]) {
+			const copy = vi.spyOn(Uint8Array.prototype, 'set');
+			let result: Uint8Array;
+			try {
+				result = await readBuffer(url, undefined, limit, signal, fetchStream);
+				const chunkWrite = copy.mock.calls.findIndex(([chunk]) => chunk === source);
+				const accumulator = copy.mock.contexts[chunkWrite];
+				expect(result.buffer === accumulator.buffer).toBe(limit === source.length);
+			} finally {
+				copy.mockRestore();
+			}
+			expect(result).toEqual(source);
+			expect(result.buffer.byteLength).toBe(source.byteLength);
+			expect(result.buffer).not.toBe(source.buffer);
+			result.fill(0);
+			expect(source).toEqual(Uint8Array.of(42, 43));
+		}
+
+		const bodyless = async () => ({
+			ok: true, headers: new Headers(), body: null, arrayBuffer: async () => source.buffer
+		}) as Response;
+		const result = await readBuffer(url, undefined, 2, signal, bodyless);
+		source.fill(0);
+		expect(result).toEqual(Uint8Array.of(42, 43));
+	});
+
+	it('keeps cached raw reads isolated even when the stream fills its buffer exactly', async () => {
+		const url = 'https://cdn.test/cached-raw.bin';
+		const fetchStream = vi.fn(async () => new Response(Uint8Array.of(42, 43)));
+		const first = await readBuffer(url, undefined, 2, undefined, fetchStream);
+		first.fill(0);
+		const second = await readBuffer(url, undefined, 2, undefined, fetchStream);
+		expect(second).toEqual(Uint8Array.of(42, 43));
+		expect(fetchStream).toHaveBeenCalledOnce();
+	});
+
 	it('extracts the first file from a zip response and reports completion', async () => {
 		const progress = { set: vi.fn() };
 		const archive = await zipBytes('fixture.bin', Uint8Array.of(1, 2, 3, 4));

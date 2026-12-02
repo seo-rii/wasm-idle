@@ -219,7 +219,8 @@ async function readResponseBytes(
 			);
 		}
 		progress?.set?.(1);
-		return bytes;
+		// Custom providers may retain the ArrayBuffer returned by a bodyless response.
+		return { bytes, ownsExactBuffer: false };
 	}
 
 	const abortSignal = signal;
@@ -313,7 +314,7 @@ async function readResponseBytes(
 		throw reason;
 	}
 	if (releaseFailure) throw releaseFailure.error;
-	return receivedBytes;
+	return { bytes: receivedBytes, ownsExactBuffer: receivedBytes.byteLength === bytes.byteLength };
 }
 
 export async function fetchRuntimeJson(
@@ -366,7 +367,7 @@ export async function fetchRuntimeJson(
 		cancelResponseBody(response);
 		throw new Error(`Failed to load ${label} from ${resolvedUrl}: ${response.status}`);
 	}
-	const bytes = await readResponseBytes(
+	const { bytes } = await readResponseBytes(
 		response,
 		resolvedUrl,
 		maxBytes,
@@ -685,6 +686,7 @@ const readBufferInternal = async (
 	const bufferStore = cache.buffers;
 	const resolvedUrl = resolveRuntimeAssetUrl(name);
 	const cacheKey = `${resolvedUrl.href}\0${maxOutputBytes}`;
+	let ownedBytes: Uint8Array<ArrayBuffer> | undefined;
 	let pending = signal ? undefined : bufferStore.get(cacheKey);
 	if (!pending) {
 		pending = (async () => {
@@ -739,7 +741,7 @@ const readBufferInternal = async (
 					signal
 				);
 			}
-			const source = await readResponseBytes(
+			const { bytes, ownsExactBuffer } = await readResponseBytes(
 				response,
 				resolvedUrl,
 				maxOutputBytes,
@@ -747,9 +749,12 @@ const readBufferInternal = async (
 				signal
 			);
 			if (resolvedUrl.pathname.endsWith('.zip')) {
-				return await unzipFirstFile(source, resolvedUrl, maxOutputBytes, signal);
+				return await unzipFirstFile(bytes, resolvedUrl, maxOutputBytes, signal);
 			}
-			return source;
+			// Cancellable raw reads have no other consumers. Only hand off a whole
+			// stream accumulator so neither provider storage nor spare capacity escapes.
+			if (signal && ownsExactBuffer) ownedBytes = bytes;
+			return bytes;
 		})();
 		if (!signal) {
 			pending = pending.catch((error) => {
@@ -763,7 +768,7 @@ const readBufferInternal = async (
 	const data = await pending;
 	throwIfRuntimeAssetAborted(signal);
 	progress?.set?.(1);
-	return data;
+	return { data, ownedBytes };
 };
 
 /** Binary caches are scoped to the fetch function identity; cancellable loads remain uncached. */
@@ -774,9 +779,11 @@ export const readBuffer = async (
 	signal?: AbortSignal,
 	fetchImpl?: typeof fetch
 ) => {
-	const data = await readBufferInternal(name, progress, maxOutputBytes, signal, fetchImpl);
+	const { data, ownedBytes } = await readBufferInternal(
+		name, progress, maxOutputBytes, signal, fetchImpl
+	);
 	throwIfRuntimeAssetAborted(signal);
-	return Uint8Array.from(data);
+	return ownedBytes ?? Uint8Array.from(data);
 };
 
 export async function compile(
@@ -800,7 +807,7 @@ export async function compile(
 		return module;
 	}
 	let pending = (async () => {
-		const bytes = await readBufferInternal(
+		const { data: bytes } = await readBufferInternal(
 			resolvedUrl.href,
 			progress,
 			maxOutputBytes,
