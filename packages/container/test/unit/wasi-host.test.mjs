@@ -240,3 +240,13 @@ test('vectored stdio does not hide fatal host failures after accepted bytes', ()
     assert.equal(calls, 2);
   }, new MemoryFileSystem(), stdio);
 });
+
+test('seeking an open standard stream differentiates it from a closed descriptor', () => hostTest(w => {
+  for (const fd of [0, 1, 2]) {
+    assert.equal(w.fd_seek(fd, 0n, 1, 0), 70);
+    assert.equal(w.fd_tell(fd, 0), 70);
+    assert.equal(w.fd_close(fd), 0);
+    assert.equal(w.fd_seek(fd, 0n, 1, 0), 8);
+    assert.equal(w.fd_tell(fd, 0), 8);
+  }
+}));

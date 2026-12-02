@@ -193,11 +193,12 @@ export function createWasiHost(options: HostOptions) {
     fd_close: (fd) => { if (standard.delete(fd)) { stdio.close?.(fd); return 0; } options.fs.close(handle(fd).fd); handles.delete(fd); return 0; },
     fd_seek: (fd, offset, whence, ptr) => {
       span(ptr, 8); if (whence < 0 || whence > 2) throw new WasiFault(28);
+      if (standard.has(fd)) return 70; // ESPIPE: an open byte stream has no position.
       const right = whence === 1 && offset === 0n ? FD_TELL : FD_SEEK;
       const position = options.fs.seek(handle(fd, right).fd, safeOffset(offset), (['set', 'cur', 'end'] as const)[whence]!);
       view(ptr, 8).setBigUint64(0, BigInt(position), true); return 0;
     },
-    fd_tell: (fd, ptr) => { view(ptr, 8).setBigUint64(0, BigInt(options.fs.tell(handle(fd, FD_TELL).fd)), true); return 0; },
+    fd_tell: (fd, ptr) => { if (standard.has(fd)) return 70; view(ptr, 8).setBigUint64(0, BigInt(options.fs.tell(handle(fd, FD_TELL).fd)), true); return 0; },
     fd_fdstat_get: (fd, ptr) => {
       span(ptr, 24); const h = standard.has(fd) ? undefined : handle(fd);
       const v = view(ptr, 24); span(ptr, 24).fill(0);
