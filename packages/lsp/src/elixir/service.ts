@@ -149,14 +149,35 @@ const symbol = (text: string, name: string, kind: number, offset: number, length
 	};
 };
 
+function elixirOutlineSource(text: string) {
+	let delimiter: string | undefined;
+	return text.replace(/^[^\r\n]+/gmu, (line) => {
+		if (delimiter) {
+			const closing = line.trimStart().startsWith(delimiter);
+			if (closing) delimiter = undefined;
+			return ' '.repeat(line.length);
+		}
+		// Ordinary strings and comments may themselves mention triple quotes.
+		const tokens = /"""|'{3}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*/gu;
+		for (const match of line.matchAll(tokens)) {
+			if ((match[0] === '"""' || match[0] === "'''") && !line.slice(match.index + 3).trim()) {
+				delimiter = match[0];
+				break;
+			}
+		}
+		return line;
+	});
+}
+
 function elixirSymbols(document: LspDocument) {
+	const source = elixirOutlineSource(document.text);
 	const symbols = [];
-	const modulePattern = /^\s*defmodule\s+([A-Z][\w.]*)/gmu;
-	for (const match of document.text.matchAll(modulePattern)) {
+	const modulePattern = /^[ \t]*defmodule\s+([A-Z][\w.]*)/gmu;
+	for (const match of source.matchAll(modulePattern)) {
 		symbols.push(symbol(document.text, match[1], 2, match.index || 0, match[0].length));
 	}
-	const functionPattern = /^\s*defp?\s+([a-z_][\w?!]*)/gmu;
-	for (const match of document.text.matchAll(functionPattern)) {
+	const functionPattern = /^[ \t]*defp?\s+([a-z_][\w?!]*)/gmu;
+	for (const match of source.matchAll(functionPattern)) {
 		symbols.push(symbol(document.text, match[1], 12, match.index || 0, match[0].length));
 	}
 	return symbols;
@@ -170,7 +191,8 @@ function erlangSymbols(document: LspDocument) {
 			symbol(document.text, moduleMatch[1], 2, moduleMatch.index || 0, moduleMatch[0].length)
 		);
 	}
-	const functionPattern = /^([a-z][A-Za-z0-9_@]*)\s*\([^.\n]*\)\s*(?:when\s+[^-\n]+)?->/gmu;
+	const functionPattern =
+		/^([a-z][A-Za-z0-9_@]*|'(?:\\.|[^'\\\r\n])*')\s*\([^.\n]*\)\s*(?:when\s+[^-\n]+)?->/gmu;
 	for (const match of document.text.matchAll(functionPattern)) {
 		symbols.push(symbol(document.text, match[1], 12, match.index || 0, match[0].length));
 	}

@@ -206,7 +206,7 @@ function decodeHex(value: string) {
 
 function decodeWasmBytes(source: string) {
 	const withoutComments = source
-		.split(/\r?\n/u)
+		.split(/\r\n|[\r\n]/u)
 		.filter((line) => !line.trimStart().startsWith('#'))
 		.join('\n')
 		.trim();
@@ -219,6 +219,8 @@ function decodeWasmBytes(source: string) {
 	let bytes: Uint8Array;
 	try {
 		bytes =
+			!prefixedBase64 &&
+			!dataUrlMatch &&
 			/^(?:0x)?[0-9a-f]+$/iu.test(candidate) &&
 			candidate.replace(/^0x/iu, '').length % 2 === 0
 				? decodeHex(candidate)

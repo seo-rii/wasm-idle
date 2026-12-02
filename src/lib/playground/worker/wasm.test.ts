@@ -143,6 +143,14 @@ describe('WASM worker', () => {
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ results: true });
 	});
 
+	it('ends full-line comments at a standalone carriage return', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: { code: '# header\r0x0061736d01000000', prepare: true }
+		});
+		expect(globalThis.postMessage).toHaveBeenCalledWith({ results: true });
+	});
+
 	it('provides stdin through the env readByte import', async () => {
 		await import('./wasm');
 		await (globalThis as any).self.onmessage({
@@ -157,6 +165,16 @@ describe('WASM worker', () => {
 
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ output: 'main=65\n' });
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ results: true });
+	});
+
+	it('rejects hex-looking data explicitly marked as base64', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: { code: 'base64:0061736d01000000', prepare: true }
+		});
+		expect(globalThis.postMessage).toHaveBeenCalledWith({
+			error: 'WASM source must decode to a WebAssembly binary'
+		});
 	});
 
 	it('validates decoded input before compiling', async () => {

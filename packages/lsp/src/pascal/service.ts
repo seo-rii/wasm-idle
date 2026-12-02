@@ -195,6 +195,40 @@ const PASCAL_HOVER: Record<string, string> = {
 	writeln: 'Writes values followed by a newline.'
 };
 
+function pascalOutlineSource(text: string) {
+	const masked = text.split('');
+	const closers: string[] = [];
+	let inString = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (ch === '\r' || ch === '\n') {
+			inString = false;
+			continue;
+		}
+		if (!closers.length && ch === "'") {
+			if (inString && text[i + 1] === "'") i++;
+			else inString = !inString;
+			continue;
+		}
+		if (inString) continue;
+		if (!closers.length && text.startsWith('//', i)) {
+			while (i + 1 < text.length && !/[\r\n]/u.test(text[i + 1])) i++;
+			continue;
+		}
+		const closer = closers.at(-1);
+		if (closer && text.startsWith(closer, i)) {
+			closers.pop();
+			masked.fill(' ', i, i + closer.length);
+			i += closer.length - 1;
+		} else if (ch === '{' || text.startsWith('(*', i)) {
+			closers.push(ch === '{' ? '}' : '*)');
+			masked[i] = ' ';
+			if (ch === '(') masked[++i] = ' ';
+		} else if (closers.length) masked[i] = ' ';
+	}
+	return masked.join('');
+}
+
 export function createPascalWorkerService(
 	runDiagnostics?: RunPascalDiagnostics
 ): WorkerLanguageService {
@@ -335,8 +369,9 @@ export function createPascalWorkerService(
 		},
 		documentSymbols(document) {
 			const symbols = [];
+			const source = pascalOutlineSource(document.text);
 			const pattern = /^\s*(program|unit|procedure|function)\s+([A-Za-z_][A-Za-z0-9_]*)/gimu;
-			for (const match of document.text.matchAll(pattern)) {
+			for (const match of source.matchAll(pattern)) {
 				const name = match[2];
 				const nameOffset = (match.index || 0) + match[0].lastIndexOf(name);
 				const start = positionAt(document.text, nameOffset);

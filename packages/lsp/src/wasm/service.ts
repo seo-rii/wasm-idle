@@ -51,7 +51,7 @@ function decodeHex(value: string) {
 
 export function decodeWasmSource(source: string) {
 	const withoutComments = source
-		.split(/\r?\n/u)
+		.split(/\r\n|[\r\n]/u)
 		.filter((line) => !line.trimStart().startsWith('#'))
 		.join('\n')
 		.trim();
@@ -64,6 +64,8 @@ export function decodeWasmSource(source: string) {
 	let bytes: Uint8Array;
 	try {
 		bytes =
+			!prefixedBase64 &&
+			!dataUrlMatch &&
 			/^(?:0x)?[0-9a-f]+$/iu.test(candidate) &&
 			candidate.replace(/^0x/iu, '').length % 2 === 0
 				? decodeHex(candidate)
@@ -175,7 +177,8 @@ export function createWasmWorkerService(): WorkerLanguageService {
 			};
 		},
 		async documentSymbols(document) {
-			const module = await moduleFor(document.text);
+			const module = await moduleFor(document.text).catch(() => null);
+			if (!module) return [];
 			const range = fullDocumentRange(document.text);
 			const selectionRange = {
 				start: range.start,
@@ -198,7 +201,7 @@ export function createWasmWorkerService(): WorkerLanguageService {
 		},
 		formatting(document) {
 			const trimmed = document.text
-				.split(/\r?\n/u)
+				.split(/\r\n|[\r\n]/u)
 				.map((line) => line.trim())
 				.filter(Boolean)
 				.join('\n');

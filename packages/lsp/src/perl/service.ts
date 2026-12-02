@@ -187,6 +187,34 @@ const diagnosticFromMessage = (message: string): LspDiagnostic => {
 	};
 };
 
+/** Blank heredoc bodies while retaining source offsets for navigation. */
+function perlOutlineSource(text: string) {
+	if (!text.includes('<<')) return text;
+	// A shift expression such as 1<<SHIFT has no heredoc terminator. Do not
+	// hide the remainder of that document when the same token spelling occurs.
+	const endings = new Set(text.split(/\r\n|[\r\n]/u).map((line) => line.trimStart()));
+	const pending: { label: string; indented: boolean }[] = [];
+	return text.replace(/^[^\r\n]*/gmu, (line) => {
+		const current = pending[0];
+		if (current) {
+			if ((current.indented ? line.trimStart() : line) === current.label) pending.shift();
+			return ' '.repeat(line.length);
+		}
+		// Match ordinary strings and comments as units so their << is never an opener.
+		const tokens =
+			/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#[^\r\n]*|<<(~?)(?:[ \t]*(['"`])([^\r\n]*?)\2|\\?([A-Za-z_]\w*))/gu;
+		for (const token of line.matchAll(tokens)) {
+			if (token[1] === undefined) continue;
+			// A numeric left operand makes << a shift, even when a later
+			// heredoc uses the constant on its right as a delimiter.
+			if (/\b\d[\d_]*\s*$/u.test(line.slice(0, token.index))) continue;
+			const label = token[3] ?? token[4];
+			if (endings.has(label.trimStart())) pending.push({ label, indented: !!token[1] });
+		}
+		return line;
+	});
+}
+
 export function createPerlWorkerService(
 	runDiagnostics?: RunPerlDiagnostics
 ): WorkerLanguageService {
@@ -278,8 +306,9 @@ export function createPerlWorkerService(
 		},
 		documentSymbols(document) {
 			const symbols = [];
-			const pattern = /^\s*sub\s+([A-Za-z_][A-Za-z0-9_]*)/gmu;
-			for (const match of document.text.matchAll(pattern)) {
+			const source = perlOutlineSource(document.text);
+			const pattern = /^[ \t]*sub[ \t]+([A-Za-z_][A-Za-z0-9_]*)/gmu;
+			for (const match of source.matchAll(pattern)) {
 				const offset = match.index || 0;
 				const start = positionAt(document.text, offset);
 				const end = positionAt(document.text, offset + match[0].length);
@@ -288,8 +317,11 @@ export function createPerlWorkerService(
 					kind: 12,
 					range: { start, end },
 					selectionRange: {
-						start,
-						end: { line: start.line, character: start.character + match[0].length }
+						start: positionAt(
+							document.text,
+							offset + match[0].length - match[1].length
+						),
+						end
 					}
 				});
 			}

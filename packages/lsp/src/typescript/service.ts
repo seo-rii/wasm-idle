@@ -32,12 +32,6 @@ const normalizePath = (value: string) => {
 	return normalized.startsWith('/') ? normalized : `/${normalized}`;
 };
 
-const basename = (value: string) => {
-	const normalized = value.replaceAll('\\', '/');
-	const index = normalized.lastIndexOf('/');
-	return index === -1 ? normalized : normalized.slice(index + 1);
-};
-
 const displayParts = (parts: readonly ts.SymbolDisplayPart[] | undefined) =>
 	ts.displayPartsToString(parts ? [...parts] : undefined);
 
@@ -94,6 +88,7 @@ const symbolKind = (kind: ts.ScriptElementKind) => {
 	if (kind === kinds.memberVariableElement) return 8;
 	if (kind === kinds.constructorImplementationElement) return 9;
 	if (kind === kinds.enumElement) return 10;
+	if (kind === kinds.enumMemberElement) return 22;
 	if (kind === kinds.interfaceElement) return 11;
 	if (kind === kinds.functionElement || kind === kinds.localFunctionElement) return 12;
 	if (kind === kinds.constElement) return 14;
@@ -143,7 +138,7 @@ export function createTypeScriptWorkerService(
 	const sourceTextForFileName = (fileName: string) =>
 		documentForFileName(fileName)?.text ??
 		extraLibs[normalizePath(fileName)] ??
-		libFiles[basename(fileName)];
+		libFiles[normalizePath(fileName).slice(1)];
 
 	const host: ts.LanguageServiceHost = {
 		getCompilationSettings: () => compilerOptions,
@@ -175,8 +170,8 @@ export function createTypeScriptWorkerService(
 		getDefaultLibFileName: () => '/lib.es2022.full.d.ts',
 		fileExists: (fileName) =>
 			!!documentForFileName(fileName) ||
-			normalizePath(fileName) in extraLibs ||
-			basename(fileName) in libFiles,
+			Object.hasOwn(extraLibs, normalizePath(fileName)) ||
+			Object.hasOwn(libFiles, normalizePath(fileName).slice(1)),
 		readFile: sourceTextForFileName,
 		readDirectory: () => [],
 		directoryExists: () => true,
@@ -202,7 +197,7 @@ export function createTypeScriptWorkerService(
 	const locationForSpan = (fileName: string, textSpan: ts.TextSpan) => {
 		const source = sourceTextForFileName(fileName) ?? '';
 		return {
-			uri: pathToUri(normalizePath(fileName)),
+			uri: documentForFileName(fileName)?.uri ?? pathToUri(normalizePath(fileName)),
 			range: {
 				start: positionAt(source, textSpan.start),
 				end: positionAt(source, textSpan.start + textSpan.length)
@@ -400,10 +395,18 @@ export function createTypeScriptWorkerService(
 					name: child.text,
 					kind: symbolKind(child.kind),
 					range: {
-						start: positionAt(document.text, child.spans[0]?.start || 0),
+						start: positionAt(
+							document.text,
+							child.spans.length
+								? Math.min(...child.spans.map((span) => span.start))
+								: 0
+						),
 						end: positionAt(
 							document.text,
-							(child.spans[0]?.start || 0) + (child.spans[0]?.length || 0)
+							child.spans.reduce(
+								(end, span) => Math.max(end, span.start + span.length),
+								0
+							)
 						)
 					},
 					selectionRange: {
