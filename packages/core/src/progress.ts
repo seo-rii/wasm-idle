@@ -137,8 +137,8 @@ export class RuntimeProgressController {
 					set: (value, stage) => {
 						if (this.#active !== state || state.ready || state.settled) return;
 						const nextStage = stage || state.lastStage;
-						state.lastStage = nextStage;
 						if (progress.report) {
+							state.lastStage = nextStage;
 							progress.report({
 								kind: 'activity',
 								phase: 'legacy',
@@ -151,13 +151,14 @@ export class RuntimeProgressController {
 						const clamped = clampProgressValue(value);
 						if (clamped < state.lastValue) return;
 						state.lastValue = clamped;
+						state.lastStage = nextStage;
 						progress.set?.(clamped, nextStage);
 					},
 					report: (event) => {
 						if (this.#active !== state || state.settled) return;
 						if (event.kind === 'activity') {
 							if (state.ready) return;
-							state.lastStage = event.label;
+							if (progress.report) state.lastStage = event.label;
 						} else if (event.kind === 'ready') {
 							if (state.ready) return;
 							state.ready = true;
