@@ -184,6 +184,10 @@ globalThis.importScripts = (scriptUrl) => {
     while (module.HEAPU8[end] !== 0) end += 1;
     const source = new TextDecoder().decode(module.HEAPU8.subarray(pointer, end));
     parentPort.postMessage({ harnessRunnerSource: source });
+    if (harnessMode === 'success-stderr' || harnessMode === 'failed-eval') {
+      for (const byte of Buffer.from('diagnostic\\n')) module.stderr(byte);
+      return harnessMode === 'failed-eval' ? 0 : 1;
+    }
     for (const value of Buffer.from('value?\\n')) module.stdout(value);
     const input = [];
     while (true) {
@@ -193,6 +197,7 @@ globalThis.importScripts = (scriptUrl) => {
     }
     const parsed = Number(Buffer.from(input).toString('utf8').trim());
     for (const value of Buffer.from('main=' + parsed + '\\n')) module.stdout(value);
+    return 1;
   };
   module.onRuntimeInitialized();
 };
@@ -289,6 +294,14 @@ describe('Julia runner worker', () => {
 		expect(source).toContain(
 			String.raw`Base.include_string(Main, "x = 41; println(\"v=\$x\")", "src/\$file.jl")`
 		);
+	});
+
+	it('forwards guest stderr and reports the Julia evaluation result', async () => {
+		const success = await runHarness(executionRequest({ harnessMode: 'success-stderr' }));
+		expect(terminalMessage(success)).toEqual({ results: true });
+		expect(success.map((message) => message.output || '').join('')).toBe('diagnostic\n');
+		const failure = await runHarness(executionRequest({ harnessMode: 'failed-eval' }));
+		expect(terminalMessage(failure)).toEqual({ error: 'diagnostic' });
 	});
 
 	it('keeps the canonical graph, legacy aliases, full generated profile, and runner pin current', async () => {
