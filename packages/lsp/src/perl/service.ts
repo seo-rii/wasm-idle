@@ -204,6 +204,9 @@ function perlOutlineSource(text: string) {
 		const tokens = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#[^\r\n]*|<<(~?)(?:[ \t]*(['"`])([^\r\n]*?)\2|\\?([A-Za-z_]\w*))/gu;
 		for (const token of line.matchAll(tokens)) {
 			if (token[1] === undefined) continue;
+			// A numeric left operand makes << a shift, even when a later
+			// heredoc uses the constant on its right as a delimiter.
+			if (/\b\d[\d_]*\s*$/u.test(line.slice(0, token.index))) continue;
 			const label = token[3] ?? token[4];
 			if (endings.has(label.trimStart())) pending.push({ label, indented: !!token[1] });
 		}

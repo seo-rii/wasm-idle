@@ -6,7 +6,7 @@ it('skips heredoc data in a Perl outline', async () => {
 		uri: 'file:///workspace/main.perl',
 		languageId: 'perl',
 		version: 1,
-		text: "my $text = <<'DOC';\nsub fake { }\nDOC\nuse constant SHIFT => 2;\nmy $mask = 1<<SHIFT;\nsub real { }"
+		text: "my $text = <<'DOC';\nsub fake { }\nDOC\nuse constant SHIFT => 2;\nmy $mask = 1<<SHIFT;\nsub real { }\nmy $other = <<'SHIFT';\nsub also_fake { }\nSHIFT"
 	};
 	const context = {
 		documents: new Map([[document.uri, document]]),
