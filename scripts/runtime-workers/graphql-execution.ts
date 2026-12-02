@@ -10,6 +10,7 @@ import {
 	type DocumentNode,
 	type ExecutionResult
 } from 'graphql';
+import { validateSDL } from 'graphql/validation/validate.js';
 
 export interface GraphqlRunInput {
 	code: string;
@@ -110,34 +111,39 @@ export function executeGraphql(
 				: new TextDecoder('utf-8', { fatal: true }).decode(schemaFile.content);
 			schemaDocument = parse(new Source(schemaText, schemaFile.path));
 		}
-		const schema = buildASTSchema(schemaDocument);
-		errors = validate(schema, executable);
+		errors = validateSDL(schemaDocument);
 		if (errors.length) {
 			result = { errors };
 		} else {
-			const operation = getOperationAST(executable, input.operationName);
-			if (operation?.operation === 'subscription') {
-				throw new GraphQLError(
-					'GraphQL subscriptions require a live event source and are unsupported.'
-				);
-			}
-			onExecutionReady();
-			result = executeSync({
-				schema,
-				document: executable,
-				rootValue: input.rootValue,
-				variableValues: input.variables,
-				operationName: input.operationName,
-				// JSON input is data, never executable resolvers or inherited Object methods.
-				fieldResolver(source, _args, _context, info) {
-					return source !== null &&
-						typeof source === 'object' &&
-						Object.hasOwn(source, info.fieldName)
-						? source[info.fieldName]
-						: undefined;
+			const schema = buildASTSchema(schemaDocument, { assumeValidSDL: true });
+			errors = validate(schema, executable);
+			if (errors.length) {
+				result = { errors };
+			} else {
+				const operation = getOperationAST(executable, input.operationName);
+				if (operation?.operation === 'subscription') {
+					throw new GraphQLError(
+						'GraphQL subscriptions require a live event source and are unsupported.'
+					);
 				}
-			});
-			errors = result.errors || [];
+				onExecutionReady();
+				result = executeSync({
+					schema,
+					document: executable,
+					rootValue: input.rootValue,
+					variableValues: input.variables,
+					operationName: input.operationName,
+					// JSON input is data, never executable resolvers or inherited Object methods.
+					fieldResolver(source, _args, _context, info) {
+						return source !== null &&
+							typeof source === 'object' &&
+							Object.hasOwn(source, info.fieldName)
+							? source[info.fieldName]
+							: undefined;
+					}
+				});
+				errors = result.errors || [];
+			}
 		}
 	} catch (error) {
 		errors = [error instanceof GraphQLError ? error : new GraphQLError(String(error))];
