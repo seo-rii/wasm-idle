@@ -157,6 +157,8 @@ export async function executeBrowserWatArtifact(
 		const wasm = new Uint8Array(wasmBytes.byteLength);
 		wasm.set(wasmBytes);
 		const compiledModule = await WebAssembly.compile(wasm);
+		// Instantiation executes the module start section, which may already read stdin.
+		options.onReady?.();
 		const instance = await WebAssembly.instantiate(compiledModule, options.imports || {});
 		const exports = instance.exports;
 		const preferredExportName =
@@ -166,7 +168,6 @@ export async function executeBrowserWatArtifact(
 					? 'main'
 					: '';
 		let printed = false;
-		options.onReady?.();
 
 		if (preferredExportName) {
 			const value = numericResult((exports[preferredExportName] as () => unknown)());
