@@ -150,7 +150,7 @@ let verifiedRuntimeIdentity = '';
 let runtimePoisoned = false;
 let requestConsumed = false;
 let activeStdinReader = () => null;
-let activeOutputWriter = () => undefined;
+let activeOutputWriter = null;
 
 function hasExactKeys(value, expectedKeys) {
 	const keys = Object.keys(value).sort();
@@ -674,18 +674,20 @@ function createHostModule(runtimePreflight, initialArguments) {
 		noExitRuntime: true,
 		wasmBinary: runtimePreflight.wasmBytes,
 		stdin() {
+			activeOutputWriter.flush();
 			return activeStdinReader();
 		},
 		stdout(codePoint) {
-			activeOutputWriter(codePoint);
+			activeOutputWriter.write('stdout', codePoint);
 		},
 		stderr(codePoint) {
-			activeOutputWriter(codePoint);
+			activeOutputWriter.write('stderr', codePoint);
 		},
 		print(text) {
 			postOutput(normalizeOutput(String(text)));
 		},
 		printErr(text) {
+			if (text === 'trying binaryen method: native-wasm' || text === 'binaryen method succeeded.') return;
 			postOutput(normalizeOutput(String(text)));
 		},
 		locateFile(path) {
@@ -928,18 +930,41 @@ function createStdinReader(stdin, channel) {
 	};
 }
 
-function createOutputWriter(postOutput) {
-	let buffer = '';
-	return (codePoint) => {
-		if (codePoint === null || codePoint === 10) {
-			if (codePoint === 10) buffer += '\n';
-			if (buffer) {
-				postOutput(buffer);
-				buffer = '';
+function createTerminalWriter(postOutput) {
+	const decoders = {
+		stdout: new TextDecoder('utf-8', { ignoreBOM: true }),
+		stderr: new TextDecoder('utf-8', { ignoreBOM: true })
+	};
+	const bytes = new Uint8Array(4096);
+	let channel = 'stdout';
+	let length = 0;
+	const flush = (end = false) => {
+		if (!length && !end) return;
+		const text = decoders[channel].decode(bytes.subarray(0, length), { stream: !end });
+		length = 0;
+		if (text) postOutput(text);
+	};
+	return {
+		write(nextChannel, byte) {
+			if (nextChannel !== channel) {
+				flush();
+				channel = nextChannel;
 			}
-			return;
+			if (byte === null) {
+				flush(true);
+				return;
+			}
+			bytes[length++] = byte;
+			if (byte === 10 || length === bytes.length) flush();
+		},
+		flush,
+		finish() {
+			flush();
+			for (const decoder of Object.values(decoders)) {
+				const tail = decoder.decode();
+				if (tail) postOutput(tail);
+			}
 		}
-		buffer += String.fromCharCode(codePoint);
 	};
 }
 
@@ -981,7 +1006,7 @@ self.onmessage = async (event) => {
 			throw new Error('Wacl Tcl code, run path, and arguments must be strings.');
 		}
 		activeStdinReader = createStdinReader(stdin, stdinChannel);
-		activeOutputWriter = createOutputWriter(output);
+		activeOutputWriter = createTerminalWriter(output);
 		const runtime = await createVerifiedWaclRuntime(runtimePreflight, maxAssetBytes, [
 			activePath,
 			...args
@@ -992,20 +1017,29 @@ self.onmessage = async (event) => {
 		runtime.interp.stdout = (text) => output(normalizeOutput(String(text)));
 		runtime.interp.stderr = (text) => output(normalizeOutput(String(text)));
 		try {
-			const result = runtime.interp.Eval(code);
+			const result = runtime.interp.Eval(
+				`::info script ${tclUtf8Expression(activePath)}; ${code}`
+			);
 			if (result) output(normalizeOutput(String(result)));
 		} catch (error) {
-			const tclMessage = error?.errorInfo || errorMessage(error);
-			throw new Error(tclMessage);
+			if (!(error?.name === 'ExitStatus' && error.status === 0)) {
+				const tclMessage = error?.errorInfo || errorMessage(error);
+				throw new Error(tclMessage);
+			}
+		} finally {
+			// Tcl buffers its channels independently of the JavaScript byte sink.
+			runtime.interp.Eval('::catch {::flush stdout}; ::catch {::flush stderr}');
 		}
 		if (log) console.log('[wasm-idle:tcl-worker] run settled');
+		activeOutputWriter.finish();
 		self.postMessage({ results: true });
 	} catch (error) {
+		activeOutputWriter?.finish();
 		if (log) console.error('[wasm-idle:tcl-worker] failed', error);
 		self.postMessage({ error: errorMessage(error) });
 	} finally {
 		activeStdinReader = () => null;
-		activeOutputWriter = () => undefined;
+		activeOutputWriter = null;
 		self.close();
 	}
 };
