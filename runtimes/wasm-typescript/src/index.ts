@@ -938,6 +938,14 @@ function createRequire(options: GuestRuntimeOptions, requestExit: (code: number)
 		env: new Proxy(
 			{ ...options.env },
 			{
+				defineProperty(target, key, descriptor) {
+					if (!('value' in descriptor) || !descriptor.configurable || !descriptor.enumerable || !descriptor.writable)
+						throw Object.assign(new TypeError('Environment variables require configurable, writable, enumerable data properties'),
+							{ code: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY' });
+					if (typeof key === 'symbol' || typeof descriptor.value === 'symbol')
+						throw new TypeError('Cannot convert a Symbol value to a string');
+					return Reflect.defineProperty(target, key, { ...descriptor, value: String(descriptor.value) });
+				},
 				set(target, key, value) {
 					if (typeof key === 'symbol' || typeof value === 'symbol')
 						throw new TypeError('Cannot convert a Symbol value to a string');

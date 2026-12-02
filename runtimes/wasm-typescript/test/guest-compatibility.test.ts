@@ -65,3 +65,8 @@ it("expose path syscall and errno on virtual filesystem errors", async () => {
 	const result = await run("try{require('fs').readFileSync('missing-file')}catch(e){console.log(e.code,e.path,e.syscall,e.errno)}", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "ENOENT missing-file open -2\n", exitCode: 0 });
 });
+
+it("coerce environment variables defined with property descriptors", async () => {
+	const result = await run("Object.defineProperty(process.env,'X',{value:12,writable:true,enumerable:true,configurable:true});console.log(typeof process.env.X,process.env.X);", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "string 12\n", exitCode: 0 });
+});
