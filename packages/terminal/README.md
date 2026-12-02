@@ -46,7 +46,8 @@ breakpoint indefinitely; ordinary Run requests remain time-bounded.
 ## Input generations
 
 Input submitted while `prepare()` is still running remains queued for the matching `run()` when the
-same language and runtime assets reuse that sandbox. `stop()`, `clear()`, `destroy()`, runtime
+same language and runtime assets reuse that sandbox. Clearing the screen discards the current draft and pending input while keeping a foreground program connected.
+`stop()`, `destroy()`, runtime
 restart, component teardown, and a language or asset change discard queued input and EOF state
 before retiring the sandbox. A later debug session therefore cannot consume stdin entered for an
 older generation. Keyboard paste uses the browser's native paste event. Its input follows the same queue and cancellation rules as typed text.
