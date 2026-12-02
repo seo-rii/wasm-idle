@@ -44,6 +44,12 @@ describe('DuckDB result formatting', () => {
 		expect(result.getChildAt(1)?.get(0)).toBe('2024-07-15 08:34:56-04');
 	});
 
+	it('uses DuckDB FLOAT text for fractions and scientific notation', async () => {
+		const result = await query('SELECT 0.1::FLOAT, 1e-8::FLOAT, NULL::FLOAT');
+		const control = connection.query('SELECT (0.1::FLOAT)::VARCHAR, (1e-8::FLOAT)::VARCHAR, NULL::VARCHAR');
+		for (let i = 0; i < 3; i++) expect(result.getChildAt(i)?.get(0)).toBe(control.getChildAt(i)?.get(0));
+	});
+
 	it('retains timezone offsets, interval components, unsigned integers and nested logical values', async () => {
 		const expressions = [
 			"TIME '12:34:56.123456'",
