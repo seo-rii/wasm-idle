@@ -482,6 +482,20 @@ export const evaluateDebugExpressionWithResolver = (
 			cursor += 1;
 			const right = parseUnary();
 			if (!evaluationEnabled) continue;
+			if (language === 'python' && (typeof left === 'string' || typeof right === 'string')) {
+				const string = typeof left === 'string' ? left : (right as string);
+				const count = typeof left === 'string' ? right : left;
+				if (
+					operator.value !== '*' ||
+					(typeof count !== 'boolean' &&
+						(typeof count !== 'number' || !Number.isSafeInteger(count)))
+				)
+					throw new Error('invalid string operand');
+				if (string.length * Number(count) > 1_000_000)
+					throw new Error('string result too large');
+				left = string.repeat(Math.max(0, Number(count)));
+				continue;
+			}
 			if (
 				language === 'python' &&
 				(operator.value === '/' || operator.value === '%') &&
@@ -507,6 +521,13 @@ export const evaluateDebugExpressionWithResolver = (
 			if (operator?.type !== 'operator' || !['+', '-'].includes(operator.value)) return left;
 			cursor += 1;
 			const right = parseMul();
+			if (!evaluationEnabled) continue;
+			if (
+				language === 'python' &&
+				(typeof left === 'string' || typeof right === 'string') &&
+				(operator.value !== '+' || typeof left !== 'string' || typeof right !== 'string')
+			)
+				throw new Error('invalid string operand');
 			if (operator.value === '+') {
 				if (typeof left === 'string' || typeof right === 'string') {
 					left = `${left ?? 'null'}${right ?? 'null'}`;
