@@ -611,13 +611,27 @@ function bindRuntimeAssets(
 		phase: 'execute',
 		limitExceeded: false
 	};
+	let previousOutputEndedInHighSurrogate = false;
+	let previousOutputGeneration = -1;
 	let outputSink = sandbox.output;
 	let diagnosticSink = sandbox.oncompilerdiagnostic;
 	const emitOutput = (generation: number, data: string) => {
 		if (disposed || !operationState.acceptOutput || operationState.generation !== generation)
 			return;
 		if (operationState.limitExceeded) return;
-		const actual = operationState.outputBytes + workspaceTextEncoder.encode(data).byteLength;
+		let bytes = workspaceTextEncoder.encode(data).byteLength;
+		if (data.length) {
+			const first = data.charCodeAt(0);
+			if (previousOutputGeneration === generation && previousOutputEndedInHighSurrogate &&
+				first >= 0xdc00 && first <= 0xdfff) {
+				// The pair encodes to four bytes; separately encoded halves use six.
+				bytes -= 2;
+			}
+			const last = data.charCodeAt(data.length - 1);
+			previousOutputEndedInHighSurrogate = last >= 0xd800 && last <= 0xdbff;
+			previousOutputGeneration = generation;
+		}
+		const actual = operationState.outputBytes + bytes;
 		if (actual > operationState.maxOutputBytes) {
 			operationState.outputBytes = actual;
 			operationState.limitExceeded = true;
