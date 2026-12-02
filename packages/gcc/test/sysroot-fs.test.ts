@@ -202,6 +202,26 @@ it('invalidates a prepared header when a project changes a header or directory l
 });
 
 describe('read-only GCC sysroot mount', () => {
+	it('preserves directory enumeration order for interleaved files and implicit parents', () => {
+		const fs = mounted(
+			{
+				'/sysroot/usr/include/first.h': '',
+				'/sysroot/lib/libc.a': '',
+				'/sysroot/usr/private/local.h': '',
+				'/sysroot/usr/include/last.h': ''
+			},
+			['/sysroot/usr/share/empty', '/sysroot/bin', '/sysroot/usr/include', '/sysroot/usr']
+		);
+		function entries(path: string) {
+			const node = fs.lookup(path);
+			return node.node_ops.readdir(node);
+		}
+		expect(entries('')).toEqual(['.', '..', 'usr', 'bin', 'lib']);
+		expect(entries('usr')).toEqual(['.', '..', 'share', 'include', 'private']);
+		expect(entries('usr/include')).toEqual(['.', '..', 'first.h', 'last.h']);
+		expect(entries('usr/share/empty')).toEqual(['.', '..']);
+	});
+
 	it('creates nodes only for looked-up paths and lists unvisited entries', () => {
 		const fs = mounted(
 			{

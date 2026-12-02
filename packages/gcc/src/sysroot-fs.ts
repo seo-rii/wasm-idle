@@ -157,13 +157,17 @@ export function gccSysrootTree(
 	root: string
 ): GccSysrootDirectory {
 	const tree: GccSysrootDirectory = new Map();
+	const byPath = new Map([[root, tree]]);
 	function directory(path: string) {
+		const cached = byPath.get(path);
+		if (cached) return cached;
 		let current = tree;
 		for (const name of path.slice(root.length).split('/').filter(Boolean)) {
 			let next = current.get(name);
 			if (!next) current.set(name, (next = new Map()));
 			current = next as GccSysrootDirectory;
 		}
+		byPath.set(path, current);
 		return current;
 	}
 	for (const path of directories) directory(path);
