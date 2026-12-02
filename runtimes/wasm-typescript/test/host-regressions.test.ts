@@ -412,6 +412,17 @@ it('report guest source lines in JavaScript runtime stacks', async () => {
 	expect(result.exitCode).toBe(1);
 });
 
+it('coerce assignments to process.env to strings', async () => {
+	const compiled = await compileTypeScript({
+		code: 'process.env.NEXT_AUDIT=42;console.log(typeof process.env.NEXT_AUDIT,process.env.NEXT_AUDIT);',
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {});
+	expect(result).toEqual({ stdout: 'string 42\n', stderr: '', exitCode: 0 });
+});
+
 it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
 	const compiled = await compileTypeScript({
 		language: 'javascript',
@@ -464,6 +475,16 @@ it('stops promise callbacks and completes a pending top-level await on exit', as
 	expect(compiled.diagnostics).toEqual([]);
 	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!);
 	expect(result).toEqual({ stdout: '', stderr: '', exitCode: 3 });
+});
+
+it('preserves environment prototype methods while assigning string values', async () => {
+	const compiled = await compileTypeScript({
+		language: 'javascript',
+		code: "console.log(process.env.hasOwnProperty('review')); process.env.review = 42; console.log(process.env.hasOwnProperty('review'),typeof process.env.review);"
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!);
+	expect(result).toEqual({ stdout: 'false\ntrue string\n', stderr: '', exitCode: 0 });
 });
 
 it('suppresses host actions from asynchronous callbacks after termination', async () => {

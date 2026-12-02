@@ -816,7 +816,21 @@ function createRequire(options: GuestRuntimeOptions, requestExit: (code: number)
 	let exitCode: number | undefined;
 	const processModule = {
 		argv: ['node', options.activePath || 'main.js', ...(options.args || [])],
-		env: { ...(options.env || {}) },
+		env: new Proxy(
+			{ ...options.env },
+			{
+				set(target, key, value) {
+					if (typeof key === 'symbol' || typeof value === 'symbol')
+						throw new TypeError('Cannot convert a Symbol value to a string');
+					return Reflect.defineProperty(target, key, {
+						value: String(value),
+						configurable: true,
+						enumerable: true,
+						writable: true
+					});
+				}
+			}
+		),
 		get exitCode(): number | undefined {
 			return exitCode;
 		},
