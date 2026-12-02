@@ -20,3 +20,8 @@ it("preserve special numbers and collection contents in console output", async (
 	const result = await run("console.log(NaN,Infinity,-Infinity,-0,Symbol('id'));console.log(new Map([['x',4]]),new Set([2]));", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ stdout: "NaN Infinity -Infinity -0 Symbol(id)\nMap(1) { 'x' => 4 } Set(1) { 2 }\n", exitCode: 0 });
 });
+
+it("preserve literal backslashes in POSIX virtual paths", async () => {
+	const result = await run("const f=require('fs'); f.writeFileSync('book\\\\notes','A');f.writeFileSync('book/notes','B');console.log(f.readFileSync('book\\\\notes','utf8'),f.readFileSync('book/notes','utf8'));", "lesson.cjs", {"files": [{"path": "book/example", "content": ""}]}, "javascript");
+	expect(result).toMatchObject({ stdout: "A B\n", exitCode: 0 });
+});

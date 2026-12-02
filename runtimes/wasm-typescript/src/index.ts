@@ -284,7 +284,7 @@ export async function compileTypeScript(
 }
 
 function normalizePath(value: string) {
-	const normalized = value.replaceAll('\\', '/');
+	const normalized = value;
 	const absolute = normalized.startsWith('/');
 	const parts: string[] = [];
 	for (const part of normalized.split('/')) {
@@ -447,7 +447,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 
 	function lookupPath(rawPath: string, syscall: string) {
 		if (!rawPath) throw makeNodeError('ENOENT', syscall, rawPath);
-		const parts = rawPath.replaceAll('\\', '/').split('/');
+		const parts = rawPath.split('/');
 		let current = '/';
 		for (const part of parts) {
 			if (!directories.has(current))
@@ -506,7 +506,7 @@ function createFsModule(options: GuestRuntimeOptions) {
 			options.writeFileOutput(pathLike, bytes);
 			return;
 		}
-		const path = rawPath.replaceAll('\\', '/');
+		const path = rawPath;
 		const parts = path.split('/').filter(Boolean);
 		const name = parts.pop();
 		let parent = '/';
