@@ -836,7 +836,7 @@ class BashWorkerRuntime implements Sandbox {
 					let instance: WasixInstance;
 					try {
 						instance = await command.run({
-							args: ['-c', code, mountedActivePath, ...programArgs],
+							args: ['--', '/workspace/' + mountedActivePath, ...programArgs],
 							mount: { '/workspace': mountedFiles },
 							cwd: '/workspace',
 							...(suppliedStdin === undefined ? {} : { stdin: suppliedStdin })
