@@ -14,8 +14,8 @@ export function readStrR(u8: Uint8Array, o: number, len = -1) {
 
 export function readOct(u8: Uint8Array, o: number, len: number) {
 	const bytes = u8.subarray(o, o + len);
-	if (len > 0 && bytes.length === len && (bytes[0]! & 0x80) !== 0) {
-		// The top bit marks base-256. The remaining bits form a signed integer.
+	if (len > 0 && bytes.length === len && (bytes[0] === 0x80 || bytes[0] === 0xff)) {
+		// GNU tar marks a base-256 field with 0x80 (positive) or 0xff (negative).
 		let number = BigInt(bytes[0]! & 0x7f);
 		for (const byte of bytes.subarray(1)) number = (number << 8n) | BigInt(byte);
 		const value = Number(BigInt.asIntN(len * 8 - 1, number));
