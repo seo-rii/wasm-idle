@@ -543,8 +543,15 @@ export const evaluateDebugExpressionWithResolver = (
 		right: DebugExpressionValue,
 		operator: string
 	): boolean => {
-		if (operator === '==') return left === right;
-		if (operator === '!=') return left !== right;
+		if (operator === '==' || operator === '!=') {
+			const numeric = (value: DebugExpressionValue) =>
+				typeof value === 'number' || typeof value === 'boolean';
+			const equal =
+				language === 'python' && numeric(left) && numeric(right)
+					? Number(left) === Number(right)
+					: left === right;
+			return operator === '==' ? equal : !equal;
+		}
 		const strings = typeof left === 'string' && typeof right === 'string';
 		const a = strings ? left : Number(left);
 		const b = strings ? right : Number(right);
