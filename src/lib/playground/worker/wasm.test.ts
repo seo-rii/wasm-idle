@@ -11,6 +11,90 @@ describe('WASM worker', () => {
 		(globalThis as any).postMessage = vi.fn();
 	});
 
+	it('sizes raw WASI Unicode arguments in UTF-8 bytes', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: {
+				code: 'AGFzbQEAAAABCwJgAn9/AX9gAAF/AikBFndhc2lfc25hcHNob3RfcHJldmlldzEOYXJnc19zaXplc19nZXQAAAMCAQEFAwEAAQcRAgZtZW1vcnkCAARtYWluAAEKEAEOAEEAQQQQABpBBCgCAAs=',
+				args: ['abc', '한글']
+			}
+		});
+		const messages = (globalThis as any).postMessage.mock.calls.map(
+			([message]: [any]) => message
+		);
+		expect(messages).toContainEqual({ output: 'main=11\n' });
+	});
+
+	it('skips a parameterized WASI _start and executes a zero-argument main', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: { code: 'AGFzbQEAAAABCQJgAX8AYAABfwIkARZ3YXNpX3NuYXBzaG90X3ByZXZpZXcxCXByb2NfZXhpdAAAAwMCAAEFAwEAAQcaAwZtZW1vcnkCAAZfc3RhcnQAAQRtYWluAAIKDQIGAEEFEAALBABBKgs=' }
+		});
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ output: 'main=42\n' });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ results: true });
+	});
+
+	it('preserves an initial BOM on raw WASI stdout and stderr', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: {
+				code: 'AGFzbQEAAAABDAJgBH9/f38Bf2AAAAIjARZ3YXNpX3NuYXBzaG90X3ByZXZpZXcxCGZkX3dyaXRlAAADAgEBBQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAEKKAEmAEEAQRA2AgBBBEEENgIAQQFBAEEBQSAQABpBAkEAQQFBIBAAGgsLCgEAQRALBO+7v1g='
+			}
+		});
+		const messages = (globalThis as any).postMessage.mock.calls.map(
+			([message]: [any]) => message
+		);
+		expect(messages.filter((message: any) => message.output)).toEqual([
+			{ output: '\uFEFFX' },
+			{ output: '\uFEFFX' }
+		]);
+	});
+
+	it('retains the sign of floating point zero', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: { code: 'AGFzbQEAAAABBQFgAAF8AwIBAAcIAQRtYWluAAAKDQELAEQAAAAAAAAAgAs=' }
+		});
+		const messages = (globalThis as any).postMessage.mock.calls.map(
+			([message]: [any]) => message
+		);
+		expect(messages).toContainEqual({ output: 'main=-0\n' });
+	});
+
+	it('prints numeric multi-value results', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: { code: 'AGFzbQEAAAABBgFgAAJ/fgMCAQAHCAEEbWFpbgAACg8BDQBBAkKBgICAgICAEAs=' }
+		});
+		const messages = (globalThis as any).postMessage.mock.calls.map(
+			([message]: [any]) => message
+		);
+		expect(messages).toContainEqual({ output: 'main=2, 9007199254740993\n' });
+	});
+
+	it('reports traps from automatically invoked exports', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: { code: 'AGFzbQEAAAABBAFgAAADAgEABwoBBmFuc3dlcgAACgUBAwAACw==' }
+		});
+		const messages = (globalThis as any).postMessage.mock.calls.map(
+			([message]: [any]) => message
+		);
+		expect(messages).toContainEqual({ error: expect.stringMatching(/unreachable/i) });
+		expect(messages).not.toContainEqual({ results: true });
+	});
+
+	it('skips exports that require arguments', async () => {
+		await import('./wasm');
+		await (globalThis as any).self.onmessage({
+			data: { code: 'AGFzbQEAAAABBgFgAX8BfwMCAQAHEgEObmVlZHNfYXJndW1lbnQAAAoGAQQAIAAL' }
+		});
+		const messages = (globalThis as any).postMessage.mock.calls.map(
+			([message]: [any]) => message
+		);
+		expect(messages).toContainEqual({ output: 'exports: needs_argument\n' });
+	});
+
 	it('loads and executes zero-argument exports from a real WebAssembly binary', async () => {
 		await import('./wasm');
 		await (globalThis as any).self.onmessage({

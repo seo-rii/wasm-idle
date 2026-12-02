@@ -891,6 +891,9 @@ importers:
 
   runtimes/wasm-wat:
     dependencies:
+      '@bjorn3/browser_wasi_shim':
+        specifier: ^0.4.2
+        version: 0.4.2
       wabt:
         specifier: ^1.0.39
         version: 1.0.39

@@ -1,4 +1,6 @@
 import wabtFactory from 'wabt';
+import { WASIProcExit } from '@bjorn3/browser_wasi_shim';
+import { createWatWasi } from './wasi.js';
 
 export type BrowserWatDiagnosticSeverity = 'error' | 'warning' | 'other';
 
@@ -41,6 +43,9 @@ export type BrowserWatCompilerFactory = () => Promise<BrowserWatCompiler>;
 
 export interface BrowserWatExecutionOptions {
 	imports?: WebAssembly.Imports;
+	/** Arguments and byte input for modules importing WASI Preview 1. */
+	args?: readonly string[];
+	readStdin?: (length: number) => Uint8Array;
 	onReady?: () => void;
 	stdout?: (chunk: string) => void;
 	stderr?: (chunk: string) => void;
@@ -50,6 +55,22 @@ export interface BrowserWatExecutionResult {
 	exitCode: number | null;
 	stdout: string;
 	stderr: string;
+}
+
+function formatNumber(value: number | bigint): string {
+	return Object.is(value, -0) ? '-0' : String(value);
+}
+
+function numericResult(value: unknown): string | undefined {
+	if (typeof value === 'number' || typeof value === 'bigint') return formatNumber(value);
+	if (
+		Array.isArray(value) &&
+		value.length &&
+		value.every((item) => typeof item === 'number' || typeof item === 'bigint')
+	) {
+		return value.map(formatNumber).join(', ');
+	}
+	return undefined;
 }
 
 let wabtPromise: ReturnType<typeof wabtFactory> | null = null;
@@ -65,7 +86,7 @@ export async function compileWat(
 		const wabt = await (wabtPromise ??= wabtFactory());
 		parsedModule = wabt.parseWat(
 			fileName,
-			utf8.encode(request.code),
+			utf8.encode(request.code.replace(/\r\n?/gu, '\n')),
 			request.features as never
 		);
 		parsedModule.resolveNames();
@@ -89,24 +110,37 @@ export async function compileWat(
 	} catch (error) {
 		const rawMessage = error instanceof Error ? error.message : String(error);
 		const cleanMessage = rawMessage.replace(/^parseWat failed:\n?/u, '').trim();
-		const match = /([^:\n]+):(\d+):(\d+):\s*(error|warning):\s*([\s\S]*)/u.exec(cleanMessage);
-		const diagnostic: BrowserWatDiagnostic = {
-			fileName: match?.[1] || fileName,
-			lineNumber: Number(match?.[2] || 1),
-			severity: match?.[4] === 'warning' ? 'warning' : 'error',
-			message: (match?.[5] || cleanMessage || rawMessage).trim()
-		};
-		if (match?.[3]) {
-			const line = request.code.split(/\r\n|[\r\n]/u)[diagnostic.lineNumber - 1] ?? '';
+		const matches = Array.from(
+			cleanMessage.matchAll(/^(.+?):(\d+):(\d+):\s*(error|warning):[ \t]*/gmu)
+		);
+		const lines = request.code.split(/\r\n|[\r\n]/u);
+		const diagnostics: BrowserWatDiagnostic[] = matches.map((match, i) => {
+			const lineNumber = Number(match[2]);
+			const line = lines[lineNumber - 1] ?? '';
 			const byteColumn = Number(match[3]) - 1;
-			diagnostic.columnNumber =
-				decodeUtf8.decode(utf8.encode(line).subarray(0, byteColumn)).length + 1;
-		}
+			return {
+				fileName: match[1] || fileName,
+				lineNumber,
+				columnNumber:
+					decodeUtf8.decode(utf8.encode(line).subarray(0, byteColumn)).length + 1,
+				severity: match[4] === 'warning' ? 'warning' : 'error',
+				message: cleanMessage
+					.slice(match.index! + match[0].length, matches[i + 1]?.index)
+					.trim()
+			};
+		});
+		if (!diagnostics.length)
+			diagnostics.push({
+				fileName,
+				lineNumber: 1,
+				severity: 'error',
+				message: cleanMessage || rawMessage
+			});
 		return {
 			success: false,
-			diagnostics: [diagnostic],
+			diagnostics,
 			stdout: '',
-			stderr: diagnostic.message
+			stderr: diagnostics.map((item) => item.message).join('\n')
 		};
 	} finally {
 		parsedModule?.destroy();
@@ -135,40 +169,78 @@ export async function executeBrowserWatArtifact(
 		options.stderr?.(chunk);
 	};
 
+	const outputDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+	const errorDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+	const finish = (exitCode: number) => {
+		const tail = outputDecoder.decode(),
+			errorTail = errorDecoder.decode();
+		if (tail) stdout(tail);
+		if (errorTail) stderr(errorTail);
+		return { exitCode, stdout: stdoutChunks.join(''), stderr: stderrChunks.join('') };
+	};
+
 	try {
 		const wasmBytes =
 			artifact.wasm instanceof Uint8Array ? artifact.wasm : new Uint8Array(artifact.wasm);
 		const wasm = new Uint8Array(wasmBytes.byteLength);
 		wasm.set(wasmBytes);
 		const compiledModule = await WebAssembly.compile(wasm);
-		const instance = await WebAssembly.instantiate(compiledModule, options.imports || {});
+		const imports = { ...options.imports };
+		const namespaces = new Set(
+			WebAssembly.Module.imports(compiledModule).map((entry) => entry.module)
+		);
+		const wantsWasi = ['wasi_snapshot_preview1', 'wasi_unstable'].some(
+			(name) => namespaces.has(name) && !imports[name]
+		);
+		const wasiHost = wantsWasi
+			? createWatWasi(
+					options.args ?? [],
+					options.readStdin ?? (() => new Uint8Array()),
+					(bytes) => {
+						const text = outputDecoder.decode(bytes, { stream: true });
+						if (text) stdout(text);
+					},
+					(bytes) => {
+						const text = errorDecoder.decode(bytes, { stream: true });
+						if (text) stderr(text);
+					}
+				)
+			: undefined;
+		if (wasiHost)
+			for (const name of ['wasi_snapshot_preview1', 'wasi_unstable'])
+				imports[name] ??= wasiHost.wasiImport;
+		// Instantiation executes the module start section, which may already read stdin.
+		options.onReady?.();
+		const instance = await WebAssembly.instantiate(compiledModule, imports);
 		const exports = instance.exports;
 		const preferredExportName =
-			typeof exports._start === 'function'
+			typeof exports._start === 'function' && exports._start.length === 0
 				? '_start'
-				: typeof exports.main === 'function'
+				: typeof exports.main === 'function' && exports.main.length === 0
 					? 'main'
 					: '';
 		let printed = false;
-		options.onReady?.();
 
+		if (wasiHost) {
+			if (preferredExportName === '_start') {
+				return finish(wasiHost.start(instance as Parameters<typeof wasiHost.start>[0]));
+			}
+			wasiHost.initialize(instance as Parameters<typeof wasiHost.initialize>[0]);
+		}
 		if (preferredExportName) {
-			const value = (exports[preferredExportName] as () => unknown)();
-			if (typeof value === 'number' || typeof value === 'bigint') {
-				stdout(`${preferredExportName}=${String(value)}\n`);
+			const value = numericResult((exports[preferredExportName] as () => unknown)());
+			if (value !== undefined) {
+				stdout(`${preferredExportName}=${value}\n`);
 				printed = true;
 			}
 		} else {
 			for (const [name, value] of Object.entries(exports)) {
-				if (name.startsWith('_') || typeof value !== 'function') continue;
-				try {
-					const result = (value as () => unknown)();
-					if (typeof result === 'number' || typeof result === 'bigint') {
-						stdout(`${name}=${String(result)}\n`);
-						printed = true;
-					}
-				} catch {
-					// Exports that need parameters are still valid; they just are not auto-run.
+				if (name.startsWith('_') || typeof value !== 'function' || value.length !== 0)
+					continue;
+				const result = numericResult((value as () => unknown)());
+				if (result !== undefined) {
+					stdout(`${name}=${result}\n`);
+					printed = true;
 				}
 			}
 		}
@@ -178,19 +250,12 @@ export async function executeBrowserWatArtifact(
 			stdout(exportNames ? `exports: ${exportNames}\n` : 'compiled WebAssembly module\n');
 		}
 
-		return {
-			exitCode: 0,
-			stdout: stdoutChunks.join(''),
-			stderr: stderrChunks.join('')
-		};
+		return finish(0);
 	} catch (error) {
+		if (error instanceof WASIProcExit) return finish(error.code);
 		const message = error instanceof Error ? error.message : String(error);
 		stderr(`${message}\n`);
-		return {
-			exitCode: 1,
-			stdout: stdoutChunks.join(''),
-			stderr: stderrChunks.join('')
-		};
+		return finish(1);
 	}
 }
 

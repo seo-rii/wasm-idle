@@ -8,7 +8,11 @@ import {
 	WASIProcExit,
 	wasi
 } from '@bjorn3/browser_wasi_shim';
-import { resolveExecutionLimits, validateExecutionWorkspace } from '@wasm-idle/core';
+import {
+	resolveExecutionLimits,
+	validateExecutionWorkspace,
+	type WorkspaceFile
+} from '@wasm-idle/core';
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
 import type { WasiInterpreterProfile } from '$lib/playground/wasiInterpreters';
@@ -17,6 +21,22 @@ import { createBusyboxTextImports } from './busyboxTextImports';
 import { limitWasmMemory } from '../wasmMemory.js';
 
 declare var self: any;
+
+function formatNumber(value: number | bigint): string {
+	return Object.is(value, -0) ? '-0' : String(value);
+}
+
+function numericResult(value: unknown): string | undefined {
+	if (typeof value === 'number' || typeof value === 'bigint') return formatNumber(value);
+	if (
+		Array.isArray(value) &&
+		value.length &&
+		value.every((item) => typeof item === 'number' || typeof item === 'bigint')
+	) {
+		return value.map(formatNumber).join(', ');
+	}
+	return undefined;
+}
 
 const encoder = new TextEncoder();
 let interpreter: WasiInterpreterProfile | undefined;
@@ -144,7 +164,7 @@ function sourceFromWorkspace(
 	return file?.content || code;
 }
 
-function mountWorkspace(workspaceFiles: SandboxWorkspaceFile[]) {
+function mountWorkspace(workspaceFiles: WorkspaceFile[]) {
 	const root = new Directory(new Map());
 	for (const file of workspaceFiles) {
 		const parts = file.path.split('/');
@@ -161,7 +181,9 @@ function mountWorkspace(workspaceFiles: SandboxWorkspaceFile[]) {
 		}
 		const name = parts.at(-1)!;
 		if (directory.contents.has(name)) throw new Error(`Workspace path conflicts: ${file.path}`);
-		directory.contents.set(name, new File(encoder.encode(file.content), { readonly: true }));
+		const bytes =
+			typeof file.content === 'string' ? encoder.encode(file.content) : file.content;
+		directory.contents.set(name, new File(bytes, { readonly: true }));
 	}
 	return new PreopenDirectory('/', root.contents);
 }
@@ -329,8 +351,8 @@ self.onmessage = async (event: { data: any }) => {
 			buffer ? new Int32Array(buffer) : null,
 			Boolean(log)
 		);
-		const stdoutDecoder = new TextDecoder('utf-8', { ignoreBOM: Boolean(interpreter) });
-		const stderrDecoder = new TextDecoder('utf-8', { ignoreBOM: Boolean(interpreter) });
+		const stdoutDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+		const stderrDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 		const stdout = new ConsoleStdout((chunk) => {
 			const text = stdoutDecoder.decode(chunk, { stream: true });
 			if (text) postMessage({ output: text });
@@ -365,23 +387,21 @@ self.onmessage = async (event: { data: any }) => {
 					: [])
 			]
 		);
-		if (interpreter) {
-			// The shim counts UTF-16 code units, but args_get writes UTF-8 bytes.
-			// C and Go runtimes allocate the reported size, including NUL terminators.
-			wasiRuntime.wasiImport.args_sizes_get = (argc: number, argvBufferSize: number) => {
-				const memory = new DataView(wasiRuntime.inst.exports.memory.buffer);
-				memory.setUint32(argc, wasiRuntime.args.length, true);
-				memory.setUint32(
-					argvBufferSize,
-					wasiRuntime.args.reduce(
-						(size, arg) => size + encoder.encode(arg).byteLength + 1,
-						0
-					),
-					true
-				);
-				return 0;
-			};
-		}
+		// The shim counts UTF-16 code units, but args_get writes UTF-8 bytes.
+		// C and Go runtimes allocate the reported size, including NUL terminators.
+		wasiRuntime.wasiImport.args_sizes_get = (argc: number, argvBufferSize: number) => {
+			const memory = new DataView(wasiRuntime.inst.exports.memory.buffer);
+			memory.setUint32(argc, wasiRuntime.args.length, true);
+			memory.setUint32(
+				argvBufferSize,
+				wasiRuntime.args.reduce(
+					(size, arg) => size + encoder.encode(arg).byteLength + 1,
+					0
+				),
+				true
+			);
+			return 0;
+		};
 		const compiledModule = await WebAssembly.compile(wasmBuffer);
 		const importModules = WebAssembly.Module.imports(compiledModule).map(
 			(entry) => entry.module
@@ -414,7 +434,11 @@ self.onmessage = async (event: { data: any }) => {
 		let printed = false;
 
 		try {
-			if (usesWasi && typeof exportsObject._start === 'function') {
+			if (
+				usesWasi &&
+				typeof exportsObject._start === 'function' &&
+				exportsObject._start.length === 0
+			) {
 				exitCode = wasiRuntime.start(
 					instance as { exports: { memory: WebAssembly.Memory; _start: () => unknown } }
 				);
@@ -424,36 +448,39 @@ self.onmessage = async (event: { data: any }) => {
 						exports: { memory: WebAssembly.Memory; _initialize?: () => unknown };
 					}
 				);
-				if (typeof exportsObject.main === 'function') {
-					const result = (exportsObject.main as () => unknown)();
-					if (typeof result === 'number' || typeof result === 'bigint') {
-						postMessage({ output: `main=${String(result)}\n` });
+				if (typeof exportsObject.main === 'function' && exportsObject.main.length === 0) {
+					const result = numericResult((exportsObject.main as () => unknown)());
+					if (result !== undefined) {
+						postMessage({ output: `main=${result}\n` });
 						printed = true;
 					}
 				}
-			} else if (typeof exportsObject._start === 'function') {
-				const result = (exportsObject._start as () => unknown)();
-				if (typeof result === 'number' || typeof result === 'bigint') {
-					postMessage({ output: `_start=${String(result)}\n` });
+			} else if (
+				typeof exportsObject._start === 'function' &&
+				exportsObject._start.length === 0
+			) {
+				const result = numericResult((exportsObject._start as () => unknown)());
+				if (result !== undefined) {
+					postMessage({ output: `_start=${result}\n` });
 					printed = true;
 				}
-			} else if (typeof exportsObject.main === 'function') {
-				const result = (exportsObject.main as () => unknown)();
-				if (typeof result === 'number' || typeof result === 'bigint') {
-					postMessage({ output: `main=${String(result)}\n` });
+			} else if (
+				typeof exportsObject.main === 'function' &&
+				exportsObject.main.length === 0
+			) {
+				const result = numericResult((exportsObject.main as () => unknown)());
+				if (result !== undefined) {
+					postMessage({ output: `main=${result}\n` });
 					printed = true;
 				}
 			} else {
 				for (const [name, value] of Object.entries(exportsObject)) {
-					if (name.startsWith('_') || typeof value !== 'function') continue;
-					try {
-						const result = (value as () => unknown)();
-						if (typeof result === 'number' || typeof result === 'bigint') {
-							postMessage({ output: `${name}=${String(result)}\n` });
-							printed = true;
-						}
-					} catch {
-						// Parameterized exports are still valid but cannot be auto-run.
+					if (name.startsWith('_') || typeof value !== 'function' || value.length !== 0)
+						continue;
+					const result = numericResult((value as () => unknown)());
+					if (result !== undefined) {
+						postMessage({ output: `${name}=${result}\n` });
+						printed = true;
 					}
 				}
 			}

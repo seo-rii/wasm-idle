@@ -1,1 +1,1 @@
-export const WASM_LUA_ASSET_VERSION = '395876d71fc3dac2';
+export const WASM_LUA_ASSET_VERSION = 'b5a1832fb4de3c6a';
