@@ -376,6 +376,19 @@ it('preserve process termination across guest exception handlers', async () => {
 	expect(result).toEqual({ stdout: '', stderr: '', exitCode: 3 });
 });
 
+it('keep object fields when logging circular references', async () => {
+	const compiled = await compileTypeScript({
+		code: "const o={label:'x'};o.next=o;console.log(o);",
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {});
+	expect(result.stdout).toContain('x');
+	expect(result.stdout).toContain('Circular');
+	expect(result.exitCode).toBe(0);
+});
+
 it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
 	const compiled = await compileTypeScript({
 		language: 'javascript',

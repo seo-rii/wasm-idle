@@ -619,7 +619,15 @@ function inspectValue(value: unknown): string {
 	if (value instanceof Error) return value.stack || value.message;
 	if (typeof value === 'undefined') return 'undefined';
 	try {
-		return JSON.stringify(value);
+		const ancestors: object[] = [];
+		return JSON.stringify(value, function (_key, item) {
+			if (typeof item === 'bigint') return `${item}n`;
+			if (!item || typeof item !== 'object') return item;
+			while (ancestors.length && ancestors.at(-1) !== this) ancestors.pop();
+			if (ancestors.includes(item)) return '[Circular]';
+			ancestors.push(item);
+			return item;
+		});
 	} catch {
 		return String(value);
 	}
