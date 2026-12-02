@@ -25,6 +25,7 @@ interface PhpRuntime {
 	rmdir(path: string, options?: { recursive?: boolean }): void;
 	writeFile(path: string, content: string): void;
 	run(options: Record<string, unknown>): Promise<{
+		bytes?: Uint8Array;
 		text: string;
 		errors: string;
 		exitCode: number;
@@ -223,7 +224,10 @@ self.onmessage = async (event: { data: any }) => {
 		} finally {
 			await removeInputHandler?.();
 		}
-		if (response.text) postMessage({ output: response.text });
+		const output = response.bytes
+			? new TextDecoder('utf-8', { ignoreBOM: true }).decode(response.bytes)
+			: response.text;
+		if (output) postMessage({ output });
 		if (response.errors) postMessage({ output: response.errors });
 		if (response.exitCode !== 0) {
 			// response.errors was already posted as output above.
