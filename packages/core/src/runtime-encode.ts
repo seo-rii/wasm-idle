@@ -24,5 +24,8 @@ export function readOct(u8: Uint8Array, o: number, len: number) {
 }
 
 export function readUint8(u8: Uint8Array, o: number, len: number) {
-	return new Uint8Array(u8.buffer, o, len);
+	if (o < 0 || len < 0 || o > u8.byteLength - len) {
+		throw new RangeError('Requested bytes are outside the input view');
+	}
+	return new Uint8Array(u8.buffer, u8.byteOffset + o, len);
 }
