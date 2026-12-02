@@ -205,6 +205,7 @@ self.onmessage = async (event: { data: any }) => {
 		}
 
 		await mkdirp(webR, 'workspace');
+		await webR.evalRVoid('unlink(list.files("/workspace", all.files = TRUE, full.names = TRUE, no.. = TRUE), recursive = TRUE, force = TRUE)');
 		for (const file of workspaceFiles as SandboxWorkspaceFile[]) {
 			await writeWorkspaceFile(webR, file.path, file.content);
 		}
