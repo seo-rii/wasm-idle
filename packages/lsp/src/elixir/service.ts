@@ -266,7 +266,7 @@ export function createBeamWorkerService(
 		hover(document, position) {
 			const word = wordAt(document.text, position);
 			const description = hoverText[word];
-			if (!description) return null;
+			if (typeof description !== 'string') return null;
 			return {
 				contents: {
 					kind: 'markdown',

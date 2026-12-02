@@ -265,7 +265,7 @@ export function createJanetWorkerService(
 		hover(document, position) {
 			const word = wordAt(document.text, position);
 			const description = JANET_HOVER[word];
-			if (!description) return null;
+			if (typeof description !== 'string') return null;
 			return {
 				contents: {
 					kind: 'markdown',

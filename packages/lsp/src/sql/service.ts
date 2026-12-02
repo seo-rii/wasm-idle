@@ -418,7 +418,7 @@ export function createSqlWorkerService(
 			files.set(active, { path: active, content: text });
 			const workspaceFiles = dialect === 'duckdb' ? [...files.values()] : undefined;
 			files.delete(active);
-			const setupFiles: {path: string; content: string}[] = [];
+			const setupFiles: { path: string; content: string }[] = [];
 			for (const file of files.values()) {
 				const databasePath = dialect === 'duckdb' && /\.duckdb$/iu.test(file.path);
 				if (!databasePath && !/\.sql$/iu.test(file.path)) continue;
@@ -429,14 +429,21 @@ export function createSqlWorkerService(
 				try {
 					const bytes = Uint8Array.from(atob(file.content), (c) => c.charCodeAt(0));
 					if (databasePath && bytes.includes(0)) continue;
-					const content = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+					const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 					setupFiles.push({ path: file.path, content });
 				} catch (error) {
 					if (databasePath) continue;
-					return [diagnosticFor(text, { message: error instanceof Error ? error.message : String(error), setupFile: file.path, severity: 'error' })];
+					return [
+						diagnosticFor(text, {
+							message: error instanceof Error ? error.message : String(error),
+							setupFile: file.path,
+							severity: 'error'
+						})
+					];
 				}
 			}
-			if (dialect === 'duckdb') setupFiles.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+			if (dialect === 'duckdb')
+				setupFiles.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 			const key = JSON.stringify([dialect, uri, workspaceFiles ?? [text, setupFiles]]);
 			if (cached?.key === key) return cached.result;
 			const result = pending.then(async () => {
@@ -474,7 +481,7 @@ export function createSqlWorkerService(
 		hover(document, position) {
 			const word = wordAt(document.text, position);
 			const description = SQL_HOVER[word];
-			if (!description) return null;
+			if (typeof description !== 'string') return null;
 			return {
 				contents: {
 					kind: 'markdown',
