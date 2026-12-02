@@ -176,6 +176,26 @@ try {
 				'results'
 			);
 			check(!second.error && output(second) === 'isolated\n', 'Workspace isolation failed');
+			for (const [code, expected] of [
+				[
+					'<?php echo "A"; fflush(STDOUT); fwrite(STDERR, "B"); fflush(STDERR); fwrite(STDERR,"C"); echo "D";',
+					'ABCD'
+				],
+				[
+					'<?php ob_start(); echo "A"; fwrite(STDERR, "B"); $saved = ob_get_clean(); echo "C" . $saved;',
+					'BCA'
+				],
+				[
+					String.raw`<?php fwrite(STDOUT, "\xed"); fwrite(STDERR,"X"); fwrite(STDOUT, "\x95\x9c");`,
+					'X한'
+				]
+			]) {
+				const execution = await call({ ...options, code }, 'results');
+				check(
+					!execution.error && output(execution) === expected,
+					'Unexpected terminal output order: ' + JSON.stringify(execution)
+				);
+			}
 			return {
 				crossOriginIsolated,
 				firstAttemptError: failed.error,
