@@ -5,6 +5,7 @@ import type { SandboxWorkspaceFile } from '$lib/playground/options';
 declare var self: any;
 
 const encoder = new TextEncoder();
+const stdinPath = '/tmp/wasm-idle-stdin';
 
 let stdinBufferR: Int32Array | null = null;
 let baseUrl = '';
@@ -212,7 +213,7 @@ self.onmessage = async (event: { data: any }) => {
 		await writeWorkspaceFile(webR, activePath, code);
 		await webR.evalRVoid('setwd("/workspace")');
 		await webR.FS.writeFile(
-			'/workspace/.stdin',
+			stdinPath,
 			encoder.encode(readInitialStdin(code, stdin, log))
 		);
 
