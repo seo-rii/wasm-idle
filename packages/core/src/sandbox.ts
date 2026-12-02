@@ -400,7 +400,13 @@ function runSandboxOperation<T>(
 	operationState.active = true;
 	operationState.acceptOutput = true;
 	const generation = ++operationState.generation;
-	installSinks(generation);
+	try {
+		installSinks(generation);
+	} catch (error) {
+		operationState.active = false;
+		operationState.acceptOutput = false;
+		return Promise.reject(error);
+	}
 	operationState.outputBytes = 0;
 	operationState.diagnosticCount = 0;
 	operationState.maxOutputBytes = limits.maxOutputBytes;
