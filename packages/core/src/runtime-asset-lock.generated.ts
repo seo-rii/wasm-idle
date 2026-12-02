@@ -2340,7 +2340,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-sed/runtime-build.json": {"sha256":"3064861b2bd7a68cce28ff1347eee037bddec0d2f790debdb08ed81bfb687a9a","bytes":5999,"mediaType":"application/json"},
 		"wasm-smalltalk/amber-modules.json.gz.bin": {"sha256":"a26c8a85703177ac13252806c8b0c69a522b016d05b23395ce3aaa360532c563","bytes":234686,"encoding":"gzip","mediaType":"application/json","uncompressedSha256":"3731480dcce0f98f0dc62e3795d4c18a0fe835eb4624b432c0c6ec99d46a1b3a","uncompressedBytes":2677796},
 		"wasm-smalltalk/require.js": {"sha256":"c1fc6b1d53af7522f78d664922abb32acac64ed0ecccb8f907f1e6fc7262563a","bytes":86533,"mediaType":"text/javascript"},
-		"wasm-smalltalk/runner-worker.js": {"sha256":"0cb3d4a68ad8f28ae8bcf736649198c777090a1b8e6065fbb911a5d098b345a7","bytes":8632,"mediaType":"text/javascript"},
+		"wasm-smalltalk/runner-worker.js": {"sha256":"f2d8829062a4afc4bce2e58c6650f314e9f14686c49d1536dc30d2ecad48cbd3","bytes":8688,"mediaType":"text/javascript"},
 		"wasm-smalltalk/runtime-build.json": {"sha256":"7192080f689da6257d8780c3643a31e4831814088a3f22d17b64dbe7bdff6efd","bytes":2028,"mediaType":"application/json"},
 		"wasm-sml/THIRD_PARTY_NOTICES.txt": {"sha256":"60c6cbfdd0b0b0771ac32f8822fede6d2c694faffa197fbaec4cd86d57f73f4a","bytes":105930,"mediaType":"application/octet-stream"},
 		"wasm-sml/runtime-build.json": {"sha256":"c37ca33ffb82ad4264632515b5f8bd2ac7f7da59d656c59ae3c7ae0a4b845d38","bytes":3098,"mediaType":"application/json"},
