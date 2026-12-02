@@ -8,6 +8,11 @@ const answerWat = `(module
 )`;
 
 describe('wasm-wat compiler runtime', () => {
+	it('preserves colons in diagnostic filenames', async () => {
+		const fileName = 'src/unit:one.wat';
+		const result = await compileWat({ code: '(module\n (func bogus))', fileName });
+		expect(result.diagnostics[0]).toMatchObject({ fileName, lineNumber: 2 });
+	});
 	it('compiles UTF-8 data and export names and maps diagnostics to editor columns', async () => {
 		const code =
 			'(module (memory (export "mem") 1) (data (i32.const 0) "안녕🙂") (func (export "café🙂") (result i32) i32.const 42))';
