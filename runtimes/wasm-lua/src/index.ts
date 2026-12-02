@@ -240,7 +240,26 @@ export async function executeBrowserLuaArtifact(
 	// Wasmoon stores its filesystem on the factory rather than the Lua state.
 	const factory = new LuaFactory(normalizeWasmUrl(options.wasmUrl));
 	const lua = await factory.createEngine();
+	const fs = (await factory.getLuaModule()).module.FS;
+	// The Wasmoon build exports the descriptor table, but not getStream().
+	const { streams } = fs as typeof fs & { streams: Parameters<typeof fs.write>[0][] };
+	const [, stdoutStream, stderrStream] = streams;
+	const stdoutDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+	const stderrDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+	const write = fs.write.bind(fs);
+	fs.write = (stream, buffer, offset, length, ...rest) => {
+		if (stream !== stdoutStream && stream !== stderrStream) {
+			return write(stream, buffer, offset, length, ...rest);
+		}
+		const bytes = new Uint8Array(buffer.buffer, buffer.byteOffset + offset, length);
+		const decoder = stream === stdoutStream ? stdoutDecoder : stderrDecoder;
+		const text = decoder.decode(bytes, { stream: true });
+		if (text) (stream === stdoutStream ? stdout : stderr)(text);
+		return length;
+	};
+	let exitCode = 0;
 	try {
+		await lua.doString('io.stdout:setvbuf("no"); io.stderr:setvbuf("no")');
 		lua.global.set('print', (...values: unknown[]) => {
 			stdout(`${values.map(formatLuaValue).join('\t')}\n`);
 		});
@@ -262,22 +281,18 @@ end
 		} else {
 			await lua.doString(artifact.source);
 		}
-		return {
-			exitCode: 0,
-			stdout: stdoutChunks.join(''),
-			stderr: stderrChunks.join('')
-		};
 	} catch (error) {
+		exitCode = 1;
 		const message = error instanceof Error ? error.message : String(error);
-		stderr(`${message}\n`);
-		return {
-			exitCode: 1,
-			stdout: stdoutChunks.join(''),
-			stderr: stderrChunks.join('')
-		};
+		stderr(message + '\n');
 	} finally {
 		lua.global.close();
+		const lastOutput = stdoutDecoder.decode();
+		const lastError = stderrDecoder.decode();
+		if (lastOutput) stdout(lastOutput);
+		if (lastError) stderr(lastError);
 	}
+	return { exitCode, stdout: stdoutChunks.join(''), stderr: stderrChunks.join('') };
 }
 
 export default createLuaCompiler;
