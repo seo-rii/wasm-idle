@@ -238,6 +238,22 @@ self.onmessage = async ({ data }) => {
 			['number', 'number'],
 			[4000000, Math.max(4000000, Math.min(64 * 1024 * 1024, Math.floor(maximum / 4)))]
 		);
+		// quit belongs to the native gp CLI, outside the embedded libpari
+		// function table. Use the GP evaluator for calls and arguments and
+		// cross the host boundary via a private Emscripten device.
+		const exitDevice = 'wasm-idle-exit-' + crypto.randomUUID();
+		let digits = '';
+		let requestedExit;
+		const device = gp.FS.createDevice('/dev', exitDevice, undefined, () => {});
+		gp.FS.getDevice(device.rdev).stream_ops.write = (_stream, bytes, offset, length) => {
+			digits += new TextDecoder().decode(bytes.subarray(offset, offset + length));
+			if (!digits.includes('\n')) return length;
+			requestedExit = Number(digits.trim()) & 255;
+			throw new Error('PARI/GP requested exit');
+		};
+		gp.ccall('gp_read_str', 'number', ['string'], [
+			`quit(status=0) = { if(type(status) != "t_INT", error("quit: integer expected")); write("/dev/${exitDevice}", status) }`
+		]);
 		phase = 'execute';
 		self.postMessage({ type: 'execution-ready' });
 		let status;
@@ -246,7 +262,8 @@ self.onmessage = async ({ data }) => {
 			// A read(active) wrapper makes input() consume subsequent source lines.
 			status = gp.ccall('gp_embedded', 'number', ['string'], [data.code]);
 		} catch (error) {
-			if (error?.name === 'ExitStatus' && error.status === 0) status = 0;
+			if (requestedExit !== undefined) status = requestedExit;
+			else if (error?.name === 'ExitStatus' && error.status === 0) status = 0;
 			else throw error;
 		} finally {
 			flush();
@@ -254,7 +271,7 @@ self.onmessage = async ({ data }) => {
 			stderr.flush(true);
 		}
 		if (status !== 0)
-			throw Object.assign(new Error(errorText.trim() || 'PARI/GP evaluation failed'), {
+			throw Object.assign(new Error(requestedExit !== undefined ? `PARI/GP exited with status ${status}.` : (errorText.trim() || 'PARI/GP evaluation failed')), {
 				code: 'runtime'
 			});
 		self.postMessage({ results: true });
