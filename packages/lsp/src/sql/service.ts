@@ -418,11 +418,24 @@ export function createSqlWorkerService(
 			files.set(active, { path: active, content: text });
 			const workspaceFiles = dialect === 'duckdb' ? [...files.values()] : undefined;
 			files.delete(active);
-			const setupFiles = [...files.values()].filter(
-				(file) =>
-					!file.encoding &&
-					(dialect === 'duckdb' ? /\.(sql|duckdb)$/iu : /\.sql$/iu).test(file.path)
-			);
+			const setupFiles: {path: string; content: string}[] = [];
+			for (const file of files.values()) {
+				const databasePath = dialect === 'duckdb' && /\.duckdb$/iu.test(file.path);
+				if (!databasePath && !/\.sql$/iu.test(file.path)) continue;
+				if (file.encoding !== 'base64') {
+					setupFiles.push({ path: file.path, content: file.content });
+					continue;
+				}
+				try {
+					const bytes = Uint8Array.from(atob(file.content), (c) => c.charCodeAt(0));
+					if (databasePath && bytes.includes(0)) continue;
+					const content = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+					setupFiles.push({ path: file.path, content });
+				} catch (error) {
+					if (databasePath) continue;
+					return [diagnosticFor(text, { message: error instanceof Error ? error.message : String(error), setupFile: file.path, severity: 'error' })];
+				}
+			}
 			if (dialect === 'duckdb') setupFiles.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 			const key = JSON.stringify([dialect, uri, workspaceFiles ?? [text, setupFiles]]);
 			if (cached?.key === key) return cached.result;
