@@ -80,3 +80,8 @@ it("uses the low byte for a negative explicit exit", async () => {
 	const result = await run("process.exit(-1);", "lesson.cjs", {}, "javascript");
 	expect(result).toMatchObject({ exitCode: 255 });
 });
+
+it("use JavaScript module strict semantics for builtin imports", async () => {
+	const result = await run("import path from 'node:path';console.log(path.sep,(function(){return this===undefined})());", "lesson.mjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "/ true\n", exitCode: 0 });
+});

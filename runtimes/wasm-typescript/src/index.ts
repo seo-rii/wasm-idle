@@ -31,6 +31,7 @@ export interface BrowserTypeScriptArtifact {
 	fileName: string;
 	/** Private loader parameter used by lowered imports when the guest binds require. */
 	importRequireParameter?: string;
+	isModule?: boolean;
 }
 
 export interface BrowserTypeScriptCompileResult {
@@ -123,6 +124,7 @@ function rewriteNodeBuiltinImports(
 	javascript: string;
 	diagnostic: BrowserTypeScriptDiagnostic | undefined;
 	importRequireParameter?: string;
+	isModule?: boolean;
 } {
 	// Parse the native async body while accepting the builtin imports that this
 	// runner lowers. Source ranges leave comments, strings and templates untouched.
@@ -187,6 +189,7 @@ function rewriteNodeBuiltinImports(
 	return {
 		javascript,
 		diagnostic: undefined,
+		isModule: imports.length > 0 || /\.m[jt]s$/iu.test(fileName),
 		...(requireParameter !== 'require' ? { importRequireParameter: requireParameter } : {})
 	};
 }
@@ -251,6 +254,7 @@ export async function compileTypeScript(
 					: request.code;
 		const {
 			javascript,
+			isModule,
 			importRequireParameter,
 			diagnostic: unsupportedModuleSyntax
 		} = rewriteNodeBuiltinImports(stripped, fileName);
@@ -266,6 +270,7 @@ export async function compileTypeScript(
 			result.artifact = {
 				javascript,
 				source: request.code,
+				...(isModule ? { isModule: true } : {}),
 				...(importRequireParameter ? { importRequireParameter } : {}),
 				language,
 				fileName
@@ -1123,7 +1128,7 @@ export async function executeBrowserTypeScriptArtifact(
 		];
 		const guarded = addExitGuards(artifact.javascript);
 		if (guarded.parameter) injectedParameters.push(guarded.parameter);
-		const body = `${guarded.code}\n//# sourceURL=${artifact.fileName}`;
+		const body = `${artifact.isModule ? '"use strict";\n' : ''}${guarded.code}\n//# sourceURL=${artifact.fileName}`;
 		let execute: (...values: unknown[]) => Promise<unknown>;
 		try {
 			// Keep the native fast path and grammar for programs whose bindings
@@ -1166,7 +1171,7 @@ export async function executeBrowserTypeScriptArtifact(
 					: line.replace(
 							frame,
 							(_match, prefix: string, number: string, column: string) =>
-								`${prefix}${artifact.fileName}:${Math.max(1, Number(number) - 2)}:${column}`
+								`${prefix}${artifact.fileName}:${Math.max(1, Number(number) - (artifact.isModule ? 3 : 2))}:${column}`
 						)
 			)
 			.join('\n');
