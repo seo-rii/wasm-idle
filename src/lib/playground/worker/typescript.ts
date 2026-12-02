@@ -267,6 +267,7 @@ self.onmessage = async (event: { data: any }) => {
 
 		const hasInitialStdin = typeof stdin === 'string';
 		let initialStdin: string | null = hasInitialStdin ? stdin : null;
+		let running = true;
 		const execution = await runtime.executeBrowserTypeScriptArtifact(compiledArtifact, {
 			args,
 			env: {
@@ -284,6 +285,7 @@ self.onmessage = async (event: { data: any }) => {
 			files: [...workspaceFiles, { path: activePath, content: code }],
 			activePath,
 			stdin: () => {
+				if (!running) return null;
 				if (hasInitialStdin) {
 					const chunk = initialStdin;
 					initialStdin = null;
@@ -313,12 +315,12 @@ self.onmessage = async (event: { data: any }) => {
 				return chunk;
 			},
 			stdout: (output) => {
-				if (output) postMessage({ output });
+				if (running && output) postMessage({ output });
 			},
 			stderr: (output) => {
-				if (output) postMessage({ output });
+				if (running && output) postMessage({ output });
 			}
-		});
+		}).finally(() => { running = false; });
 		if (execution.exitCode !== 0) {
 			// stderr was already streamed to the terminal above.
 			throw new Error(
