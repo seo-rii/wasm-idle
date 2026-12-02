@@ -68,6 +68,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 	let stoppedGeneration = 0;
 	let frameRequestGeneration = 0;
 	let threadListVersion = 0;
+	let exitsDuringThreadRefresh: Set<number> | undefined;
 	let requestSequence = 0;
 	const breakpointRequestTokens = new Map<string, number>();
 	const variableRequestTokens = new Map<number, number>();
@@ -282,6 +283,7 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		sessionToken: number,
 		stopToken: number
 	) {
+		exitsDuringThreadRefresh = undefined;
 		const version = ++threadListVersion;
 		const threads = await adapter.threads();
 		if (!isCurrentStop(sessionToken, stopToken)) return;
@@ -366,22 +368,27 @@ export function createAdapterDebugSessionController(adapter: DebugAdapter) {
 		}
 		if (event.type === 'thread' && event.reason === 'started') {
 			const session = sessionGeneration;
-			const stop = stoppedGeneration;
 			const version = ++threadListVersion;
+			const exited = new Set<number>();
+			exitsDuringThreadRefresh = exited;
 			void adapter
 				.threads()
 				.then((threads) => {
-					if (isCurrentStop(session, stop) && threadListVersion === version)
-						threadsStore.set(threads);
+					if (isCurrentSession(session) && threadListVersion === version)
+						threadsStore.set(threads.filter((thread) => !exited.has(thread.id)));
 				})
 				.catch((error: unknown) => {
-					if (isCurrentStop(session, stop) && threadListVersion === version)
+					if (isCurrentSession(session) && threadListVersion === version)
 						recordError(error);
+				})
+				.finally(() => {
+					if (exitsDuringThreadRefresh === exited) exitsDuringThreadRefresh = undefined;
 				});
 			return;
 		}
 		if (event.type === 'thread' && event.reason === 'exited') {
-			threadListVersion++;
+			if (exitsDuringThreadRefresh) exitsDuringThreadRefresh.add(event.threadId);
+			else threadListVersion++;
 			threadsStore.update((threads) =>
 				threads.filter((thread) => thread.id !== event.threadId)
 			);
