@@ -272,3 +272,24 @@ it('honor open flags when writing virtual files', async () => {
 	});
 	expect(result).toEqual({ stdout: 'AB\nEEXIST\nAB\n', stderr: '', exitCode: 0 });
 });
+
+it('route standard file descriptors to their output streams', async () => {
+	const compiled = await compileTypeScript({
+		code: "const fs=require('fs'); fs.writeFileSync(1,'hello'); fs.writeFileSync(2,'warning'); console.log(fs.existsSync('1'),fs.existsSync('2'));",
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {});
+	expect(result).toEqual({ stdout: 'hellofalse false\n', stderr: 'warning', exitCode: 0 });
+});
+
+it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
+	const compiled = await compileTypeScript({
+		language: 'javascript',
+		code: "\nconst fs = require('fs');\nfs.writeFileSync(1, Buffer.from([0xef, 0xbb, 0xbf, 0xc3]));\nfs.writeFileSync(2, '!');\nfs.writeFileSync(1, Buffer.from([0xa9]));\nfs.writeFileSync(2, Buffer.from([0xe2]));"
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!);
+	expect(result).toEqual({ stdout: '\ufeff\u00e9', stderr: '!\ufffd', exitCode: 0 });
+});

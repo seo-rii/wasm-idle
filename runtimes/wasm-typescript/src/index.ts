@@ -362,7 +362,11 @@ function encodeFileResult(value: string | Uint8Array, encoding: BufferEncoding |
 	return encoding ? bytes.toString(encoding) : bytes;
 }
 
-function createFsModule(options: BrowserTypeScriptExecutionOptions) {
+interface GuestRuntimeOptions extends BrowserTypeScriptExecutionOptions {
+	writeFileOutput(fd: number, bytes: Uint8Array): void;
+}
+
+function createFsModule(options: GuestRuntimeOptions) {
 	const files = createVirtualFileMap(options.files);
 	const directories = new Set(['/']);
 	for (const file of files.keys()) {
@@ -422,6 +426,7 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 	function lookup(pathLike: string | number | URL) {
 		const rawPath = toFileString(pathLike);
 		if (isStdin(pathLike)) return readAllStdin();
+		if (typeof pathLike === 'number') throw makeNodeError('EBADF', 'read', rawPath);
 		const normalized = resolvePath('/', rawPath);
 		if (files.has(normalized)) return files.get(normalized)!;
 		if (directories.has(normalized)) throw makeNodeError('EISDIR', 'read', rawPath);
@@ -446,7 +451,15 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		encodingOption?: EncodingOption
 	) {
 		const rawPath = toFileString(pathLike);
-		if (pathLike === 0) throw makeNodeError('EBADF', 'write', rawPath);
+		if (typeof pathLike === 'number') {
+			if (pathLike !== 1 && pathLike !== 2) throw makeNodeError('EBADF', 'write', rawPath);
+			const bytes =
+				typeof data === 'string'
+					? Buffer.from(data, resolveEncoding(encodingOption) ?? 'utf8')
+					: Buffer.from(data);
+			options.writeFileOutput(pathLike, bytes);
+			return;
+		}
 		const path = rawPath.replaceAll('\\', '/');
 		const parts = path.split('/').filter(Boolean);
 		const name = parts.pop();
@@ -486,6 +499,7 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 	}
 
 	function existsSync(pathLike: string | number | URL) {
+		if (typeof pathLike === 'number') return false;
 		try {
 			const normalized = resolvePath('/', toFileString(pathLike));
 			return isStdin(pathLike) || directories.has(normalized) || files.has(normalized);
@@ -626,7 +640,7 @@ function createConsole(stdout: (chunk: string) => void, stderr: (chunk: string) 
 	};
 }
 
-function createRequire(options: BrowserTypeScriptExecutionOptions) {
+function createRequire(options: GuestRuntimeOptions) {
 	const fsModule = createFsModule(options);
 	const pathModule = {
 		basename,
@@ -675,16 +689,34 @@ export async function executeBrowserTypeScriptArtifact(
 ): Promise<BrowserTypeScriptExecutionResult> {
 	let stdout = '';
 	let stderr = '';
-	const writeStdout = (chunk: string) => {
-		stdout += chunk;
-		options.stdout?.(chunk);
+	const decoders = {
+		stdout: new TextDecoder('utf-8', { ignoreBOM: true }),
+		stderr: new TextDecoder('utf-8', { ignoreBOM: true })
 	};
-	const writeStderr = (chunk: string) => {
-		stderr += chunk;
-		options.stderr?.(chunk);
+	const append = (stream: 'stdout' | 'stderr', text: string) => {
+		if (!text) return;
+		if (stream === 'stdout') stdout += text;
+		else stderr += text;
+		options[stream]?.(text);
+	};
+	const writeStdout = (text: string) => append('stdout', decoders.stdout.decode() + text);
+	const writeStderr = (text: string) => append('stderr', decoders.stderr.decode() + text);
+	const writeFileOutput = (fd: number, bytes: Uint8Array) => {
+		const stream = fd === 1 ? 'stdout' : 'stderr';
+		append(stream, decoders[stream].decode(bytes, { stream: true }));
+	};
+	const finish = (exitCode: number) => {
+		writeStdout('');
+		writeStderr('');
+		return { exitCode, stdout, stderr };
 	};
 	const localConsole = createConsole(writeStdout, writeStderr);
-	const { require, processModule } = createRequire(options);
+	const { require, processModule } = createRequire({
+		...options,
+		writeFileOutput,
+		stdout: writeStdout,
+		stderr: writeStderr
+	});
 	const module = { exports: {} };
 	const dirnameValue = dirname(options.activePath || artifact.fileName);
 	const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
@@ -726,14 +758,14 @@ export async function executeBrowserTypeScriptArtifact(
 			options.activePath || artifact.fileName,
 			dirnameValue
 		);
-		return { exitCode: 0, stdout, stderr };
+		return finish(0);
 	} catch (error) {
 		if (error instanceof ProcessExit) {
-			return { exitCode: error.code, stdout, stderr };
+			return finish(error.code);
 		}
 		const message = error instanceof Error ? error.stack || error.message : String(error);
 		writeStderr(`${message}\n`);
-		return { exitCode: 1, stdout, stderr };
+		return finish(1);
 	}
 }
 
