@@ -635,9 +635,10 @@ async function executeJanetRequest(data, stderr) {
 		const status = module.callMain([sourcePath]);
 		writeStdout(null);
 		writeStderr(null);
-		if (stderr.length > 0 || status !== 0) {
+		if (status !== 0) {
 			throw new Error(stderr.join('') || `Janet exited with status ${status}.`);
 		}
+		if (stderr.length) self.postMessage({ output: stderr.join('') });
 		if (log) console.log('[wasm-idle:janet-worker] run settled');
 	} finally {
 		restoreModuleGlobal(moduleSnapshot);
