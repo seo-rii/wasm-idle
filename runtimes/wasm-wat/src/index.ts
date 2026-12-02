@@ -81,7 +81,7 @@ export async function compileWat(
 		const wabt = await (wabtPromise ??= wabtFactory());
 		parsedModule = wabt.parseWat(
 			fileName,
-			utf8.encode(request.code),
+			utf8.encode(request.code.replace(/\r\n?/gu, '\n')),
 			request.features as never
 		);
 		parsedModule.resolveNames();

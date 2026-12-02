@@ -122,3 +122,8 @@ it('announces execution before start sections call the host', async () => {
 	expect(result.exitCode).toBe(0);
 	expect(events).toEqual(['ready', 'read']);
 });
+
+it('maps CR-delimited diagnostic lines to their editor location', async () => {
+	const compiled = await compileWat({ code: '(module\r  (func\r    invalid))' });
+	expect(compiled.diagnostics[0]).toMatchObject({ lineNumber: 3, columnNumber: 5 });
+});
