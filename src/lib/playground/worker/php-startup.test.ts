@@ -8,6 +8,7 @@ vi.mock('$lib/playground/runtimeModule', () => ({
 const runtime = () => ({
 	exit: vi.fn(),
 	mkdir: vi.fn(),
+	readFileAsText: vi.fn(() => ''),
 	writeFile: vi.fn(),
 	rmdir: vi.fn(),
 	run: vi.fn()
@@ -153,7 +154,11 @@ describe('PHP startup retry and ownership', () => {
 			}
 		});
 		expect(php.run).not.toHaveBeenCalled();
-		expect(php.writeFile.mock.calls).toEqual([[PHP_PRELOAD_PATH, PHP_PRELOAD]]);
+		expect(php.writeFile.mock.calls).toEqual([
+			['/internal/shared/wasm-idle-streams.so', expect.any(Uint8Array)],
+			['/internal/shared/php.ini', expect.stringContaining('extension=/internal/shared/wasm-idle-streams.so')],
+			[PHP_PRELOAD_PATH, PHP_PRELOAD]
+		]);
 		expect(postMessage).toHaveBeenCalledWith({ results: true });
 	});
 });

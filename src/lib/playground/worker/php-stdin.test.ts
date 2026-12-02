@@ -12,6 +12,7 @@ vi.mock('$lib/playground/runtimeModule', () => ({
 		createPhp84: async () => ({
 			mkdir: vi.fn(),
 			rmdir: vi.fn(),
+			readFileAsText: vi.fn(() => ''),
 			writeFile: vi.fn(),
 			onMessage: mocks.onMessage,
 			run: mocks.run

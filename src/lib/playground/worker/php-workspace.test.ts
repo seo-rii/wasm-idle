@@ -13,6 +13,7 @@ const { phpInstances, createPhp84Mock, materializedFiles, operationLog, MockPhp 
 				operationLog.push(`rmdir:${path}`);
 				materializedFiles.clear();
 			});
+			readFileAsText = vi.fn(() => '');
 			writeFile = vi.fn((path: string) => {
 				operationLog.push(`write:${path}`);
 				materializedFiles.add(path);

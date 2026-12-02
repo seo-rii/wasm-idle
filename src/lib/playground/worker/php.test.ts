@@ -7,6 +7,7 @@ const { phpInstances, createPhp84Mock, runResponses, MockPhp } = vi.hoisted(() =
 	class MockPhp {
 		mkdir = vi.fn();
 		onMessage = vi.fn(() => () => {});
+		readFileAsText = vi.fn(() => '');
 		writeFile = vi.fn();
 		run = vi.fn(async () => runResponses.shift() ?? { text: '', errors: '', exitCode: 0 });
 		runtime: unknown;
