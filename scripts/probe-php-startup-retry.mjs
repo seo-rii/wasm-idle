@@ -155,6 +155,24 @@ try {
 				'results'
 			);
 			check(!prepared.error && !output(prepared), 'Prepare executed user PHP');
+			const warning = await call(
+				{
+					...options,
+					activePath: 'src/warning.php',
+					code: '<?php\n\ntrigger_error("one-warning", E_USER_WARNING); echo "<b>ordinary output</b>";'
+				},
+				'results'
+			);
+			const warningText = output(warning);
+			check(
+				!warning.error &&
+					warningText.split('one-warning').length === 2 &&
+					warningText.includes('/workspace/src/warning.php on line 3') &&
+					warningText.includes('<b>ordinary output</b>') &&
+					!warningText.includes('<b>Warning</b>'),
+				'Expected one plain-text warning with the original source line: ' +
+					JSON.stringify(warning)
+			);
 			const first = await call(
 				{
 					...options,
