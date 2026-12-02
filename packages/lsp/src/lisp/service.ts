@@ -170,6 +170,58 @@ const wordAt = (text: string, position: LspPosition) => {
 	);
 };
 
+/** Hide quoted Scheme data from the declaration scan and retain UTF-16 offsets. */
+function schemeOutlineSource(text: string) {
+	const masked = text.split('');
+	const frames: { quoted: boolean; first: boolean }[] = [];
+	let quoteNext = false;
+	const tokens = /#\||;[^\r\n]*|"(?:\\[\s\S]|[^"\\])*(?:"|$)|#\\(?:[a-zA-Z]+|[\s\S])|[()[\]']|[^\s()[\]';"#|]+|[^\s]/gu;
+	const comments = /#\||\|#/gu;
+	const mask = (start: number, end: number) => {
+		for (let i = start; i < end; i++) {
+			if (text[i] !== '\r' && text[i] !== '\n') masked[i] = ' ';
+		}
+	};
+	let match: RegExpExecArray | null;
+	while ((match = tokens.exec(text))) {
+		const token = match[0];
+		if (token === '#|') {
+			comments.lastIndex = tokens.lastIndex;
+			let depth = 1;
+			while (depth) {
+				const marker = comments.exec(text);
+				if (!marker) { comments.lastIndex = text.length; break; }
+				depth += marker[0] === '#|' ? 1 : -1;
+			}
+			mask(match.index, comments.lastIndex);
+			tokens.lastIndex = comments.lastIndex;
+			continue;
+		}
+		if (token.startsWith(';')) {
+			mask(match.index, tokens.lastIndex);
+			continue;
+		}
+		if (token === "'") {
+			quoteNext = true;
+			continue;
+		}
+		const parent = frames.at(-1);
+		const quoted = quoteNext || !!parent?.quoted;
+		quoteNext = false;
+		if (token === '(' || token === '[') {
+			if (parent) parent.first = false;
+			frames.push({ quoted, first: true });
+		} else if (token === ')' || token === ']') {
+			frames.pop();
+		} else if (parent?.first) {
+			parent.quoted ||= token === 'quote';
+			parent.first = false;
+		}
+		if (quoted || token.startsWith('"')) mask(match.index, tokens.lastIndex);
+	}
+	return masked.join('');
+}
+
 export function createLispWorkerService(
 	loadCompiler: LoadLispCompiler = loadLispCompiler
 ): WorkerLanguageService {
@@ -358,9 +410,10 @@ export function createLispWorkerService(
 		},
 		documentSymbols(document) {
 			const symbols = [];
+			const source = schemeOutlineSource(document.text);
 			const pattern =
 				/^\s*\(define\s+(?:\(\s*)?([A-Za-z_*+\-!?/<>=][A-Za-z0-9_*+\-!?/<>=]*)/gmu;
-			for (const match of document.text.matchAll(pattern)) {
+			for (const match of source.matchAll(pattern)) {
 				const offset = match.index || 0;
 				const start = positionAt(document.text, offset);
 				const end = positionAt(document.text, offset + match[0].length);
