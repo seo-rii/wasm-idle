@@ -1,4 +1,4 @@
-import { getLineInfo, parse, type Position, type Program } from 'acorn';
+import { getLineInfo, parse, type Node, type Position, type Program } from 'acorn';
 
 const bodyPrefix = 'async function __wasmTypeScriptGuest() {\n';
 
@@ -45,6 +45,38 @@ export function parseGuestBody(code: string) {
 		// Source must not close the synthetic function and introduce sibling nodes.
 		const end = guest?.type === 'FunctionDeclaration' ? guest.body.end : bodyPrefix.length;
 		throw new GuestSyntaxError('Unexpected closing brace', code, end - bodyPrefix.length - 1);
+	}
+	// Acorn grants the wrapper permission for imports and exports everywhere.
+	// Only the immediate guest body has module-level positions for declarations.
+	if (/\b(?:import|export)\b/u.test(code)) {
+		const topLevel = new Set<Node>(guest.body.body);
+		const pending: Node[] = [...guest.body.body];
+		const isNode = (value: unknown): value is Node =>
+			typeof value === 'object' && value !== null && 'type' in value;
+		while (pending.length) {
+			const node = pending.pop()!;
+			if (
+				[
+					'ImportDeclaration',
+					'ExportAllDeclaration',
+					'ExportDefaultDeclaration',
+					'ExportNamedDeclaration'
+				].includes(node.type) &&
+				!topLevel.has(node)
+			) {
+				throw new GuestSyntaxError(
+					'Module declarations must be at the top level',
+					code,
+					node.start - bodyPrefix.length
+				);
+			}
+			for (const value of Object.values(node)) {
+				if (isNode(value)) pending.push(value);
+				else if (Array.isArray(value)) {
+					for (const child of value) if (isNode(child)) pending.push(child);
+				}
+			}
+		}
 	}
 	return {
 		// Acorn's import extension also permits module declarations in this body.
