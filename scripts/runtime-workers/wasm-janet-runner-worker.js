@@ -575,17 +575,20 @@ function createInputReader(stdin, channel) {
 }
 
 function createCharOutput(onOutput) {
-	const decoder = new TextDecoder();
-	let bytes = [];
-	return (value) => {
-		if (value === null || value === 10) {
-			const text = decoder.decode(new Uint8Array(bytes));
-			bytes = [];
-			if (text) onOutput(text);
-			return;
-		}
-		if (value !== 0) bytes.push(value);
+	const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+	const bytes = [];
+	const flush = (end = false) => {
+		const text = decoder.decode(Uint8Array.from(bytes), { stream: !end });
+		bytes.length = 0;
+		if (text) onOutput(text);
 	};
+	const write = (byte) => {
+		if (byte === null) return flush(true);
+		bytes.push(byte);
+		if (byte === 10 || bytes.length >= 4096) flush();
+	};
+	write.flush = flush;
+	return write;
 }
 
 function postOutput(lines) {
@@ -608,8 +611,24 @@ async function executeJanetRequest(data, stderr) {
 		if (typeof createModule !== 'function') {
 			throw new Error('Janet runtime module did not export its verified default factory.');
 		}
-		const writeStdout = createCharOutput((message) => postOutput([message]));
-		const writeStderr = createCharOutput((message) => stderr.push(message));
+		const stdout = createCharOutput((output) => self.postMessage({ output }));
+		const forwardError = (output) => {
+			stderr.push(output);
+			self.postMessage({ output });
+		};
+		const stderrDevice = createCharOutput(forwardError);
+		let activeDevice = stdout;
+		const write = (device, byte) => {
+			if (activeDevice !== device) {
+				activeDevice.flush();
+				activeDevice = device;
+			}
+			device(byte);
+		};
+		const readInput = () => {
+			activeDevice.flush();
+			return readStdin();
+		};
 		const module = await createModule({
 			locateFile(path) {
 				if (path !== 'janet.wasm') {
@@ -618,9 +637,14 @@ async function executeJanetRequest(data, stderr) {
 				return 'wasm-idle-verified:janet.wasm';
 			},
 			print: (message) => postOutput([String(message)]),
-			printErr: (message) => stderr.push(String(message)),
-			preRun: [(runtime) => runtime.FS.init(readStdin, writeStdout, writeStderr)],
-			stdin: readStdin,
+			printErr: (message) => {
+				activeDevice.flush();
+				forwardError(String(message) + '\n');
+			},
+			preRun: [(runtime) => runtime.FS.init(
+				readInput, (byte) => write(stdout, byte), (byte) => write(stderrDevice, byte)
+			)],
+			stdin: readInput,
 			wasmBinary: Uint8Array.from(verified.wasmBytes)
 		});
 		requireClearModuleGlobal();
@@ -634,10 +658,15 @@ async function executeJanetRequest(data, stderr) {
 			module.FS.writeFile('/' + path, content);
 		}
 		const sourcePath = `/${activePath || 'main.janet'}`;
+		const lastSlash = sourcePath.lastIndexOf('/');
+		if (lastSlash > 0) module.FS.mkdirTree(sourcePath.slice(0, lastSlash));
 		module.FS.writeFile(sourcePath, String(code || ''));
 		const status = module.callMain([sourcePath]);
-		if (stderr.length > 0 || status !== 0) {
-			throw new Error(stderr.join('\n') || `Janet exited with status ${status}.`);
+		activeDevice.flush();
+		stdout(null);
+		stderrDevice(null);
+		if (status !== 0) {
+			throw new Error(stderr.join('') || `Janet exited with status ${status}.`);
 		}
 		if (log) console.log('[wasm-idle:janet-worker] run settled');
 	} finally {
@@ -657,7 +686,7 @@ self.onmessage = async (event) => {
 		await executeJanetRequest(event.data, stderr);
 		self.postMessage({ results: true });
 	} catch (error) {
-		const message = stderr.length > 0 ? stderr.join('\n') : errorMessage(error);
+		const message = stderr.length > 0 ? stderr.join('') : errorMessage(error);
 		if (log) console.error('[wasm-idle:janet-worker] failed', error);
 		self.postMessage({ error: message });
 	} finally {
