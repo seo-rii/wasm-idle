@@ -2236,7 +2236,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-postgresql/chunks/rolldown-runtime-Dik6OG8R.mjs": {"sha256":"75903e56b9b39037c0a8714463bccf8995790fa58a8d02837fdddf783146e99f","bytes":590,"mediaType":"text/javascript"},
 		"wasm-postgresql/runtime-manifest.v1.json": {"sha256":"58abc81c056289eab443b397b5c80d7b720fc798cefb767ada14d14299a5dfa8","bytes":2078,"mediaType":"application/json"},
 		"wasm-postgresql/runtime.mjs": {"sha256":"3ec1c134df75015f93adc24ffde834b489c814da3429d911c46c9520f52cc315","bytes":583,"mediaType":"text/javascript"},
-		"wasm-prolog/runner-worker.js": {"sha256":"0e4c50a3d5d4dad6bedd74bd47a467925bf8cfb9dbb93b477858879e3e25d7b7","bytes":26451,"mediaType":"text/javascript"},
+		"wasm-prolog/runner-worker.js": {"sha256":"178574873bee30169af56924111f6692610a43930124939b7f99618e6ad7e32d","bytes":26580,"mediaType":"text/javascript"},
 		"wasm-prolog/runtime-build.json": {"sha256":"ab8d9cc7ae4c247d4806964d0e0f08e759b822b49366ed6a9bd2941e7fba099d","bytes":853,"mediaType":"application/json"},
 		"wasm-prolog/runtime-manifest.v2.json": {"sha256":"aae0a74de3c773a5b7da1cbd14e1e55e95f3f8a52cb2435c9fcad4e6684279f7","bytes":2576,"mediaType":"application/json"},
 		"wasm-prolog/swipl-web.data": {"sha256":"a980ac3f2ecb5a5d670b8470ab77c780768c0c6421ed51ef063f606d736c55a4","bytes":1662393,"mediaType":"application/octet-stream","deliveryPath":"wasm-prolog/swipl-web.data.gz"},

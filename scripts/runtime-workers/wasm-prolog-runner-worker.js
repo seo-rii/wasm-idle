@@ -722,7 +722,10 @@ self.onmessage = async (event) => {
 		for (const file of workspaceFiles) writeWorkspaceFile(swipl.FS, file.path, file.content);
 		const mainPath = writeWorkspaceFile(swipl.FS, activePath, code);
 		const query = diagnose
-			? `setup_call_cleanup(open_string(${prologString(code)}, Stream), (repeat, read_term(Stream, Term, [syntax_errors(error)]), (Term == end_of_file -> ! ; fail)), close(Stream)).`
+			? `setup_call_cleanup(open_string(${prologString(code)}, Stream), (repeat, read_term(Stream, Term, [syntax_errors(error), module(user)]),
+				(Term == end_of_file -> ! ;
+				 (Term = (:- op(Priority, Fixity, Names)), ground(Term) ->
+				  user:op(Priority, Fixity, Names) ; true), fail)), close(Stream)).`
 			: `setup_call_cleanup(
 				asserta((user:message_hook(Term, error, _) :- nb_setval('$wasm_idle_load_error', Term), fail), Ref),
 				consult(${prologString(mainPath)}), erase(Ref)),
