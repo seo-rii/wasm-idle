@@ -463,6 +463,7 @@ export function createOcamlWorkerService(
 	return {
 		name: 'wasm-idle-ocaml-lsp',
 		diagnosticDelay: 900,
+		workspaceDiagnostics: true,
 		capabilities: {
 			completionProvider: { triggerCharacters: ['.', '#'] },
 			hoverProvider: true
