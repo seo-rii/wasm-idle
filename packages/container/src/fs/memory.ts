@@ -1,3 +1,4 @@
+import { isByteArray } from '../bytes.js';
 import { FsError } from './errors.js';
 import { createFileSystemWatch } from './watch.js';
 import type {
@@ -38,13 +39,6 @@ interface Description {
 }
 
 interface Resolved { node: Inode; path: string; }
-
-const typedArrayName = Object.getOwnPropertyDescriptor(
-  Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag
-)!.get!;
-function isByteArray(value: unknown): value is Uint8Array {
-  return ArrayBuffer.isView(value) && typedArrayName.call(value) === 'Uint8Array';
-}
 
 const encoder = new TextEncoder();
 const badUnicode = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
