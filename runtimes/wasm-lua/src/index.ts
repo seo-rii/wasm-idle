@@ -165,11 +165,6 @@ function createLuaStdinReader(stdin: BrowserLuaExecutionOptions['stdin']) {
 	};
 }
 
-function formatLuaValue(value: unknown) {
-	if (value === null || value === undefined) return 'nil';
-	return String(value);
-}
-
 export async function compileLua(
 	request: BrowserLuaCompileRequest
 ): Promise<BrowserLuaCompileResult> {
@@ -260,9 +255,19 @@ export async function executeBrowserLuaArtifact(
 	let exitCode = 0;
 	try {
 		await lua.doString('io.stdout:setvbuf("no"); io.stderr:setvbuf("no")');
-		lua.global.set('print', (...values: unknown[]) => {
-			stdout(`${values.map(formatLuaValue).join('\t')}\n`);
-		});
+		lua.global.set('__wasm_idle_print_line', stdout);
+		await lua.doString(String.raw`
+local emit = __wasm_idle_print_line
+__wasm_idle_print_line = nil
+local stringify, concat, select = tostring, table.concat, select
+function print(...)
+  local values = {}
+  for i = 1, select("#", ...) do
+    values[i] = stringify((select(i, ...)))
+  end
+  emit(concat(values, "\t") .. "\n")
+end
+`);
 		lua.global.set('__wasm_idle_read_stdin', createLuaStdinReader(options.stdin));
 		await lua.doString(createLuaArgBootstrap(artifact.fileName, options.args || []));
 		await lua.doString(`
