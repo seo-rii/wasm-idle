@@ -171,3 +171,37 @@ it("maps CoffeeScript callee and call site frames", async () => {
 	expect(result.stderr).toContain('lesson.coffee:4:9');
 	expect(result.stderr).toContain('lesson.coffee:6:1');
 });
+
+it("diagnose nested module declarations before guest execution", async () => {
+	const result = await run("if(false) {\n  import fs from 'node:fs';\n}", "lesson.mjs", {}, "javascript");
+	expect(result.diagnostics[0]).toMatchObject({ lineNumber: 2, columnNumber: 3 });
+});
+
+it("also rejects a nested export", async () => {
+	const result = await run("function f(){\n  export default 7;\n}", "lesson.cjs", {}, "javascript");
+	expect(result.diagnostics[0]).toMatchObject({ lineNumber: 2, columnNumber: 3 });
+});
+
+it("retains dynamic import expressions inside functions", async () => {
+	const result = await run("function f(){return import('node:fs')}console.log('compiled');", "lesson.cjs", {}, "javascript");
+	expect(result).toMatchObject({ stdout: "compiled\n", exitCode: 0 });
+});
+
+it('reads numeric open flags with the same create, exclusivity and truncation side effects as Node', async () => {
+	const code = `
+		const fs = require('node:fs');
+		const c = fs.constants;
+		fs.writeFileSync('note', 'ok');
+		for (const flag of [0, c.O_RDWR, c.O_APPEND | c.O_RDONLY]) {
+			console.log(await fs.promises.readFile('note', { encoding: 'utf8', flag }));
+		}
+		const create = c.O_CREAT | c.O_RDWR;
+		console.log(fs.readFileSync('new', { flag: create }).length, fs.existsSync('new'));
+		for (const flag of [create | c.O_EXCL, c.O_WRONLY | c.O_TRUNC, .5]) {
+			try { fs.readFileSync('note', { flag }); } catch (error) { console.log(error.code); }
+		}
+		console.log(fs.readFileSync('note').length);
+	`;
+	const result = await run(code, 'lesson.cjs', {});
+	expect(result).toMatchObject({ stdout: 'ok\nok\nok\n0 true\nEEXIST\nEBADF\nERR_OUT_OF_RANGE\n0\n', exitCode: 0 });
+});
