@@ -192,7 +192,25 @@ function rewriteNodeBuiltinImports(
 }
 
 function normalizeSwcError(error: unknown, fileName: string) {
-	const message = error instanceof Error ? error.message : String(error);
+	const diagnostic = error as {
+		message?: unknown;
+		startLine?: unknown;
+		startColumn?: unknown;
+		endLine?: unknown;
+		endColumn?: unknown;
+	} | null;
+	const message = typeof diagnostic?.message === 'string' ? diagnostic.message : String(error);
+	if (typeof diagnostic?.startLine === 'number' && typeof diagnostic.startColumn === 'number') {
+		const result = createDiagnostic(
+			message,
+			fileName,
+			diagnostic.startLine,
+			diagnostic.startColumn + 1
+		);
+		if (diagnostic.endLine === diagnostic.startLine && typeof diagnostic.endColumn === 'number')
+			result.endColumnNumber = diagnostic.endColumn + 1;
+		return result;
+	}
 	if (error instanceof GuestSyntaxError) {
 		return createDiagnostic(message, fileName, error.loc.line, error.loc.column + 1);
 	}
@@ -278,28 +296,32 @@ function normalizePath(value: string) {
 		}
 		parts.push(part);
 	}
-	return `${absolute ? '/' : ''}${parts.join('/')}` || (absolute ? '/' : '.');
+	const result = `${absolute ? '/' : ''}${parts.join('/')}` || (absolute ? '/' : '.');
+	return result !== '/' && normalized.endsWith('/') ? result + '/' : result;
 }
 
 function dirname(value: string) {
-	const normalized = normalizePath(value);
-	if (normalized === '/' || normalized === '.') return normalized;
-	const index = normalized.lastIndexOf('/');
-	if (index <= 0) return normalized.startsWith('/') ? '/' : '.';
-	return normalized.slice(0, index);
+	if (!value) return '.';
+	const trimmed = value.replace(/\/+$/u, '');
+	const index = trimmed.lastIndexOf('/');
+	if (index < 1) return value.startsWith('/') ? '/' : '.';
+	if (index === 1 && value.startsWith('//')) return '//';
+	return trimmed.slice(0, index);
 }
 
-function basename(value: string) {
-	const normalized = normalizePath(value);
-	if (normalized === '/') return '/';
-	const index = normalized.lastIndexOf('/');
-	return index === -1 ? normalized : normalized.slice(index + 1);
+function basename(value: string, suffix?: string) {
+	const trimmed = value.replace(/\/+$/u, '');
+	if (!trimmed && suffix && value !== suffix) return value;
+	const base = trimmed.slice(trimmed.lastIndexOf('/') + 1);
+	if (suffix && base.endsWith(suffix) && (base !== suffix || value === suffix))
+		return base.slice(0, -suffix.length);
+	return base;
 }
 
 function extname(value: string) {
 	const base = basename(value);
 	const index = base.lastIndexOf('.');
-	return index <= 0 ? '' : base.slice(index);
+	return index <= 0 || base === '..' ? '' : base.slice(index);
 }
 
 function resolvePath(...values: string[]) {
@@ -309,7 +331,7 @@ function resolvePath(...values: string[]) {
 		if (value.startsWith('/')) result = value;
 		else result = `${result}/${value}`;
 	}
-	return normalizePath(result);
+	return normalizePath(result).replace(/\/$/u, '') || '/';
 }
 
 function joinPath(...values: string[]) {
@@ -320,6 +342,7 @@ type EncodingOption =
 	| BufferEncoding
 	| {
 			encoding?: BufferEncoding | null;
+			flag?: string;
 	  }
 	| null
 	| undefined;
@@ -361,7 +384,11 @@ function encodeFileResult(value: string | Uint8Array, encoding: BufferEncoding |
 	return encoding ? bytes.toString(encoding) : bytes;
 }
 
-function createFsModule(options: BrowserTypeScriptExecutionOptions) {
+interface GuestRuntimeOptions extends BrowserTypeScriptExecutionOptions {
+	writeFileOutput(fd: number, bytes: Uint8Array): void;
+}
+
+function createFsModule(options: GuestRuntimeOptions) {
 	const files = createVirtualFileMap(options.files);
 	const directories = new Set(['/']);
 	for (const file of files.keys()) {
@@ -418,10 +445,25 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		return pathLike === 0 || path === '/dev/stdin' || path === 'dev/stdin';
 	}
 
+	function lookupPath(rawPath: string, syscall: string) {
+		if (!rawPath) throw makeNodeError('ENOENT', syscall, rawPath);
+		const parts = rawPath.replaceAll('\\', '/').split('/');
+		let current = '/';
+		for (const part of parts) {
+			if (!directories.has(current))
+				throw makeNodeError(files.has(current) ? 'ENOTDIR' : 'ENOENT', syscall, rawPath);
+			if (part === '..') current = dirname(current);
+			else if (part && part !== '.')
+				current = current === '/' ? '/' + part : current + '/' + part;
+		}
+		return current;
+	}
+
 	function lookup(pathLike: string | number | URL) {
 		const rawPath = toFileString(pathLike);
 		if (isStdin(pathLike)) return readAllStdin();
-		const normalized = resolvePath('/', rawPath);
+		if (typeof pathLike === 'number') throw makeNodeError('EBADF', 'read', rawPath);
+		const normalized = lookupPath(rawPath, 'open');
 		if (files.has(normalized)) return files.get(normalized)!;
 		if (directories.has(normalized)) throw makeNodeError('EISDIR', 'read', rawPath);
 		throw makeNodeError('ENOENT', 'open', rawPath);
@@ -439,13 +481,31 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		return readStdinLine();
 	}
 
+	function fileBytes(data: string | ArrayBufferView, option?: EncodingOption) {
+		if (typeof data === 'string') return Buffer.from(data, resolveEncoding(option) ?? 'utf8');
+		if (!ArrayBuffer.isView(data)) {
+			throw Object.assign(
+				new TypeError('File data must be a string or an ArrayBuffer view'),
+				{
+					code: 'ERR_INVALID_ARG_TYPE'
+				}
+			);
+		}
+		return Buffer.from(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+	}
+
 	function writeFileSync(
 		pathLike: string | number | URL,
-		data: string | Uint8Array,
+		data: string | ArrayBufferView,
 		encodingOption?: EncodingOption
 	) {
 		const rawPath = toFileString(pathLike);
-		if (pathLike === 0) throw makeNodeError('EBADF', 'write', rawPath);
+		if (typeof pathLike === 'number') {
+			if (pathLike !== 1 && pathLike !== 2) throw makeNodeError('EBADF', 'write', rawPath);
+			const bytes = fileBytes(data, encodingOption);
+			options.writeFileOutput(pathLike, bytes);
+			return;
+		}
 		const path = rawPath.replaceAll('\\', '/');
 		const parts = path.split('/').filter(Boolean);
 		const name = parts.pop();
@@ -463,17 +523,32 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		}
 		const normalized = parent === '/' ? '/' + name : parent + '/' + name;
 		if (directories.has(normalized)) throw makeNodeError('EISDIR', 'open', rawPath);
-		const encoding = resolveEncoding(encodingOption) || 'utf8';
-		files.set(
-			normalized,
-			typeof data === 'string' ? Buffer.from(data, encoding) : Buffer.from(data)
-		);
+		const flag = typeof encodingOption === 'object' ? (encodingOption?.flag ?? 'w') : 'w';
+		const previous = files.get(normalized);
+		if (!/^(?:w[x]?|a[xs]?|[x]?[wa]|sa|r[s]?|sr)\+?$/.test(flag)) {
+			throw makeNodeError('ERR_INVALID_ARG_VALUE', 'open', rawPath);
+		}
+		if (previous !== undefined && flag.includes('x'))
+			throw makeNodeError('EEXIST', 'open', rawPath);
+		if (flag.includes('r') && previous === undefined)
+			throw makeNodeError('ENOENT', 'open', rawPath);
+		if (flag.includes('r') && !flag.includes('+'))
+			throw makeNodeError('EBADF', 'write', rawPath);
+		const bytes = fileBytes(data, encodingOption);
+		const existing =
+			previous === undefined ? undefined : (encodeFileResult(previous, null) as Buffer);
+		if (existing && flag.includes('a')) files.set(normalized, Buffer.concat([existing, bytes]));
+		else if (existing && flag.includes('r'))
+			files.set(normalized, Buffer.concat([bytes, existing.subarray(bytes.length)]));
+		else files.set(normalized, bytes);
 	}
 
 	function existsSync(pathLike: string | number | URL) {
+		if (typeof pathLike === 'number') return false;
 		try {
-			const normalized = resolvePath('/', toFileString(pathLike));
-			return isStdin(pathLike) || directories.has(normalized) || files.has(normalized);
+			if (isStdin(pathLike)) return true;
+			const normalized = lookupPath(toFileString(pathLike), 'access');
+			return directories.has(normalized) || files.has(normalized);
 		} catch {
 			return false;
 		}
@@ -481,7 +556,7 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 
 	function statSync(pathLike: string | number | URL) {
 		const stdin = isStdin(pathLike);
-		const directory = !stdin && directories.has(resolvePath('/', toFileString(pathLike)));
+		const directory = !stdin && directories.has(lookupPath(toFileString(pathLike), 'stat'));
 		const content = directory || stdin ? '' : lookup(pathLike);
 		return {
 			isFile: () => !directory && !stdin,
@@ -491,13 +566,14 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 		};
 	}
 
-	function readdirSync(pathLike: string | number | URL) {
+	type DirectoryOptions = { withFileTypes?: boolean };
+	function readdirSync(pathLike: string | number | URL, options?: DirectoryOptions) {
 		const rawPath = toFileString(pathLike);
 		if (typeof pathLike === 'number')
 			throw Object.assign(new TypeError('Directory paths must be strings or URLs'), {
 				code: 'ERR_INVALID_ARG_TYPE'
 			});
-		const normalized = resolvePath('/', rawPath);
+		const normalized = lookupPath(rawPath, 'scandir');
 		const prefix = normalized === '/' ? '/' : `${normalized.replace(/\/$/, '')}/`;
 		if (!directories.has(normalized)) {
 			throw makeNodeError(files.has(normalized) ? 'ENOTDIR' : 'ENOENT', 'scandir', rawPath);
@@ -508,7 +584,22 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 			const rest = key.slice(prefix.length);
 			if (rest) names.add(rest.split('/', 1)[0]!);
 		}
-		return [...names].sort();
+		const sorted = [...names].sort();
+		if (!options?.withFileTypes) return sorted;
+		return sorted.map((name) => {
+			const directory = directories.has(prefix + name);
+			return {
+				name,
+				parentPath: rawPath,
+				isFile: () => !directory,
+				isDirectory: () => directory,
+				isSymbolicLink: () => false,
+				isBlockDevice: () => false,
+				isCharacterDevice: () => false,
+				isFIFO: () => false,
+				isSocket: () => false
+			};
+		});
 	}
 
 	const promises = {
@@ -516,10 +607,11 @@ function createFsModule(options: BrowserTypeScriptExecutionOptions) {
 			readFileSync(pathLike, encodingOption),
 		writeFile: async (
 			pathLike: string | number | URL,
-			data: string | Uint8Array,
+			data: string | ArrayBufferView,
 			encodingOption?: EncodingOption
 		) => writeFileSync(pathLike, data, encodingOption),
-		readdir: async (pathLike: string | number | URL) => readdirSync(pathLike)
+		readdir: async (pathLike: string | number | URL, options?: DirectoryOptions) =>
+			readdirSync(pathLike, options)
 	};
 
 	return {
@@ -545,7 +637,15 @@ function inspectValue(value: unknown): string {
 	if (value instanceof Error) return value.stack || value.message;
 	if (typeof value === 'undefined') return 'undefined';
 	try {
-		return JSON.stringify(value);
+		const ancestors: object[] = [];
+		return JSON.stringify(value, function (_key, item) {
+			if (typeof item === 'bigint') return `${item}n`;
+			if (!item || typeof item !== 'object') return item;
+			while (ancestors.length && ancestors.at(-1) !== this) ancestors.pop();
+			if (ancestors.includes(item)) return '[Circular]';
+			ancestors.push(item);
+			return item;
+		});
 	} catch {
 		return String(value);
 	}
@@ -581,10 +681,11 @@ function formatConsoleArgs(args: unknown[]) {
 	if (args.length === 1 && typeof args[0] === 'string') return args[0];
 	if (typeof args[0] !== 'string') return args.map(inspectValue).join(' ');
 	let index = 1;
-	const first = args[0].replace(/%[sdifoOj%]/g, (match) => {
+	const first = args[0].replace(/%[csdifoOj%]/g, (match) => {
 		if (match === '%%') return '%';
 		if (index >= args.length) return match;
 		const value = args[index++];
+		if (match === '%c') return '';
 		if (match === '%d' || match === '%i' || match === '%f') {
 			if (match !== '%f' && typeof value === 'bigint') return `${value}n`;
 			let number: number;
@@ -611,7 +712,114 @@ function createConsole(stdout: (chunk: string) => void, stderr: (chunk: string) 
 	};
 }
 
-function createRequire(options: BrowserTypeScriptExecutionOptions) {
+// An exit unwinds guest handlers without entering their catch or finally bodies.
+function addExitGuards(code: string) {
+	if (!/\bexit\b/u.test(code)) return { code, parameter: '' };
+	let parsed: ReturnType<typeof parseGuestBody>;
+	try {
+		parsed = parseGuestBody(code);
+	} catch {
+		return { code, parameter: '' };
+	} // Native execution still handles supported guest syntax.
+	const { statements, offset } = parsed;
+	const edits: { at: number; open?: boolean; text: (parameter: string) => string }[] = [];
+	const names = new Set<string>();
+	const pending: unknown[] = [statements];
+	while (pending.length) {
+		const value = pending.pop();
+		if (!value || typeof value !== 'object') continue;
+		const node = value as {
+			type?: string;
+			name?: string;
+			handler?: { body: { start: number } };
+			finalizer?: { start: number };
+			start: number;
+			end: number;
+			callee?: {
+				type: string;
+				start: number;
+				end: number;
+				object?: { type: string; start: number; end: number };
+				name?: string;
+				computed?: boolean;
+				property?: { name?: string; value?: unknown };
+			};
+			arguments?: { type: string; start: number; end: number }[];
+		};
+		if (node.type === 'Identifier' && node.name) names.add(node.name);
+		if (node.type === 'TryStatement') {
+			for (const block of [node.handler?.body, node.finalizer]) {
+				if (block) edits.push({ at: block.start + 1 - offset, text: (p) => p + '();' });
+			}
+		}
+		if (node.type === 'AwaitExpression') {
+			edits.push({ at: node.start - offset, open: true, text: (p) => p + '.resume(' });
+			edits.push({ at: node.end - offset, text: () => ')' });
+		}
+		if (node.type === 'CallExpression' && node.callee) {
+			const callee = node.callee;
+			const name =
+				callee.type === 'Identifier'
+					? callee.name
+					: callee.computed
+						? callee.property?.value
+						: callee.property?.name;
+			if (
+				typeof name === 'string' &&
+				[
+					'then',
+					'catch',
+					'finally',
+					'setTimeout',
+					'setInterval',
+					'queueMicrotask'
+				].includes(name)
+			) {
+				if (
+					callee.type === 'MemberExpression' &&
+					callee.object &&
+					callee.object.type !== 'Super'
+				) {
+					edits.push({
+						at: callee.object.start - offset,
+						open: true,
+						text: (p) => p + '.receiver('
+					});
+					edits.push({
+						at: callee.object.end - offset,
+						text: () => ',' + JSON.stringify(name) + ')'
+					});
+				} else if (callee.type === 'Identifier') {
+					edits.push({
+						at: callee.start - offset,
+						open: true,
+						text: (p) => p + '.scheduled('
+					});
+					edits.push({ at: callee.end - offset, text: () => ')' });
+				}
+			}
+		}
+		for (const child of Object.values(value)) pending.push(child);
+	}
+	if (!edits.length) return { code, parameter: '' };
+	let parameter = '__wasmCheckExit';
+	while (names.has(parameter) || code.includes(parameter)) parameter += '_';
+	// Outer wrappers must open first and close last when nodes have identical bounds.
+	const ordered = edits
+		.map((edit, order) => ({ ...edit, order }))
+		.sort(
+			(a, b) =>
+				b.at - a.at ||
+				Number(Boolean(b.open)) - Number(Boolean(a.open)) ||
+				(a.open ? b.order - a.order : a.order - b.order)
+		);
+	for (const edit of ordered) {
+		code = code.slice(0, edit.at) + edit.text(parameter) + code.slice(edit.at);
+	}
+	return { code, parameter };
+}
+
+function createRequire(options: GuestRuntimeOptions, requestExit: (code: number) => never) {
 	const fsModule = createFsModule(options);
 	const pathModule = {
 		basename,
@@ -623,11 +831,48 @@ function createRequire(options: BrowserTypeScriptExecutionOptions) {
 		sep: '/',
 		delimiter: ':'
 	};
+	let exitCode: number | undefined;
 	const processModule = {
 		argv: ['node', options.activePath || 'main.js', ...(options.args || [])],
-		env: { ...(options.env || {}) },
-		exit(code = 0) {
-			throw new ProcessExit(Number(code) || 0);
+		env: new Proxy(
+			{ ...options.env },
+			{
+				set(target, key, value) {
+					if (typeof key === 'symbol' || typeof value === 'symbol')
+						throw new TypeError('Cannot convert a Symbol value to a string');
+					return Reflect.defineProperty(target, key, {
+						value: String(value),
+						configurable: true,
+						enumerable: true,
+						writable: true
+					});
+				}
+			}
+		),
+		get exitCode(): number | undefined {
+			return exitCode;
+		},
+		set exitCode(value: unknown) {
+			if (value == null) {
+				exitCode = undefined;
+				return;
+			}
+			const number = typeof value === 'string' && value !== '' ? Number(value) : value;
+			if (typeof number !== 'number' || (typeof value === 'string' && Number.isNaN(number))) {
+				throw Object.assign(new TypeError('exitCode must be an integer'), {
+					code: 'ERR_INVALID_ARG_TYPE'
+				});
+			}
+			if (!Number.isSafeInteger(number)) {
+				throw Object.assign(new RangeError('exitCode must be a safe integer'), {
+					code: 'ERR_OUT_OF_RANGE'
+				});
+			}
+			exitCode = number | 0;
+		},
+		exit(code?: number): never {
+			if (code != null) processModule.exitCode = code;
+			return requestExit(processModule.exitCode ?? 0);
 		},
 		cwd: () => '/',
 		platform: 'browser',
@@ -658,18 +903,98 @@ export async function executeBrowserTypeScriptArtifact(
 	artifact: BrowserTypeScriptArtifact,
 	options: BrowserTypeScriptExecutionOptions = {}
 ): Promise<BrowserTypeScriptExecutionResult> {
+	const termination: { request?: ProcessExit } = {};
+	let signalExit!: () => void;
+	const exited = new Promise<void>((resolve) => {
+		signalExit = resolve;
+	});
 	let stdout = '';
 	let stderr = '';
-	const writeStdout = (chunk: string) => {
-		stdout += chunk;
-		options.stdout?.(chunk);
+	const decoders = {
+		stdout: new TextDecoder('utf-8', { ignoreBOM: true }),
+		stderr: new TextDecoder('utf-8', { ignoreBOM: true })
 	};
-	const writeStderr = (chunk: string) => {
-		stderr += chunk;
-		options.stderr?.(chunk);
+	const append = (stream: 'stdout' | 'stderr', text: string) => {
+		if (!text || termination.request) return;
+		if (stream === 'stdout') stdout += text;
+		else stderr += text;
+		options[stream]?.(text);
+	};
+	const writeStdout = (text: string) => append('stdout', decoders.stdout.decode() + text);
+	const writeStderr = (text: string) => append('stderr', decoders.stderr.decode() + text);
+	const writeFileOutput = (fd: number, bytes: Uint8Array) => {
+		if (termination.request) return;
+		const stream = fd === 1 ? 'stdout' : 'stderr';
+		append(stream, decoders[stream].decode(bytes, { stream: true }));
+	};
+	const finish = (exitCode: number) => {
+		writeStdout('');
+		writeStderr('');
+		return { exitCode, stdout, stderr };
 	};
 	const localConsole = createConsole(writeStdout, writeStderr);
-	const { require, processModule } = createRequire(options);
+	const checkExit = () => {
+		if (termination.request) throw termination.request;
+	};
+	checkExit.resume = (value: unknown) => {
+		checkExit();
+		return value;
+	};
+	const wrapCallback = (value: unknown) => {
+		if (typeof value !== 'function') return value;
+		function propagate(error: unknown) {
+			if (!termination.request || error !== termination.request) throw error;
+		}
+		return function (this: unknown, ...args: unknown[]) {
+			if (termination.request) return;
+			try {
+				const result = Reflect.apply(value, this, args);
+				return result instanceof Promise ? result.catch(propagate) : result;
+			} catch (error) {
+				propagate(error);
+			}
+		};
+	};
+	const callbackCounts = new Map<Function, number>([
+		[Promise.prototype.then, 2],
+		[Promise.prototype.catch, 1],
+		[Promise.prototype.finally, 1],
+		[globalThis.setTimeout, 1],
+		[globalThis.setInterval, 1],
+		[globalThis.queueMicrotask, 1]
+	]);
+	checkExit.scheduled = (fn: unknown, receiver?: unknown) => {
+		if (typeof fn !== 'function') return fn;
+		const count = callbackCounts.get(fn) ?? 0;
+		return (...args: unknown[]) => {
+			for (let index = 0; index < count && index < args.length; index++) {
+				args[index] = wrapCallback(args[index]);
+			}
+			return Reflect.apply(fn, receiver, args);
+		};
+	};
+	checkExit.receiver = (receiver: Record<string, unknown> | null | undefined, name: string) => {
+		if (receiver == null) return receiver;
+		return { [name]: checkExit.scheduled(receiver[name], receiver) };
+	};
+	const { require, processModule } = createRequire(
+		{
+			...options,
+			writeFileOutput,
+			stdout: writeStdout,
+			stderr: writeStderr,
+			stdin: () => (termination.request ? null : (options.stdin?.() ?? null))
+		},
+		(code) => {
+			if (!termination.request) {
+				writeStdout('');
+				writeStderr('');
+				termination.request = new ProcessExit(code);
+				signalExit();
+			}
+			throw termination.request;
+		}
+	);
 	const module = { exports: {} };
 	const dirnameValue = dirname(options.activePath || artifact.fileName);
 	const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
@@ -687,7 +1012,9 @@ export async function executeBrowserTypeScriptArtifact(
 			'__filename',
 			'__dirname'
 		];
-		const body = `${artifact.javascript}\n//# sourceURL=${artifact.fileName}`;
+		const guarded = addExitGuards(artifact.javascript);
+		if (guarded.parameter) injectedParameters.push(guarded.parameter);
+		const body = `${guarded.code}\n//# sourceURL=${artifact.fileName}`;
 		let execute: (...values: unknown[]) => Promise<unknown>;
 		try {
 			// Keep the native fast path and grammar for programs whose bindings
@@ -701,7 +1028,7 @@ export async function executeBrowserTypeScriptArtifact(
 			);
 		}
 		options.onReady?.();
-		await execute(
+		const execution = execute(
 			require,
 			module,
 			module.exports,
@@ -709,16 +1036,33 @@ export async function executeBrowserTypeScriptArtifact(
 			localConsole,
 			Buffer,
 			options.activePath || artifact.fileName,
-			dirnameValue
+			dirnameValue,
+			...(guarded.parameter ? [checkExit] : [])
 		);
-		return { exitCode: 0, stdout, stderr };
+		await Promise.race([execution, exited]);
+		checkExit();
+		return finish(processModule.exitCode ?? 0);
 	} catch (error) {
-		if (error instanceof ProcessExit) {
-			return { exitCode: error.code, stdout, stderr };
+		if (termination.request) {
+			return finish(termination.request.code);
 		}
 		const message = error instanceof Error ? error.stack || error.message : String(error);
-		writeStderr(`${message}\n`);
-		return { exitCode: 1, stdout, stderr };
+		const escapedName = artifact.fileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		const frame = new RegExp('([(@\\s])' + escapedName + ':(\\d+):(\\d+)(?=\\)?$)', 'u');
+		const stack = message
+			.split('\n')
+			.map((line, index) =>
+				index === 0
+					? line
+					: line.replace(
+							frame,
+							(_match, prefix: string, number: string, column: string) =>
+								`${prefix}${artifact.fileName}:${Math.max(1, Number(number) - 2)}:${column}`
+						)
+			)
+			.join('\n');
+		writeStderr(`${stack}\n`);
+		return finish(1);
 	}
 }
 
