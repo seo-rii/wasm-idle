@@ -18,6 +18,7 @@ interface PostgresqlProtocolMessage {
 	name: string;
 	fields?: unknown[];
 	chunk?: Uint8Array;
+	binary?: boolean;
 	message?: string;
 	severity?: string;
 	detail?: string;
@@ -162,6 +163,7 @@ function formatServerMessage(message: PostgresqlProtocolMessage) {
 function renderMessages(messages: PostgresqlProtocolMessage[]) {
 	const chunks: string[] = [];
 	let error: PostgresqlProtocolMessage | null = null;
+	let binaryCopy = false;
 	for (const message of messages) {
 		switch (message.name) {
 			case 'rowDescription':
@@ -172,8 +174,20 @@ function renderMessages(messages: PostgresqlProtocolMessage[]) {
 			case 'dataRow':
 				chunks.push(`${(message.fields || []).map(value => sqlField(stringifyCell(value))).join('\t')}\n`);
 				break;
+			case 'copyOutResponse':
+				binaryCopy = Boolean(message.binary);
+				if (binaryCopy) chunks.push('\\x');
+				break;
+			case 'copyDone':
+				if (binaryCopy) chunks.push('\n');
+				binaryCopy = false;
+				break;
 			case 'copyData':
-				if (message.chunk) chunks.push(decoder.decode(message.chunk));
+				if (message.chunk) {
+					chunks.push(binaryCopy
+						? Array.from(message.chunk, byte => byte.toString(16).padStart(2, '0')).join('')
+						: decoder.decode(message.chunk));
+				}
 				break;
 			case 'notice':
 				chunks.push(`${formatServerMessage(message)}\n`);
