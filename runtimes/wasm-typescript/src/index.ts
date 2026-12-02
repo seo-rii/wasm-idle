@@ -663,10 +663,11 @@ function formatConsoleArgs(args: unknown[]) {
 	if (args.length === 1 && typeof args[0] === 'string') return args[0];
 	if (typeof args[0] !== 'string') return args.map(inspectValue).join(' ');
 	let index = 1;
-	const first = args[0].replace(/%[sdifoOj%]/g, (match) => {
+	const first = args[0].replace(/%[csdifoOj%]/g, (match) => {
 		if (match === '%%') return '%';
 		if (index >= args.length) return match;
 		const value = args[index++];
+		if (match === '%c') return '';
 		if (match === '%d' || match === '%i' || match === '%f') {
 			if (match !== '%f' && typeof value === 'bigint') return `${value}n`;
 			let number: number;

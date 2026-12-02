@@ -389,6 +389,17 @@ it('keep object fields when logging circular references', async () => {
 	expect(result.exitCode).toBe(0);
 });
 
+it('consume console style arguments in formatted output', async () => {
+	const compiled = await compileTypeScript({
+		code: "console.log('%cvalue=%s', 'color:red','ok');",
+		language: 'javascript',
+		fileName: 'lesson.cjs'
+	});
+	expect(compiled.diagnostics).toEqual([]);
+	const result = await executeBrowserTypeScriptArtifact(compiled.artifact!, {});
+	expect(result).toEqual({ stdout: 'value=ok\n', stderr: '', exitCode: 0 });
+});
+
 it('streams descriptor bytes separately and flushes incomplete UTF-8 at exit', async () => {
 	const compiled = await compileTypeScript({
 		language: 'javascript',
