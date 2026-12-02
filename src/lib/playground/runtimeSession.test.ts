@@ -191,3 +191,26 @@ describe('language runtime session ownership', () => {
 		await expect(session.selectLanguage('PYTHON3')).rejects.toThrow(/disposed/);
 	});
 });
+
+it('keeps foreground leases while another binding prewarms a different language', async () => {
+	vi.stubGlobal('window', {
+		requestIdleCallback: (callback: () => void) => setTimeout(callback, 0),
+		cancelIdleCallback: clearTimeout
+	});
+	vi.stubGlobal('document', { visibilityState: 'visible' });
+	vi.stubGlobal('navigator', {});
+	const session = createRuntimeSession('/runtime', { prewarm: true });
+	try {
+		const first = await session.createBinding().load('PYTHON3');
+		const other = session.createBinding();
+		expect(await other.prewarm?.('RUBY')).toBe(true);
+		expect(session.getCacheStats().language).toBe('PYTHON3');
+		await expect(first.run('', false)).resolves.toBe(true);
+		await other.load('RUBY');
+		expect(session.getCacheStats().language).toBe('RUBY');
+		await expect(first.run('', false)).rejects.toThrow(/disposed/);
+	} finally {
+		await session.dispose();
+		vi.unstubAllGlobals();
+	}
+});
