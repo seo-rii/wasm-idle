@@ -1,1 +1,1 @@
-export const WASM_WAT_ASSET_VERSION = '2d8e9de0a5880335';
+export const WASM_WAT_ASSET_VERSION = 'cef664a86e87286f';
