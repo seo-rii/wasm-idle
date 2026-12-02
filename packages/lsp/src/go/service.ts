@@ -50,7 +50,7 @@ const severityFor = (severity: GoCompilerDiagnostic['severity']): 1 | 2 | 3 =>
 	severity === 'warning' ? 2 : severity === 'other' ? 3 : 1;
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 const diagnosticFor = (diagnostic: GoCompilerDiagnostic, lines: string[]): LspDiagnostic => {
 	const line = Math.max(0, Number(diagnostic.lineNumber || 1) - 1);
 	const bytes = encoder.encode(lines[line] ?? '');
