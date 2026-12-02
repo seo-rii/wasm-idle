@@ -89,12 +89,16 @@ function getLuaFactory(wasmUrl?: string) {
 function parseLuaDiagnostic(error: unknown, fileName: string): BrowserLuaDiagnostic {
 	const rawMessage = error instanceof Error ? error.message : String(error);
 	const cleanMessage = rawMessage.replace(/^Error:\s*/u, '').trim();
-	const match = /^([^\n]+):(\d+):\s*([\s\S]*)$/u.exec(cleanMessage);
+	// Lua shortens long source names when it renders a diagnostic.
+	const detail = cleanMessage.startsWith(fileName + ':')
+		? cleanMessage.slice(fileName.length + 1)
+		: cleanMessage.replace(/^.+?:(?=\d+:\s)/u, '');
+	const match = /^(\d+):\s*([\s\S]*)$/u.exec(detail);
 	return {
-		fileName: match?.[1] || fileName,
-		lineNumber: Number(match?.[2] || 1),
+		fileName,
+		lineNumber: Number(match?.[1] || 1),
 		severity: 'error',
-		message: (match?.[3] || cleanMessage || rawMessage).trim()
+		message: (match?.[2] || cleanMessage || rawMessage).trim()
 	};
 }
 
