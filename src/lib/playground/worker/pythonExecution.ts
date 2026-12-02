@@ -188,10 +188,11 @@ def __wasm_idle_make_execution_helpers(image_source, max_entries=8, max_bytes=41
             # Execute the original guard in the same namespace as the legacy debug/Hy path.
             # The fixed image hook is compiled only once, not parsed with every user run.
             execute(image_code, image_scope, image_scope)
-            key = (source, filename, flags, -1)
+            absolute_filename = os.path.abspath(filename)
+            key = (source, absolute_filename, flags, -1)
             compiled = code_cache.get(key)
             if compiled is None:
-                compiled = compile_source(source, filename, "exec", flags=flags, dont_inherit=True)
+                compiled = compile_source(source, absolute_filename, "exec", flags=flags, dont_inherit=True)
                 # This budget accounts source strings and serialized code, not total Wasm heap.
                 weight = sys.getsizeof(source) + sys.getsizeof(filename) + len(marshal.dumps(compiled))
                 code_cache.put(key, compiled, weight)
