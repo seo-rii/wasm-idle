@@ -356,6 +356,57 @@ describe('Clang profiled sysroot consumption', () => {
 		assert.equal(startup.installCompatibility.mock.calls.length, 0);
 	});
 
+	it.each(['single C++', 'mixed C/C++', 'C then C++'])(
+		'preserves a workspace override and restores the C++ add-on file in a %s build',
+		async (scenario) => {
+			const path = 'include/c++/v1/vector';
+			const text = new TextEncoder();
+			const files = new Map<string, Uint8Array>();
+			const system = text.encode('bundled vector');
+			const user = 'workspace vector';
+			startup.untar.mockImplementation((archive, fs) => {
+				if (archive === cppArchive) fs.addFile(path, system);
+			});
+			const runtime = new ArtifactRuntime({ runtimeBaseUrl, manifest: profileManifest });
+			await runtime.ready;
+			Object.assign(runtime.memfs, {
+				addFile: (file: string, bytes: Uint8Array) => files.set(file, bytes),
+				hasFile: (file: string) => files.has(file),
+				getFileContents: (file: string) => files.get(file),
+				setFile: (file: string, bytes: Uint8Array) => files.set(file, bytes),
+				removeFile: (file: string) => files.delete(file)
+			});
+			runtime.cacheTranslationUnits = false;
+			let expected = user;
+			runtime.run = vi.fn(async (_module, _out, executable, ...args) => {
+				if (executable === 'clang') {
+					assert.equal(new TextDecoder().decode(files.get(path)), expected);
+				} else if (executable === 'wasm-ld') {
+					files.set(
+						args[args.indexOf('-o') + 1],
+						Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)
+					);
+				}
+				return null;
+			});
+			const override = { path, content: user };
+			if (scenario === 'C then C++') {
+				await runtime.compileArtifact('int main() {}', {
+					language: 'C',
+					workspaceFiles: [override]
+				});
+				assert(!startup.readBuffer.mock.calls.some(([url]) => url === cppAddonUrl));
+			}
+			const siblings =
+				scenario === 'mixed C/C++' ? [{ path: 'helper.c', content: 'int helper;' }] : [];
+			await runtime.compileArtifact('int main() {}', {
+				workspaceFiles: [...siblings, override]
+			});
+			expected = 'bundled vector';
+			await runtime.compileArtifact('int main() {}', { workspaceFiles: siblings });
+		}
+	);
+
 	it('waits for C++ parent directories before installing GCC compatibility headers', async () => {
 		const directories = new Set<string>();
 		startup.untar.mockImplementation((bytes: Uint8Array, memfs: Clang['memfs']) => {

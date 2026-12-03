@@ -36,7 +36,6 @@ export default class ArtifactRuntime extends Runtime {
 	private minimalLink = false;
 	private memoryLimit?: number;
 	private linked?: LinkedArtifact;
-	private readonly mountedWorkspace = new Map<string, Uint8Array | undefined>();
 
 	private invalidateArtifact() {
 		this.linked = undefined;
