@@ -509,6 +509,17 @@ describe('compile-only x86-64 Clang host', () => {
 		} finally { compiler.dispose(); }
 	});
 
+	it('requires an array when workspace files are supplied', async () => {
+		const compiler = await createCrossClangCompiler(bundle().options);
+		try {
+			for (const files of ['', false, 0, 42, null, {}]) {
+				expect(() => compiler.compile({ code: '', files } as never)).toThrow('files must be an array');
+			}
+			expect(() => compiler.compile({ code: '', files: Array(1025) })).toThrow('workspace exceeds');
+			expect(compiler.compile({ code: '', files: [] }).exitCode).toBe(0);
+		} finally { compiler.dispose(); }
+	});
+
 	it('rejects target overrides, unsafe workspace paths, collisions, and oversized inputs before execution', async () => {
 		const compiler = await createCrossClangCompiler(bundle().options);
 		try {
