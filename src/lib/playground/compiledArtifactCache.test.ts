@@ -137,6 +137,20 @@ describe('compiled artifact cache', () => {
 		assert.notEqual(clangCompileKey('https://assets/v2/clang/', 1024, request), key);
 		assert.notEqual(clangCompileKey('https://assets/v1/clang/', 512, request), key);
 	});
+	it.each(['./inc/v.h', 'inc//v.h', 'inc/../v.h', 'inc\\v.h'])(
+		'keeps the order of duplicate compiler paths for %s',
+		(alias) => {
+			const files = [
+				{ path: 'inc/v.h', content: '#define X 1' },
+				{ path: alias, content: '#define X 2' }
+			];
+			const key = (workspaceFiles: typeof files) =>
+				clangCompileKey('runtime', 1024, { ...request, workspaceFiles });
+			const cache = new CompiledArtifactCache();
+			cache.set(key(files), artifact());
+			assert.equal(cache.get(key(files.toReversed())), undefined);
+		}
+	);
 	it('normalizes workspace file order but not contents', () => {
 		const files = [
 			{ path: 'a.h', content: 'a' },
