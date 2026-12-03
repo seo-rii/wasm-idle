@@ -307,12 +307,13 @@ function compilePlan(request: CrossClangCompileRequest, manifest: CrossClangMani
 	if (!standards.includes(standard)) throw new Error('Unsupported cross Clang language standard');
 	const fileName = emit === 'assembly' ? 'program.s' : emit === 'object' ? 'program.o' : 'program.elf';
 	const main = language === 'c' ? 'main.c' : 'main.cpp';
-	const extraFiles = request.files;
-	if (extraFiles && (!Array.isArray(extraFiles) || extraFiles.length > 1024)) throw new Error('Cross Clang workspace exceeds its limit');
+	const { files: extraFiles = [] } = request;
+	if (!Array.isArray(extraFiles)) throw new TypeError('Cross Clang files must be an array');
+	if (extraFiles.length > 1024) throw new Error('Cross Clang workspace exceeds its limit');
 	const code = workspaceBuffer(source, maxWorkspaceBytes);
 	let remaining = maxWorkspaceBytes - code.byteLength;
 	const files = [{ path: main, contents: code }];
-	for (const file of extraFiles ?? []) {
+	for (const file of extraFiles) {
 		const path = relativePath(file.path);
 		if (path === fileName || path.startsWith(`${fileName}/`)) throw new Error('Cross Clang output path is reserved');
 		const contents = workspaceBuffer(file.contents, remaining);

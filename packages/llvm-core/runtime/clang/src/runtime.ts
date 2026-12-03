@@ -228,6 +228,8 @@ class Clang {
 	private pchFingerprint?: Promise<
 		{ compiler: string; sysroot: string[]; runtimeHeaders: string } | undefined
 	>;
+	// Original file contents underneath the current artifact workspace snapshot.
+	protected readonly mountedWorkspace = new Map<string, Uint8Array | undefined>();
 	private workspaceOverridesSystemHeaders = false;
 	private simdCompatibility = false;
 
@@ -334,7 +336,10 @@ class Clang {
 				`Untarring ${addonUrl}`,
 				Promise.resolve().then(() => {
 					this.signal?.throwIfAborted();
-					return untar(buffer, this.memfs);
+					return untar(buffer, {
+						addDirectory: (path) => this.memfs.addDirectory(path),
+						addFile: (path, bytes) => this.installSysrootFile(path, bytes)
+					});
 				})
 			);
 			this.signal?.throwIfAborted();
@@ -379,10 +384,14 @@ class Clang {
 		});
 		await installClangCppHeaders(
 			{
-				readFile: (path) =>
-					this.memfs.hasFile(path)
-						? this.memfs.getFileContents(path.replace(/^\/+/, ''))
-						: null,
+				readFile: (path) => {
+					const normalized = path.replace(/^\/+/, '');
+					if (this.mountedWorkspace.has(normalized))
+						return this.mountedWorkspace.get(normalized) ?? null;
+					return this.memfs.hasFile(normalized)
+						? this.memfs.getFileContents(normalized)
+						: null;
+				},
 				mkdirTree: (path) => this.memfs.addDirectory(path.replace(/^\/+/, '')),
 				writeFile: (path, contents) => this.installRuntimeHeader(path, contents)
 			},
@@ -390,9 +399,22 @@ class Clang {
 		);
 	}
 
+	private installSysrootFile(path: string, contents: Uint8Array): void {
+		// A lazy add-on may arrive after user files are mounted. Preserve the visible
+		// override, and restore the newly installed system file when the override goes away.
+		if (this.mountedWorkspace.size) {
+			const normalized = normalizeWorkspacePath(path);
+			if (this.mountedWorkspace.has(normalized)) {
+				this.mountedWorkspace.set(normalized, Uint8Array.from(contents));
+				return;
+			}
+		}
+		this.memfs.addFile(path, contents);
+	}
+
 	private installRuntimeHeader(path: string, contents: Uint8Array): void {
 		const normalized = path.replace(/^\/+/, '');
-		this.memfs.addFile(normalized, contents);
+		this.installSysrootFile(normalized, contents);
 		this.runtimeHeaders.set(normalized, Uint8Array.from(contents));
 	}
 

@@ -1,3 +1,4 @@
+import { normalizeClangWorkspacePath } from './lldbSourcePath';
 import type { BrowserClangArtifact, BrowserClangCompileRequest } from '@wasm-idle/llvm-core/clang';
 import type { CompilerDiagnostic } from '@wasm-idle/llvm-core/clang';
 
@@ -94,7 +95,7 @@ export function clangCompileKey(
 	languageSysroots = false
 ) {
 	return JSON.stringify([
-		'wasm-idle/clang-cache-v3',
+		'wasm-idle/clang-cache-v4',
 		runtimeBaseUrl,
 		maxAssetBytes,
 		languageSysroots,
@@ -105,6 +106,9 @@ export function clangCompileKey(
 		request.cVersion,
 		request.cppVersion,
 		request.maxWasmMemoryBytes,
-		[...(request.workspaceFiles || [])].sort((a, b) => a.path.localeCompare(b.path))
+		// Stable sorting preserves mount order for aliases of the same compiler path.
+		(request.workspaceFiles ?? [])
+			.map((file) => ({ ...file, path: normalizeClangWorkspacePath(file.path) }))
+			.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
 	]);
 }
