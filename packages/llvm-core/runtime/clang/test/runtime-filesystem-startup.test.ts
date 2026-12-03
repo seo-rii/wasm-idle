@@ -467,6 +467,31 @@ describe('Clang profiled sysroot consumption', () => {
 		assert.equal(override.mock.calls.length, 1);
 	});
 
+	it('keys the active source once and ignores shadowed workspace copies', async () => {
+		const runtime = new ArtifactRuntime({ runtimeBaseUrl, manifest: profileManifest });
+		await runtime.ready;
+		runtime.run = vi.fn(async () => null);
+		const source = 'int main(void) { return 0; } /* active_source_marker */';
+		const options = {
+			language: 'C' as const,
+			activePath: 'src/main.c',
+			workspaceFiles: [
+				{ path: './src/main.c', content: 'shadowed' },
+				{ path: 'value.h', content: '#define VALUE 1' }
+			]
+		};
+		const first = await runtime.compileArtifact(source, options);
+		assert.equal(runtime.lastBuildKey.split('active_source_marker').length - 1, 1);
+
+		options.workspaceFiles[0].content = 'changed shadow';
+		assert.equal((await runtime.compileArtifact(source, options)).wasm, first.wasm);
+		const editedSource = source.replace('0', '1');
+		const edited = await runtime.compileArtifact(editedSource, options);
+		assert.notEqual(edited.wasm, first.wasm);
+		options.workspaceFiles[1].content = '#define VALUE 2';
+		assert.notEqual((await runtime.compileArtifact(editedSource, options)).wasm, edited.wasm);
+	});
+
 	it.each([Clang, ArtifactRuntime])(
 		'selects the source language by filename when a C helper is active in a mixed project',
 		async (Runtime) => {

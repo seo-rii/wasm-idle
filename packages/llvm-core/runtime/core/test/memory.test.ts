@@ -33,4 +33,15 @@ describe('Memory', () => {
 		expect(memory.buffer).toBe(wasmMemory.buffer);
 		expect(memory.read8(65_536)).toBe(42);
 	});
+
+	it('writes byte strings through the last available byte and rejects overflow before writing', () => {
+		const memory = new Memory(new WebAssembly.Memory({ initial: 1 }));
+		const end = memory.u8.length;
+		const bytes = '\x00\xff\u0101\u{1f642}';
+		expect(memory.write(end - 5, bytes)).toBe(5);
+		expect([...memory.u8.subarray(end - 5)]).toEqual([0, 255, 1, 61, 66]);
+		expect(() => memory.write(end - 1, 'ab')).toThrow(RangeError);
+		expect(memory.read8(end - 1)).toBe(66);
+		expect(memory.write(end, '')).toBe(0);
+	});
 });

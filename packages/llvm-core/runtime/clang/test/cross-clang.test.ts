@@ -335,6 +335,21 @@ describe('compile-only x86-64 Clang host', () => {
 			const fd = b.path_open(0, BigInt(wasi.RIGHTS_FD_READ), 0).fd_obj;
 			expect(fd.fd_allocate(0n, 3n)).toBe(wasi.ERRNO_PERM);
 			expect(fd.fd_filestat_set_size(0n)).toBe(wasi.ERRNO_PERM);
+			const tail = fd.fd_pread(3, BigInt(fileSize - 1)).data;
+			expect(tail.buffer).toBe(b.data.buffer);
+			expect([...tail]).toEqual([11]);
+			expect(fd.fd_pread(3, 1n << 63n).data.length).toBe(0);
+			expect(fd.fd_tell().offset).toBe(0n);
+			const guest = new WASI([], [], [fd], { debug: false });
+			const memory = new WebAssembly.Memory({ initial: 1 });
+			guest.initialize({ exports: { memory } });
+			const guestView = new DataView(memory.buffer);
+			guestView.setUint32(0, 32, true);
+			guestView.setUint32(4, 3, true);
+			expect(guest.wasiImport.fd_pread(0, 0, 1, BigInt(fileSize - 1), 16)).toBe(wasi.ERRNO_SUCCESS);
+			expect(guestView.getUint32(16, true)).toBe(1);
+			expect(guestView.getUint8(32)).toBe(11);
+			guestView.setUint8(32, 99);
 			expect(fd.fd_read(fileSize).data).toEqual(new Uint8Array(fileSize).fill(11));
 			expect(a.data).toEqual(new Uint8Array(fileSize).fill(10));
 			checked = true;
@@ -431,9 +446,12 @@ describe('compile-only x86-64 Clang host', () => {
 	it('preserves a leading U+FEFF in a filename and rejects unpaired surrogates', async () => {
 		const compiler = await createCrossClangCompiler(bundle().options);
 		try {
-			const files = ['한.h', '\uFEFF한.h'].map(path => ({ path, contents: '' }));
+			const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+			const files = ['한😀.h', '\uFEFF한😀.h'].map(path => ({ path, contents: '' }));
 			expect(compiler.compile({ code: '', files }).exitCode).toBe(0);
+			for (const { path } of files) expect(encode).not.toHaveBeenCalledWith(path);
 			expect(() => compiler.compile({ code: '', files: [{ path: '\ud800.h', contents: '' }] })).toThrow('path');
+			expect(() => compiler.compile({ code: '', files: [{ path: 'a\udc00.h', contents: '' }] })).toThrow('path');
 		} finally { compiler.dispose(); }
 	});
 
