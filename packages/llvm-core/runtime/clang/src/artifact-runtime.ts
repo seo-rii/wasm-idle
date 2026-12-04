@@ -18,7 +18,7 @@ import { resolveWasmMemoryLimit } from './memory-limit.js';
 const buildRoot = '__wasm_idle_build';
 interface LinkedArtifact {
 	key: string;
-	bytes: Uint8Array;
+	bytes: Uint8Array<ArrayBuffer>;
 	module?: WebAssembly.Module;
 }
 
@@ -262,7 +262,7 @@ export default class ArtifactRuntime extends Runtime {
 			if (!linked.module) {
 				linked.module = await this.hostLogAsync(
 					`Compiling ${this.lastArtifactPath}`,
-					WebAssembly.compile(Uint8Array.from(linked.bytes))
+					WebAssembly.compile(linked.bytes)
 				);
 			}
 			this.wasm = linked.module;

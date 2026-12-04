@@ -64,6 +64,28 @@ describe('verified native Wasm streaming', () => {
 		input.close();
 		expect((await answer(await pending))()).toBe(42);
 	});
+	it('preserves consumed bytes when the producer reuses a chunk buffer', async () => {
+		let input!: ReadableStreamDefaultController<Uint8Array>;
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				input = controller;
+			}
+		});
+		const chunk = new Uint8Array(8);
+		const send = (offset: number) => {
+			if (offset === wasm.length) {
+				chunk.fill(0);
+				input.close();
+				return;
+			}
+			const bytes = wasm.subarray(offset, offset + chunk.length);
+			chunk.set(bytes);
+			input.enqueue(chunk.subarray(0, bytes.length));
+		};
+		send(0);
+		const module = await load(new Response(body), {}, { onProgress: send });
+		expect((await answer(module))()).toBe(42);
+	});
 	it('handles split gzip magic and empty chunks', async () => {
 		const body = new ReadableStream<Uint8Array>({
 			start(c) {
