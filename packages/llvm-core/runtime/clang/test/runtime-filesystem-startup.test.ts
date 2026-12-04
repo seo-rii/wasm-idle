@@ -510,7 +510,12 @@ describe('Clang profiled sysroot consumption', () => {
 				}
 			});
 		const first = await build();
+		const buffer = first.bytes instanceof ArrayBuffer ? first.bytes : first.bytes.buffer;
+		assert.ok(buffer instanceof ArrayBuffer);
+		const original = structuredClone(first.bytes, { transfer: [buffer] });
+		assert.equal(first.bytes.byteLength, 0);
 		const cached = await build();
+		assert.deepEqual(cached.bytes, original);
 		assert.equal(cached.wasm, first.wasm);
 		assert.equal(workspace.mock.calls.length, 2);
 		const override = vi.spyOn(runtime, 'compileLink').mockResolvedValue(first.wasm!);
