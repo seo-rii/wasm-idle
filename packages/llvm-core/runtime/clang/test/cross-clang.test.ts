@@ -569,7 +569,7 @@ describe('compile-only x86-64 Clang host', () => {
 		expect(cancelled.sort()).toEqual(['clang.wasm', 'sysroot.tar']);
 	});
 
-	it('rejects promptly during module preparation and prevents the next compile', async () => {
+	it('starts both tool compiles before either settles and rejects promptly on abort', async () => {
 		const fixture = bundle(), controller = new AbortController();
 		const compile = WebAssembly.compile.bind(WebAssembly);
 		let started!: () => void, resume!: () => void;
@@ -585,7 +585,7 @@ describe('compile-only x86-64 Clang host', () => {
 		controller.abort();
 		try {
 			await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-			expect(compiling).toHaveBeenCalledTimes(1);
+			expect(compiling).toHaveBeenCalledTimes(2);
 		} finally { resume(); }
 	});
 

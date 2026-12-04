@@ -1,6 +1,6 @@
 import { verifyRuntimeAssetIntegrity, requestPreparedRuntimeWasmModule } from '@wasm-idle/core';
 import {
-	compilePinnedTools, createToolHost, invalid, LlvmToolHostError, tools,
+	compilePinnedTool, createToolHost, invalid, LlvmToolHostError, tools,
 	type CreateLlvmToolHostOptions, type CreateLlvmToolHostFromServicesOptions, type LlvmToolHost
 } from './tool-host-execution.js';
 
@@ -24,7 +24,9 @@ export function createLlvmToolHost(options: CreateLlvmToolHostOptions): Promise<
 			try { await verifyRuntimeAssetIntegrity({ asset: tool.executable, bytes: tool.bytes, expected: tool.sha256 }); }
 			catch (cause) { throw new LlvmToolHostError('INTEGRITY', `Pinned ${tool.executable} failed integrity verification`, { cause }); }
 		}
-		return compilePinnedTools(pinned);
+		const prepared = [];
+		for (const tool of pinned) prepared.push(await compilePinnedTool(tool));
+		return prepared;
 	});
 }
 

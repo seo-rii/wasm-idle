@@ -3,7 +3,7 @@ import { ConsoleStdout, Directory, File, OpenDirectory, OpenFile, PreopenDirecto
 import untar from '../../core/src/tar.js';
 import { readBuffer } from '../../core/src/wasm.js';
 import { CompilerOpenFile, takeCompilerOutput } from './cross-clang-file.js';
-import { compilePinnedTools, createToolHost, type LlvmToolHost } from './tool-host-execution.js';
+import { compilePinnedTool, createToolHost, type LlvmToolHost } from './tool-host-execution.js';
 
 export type CrossClangCpu = 'x86-64' | 'x86-64-v3';
 export type CrossClangEmit = 'executable' | 'object' | 'assembly';
@@ -476,10 +476,10 @@ export async function createCrossClangCompiler(options: CreateCrossClangCompiler
 				}
 			};
 		}
-	}, compilePinnedTools.bind(undefined, [
-		{ executable: 'clang', bytes: clang, sha256: manifest.assets.clang.sha256 },
-		{ executable: 'wasm-ld', bytes: lld, sha256: manifest.assets.lld.sha256 }
-	], signal));
+	}, () => Promise.all([
+		compilePinnedTool({ executable: 'clang', bytes: clang, sha256: manifest.assets.clang.sha256 }, signal),
+		compilePinnedTool({ executable: 'wasm-ld', bytes: lld, sha256: manifest.assets.lld.sha256 }, signal)
+	]));
 	if (signal?.aborted) { host.dispose(); signal.throwIfAborted(); }
 	return {
 		manifest,
