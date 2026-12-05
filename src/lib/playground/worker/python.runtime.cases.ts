@@ -15,6 +15,14 @@ const workerAssets = vi.hoisted(() => ({
 	)
 }));
 const compileBytecode = vi.hoisted(() => vi.fn());
+const sessionKernel = vi.hoisted(() => ({
+	execute: vi.fn(),
+	cancel: vi.fn(),
+	readFile: vi.fn(),
+	listFiles: vi.fn(),
+	writeFiles: vi.fn()
+}));
+const createSessionKernel = vi.hoisted(() => vi.fn());
 const snapshotStore = vi.hoisted(() => new Map<string, Uint8Array>());
 
 vi.mock('$lib/playground/worker/assets', () => workerAssets);
@@ -30,6 +38,7 @@ vi.mock('@wasm-idle/core', async (importOriginal) => ({
 	})
 }));
 vi.mock('./pythonCompile', () => ({ compilePythonBytecode: compileBytecode }));
+vi.mock('./pythonSession', () => ({ createPythonSessionKernel: createSessionKernel }));
 
 afterEach(() => {
 	vi.resetModules();
@@ -41,6 +50,8 @@ afterEach(() => {
 	workerAssets.loadWorkerRuntimeAsset.mockReset();
 	workerAssets.loadWorkerRuntimeModule.mockClear();
 	compileBytecode.mockReset();
+	createSessionKernel.mockReset();
+	for (const method of Object.values(sessionKernel)) method.mockReset();
 	snapshotStore.clear();
 });
 
@@ -650,5 +661,210 @@ describe('Python memory snapshots', () => {
 		expect(restored.runtimeOptions[0]).not.toHaveProperty('_loadSnapshot');
 		expect(snapshotStore.has(key)).toBe(false);
 		expect(restored.postMessage).toHaveBeenCalledWith({ load: true, pythonSnapshotKey: key });
+	});
+});
+
+describe('Python session dispatch', () => {
+	const bridged = { baseUrl: 'https://assets.example.test/python/', useAssetBridge: true };
+	const session = (postMessage: ReturnType<typeof vi.fn>) =>
+		postMessage.mock.calls.flatMap(([message]) => (message.session ? [message.session] : []));
+
+	async function createSessionHarness() {
+		createSessionKernel.mockReturnValue(sessionKernel);
+		const harness = await createRuntimeHarness();
+		await harness.onmessage({ data: { load: true, assets: bridged } });
+		harness.postMessage.mockClear();
+		return harness;
+	}
+
+	it('prepares the workspace and packages, then forwards cell output and the result', async () => {
+		const { onmessage, postMessage, pyodide } = await createSessionHarness();
+		const interrupt = new SharedArrayBuffer(1);
+		sessionKernel.execute.mockImplementation(async (request) => {
+			await request.prepare();
+			request.onStart();
+			request.onStream('stderr', 'warning');
+			request.onDisplay({ type: 'display_data', data: { 'text/html': '<b>x</b>' }, metadata: {} });
+			// An interrupt that lands as the cell finishes must not reach the next request.
+			new Uint8Array(interrupt)[0] = 2;
+			return { status: 'ok', error: null };
+		});
+		await onmessage({
+			data: {
+				session: {
+					id: 7,
+					type: 'execute',
+					code: 'import demo',
+					executionCount: 3,
+					stdin: 'typed',
+					maxDisplayBytes: 99,
+					interrupt,
+					workspaceFiles: [
+						{ path: 'helper.py', content: 'import other' },
+						{ path: 'data.csv', content: 'import nothing' }
+					]
+				}
+			}
+		});
+		expect(createSessionKernel).toHaveBeenCalledExactlyOnceWith(pyodide, {
+			installFlushHooks: expect.any(Function)
+		});
+		expect(sessionKernel.execute).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				code: 'import demo',
+				executionCount: 3,
+				stdin: 'typed',
+				maxDisplayBytes: 99
+			})
+		);
+		expect(pyodide.setInterruptBuffer).toHaveBeenCalledOnce();
+		expect(pyodide.FS.writeFile.mock.calls).toEqual([
+			['helper.py', 'import other'],
+			['data.csv', 'import nothing']
+		]);
+		// Only Python sources are scanned for packages.
+		expect(pyodide.loadPackagesFromImports).toHaveBeenCalledExactlyOnceWith(
+			'import demo\nimport other'
+		);
+		expect(session(postMessage)).toEqual([
+			{ id: 7, event: 'started' },
+			{ id: 7, event: 'stream', name: 'stderr', text: 'warning' },
+			{
+				id: 7,
+				event: 'display',
+				type: 'display_data',
+				data: { 'text/html': '<b>x</b>' },
+				metadata: {}
+			},
+			{ id: 7, done: { status: 'ok', error: null } }
+		]);
+		expect(new Uint8Array(interrupt)[0]).toBe(0);
+		// The ordinary run path was not involved.
+		expect(pyodide.runPythonAsync).not.toHaveBeenCalled();
+		expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ results: true }));
+
+		// The kernel, and with it the namespace, is created once per worker.
+		sessionKernel.execute.mockResolvedValue({ status: 'error', error: { ename: 'E' } });
+		await onmessage({
+			data: { session: { id: 8, type: 'execute', code: '1', executionCount: 4, interrupt } }
+		});
+		expect(createSessionKernel).toHaveBeenCalledOnce();
+		expect(session(postMessage).at(-1)).toEqual({
+			id: 8,
+			done: { status: 'error', error: { ename: 'E' } }
+		});
+		// A copied buffer cannot deliver signals and is not installed.
+		await onmessage({
+			data: {
+				session: {
+					id: 9,
+					type: 'execute',
+					code: '1',
+					executionCount: 5,
+					interrupt: new ArrayBuffer(1)
+				}
+			}
+		});
+		expect(pyodide.setInterruptBuffer).toHaveBeenCalledTimes(2);
+	});
+
+	it('reports preparation and kernel failures without posting a run result', async () => {
+		const { onmessage, postMessage, pyodide } = await createSessionHarness();
+		sessionKernel.execute.mockImplementation(async (request) => {
+			await request.prepare();
+			return { status: 'ok' };
+		});
+		const execute = { type: 'execute', code: '1', executionCount: 1, interrupt: new ArrayBuffer(1) };
+		for (const path of ['/absolute.py', '../outside.py']) {
+			await onmessage({
+				data: { session: { ...execute, id: 1, workspaceFiles: [{ path, content: '' }] } }
+			});
+			expect(session(postMessage).at(-1)).toEqual({
+				id: 1,
+				failed: `Invalid workspace path: ${path}`
+			});
+		}
+		await onmessage({
+			data: {
+				session: {
+					...execute,
+					id: 2,
+					workspaceFiles: [{ path: 'big.py', content: '12345' }],
+					workspaceLimits: { maxFileBytes: 4 }
+				}
+			}
+		});
+		expect(session(postMessage).at(-1).failed).toContain('limit is 4');
+		expect(pyodide.FS.writeFile).not.toHaveBeenCalled();
+		pyodide.loadPackagesFromImports.mockRejectedValueOnce(new Error('package unavailable'));
+		await onmessage({ data: { session: { ...execute, id: 3 } } });
+		expect(session(postMessage).at(-1)).toEqual({ id: 3, failed: 'package unavailable' });
+		await onmessage({ data: { session: { id: 4, type: 'unknown' } } });
+		expect(session(postMessage).at(-1)).toEqual({
+			id: 4,
+			failed: 'Unknown Python session request'
+		});
+		expect(postMessage.mock.calls.every(([message]) => message.session)).toBe(true);
+	});
+
+	it('clears the interrupt signal and cancels a waiting cell on an interrupt message', async () => {
+		const { onmessage, postMessage } = await createSessionHarness();
+		// No session exists yet: nothing to cancel, nothing to report.
+		await onmessage({ data: { session: { type: 'interrupt' } } });
+		expect(createSessionKernel).not.toHaveBeenCalled();
+		const interrupt = new SharedArrayBuffer(1);
+		const signal = new Uint8Array(interrupt);
+		let interrupted!: Promise<void>;
+		sessionKernel.execute.mockImplementation(async () => {
+			signal[0] = 2;
+			interrupted = onmessage({ data: { session: { type: 'interrupt' } } });
+			await interrupted;
+			return { status: 'interrupted' };
+		});
+		sessionKernel.cancel.mockImplementation(() => {
+			// The buffer is cleared first: cancelling runs Python, which would see the signal.
+			expect(signal[0]).toBe(0);
+			return true;
+		});
+		await onmessage({
+			data: { session: { id: 5, type: 'execute', code: '1', executionCount: 1, interrupt } }
+		});
+		expect(sessionKernel.cancel).toHaveBeenCalledOnce();
+		expect(session(postMessage)).toEqual([{ id: 5, done: { status: 'interrupted' } }]);
+	});
+
+	it('serves file requests from the session kernel', async () => {
+		const { onmessage, postMessage } = await createSessionHarness();
+		const data = new Uint8Array([1, 2, 3]);
+		const listing = { entries: [{ path: 'a.txt', type: 'file', size: 3 }], truncated: false };
+		sessionKernel.readFile.mockReturnValueOnce(data).mockImplementation(() => {
+			throw new Error('No such file or directory: missing.txt');
+		});
+		sessionKernel.listFiles.mockReturnValue(listing);
+		await onmessage({ data: { session: { id: 1, type: 'readFile', path: 'a.txt', maxBytes: 10 } } });
+		expect(sessionKernel.readFile).toHaveBeenCalledWith('a.txt', 10);
+		expect(postMessage).toHaveBeenLastCalledWith({ session: { id: 1, done: data } }, [data.buffer]);
+		await onmessage({
+			data: { session: { id: 2, type: 'readFile', path: 'missing.txt', maxBytes: 10 } }
+		});
+		expect(session(postMessage).at(-1)).toEqual({
+			id: 2,
+			failed: 'No such file or directory: missing.txt'
+		});
+		await onmessage({
+			data: {
+				session: { id: 3, type: 'listFiles', directory: 'out', recursive: true, maxEntries: 5 }
+			}
+		});
+		expect(sessionKernel.listFiles).toHaveBeenCalledWith('out', { recursive: true, maxEntries: 5 });
+		expect(session(postMessage).at(-1)).toEqual({ id: 3, done: listing });
+		const files = [{ path: 'in.txt', content: 'x' }];
+		await onmessage({
+			data: {
+				session: { id: 4, type: 'writeFiles', files, workspaceLimits: { maxFiles: 1 } }
+			}
+		});
+		expect(sessionKernel.writeFiles).toHaveBeenCalledWith(files, { maxFiles: 1 });
+		expect(session(postMessage).at(-1)).toEqual({ id: 4, done: true });
 	});
 });

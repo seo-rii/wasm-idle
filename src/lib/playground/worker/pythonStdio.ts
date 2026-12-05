@@ -7,7 +7,9 @@ interface StdioRuntime {
 interface StdioOptions {
 	initialInput?: string;
 	readInput: () => string | null;
-	emit: (output: string) => void;
+	emit: (output: string, stream: 'stdout' | 'stderr') => void;
+	/** Deliver stdout and stderr in separate batches, each emitted with its stream name. */
+	separateStreams?: boolean;
 	maxChars?: number;
 	maxDelayMs?: number;
 	now?: () => number;
@@ -30,6 +32,8 @@ export function createPythonStdio(runtime: StdioRuntime, options: StdioOptions) 
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let closed = false;
 	let batch = true;
+	const separateStreams = options.separateStreams === true;
+	let batchStream = 0;
 	let initialInput = options.initialInput;
 	const hasInitialInput = typeof initialInput === 'string';
 	let inputEnded = false;
@@ -45,7 +49,7 @@ export function createPythonStdio(runtime: StdioRuntime, options: StdioOptions) 
 		parts.length = 0;
 		chars = 0;
 		hasEmitted = true;
-		options.emit(output);
+		options.emit(output, batchStream === 1 ? 'stderr' : 'stdout');
 	}
 
 	function append(text: string) {
@@ -68,8 +72,16 @@ export function createPythonStdio(runtime: StdioRuntime, options: StdioOptions) 
 		else if (timer === undefined) timer = setTimeout(flush, maxDelayMs);
 	}
 
+	// A batch holds one stream in this mode, so a stream change publishes the previous text first.
+	function selectStream(stream: number) {
+		if (!separateStreams || stream === batchStream) return;
+		if (chars) flush();
+		batchStream = stream;
+	}
+
 	function write(stream: number, bytes: Uint8Array) {
 		if (closed) return bytes.length;
+		selectStream(stream);
 		// Avoid decoding an unbounded single write into one temporary JS string.
 		for (let offset = 0; offset < bytes.length; offset += 16384) {
 			append(decoders[stream].decode(bytes.subarray(offset, offset + 16384), { stream: true }));
@@ -113,13 +125,16 @@ export function createPythonStdio(runtime: StdioRuntime, options: StdioOptions) 
 
 	return {
 		flush,
-		prompt(output = '') { append(output); return readInput(); },
+		prompt(output = '') { selectStream(0); append(output); return readInput(); },
 		disableBatching() { batch = false; flush(); },
 		close() {
 			if (closed) return;
 			try {
-				append(decoders[0].decode());
-				append(decoders[1].decode());
+				for (const stream of [0, 1]) {
+					const rest = decoders[stream].decode();
+					if (rest) selectStream(stream);
+					append(rest);
+				}
 				flush();
 			} finally {
 				closed = true;
