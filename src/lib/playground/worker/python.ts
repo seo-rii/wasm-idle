@@ -16,8 +16,10 @@ import {
 } from './pythonSnapshot';
 import {
 	createRuntimeGeneratedAssetCacheBackend,
+	validateWorkspaceFiles,
 	type RuntimeAssetCacheOptions,
 	type WorkspaceFile,
+	type WorkspaceLimits,
 	type RuntimeGeneratedAssetCacheBackend
 } from '@wasm-idle/core';
 import { createPythonExecutionHelpers, PYTHON_SCRIPT_PROCESS } from './pythonExecution';
@@ -26,6 +28,7 @@ import { createPythonWorkspaceImports } from './pythonWorkspaceImports';
 import { createPythonWorkspaceFiles } from './pythonWorkspaceFiles';
 import { createPythonDebugHelpers } from './pythonDebug';
 import { createPythonStdio, PYTHON_FLUSH_HOOK_FACTORY } from './pythonStdio';
+import { createPythonSessionKernel } from './pythonSession';
 import { fetchRuntimeAssetBytes } from './runtimeAssetFetch';
 import {
 	configureWorkerRuntimeAssetAllowlist,
@@ -78,6 +81,8 @@ let debugHelpers: ReturnType<typeof createPythonDebugHelpers> | undefined;
 let debugPauseSequence = 0;
 type PythonStdioRestore = (() => void) & { destroy(): void };
 let installPythonFlushHooks: ((drain: () => void) => PythonStdioRestore) | undefined;
+// Created by the first session request; ordinary runs never touch its namespace.
+let sessionKernel: ReturnType<typeof createPythonSessionKernel> | undefined;
 
 type PythonExtensionLanguage = 'hy' | 'aheui' | 'apecode';
 const PYTHON_EXTENSIONS = {
@@ -645,8 +650,85 @@ None
 	);
 }
 
+/** One request of a persistent session; see createPythonSession for the host side. */
+async function handleSessionMessage(request: Record<string, any>) {
+	const { id, type } = request;
+	const reply = (message: Record<string, unknown>, transfer: Transferable[] = []) =>
+		self.postMessage({ session: { id, ...message } }, transfer);
+	if (type === 'interrupt') {
+		// A message is only delivered while no Python code runs: the cell is waiting in an
+		// await or still preparing. Cancel it there; a pending interrupt-buffer signal would
+		// otherwise be raised inside the event loop instead of the cell.
+		if (isSharedBufferBackedView(interruptBufferPyodide)) interruptBufferPyodide[0] = 0;
+		sessionKernel?.cancel();
+		return;
+	}
+	try {
+		await loadPyodide(baseUrl);
+		const kernel = (sessionKernel ??= createPythonSessionKernel(pyodide, {
+			installFlushHooks: installPythonFlushHooks
+		}));
+		if (type === 'execute') {
+			const { code, workspaceFiles } = request;
+			interruptBufferPyodide = new Uint8Array(request.interrupt);
+			const interruptible = isSharedBufferBackedView(interruptBufferPyodide);
+			if (interruptible) pyodide.setInterruptBuffer(interruptBufferPyodide);
+			const result = await kernel.execute({
+				code,
+				executionCount: request.executionCount,
+				stdin: request.stdin,
+				maxDisplayBytes: request.maxDisplayBytes,
+				prepare: async () => {
+					let sources: WorkspaceFile[] = [];
+					if (workspaceFiles) {
+						const files = validateWorkspaceFiles(
+							workspaceFiles as WorkspaceFile[],
+							request.workspaceLimits as Partial<WorkspaceLimits> | undefined
+						);
+						invalidateWorkspaceImports ??= createPythonWorkspaceImports(pyodide);
+						invalidateWorkspaceImports(files.map((file) => file.path));
+						syncWorkspaceFiles ??= createPythonWorkspaceFiles((pyodide as any).FS);
+						syncWorkspaceFiles(files);
+						// Data files are not scanned for imports.
+						sources = files.filter((file) => /\.py$/i.test(file.path));
+					}
+					await loadPackages(code, sources);
+				},
+				// From here on the host may signal running code through the interrupt buffer.
+				onStart: () => reply({ event: 'started' }),
+				onStream: (name, text) => reply({ event: 'stream', name, text }),
+				onDisplay: (output) => reply({ event: 'display', ...output })
+			});
+			// An interrupt that arrived too late must not reach a later request.
+			if (interruptible) interruptBufferPyodide[0] = 0;
+			reply({ done: result });
+		} else if (type === 'readFile') {
+			const data = kernel.readFile(request.path, request.maxBytes);
+			reply({ done: data }, [data.buffer as ArrayBuffer]);
+		} else if (type === 'listFiles') {
+			reply({
+				done: kernel.listFiles(request.directory, {
+					recursive: request.recursive === true,
+					maxEntries: request.maxEntries
+				})
+			});
+		} else if (type === 'writeFiles') {
+			kernel.writeFiles(request.files, request.workspaceLimits);
+			reply({ done: true });
+		} else {
+			throw new Error('Unknown Python session request');
+		}
+	} catch (e: any) {
+		reply({ failed: e?.message || 'Unknown error' });
+	}
+}
+
 self.onmessage = async (event: any) => {
 	if (handleWorkerAssetMessage(event.data)) return;
+	if (event.data?.session) {
+		await handleSessionMessage(event.data.session);
+		return;
+	}
 	const {
 		code,
 		buffer,
