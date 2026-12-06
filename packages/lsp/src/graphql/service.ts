@@ -6,6 +6,7 @@ import {
 	parse,
 	Source,
 	validate,
+	validateSchema,
 	type GraphQLSchema
 } from 'graphql';
 import {
@@ -55,7 +56,7 @@ const GRAPHQL_HOVER: Record<string, string> = {
 };
 
 const wordAt = (text: string, position: LspPosition) => {
-	const line = text.split('\n')[position.line] || '';
+	const line = text.split(/\r\n|[\r\n]/u)[position.line] || '';
 	const character = Math.max(0, Math.min(position.character, line.length));
 	return (
 		(line.slice(0, character).match(/[A-Za-z_][A-Za-z0-9_]*$/u)?.[0] || '') +
@@ -107,7 +108,6 @@ export function createGraphqlWorkerService(): WorkerLanguageService {
 				const ast = parse(
 					new Source(document.text, document.uri.split('/').pop() || 'main.graphql')
 				);
-				if (!workspace) return schema ? validate(schema, ast).map(diagnosticFor) : [];
 				const operations = ast.definitions.filter(isExecutableDefinitionNode);
 				const definitions = ast.definitions.filter(
 					(node) => !isExecutableDefinitionNode(node)
@@ -115,7 +115,9 @@ export function createGraphqlWorkerService(): WorkerLanguageService {
 				let activeSchema = schema;
 				if (definitions.length) {
 					activeSchema = buildASTSchema({ ...ast, definitions });
-				} else {
+					const errors = validateSchema(activeSchema);
+					if (errors.length) return errors.map(diagnosticFor);
+				} else if (workspace) {
 					const rootPath = uriToPath(
 						workspaceRootUri ?? context.rootUri ?? 'file:///workspace'
 					);
@@ -173,8 +175,8 @@ export function createGraphqlWorkerService(): WorkerLanguageService {
 		},
 		hover(document, position) {
 			const word = wordAt(document.text, position);
+			if (!Object.hasOwn(GRAPHQL_HOVER, word)) return null;
 			const description = GRAPHQL_HOVER[word];
-			if (!description) return null;
 			return {
 				contents: {
 					kind: 'markdown',

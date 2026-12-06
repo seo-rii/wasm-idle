@@ -1,5 +1,7 @@
+import { sqlField } from './sqlField';
 import type { AsyncDuckDBConnection } from '@duckdb/duckdb-wasm';
 import type { WorkspaceFile } from '@wasm-idle/core';
+import { workspaceFileError } from '$lib/playground/options';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
 
 declare var self: any;
@@ -16,7 +18,8 @@ interface DuckDbRuntimeModule {
 	bundles: Record<string, { mainModule: string; mainWorker?: string; pthreadWorker?: string }>;
 	queryDuckDbResult?: (
 		readResult: () => Promise<Uint8Array>,
-		openDisplay: () => Promise<AsyncDuckDBConnection>
+		openDisplay: () => Promise<AsyncDuckDBConnection>,
+		sessionTimeZone?: () => Promise<string>
 	) => Promise<Parameters<typeof formatTable>[0]>;
 }
 
@@ -108,6 +111,7 @@ function stringifyCell(value: unknown, type: ArrowFieldType) {
 	if (value instanceof Uint8Array) {
 		return `x'${Array.from(value, (byte) => byte.toString(16).padStart(2, '0')).join('')}'`;
 	}
+	if (Object.is(value, -0)) return '-0.0';
 	return String(value);
 }
 
@@ -134,9 +138,9 @@ function formatTable(table: {
 		}
 		return (row: number) => stringifyCell(vector?.get(row), type);
 	});
-	const lines = [fields.map((field) => field.name).join('\t')];
+	const lines = [fields.map((field) => sqlField(field.name)).join('\t')];
 	for (let row = 0; row < table.numRows; row++) {
-		lines.push(readers.map((read) => read(row)).join('\t'));
+		lines.push(readers.map((read) => sqlField(read(row))).join('\t'));
 	}
 	return `${lines.join('\n')}\n`;
 }
@@ -162,23 +166,34 @@ async function registerWorkspaceFiles(
 	stdin: unknown
 ) {
 	const setupSql: { path: string; content: string }[] = [];
-	const files = workspaceFiles.length
-		? workspaceFiles
-		: [{ path: activePath || 'main.duckdb', content: code }];
-	let hasStdinFile = false;
-	for (const file of files) {
+	await db.registerFileText(activePath, code);
+	let hasStdinFile = activePath === 'stdin.txt';
+	for (const file of workspaceFiles) {
 		if (!file || typeof file.path !== 'string') continue;
 		const normalizedPath = normalizeWorkspacePath(file.path);
-		if (!normalizedPath) continue;
-		const content = normalizedPath === activePath ? code : file.content;
+		if (!normalizedPath || normalizedPath === activePath) continue;
+		const content = file.content;
 		if (typeof content === 'string') {
 			await db.registerFileText(normalizedPath, content);
-			if (isSqlPath(normalizedPath) && normalizedPath !== activePath) {
+			if (isSqlPath(normalizedPath)) {
 				setupSql.push({ path: normalizedPath, content });
 			}
 		} else if (content instanceof Uint8Array) {
 			// DuckDB transfers the backing buffer to its worker. Preserve other file views.
 			await db.registerFileBuffer(normalizedPath, content.slice());
+			if (isSqlPath(normalizedPath)) {
+				// .duckdb can also be a native database. Keep binary payloads mounted as files.
+				const isDatabasePath = normalizedPath.toLowerCase().endsWith('.duckdb');
+				if (isDatabasePath && content.includes(0)) continue;
+				let sql: string;
+				try {
+					sql = new TextDecoder('utf-8', { fatal: true }).decode(content);
+				} catch (error) {
+					if (isDatabasePath) continue;
+					throw workspaceFileError(normalizedPath, error);
+				}
+				setupSql.push({ path: normalizedPath, content: sql });
+			}
 		} else {
 			continue;
 		}
@@ -188,7 +203,27 @@ async function registerWorkspaceFiles(
 		if (!hasStdinFile) await db.registerFileText('stdin.txt', stdin);
 		await db.registerFileBuffer('/dev/stdin', encoder.encode(stdin));
 	}
-	return setupSql.sort((left, right) => left.path.localeCompare(right.path));
+	return setupSql.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+}
+
+async function statements(db: { tokenize?(text: string): Promise<{ offsets: number[]; types: number[] }> }, code: string) {
+	if (!code.includes(';') || !db.tokenize) return [code];
+	// DuckDB token offsets are UTF-8 byte offsets, even for non-ASCII SQL.
+	const tokens = await db.tokenize(code);
+	const bytes = encoder.encode(code);
+	const decoder = new TextDecoder();
+	const parts: string[] = [];
+	let start = 0;
+	let hasToken = false;
+	for (const [i, at] of tokens.offsets.entries()) {
+		if (bytes[at] === 59 && tokens.types[i] === 3) {
+			if (hasToken) parts.push(decoder.decode(bytes.subarray(start, at + 1)));
+			start = at + 1;
+			hasToken = false;
+		} else if (tokens.types[i] !== 5) hasToken = true;
+	}
+	if (hasToken) parts.push(decoder.decode(bytes.subarray(start)));
+	return parts.length > 1 ? parts : [code];
 }
 
 self.onmessage = async (event: { data: any }) => {
@@ -238,7 +273,11 @@ self.onmessage = async (event: { data: any }) => {
 				);
 			}
 			for (const setup of setupSql) {
-				await connection.query(setup.content);
+				try {
+					await connection.query(setup.content);
+				} catch (error) {
+					throw workspaceFileError(setup.path, error);
+				}
 			}
 			postMessage({
 				progress: {
@@ -248,14 +287,17 @@ self.onmessage = async (event: { data: any }) => {
 					label: 'DuckDB query started'
 				}
 			});
-			const table = queryDuckDbResult
-				? await queryDuckDbResult(
-						() => connection.useUnsafe((bindings, id) => bindings.runQuery(id, code)),
-						() => db.connect()
-					)
-				: await connection.query(code);
-			const output = formatTable(table);
-			if (output) postMessage({ output });
+			for (const statement of await statements(db, code)) {
+				const table = queryDuckDbResult
+					? await queryDuckDbResult(
+							() => connection.useUnsafe((bindings, id) => bindings.runQuery(id, statement)),
+							() => db.connect(),
+							async () => String((await connection.query("SELECT current_setting('TimeZone')")).getChildAt(0)?.get(0))
+						)
+					: await connection.query(statement);
+				const output = formatTable(table);
+				if (output) postMessage({ output });
+			}
 			if (log) {
 				console.log('[wasm-idle:duckdb-worker] exec settled');
 			}

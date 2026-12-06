@@ -3,6 +3,25 @@ import { describe, expect, it, vi } from 'vitest';
 import { createGraphqlWorkerService, type LspDocumentContext } from '../src/index.js';
 
 describe('createGraphqlWorkerService', () => {
+	it.each(['constructor', 'toString', '__proto__'])(
+		'does not describe %s as a keyword',
+		async (name) => {
+			const service = createGraphqlWorkerService();
+			const doc = {
+				uri: 'file:///q.graphql',
+				languageId: 'graphql',
+				version: 1,
+				text: '{ ' + name + ' }'
+			};
+			const ctx = {
+				documents: new Map(),
+				reportProgress: vi.fn(),
+				publishDiagnostics: vi.fn()
+			};
+			expect(await service.hover?.(doc, { line: 0, character: 3 }, ctx)).toBeNull();
+		}
+	);
+
 	it('selects only parsed declarations at their actual name positions', async () => {
 		const text = [
 			'"""',
@@ -56,6 +75,7 @@ describe('createGraphqlWorkerService', () => {
 			},
 			ctx
 		);
+		expect(service.workspaceDiagnostics).toBe(true);
 		const diagnose = (path: string, text: string) =>
 			service.diagnostics?.(
 				{
@@ -77,6 +97,24 @@ describe('createGraphqlWorkerService', () => {
 			await diagnose('nested/q.graphql', 'type Query { own: String } query { own }')
 		).toEqual([]);
 		expect(await diagnose('schema.graphql', 'type Query { root: String }')).toEqual([]);
+	});
+
+	it.each(['\r', '\n', '\r\n'])('finds words on the second line with %j', async (separator) => {
+		const service = createGraphqlWorkerService();
+		const document = {
+			uri: 'file:///q.graphql',
+			version: 1,
+			languageId: 'graphql',
+			text: '# comment' + separator + 'query Q {x}'
+		};
+		const context = {
+			documents: new Map(),
+			publishDiagnostics: vi.fn(),
+			reportProgress: vi.fn()
+		};
+		expect(await service.hover?.(document, { line: 1, character: 2 }, context)).toMatchObject({
+			contents: { value: expect.stringContaining('Defines a read operation') }
+		});
 	});
 
 	it('uses the GraphQL parser and schema validator for diagnostics', async () => {

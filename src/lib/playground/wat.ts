@@ -10,7 +10,11 @@ import {
 	validateExecutionWorkspace
 } from '@wasm-idle/core';
 import { resolveWatModuleUrl, type PlaygroundRuntimeAssets } from '$lib/playground/assets';
-import type { CompilerDiagnostic, SandboxExecutionOptions } from '$lib/playground/options';
+import {
+	resolveSandboxExecutionArgs,
+	type CompilerDiagnostic,
+	type SandboxExecutionOptions
+} from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
 	flushBufferedEof,
@@ -395,7 +399,7 @@ class Wat implements Sandbox {
 		prepare: boolean,
 		_log = true,
 		_prog?: SandboxProgress,
-		_args: string[] = [],
+		args: string[] = [],
 		options: SandboxExecutionOptions = {}
 	): Promise<boolean | string> {
 		let activeOperation: WatOperation;
@@ -413,6 +417,7 @@ class Wat implements Sandbox {
 		let unbindPreSessionAbort: () => void = () => undefined;
 		let workspace: ReturnType<typeof validateExecutionWorkspace>;
 		let stdin: SandboxExecutionOptions['stdin'];
+		let programArgs: string[];
 		try {
 			signal = options.signal;
 			unbindPreSessionAbort = this.bindPreSessionAbort(activeOperation, signal);
@@ -441,6 +446,7 @@ class Wat implements Sandbox {
 				}
 			);
 			stdin = options.stdin;
+			programArgs = resolveSandboxExecutionArgs('WAT', args, options).programArgs;
 			if (!this.isOperationActive(activeOperation) || signal?.aborted) {
 				return Promise.reject(
 					this.releaseBeforeSession(activeOperation, 'WAT execution cancelled')
@@ -582,6 +588,7 @@ class Wat implements Sandbox {
 					prepare,
 					buffer: this.buffer,
 					stdin,
+					args: programArgs,
 					activePath: workspace.activePath,
 					workspaceFiles: workspace.workspaceFiles,
 					log: _log

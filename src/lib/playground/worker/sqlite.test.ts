@@ -125,13 +125,28 @@ SELECT 'factorial_plus_bonus=' || 27 AS result;`,
 		15000
 	);
 
+	it('runs UTF-8 workspace setup supplied as bytes', async () => {
+		await loadWorker();
+		await (globalThis as any).self.onmessage({
+			data: {
+				code: 'SELECT n FROM example;',
+				workspaceFiles: [{
+					path: 'setup.sql',
+					content: new TextEncoder().encode("CREATE TABLE example AS SELECT '한글' AS n;")
+				}]
+			}
+		});
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ output: 'n\n한글\n' });
+	});
+
 	it('reports ready after every workspace setup query and before the main query', async () => {
 		const exec = vi.fn(() => []);
+		const iterateStatements = vi.fn(() => []);
 		const close = vi.fn();
 		importRuntimeModuleMock.mockResolvedValue({
 			default: vi.fn(async () => ({
 				Database: vi.fn(function MockDatabase() {
-					return { close, exec };
+					return { close, exec, iterateStatements };
 				})
 			})),
 			sqliteWasmUrl: '/sqlite.wasm'
@@ -156,14 +171,12 @@ SELECT 'factorial_plus_bonus=' || 27 AS result;`,
 		);
 		expect(exec).toHaveBeenNthCalledWith(1, 'CREATE TABLE numbers(n INTEGER);');
 		expect(exec).toHaveBeenNthCalledWith(2, 'INSERT INTO numbers VALUES (5);');
-		expect(exec).toHaveBeenNthCalledWith(3, 'SELECT * FROM numbers;', undefined, {
-			useBigInt: true
-		});
+		expect(iterateStatements).toHaveBeenCalledWith('SELECT * FROM numbers;');
 		expect(exec.mock.invocationCallOrder[1]).toBeLessThan(
 			(globalThis as any).postMessage.mock.invocationCallOrder[readyCall]
 		);
 		expect((globalThis as any).postMessage.mock.invocationCallOrder[readyCall]).toBeLessThan(
-			exec.mock.invocationCallOrder[2]
+			iterateStatements.mock.invocationCallOrder[0]
 		);
 		expect(close).toHaveBeenCalledOnce();
 	});
@@ -196,9 +209,34 @@ SELECT 'factorial_plus_bonus=' || 27 AS result;`,
 		expect((globalThis as any).postMessage).not.toHaveBeenCalledWith({
 			progress: expect.objectContaining({ kind: 'ready' })
 		});
-		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ error: 'bad sqlite setup' });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ error: 'setup.sql: bad sqlite setup' });
 		expect(exec).toHaveBeenCalledOnce();
 		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it('finishes the iterator after a step failure without executing later statements', async () => {
+		const laterStep = vi.fn();
+		const next = vi.fn()
+			.mockReturnValueOnce({ value: { step: () => { throw new Error('first failure'); } } })
+			.mockReturnValueOnce({ value: { step: laterStep } })
+			.mockImplementationOnce(() => { throw new Error('later prepare failure'); });
+		const statements = { next, [Symbol.iterator]() { return this; } };
+		const close = vi.fn();
+		importRuntimeModuleMock.mockResolvedValue({
+			default: async () => ({
+				Database: class {
+					iterateStatements() { return statements; }
+					close = close;
+				}
+			}),
+			sqliteWasmUrl: '/sqlite.wasm'
+		});
+		await loadWorker();
+		await (globalThis as any).self.onmessage({ data: { code: 'test script' } });
+		expect(next).toHaveBeenCalledTimes(3);
+		expect(laterStep).not.toHaveBeenCalled();
+		expect(close).toHaveBeenCalledOnce();
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ error: 'first failure' });
 	});
 
 	it('reports SQLite execution failures as worker errors', async () => {

@@ -28,24 +28,33 @@ export function createSvelteWasmIdleHost(
 	const { registerDispose, ...bindingOptions } = options;
 	const binding = createPlaygroundBinding(runtimeAssets, loadSandbox, bindingOptions);
 	const terminal = writable<TerminalControl | undefined>(undefined);
-	const dispose = async () => {
+	let pendingDisposal: Promise<void> | undefined;
+	const dispose = () => {
 		const terminalToDispose = get(terminal);
+		if (pendingDisposal && !terminalToDispose) return pendingDisposal;
+		const previous = pendingDisposal ?? Promise.resolve();
+		const disposal = previous.catch(() => {}).then(async () => {
+			const failures: unknown[] = [];
+			try {
+				if (terminalToDispose) await terminalToDispose.destroy();
+			} catch (error) {
+				failures.push(error);
+			}
+			try {
+				await binding.dispose();
+			} catch (error) {
+				failures.push(error);
+			}
+			if (failures.length === 1) throw failures[0];
+			if (failures.length > 1) {
+				throw new AggregateError(failures, 'Failed to dispose the Svelte wasm-idle host');
+			}
+		}).finally(() => {
+			if (pendingDisposal === disposal) pendingDisposal = undefined;
+		});
+		pendingDisposal = disposal;
 		terminal.set(undefined);
-		const failures: unknown[] = [];
-		try {
-			if (terminalToDispose) await terminalToDispose.destroy();
-		} catch (error) {
-			failures.push(error);
-		}
-		try {
-			await binding.dispose();
-		} catch (error) {
-			failures.push(error);
-		}
-		if (failures.length === 1) throw failures[0];
-		if (failures.length > 1) {
-			throw new AggregateError(failures, 'Failed to dispose the Svelte wasm-idle host');
-		}
+		return pendingDisposal;
 	};
 	const host: SvelteWasmIdleHost = {
 		binding,

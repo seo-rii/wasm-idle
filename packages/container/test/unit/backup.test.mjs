@@ -108,3 +108,16 @@ test('inert symlink records never redirect restoration writes through existing o
   assert.equal(text(target.readFile('/tmp/target')), 'untouched'); assert.equal(text(target.readFile('a')), 'safe');
   assert.throws(() => target.readFile('link', { root: '/workspace' }), { code: 'EACCES' });
 });
+
+test('restore retains the mount inode and restores root directory times', async () => {
+  const source = new MemoryFileSystem(), target = new MemoryFileSystem();
+  source.setTimes('/workspace', { atimeMs: 123, mtimeMs: 456 });
+  target.setTimes('/workspace', { atimeMs: 888, mtimeMs: 999 });
+  const inode = target.stat('/workspace').inode;
+  await restoreWorkspaceBackup(target, await createWorkspaceBackup(source), { replace: true });
+  const restored = target.stat('/workspace');
+  assert.equal(restored.inode, inode);
+  assert.equal(restored.atimeMs, 123);
+  assert.equal(restored.mtimeMs, 456);
+  assert.equal(restored.ctimeMs, source.stat('/workspace').ctimeMs);
+});

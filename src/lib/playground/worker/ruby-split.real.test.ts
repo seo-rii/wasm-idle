@@ -179,5 +179,17 @@ exit 7`
 				.join('')
 		).toBe('clean\n');
 		expect(messages.at(-1)).toEqual({ results: true });
+		messages.length = 0;
+		await send({
+			...options,
+			code: `STDOUT.sync = STDERR.sync = true
+[0xef, 0xbb, 0xbf].each { |byte| STDOUT.write([byte].pack('C')) }
+STDOUT.write([0xc3].pack('C'))
+STDERR.write('!')
+STDOUT.write([0xa9].pack('C'))
+STDERR.write([0xe2].pack('C'))`
+		});
+		expect(messages.filter((m) => m.output).map((m) => m.output).join('')).toBe('\uFEFF!é\uFFFD');
+		expect(messages.at(-1)).toEqual({ results: true });
 	}, 30000);
 });

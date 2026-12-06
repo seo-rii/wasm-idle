@@ -3,7 +3,7 @@ import { ConsoleStdout, Directory, File, OpenDirectory, OpenFile, PreopenDirecto
 import untar from '../../core/src/tar.js';
 import { readBuffer } from '../../core/src/wasm.js';
 import { CompilerOpenFile, takeCompilerOutput } from './cross-clang-file.js';
-import { compilePinnedTools, createToolHost, type LlvmToolHost } from './tool-host-execution.js';
+import { compilePinnedTool, createToolHost, type LlvmToolHost } from './tool-host-execution.js';
 
 export type CrossClangCpu = 'x86-64' | 'x86-64-v3';
 export type CrossClangEmit = 'executable' | 'object' | 'assembly';
@@ -71,7 +71,6 @@ export interface CrossClangCompiler {
 }
 
 const encoder = new TextEncoder();
-const textDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const target = 'x86_64-unknown-linux-gnu' as const;
 const requestKeys = new Set(['code', 'language', 'cpu', 'emit', 'optimization', 'standard', 'files']);
 const maxWorkspaceBytes = 16 * 1024 * 1024;
@@ -165,9 +164,10 @@ function record(value: unknown, label: string): Record<string, unknown> {
 	return value as Record<string, unknown>;
 }
 function text(value: unknown, label: string, maxBytes = 4096): string {
-	if (typeof value !== 'string' || !value || value.length > maxBytes || value.includes('\0')) throw new Error(`Invalid cross Clang ${label}`);
-	const bytes = encoder.encode(value);
-	if (bytes.length > maxBytes || textDecoder.decode(bytes) !== value) throw new Error(`Invalid cross Clang ${label}`);
+	// In Unicode mode a valid surrogate pair matches its scalar value, while a lone surrogate matches this property.
+	if (typeof value !== 'string' || !value || exceedsByteLength(value, maxBytes) || value.includes('\0') || /\p{Surrogate}/u.test(value)) {
+		throw new Error(`Invalid cross Clang ${label}`);
+	}
 	return value;
 }
 function digest(value: unknown): string {
@@ -214,23 +214,53 @@ export function parseCrossClangManifest(value: unknown): CrossClangManifest {
 		cpuProfiles: Object.freeze(['x86-64', 'x86-64-v3'] as const), gnu, qualification: Object.freeze({ status }) });
 }
 
-function directory(root: Directory, path: string): Directory {
+function directory(root: Directory, path: string, cache?: Map<string, Directory>): Directory {
+	const cached = cache?.get(path);
+	if (cached) return cached;
 	let current = root;
 	for (const part of path.split('/').filter(Boolean)) {
 		const entry = current.contents.get(part);
 		if (entry && !(entry instanceof Directory)) throw new Error(`Cross Clang directory collides with file: ${path}`);
 		const next = entry ?? new Directory(new Map());
-		current.contents.set(part, next);
+		if (!entry) current.contents.set(part, next);
 		current = next as Directory;
 	}
+	cache?.set(path, current);
 	return current;
 }
-function addFile(root: Directory, path: string, bytes: Uint8Array | ArrayBuffer, readonly: boolean) {
-	const parts = path.split('/');
-	const name = parts.pop()!;
-	const parent = directory(root, parts.join('/'));
+
+function addFile(root: Directory, path: string, file: File, directories?: Map<string, Directory>) {
+	const slash = path.lastIndexOf('/');
+	const name = path.slice(slash + 1);
+	const parent = slash < 0 ? root : directory(root, path.slice(0, slash), directories);
 	if (parent.contents.has(name)) throw new Error(`Duplicate cross Clang file: ${path}`);
-	parent.contents.set(name, new File(bytes, { readonly }));
+	parent.contents.set(name, file);
+}
+
+// The shim guards writes and O_TRUNC on readonly files, but permits descriptor resizes.
+class SysrootFile extends File {
+	constructor(contents: Uint8Array) {
+		super([], { readonly: true });
+		this.data = contents;
+	}
+
+	override path_open(...args: Parameters<File['path_open']>) {
+		const opened = super.path_open(...args);
+		if (opened.fd_obj) {
+			opened.fd_obj.fd_allocate = denyResize;
+			opened.fd_obj.fd_filestat_set_size = denyResize;
+			opened.fd_obj.fd_pread = preadSysroot;
+		}
+		return opened;
+	}
+}
+
+function denyResize() { return wasi.ERRNO_PERM; }
+
+function preadSysroot(this: OpenFile, size: number, offset: bigint) {
+	// The private WASI descriptor's only consumer copies this view into guest memory synchronously.
+	const data = this.file.data.subarray(Number(offset), Number(offset + BigInt(size)));
+	return { ret: wasi.ERRNO_SUCCESS, data };
 }
 
 function workspaceBuffer(contents: string | Uint8Array, remaining: number): ArrayBuffer {
@@ -239,12 +269,16 @@ function workspaceBuffer(contents: string | Uint8Array, remaining: number): Arra
 		// Each UTF-16 code unit needs at most three UTF-8 bytes. Only scan text
 		// near the limit, before allocating the encoded source.
 		if (contents.length * 3 > remaining) {
-			let size = contents.length;
-			for (const character of contents) {
-				const first = character.charCodeAt(0);
-				// A surrogate pair needs four bytes for its two code units.
-				size += first < 0x80 ? 0 : first < 0x800 ? 1 : 2;
-				if (size > remaining) throw new Error('Cross Clang workspace exceeds its limit');
+			const firstNonAscii = contents.search(/[^\x00-\x7f]/u);
+			if (firstNonAscii >= 0) {
+				let size = contents.length;
+				for (let i = firstNonAscii; i < contents.length; i++) {
+					const point = contents.codePointAt(i)!;
+					size += point < 0x80 ? 0 : point < 0x800 ? 1 : 2;
+					if (size > remaining) throw new Error('Cross Clang workspace exceeds its limit');
+					// A surrogate pair takes four UTF-8 bytes for two counted code units.
+					if (point > 0xffff) i++;
+				}
 			}
 		}
 		return encoder.encode(contents).buffer;
@@ -273,12 +307,13 @@ function compilePlan(request: CrossClangCompileRequest, manifest: CrossClangMani
 	if (!standards.includes(standard)) throw new Error('Unsupported cross Clang language standard');
 	const fileName = emit === 'assembly' ? 'program.s' : emit === 'object' ? 'program.o' : 'program.elf';
 	const main = language === 'c' ? 'main.c' : 'main.cpp';
-	const extraFiles = request.files;
-	if (extraFiles && (!Array.isArray(extraFiles) || extraFiles.length > 1024)) throw new Error('Cross Clang workspace exceeds its limit');
+	const { files: extraFiles = [] } = request;
+	if (!Array.isArray(extraFiles)) throw new TypeError('Cross Clang files must be an array');
+	if (extraFiles.length > 1024) throw new Error('Cross Clang workspace exceeds its limit');
 	const code = workspaceBuffer(source, maxWorkspaceBytes);
 	let remaining = maxWorkspaceBytes - code.byteLength;
 	const files = [{ path: main, contents: code }];
-	for (const file of extraFiles ?? []) {
+	for (const file of extraFiles) {
 		const path = relativePath(file.path);
 		if (path === fileName || path.startsWith(`${fileName}/`)) throw new Error('Cross Clang output path is reserved');
 		const contents = workspaceBuffer(file.contents, remaining);
@@ -354,25 +389,30 @@ export async function createCrossClangCompiler(options: CreateCrossClangCompiler
 	signal?.throwIfAborted();
 	let sysroot = new Directory(new Map());
 	let extractedBytes = 0, entries = 0;
-	const seen = new Set<string>();
+	const seen = new Map<string, SysrootFile>();
+	const directories = new Map<string, Directory>();
 	untar(sysrootBytes, {
 		pathEncoding: 'utf-8',
 		addDirectory(path) {
 			if (path === '.' || path === './') return;
 			const normalized = relativePath(path.replace(/^\.\//u, '').replace(/\/$/u, ''));
 			if (++entries > 100_000) throw new Error('Cross Clang sysroot has too many entries');
-			directory(sysroot, normalized);
+			directory(sysroot, normalized, directories);
 		},
 		addFile(path, contents) {
 			const normalized = relativePath(path.replace(/^\.\//u, ''));
 			extractedBytes += contents.length;
 			if (++entries > 100_000 || extractedBytes > maxAssetBytes) throw new Error('Cross Clang sysroot exceeds its extraction limit');
 			if (seen.has(normalized)) throw new Error(`Duplicate cross Clang sysroot entry: ${normalized}`);
-			seen.add(normalized);
-			addFile(sysroot, normalized, contents, true);
+			const file = new SysrootFile(contents);
+			addFile(sysroot, normalized, file, directories);
+			seen.set(normalized, file);
 		}
 	});
 	if (!seen.size) throw new Error('Cross Clang sysroot is empty');
+	// Small members or trailing padding can dominate a TAR. In that case keep only the payload.
+	if (sysrootBytes.buffer.byteLength > extractedBytes * 2)
+		for (const file of seen.values()) file.data = file.data.slice();
 	let gcc = manifest.gccInstallation.slice(manifest.sysrootPath.length + 1);
 	if (seen.has(`${gcc}/64/crtbegin.o`)) gcc += '/64';
 	const standalone = !seen.has(`${gcc}/crtbegin.o`);
@@ -436,10 +476,10 @@ export async function createCrossClangCompiler(options: CreateCrossClangCompiler
 				}
 			};
 		}
-	}, compilePinnedTools.bind(undefined, [
-		{ executable: 'clang', bytes: clang, sha256: manifest.assets.clang.sha256 },
-		{ executable: 'wasm-ld', bytes: lld, sha256: manifest.assets.lld.sha256 }
-	], signal));
+	}, () => Promise.all([
+		compilePinnedTool({ executable: 'clang', bytes: clang, sha256: manifest.assets.clang.sha256 }, signal),
+		compilePinnedTool({ executable: 'wasm-ld', bytes: lld, sha256: manifest.assets.lld.sha256 }, signal)
+	]));
 	if (signal?.aborted) { host.dispose(); signal.throwIfAborted(); }
 	return {
 		manifest,
@@ -448,7 +488,7 @@ export async function createCrossClangCompiler(options: CreateCrossClangCompiler
 			if (!host) throw new Error('Cross Clang compiler is disposed');
 			if (active) throw new Error('Cross Clang compiler is busy');
 			const plan = compilePlan(request, manifest, linkLibraries, standalone), workspace = new Directory(new Map());
-			for (const file of plan.files) addFile(workspace, file.path, file.contents, false);
+			for (const file of plan.files) addFile(workspace, file.path, new File(file.contents));
 			active = { root: new Directory(new Map([['sysroot', sysroot], ['bin', toolsDirectory], ['tmp', new Directory(new Map())], ['workspace', workspace]])), stdout: '', stderr: '', diagnosticBytes: 0 };
 			try {
 				const result = host.run({ executable: 'clang', argv: plan.argv, cwd: '/workspace', env: { PWD: '/workspace', TMPDIR: '/tmp', PATH: '/bin', LC_ALL: 'C' } });

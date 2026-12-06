@@ -14,6 +14,7 @@ const duckdbMock = vi.hoisted(() => {
 			read({ runQuery: (_id: number, sql: string) => query(sql) }, 1)
 	};
 	const db = {
+		tokenize: vi.fn(async (_sql: string) => ({ offsets: [] as number[], types: [] as number[] })),
 		connect: vi.fn(async () => connection),
 		instantiate: vi.fn(async () => {}),
 		dropFiles: vi.fn(async () => {}),
@@ -100,6 +101,26 @@ describe('DuckDB worker', () => {
 		(globalThis as any).postMessage = vi.fn();
 		(globalThis as any).Worker = vi.fn(function MockWorker(this: { url: string }, url: string) {
 			this.url = url;
+		});
+	});
+
+	it('emits both results and keeps delimiters inside Unicode string literals', async () => {
+		const code = "SELECT 'é;'; SELECT 23;";
+		duckdbMock.db.tokenize.mockResolvedValueOnce({offsets: [0,7,12,14,21,23], types: [4,2,3,4,1,3]});
+		const table = (value: string) => ({numCols: 1, numRows: 1, schema: {fields: [{name:'n', type: {typeId: 5}}]}, getChildAt: () => ({get: () => value})});
+		duckdbMock.query.mockResolvedValueOnce(table('é;')).mockResolvedValueOnce(table('23'));
+		await loadWorker();
+		await (globalThis as any).self.onmessage({data: {code}});
+		expect(duckdbMock.query.mock.calls.map(([sql]) => sql)).toEqual(["SELECT 'é;';", ' SELECT 23;']);
+		expect((globalThis as any).postMessage.mock.calls.map(([message]: [{output?:string}]) => message.output).filter(Boolean)).toEqual(['n\né;\n', 'n\n23\n']);
+	});
+
+	it('reports the filename of an invalid UTF-8 setup script', async () => {
+		const workspaceFiles = [{ path: 'lib/setup.sql', content: Uint8Array.of(0xff) }];
+		await loadWorker();
+		await (globalThis as any).self.onmessage({ data: { code: 'SELECT 1', workspaceFiles } });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({
+			error: expect.stringContaining('lib/setup.sql:')
 		});
 	});
 
@@ -231,6 +252,7 @@ describe('DuckDB worker', () => {
 				data: { code: 'SELECT 1', workspaceFiles: files, stdin: 'stdin' }
 			});
 		await run(workspaceFiles);
+		expect(duckdbMock.db.registerFileText).toHaveBeenCalledWith('main.duckdb', 'SELECT 1');
 		const firstRegistration = duckdbMock.db.registerFileBuffer.mock.invocationCallOrder[0];
 		expect(duckdbMock.db.dropFiles.mock.invocationCallOrder[0]).toBeLessThan(firstRegistration);
 		expect(duckdbMock.db.registerFileBuffer).toHaveBeenCalledWith('parts/table.parquet', bytes);
@@ -284,6 +306,18 @@ describe('DuckDB worker', () => {
 		});
 	});
 
+	it('distinguishes negative zero from positive zero in floating point columns', async () => {
+		duckdbMock.query.mockResolvedValue({
+			numCols: 1,
+			numRows: 2,
+			schema: { fields: [{ name: 'n', type: { typeId: 3 } }] },
+			getChildAt: () => ({ get: (row: number) => [-0, 0][row] })
+		});
+		await loadWorker();
+		await (globalThis as any).self.onmessage({ data: { code: 'SELECT n' } });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ output: 'n\n-0.0\n0\n' });
+	});
+
 	it('renders timestamps from exact Arrow ticks across the epoch, preserving null and infinity', async () => {
 		const columns = [
 			[1_770_091_506_654_321_000n, 1_770_091_506_654_321_001n, -1n, 0n, 0n],
@@ -324,6 +358,17 @@ describe('DuckDB worker', () => {
 		});
 	});
 
+	it('registers a native .duckdb file without running its binary header as SQL', async () => {
+		const bytes = Uint8Array.from([0, 0, 0, 0, 0, 0, 0, 0, 68, 85, 67, 75]);
+		await loadWorker();
+		await (globalThis as any).self.onmessage({
+			data: { code: 'SELECT 1', workspaceFiles: [{ path: 'library.duckdb', content: bytes }] }
+		});
+		expect(duckdbMock.db.registerFileBuffer).toHaveBeenCalledWith('library.duckdb', bytes);
+		expect(duckdbMock.query).toHaveBeenCalledTimes(1);
+		expect(duckdbMock.query).toHaveBeenCalledWith('SELECT 1');
+	});
+
 	it('does not report ready when a workspace setup query fails', async () => {
 		duckdbMock.query.mockRejectedValueOnce(new Error('bad duckdb setup'));
 
@@ -343,7 +388,7 @@ describe('DuckDB worker', () => {
 		expect((globalThis as any).postMessage).not.toHaveBeenCalledWith({
 			progress: expect.objectContaining({ kind: 'ready' })
 		});
-		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ error: 'bad duckdb setup' });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ error: 'setup.sql: bad duckdb setup' });
 		expect(duckdbMock.query).toHaveBeenCalledOnce();
 		expect(duckdbMock.close).toHaveBeenCalledOnce();
 	});

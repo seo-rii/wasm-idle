@@ -396,7 +396,7 @@ export function startWorkerLanguageServer(
 						respond(id, []);
 						return;
 				}
-				respondError(id, -32602, 'Text document is not open');
+				respondError(id, -32601, `Method not found: ${message.method}`);
 				return;
 			}
 			const position = params.position as LspPosition;

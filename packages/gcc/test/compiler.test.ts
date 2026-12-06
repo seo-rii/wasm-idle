@@ -1154,6 +1154,16 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		}
 	);
 
+	it('initializes an eager compiler without AbortSignal.any when no signal is supplied', async () => {
+		const any = vi.spyOn(AbortSignal, 'any');
+		const compiler = await createCrossGccCompiler(bundle().options);
+		try {
+			expect(any).not.toHaveBeenCalled();
+		} finally {
+			compiler.dispose();
+		}
+	});
+
 	it('preserves cancellation during initialization and releases prepared loaders', async () => {
 		const controller = new AbortController();
 		const failure = new DOMException('synthetic initialization cancellation', 'AbortError');

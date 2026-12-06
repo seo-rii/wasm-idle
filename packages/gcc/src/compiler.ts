@@ -154,9 +154,15 @@ export async function createGccCompiler(
 		if (asset.bytes > maxAssetBytes)
 			throw new Error('GCC asset exceeds the configured byte limit');
 	const lazyTools = manifest.target === 'x86_64-linux-gnu' && options.lazyTools === true;
-	async function readAssets(names: readonly CrossGccAssetName[], parent: AbortSignal) {
-		const batch = new AbortController();
-		const downloadSignal = AbortSignal.any([parent, batch.signal]);
+	async function readAssets(
+		names: readonly CrossGccAssetName[],
+		parent: AbortSignal,
+		initializationController?: AbortController
+	) {
+		const batch = initializationController ?? new AbortController();
+		const downloadSignal = initializationController
+			? parent
+			: AbortSignal.any([parent, batch.signal]);
 		try {
 			return new Map(
 				await Promise.all(
@@ -186,7 +192,8 @@ export async function createGccCompiler(
 	}
 	const assets = await readAssets(
 		lazyTools ? ['sysroot'] : (Object.keys(manifest.assets) as CrossGccAssetName[]),
-		signal
+		signal,
+		controller
 	);
 	signal.throwIfAborted();
 	const sysroot = new Map<string, Uint8Array>(),

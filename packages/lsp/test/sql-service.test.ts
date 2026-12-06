@@ -33,7 +33,7 @@ describe('createSqlWorkerService', () => {
 				{
 					dialect,
 					workspaceFiles: [
-						{ path: 'schema copy.sql', content: 'stale' },
+						{ path: 'schema copy.sql', content: btoa('stale'), encoding: 'base64' },
 						{ path: 'nested/main.sql', content: 'stale main' },
 						{ path: 'data.txt', content: 'not SQL' }
 					]

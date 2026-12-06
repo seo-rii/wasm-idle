@@ -95,6 +95,8 @@ export function resolveCompilerDiagnosticPath(
 	workspacePaths: readonly string[]
 ): string {
 	if (!fileName?.trim()) return entryPath;
+	const literalPath = fileName.replace(/^\/workspace\//u, '');
+	if (workspacePaths.includes(literalPath)) return literalPath;
 	const path = fileName.replaceAll('\\', '/').replace(/^\/workspace\//u, '');
 	try {
 		const workspacePath = normalizeWorkspacePath(path);

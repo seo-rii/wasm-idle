@@ -7,6 +7,7 @@ def __wasm_idle_make_script_process():
     import sys
     import sysconfig
     import traceback
+    import warnings
     from contextlib import contextmanager
 
     # Python and installed packages remain loaded between runs. Their shutdown
@@ -76,7 +77,7 @@ def __wasm_idle_make_script_process():
         status = [0]
         sys.argv = [filename]
         try:
-            with script_exit_callbacks():
+            with warnings.catch_warnings(), script_exit_callbacks():
                 try:
                     yield status
                 except SystemExit as stop:
@@ -107,6 +108,7 @@ def __wasm_idle_make_execution_helpers(image_source, max_entries=8, max_bytes=41
     import ast
     import builtins
     import inspect
+    from importlib.machinery import SourceFileLoader
     import marshal
     import os
     import sys
@@ -188,15 +190,17 @@ def __wasm_idle_make_execution_helpers(image_source, max_entries=8, max_bytes=41
             # Execute the original guard in the same namespace as the legacy debug/Hy path.
             # The fixed image hook is compiled only once, not parsed with every user run.
             execute(image_code, image_scope, image_scope)
-            key = (source, filename, flags, -1)
+            absolute_filename = os.path.abspath(filename)
+            key = (source, absolute_filename, flags, -1)
             compiled = code_cache.get(key)
             if compiled is None:
-                compiled = compile_source(source, filename, "exec", flags=flags, dont_inherit=True)
+                compiled = compile_source(source, absolute_filename, "exec", flags=flags, dont_inherit=True)
                 # This budget accounts source strings and serialized code, not total Wasm heap.
                 weight = sys.getsizeof(source) + sys.getsizeof(filename) + len(marshal.dumps(compiled))
                 code_cache.put(key, compiled, weight)
             main_module = types.ModuleType("__main__")
             main_module.__file__ = os.path.abspath(filename)
+            main_module.__loader__ = SourceFileLoader("__main__", main_module.__file__)
             scope = main_module.__dict__
             sys.modules["__main__"] = main_module
             # Script siblings take precedence; shared workspace-root modules follow.

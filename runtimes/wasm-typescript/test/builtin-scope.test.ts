@@ -18,7 +18,7 @@ describe('builtin bindings in guest scope', () => {
 		});
 	});
 
-	it('preserves native source locations for an error on the first guest line', async () => {
+	it('reports the first guest line while preserving the native error column', async () => {
 		const code = "const Buffer = 42; throw new Error('original location');";
 		const fileName = 'source-line.js';
 		const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -32,7 +32,7 @@ describe('builtin bindings in guest scope', () => {
 		const compiled = await compileTypeScript({ language: 'javascript', code, fileName });
 		const result = await executeBrowserTypeScriptArtifact(compiled.artifact!);
 		expect(result.exitCode).toBe(1);
-		expect(result.stderr).toContain(nativeLocation);
+		expect(result.stderr).toContain(fileName + ':1:' + nativeLocation!.split(':').at(-1));
 	});
 
 	it('preserves hoisted function declarations sharing a parameter binding', async () => {

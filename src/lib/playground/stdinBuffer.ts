@@ -5,7 +5,7 @@ const LENGTH_INDEX = 1;
 const HEADER_BYTES = Int32Array.BYTES_PER_ELEMENT * 2;
 const EOF_LENGTH = -1;
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 type StdinBuffer = ArrayBufferLike | Int32Array;
 

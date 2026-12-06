@@ -51,7 +51,7 @@ function decodeHex(value: string) {
 
 export function decodeWasmSource(source: string) {
 	const withoutComments = source
-		.split(/\r?\n/u)
+		.split(/\r\n|[\r\n]/u)
 		.filter((line) => !line.trimStart().startsWith('#'))
 		.join('\n')
 		.trim();
@@ -64,6 +64,8 @@ export function decodeWasmSource(source: string) {
 	let bytes: Uint8Array;
 	try {
 		bytes =
+			!prefixedBase64 &&
+			!dataUrlMatch &&
 			/^(?:0x)?[0-9a-f]+$/iu.test(candidate) &&
 			candidate.replace(/^0x/iu, '').length % 2 === 0
 				? decodeHex(candidate)
@@ -126,10 +128,11 @@ async function compileModule(source: string) {
 }
 
 export function createWasmWorkerService(): WorkerLanguageService {
-	let lastDiagnosticKey = '';
-	let lastDiagnostics: LspDiagnostic[] = [];
-	let lastModuleKey = '';
-	let lastModule: WebAssembly.Module | null = null;
+	let cached: { source: string; module: Promise<WebAssembly.Module> } | undefined;
+	function moduleFor(source: string) {
+		if (cached?.source !== source) cached = { source, module: compileModule(source) };
+		return cached.module;
+	}
 
 	return {
 		name: 'wasm-idle-wasm-lsp',
@@ -145,18 +148,12 @@ export function createWasmWorkerService(): WorkerLanguageService {
 		},
 		async diagnostics(document) {
 			if (!document.text.trim()) return [];
-			if (document.text === lastDiagnosticKey) return lastDiagnostics;
-			lastDiagnosticKey = document.text;
 			try {
-				lastModule = await compileModule(document.text);
-				lastModuleKey = document.text;
-				lastDiagnostics = [];
+				await moduleFor(document.text);
+				return [];
 			} catch (error) {
-				lastModule = null;
-				lastModuleKey = '';
-				lastDiagnostics = [diagnosticFromError(error)];
+				return [diagnosticFromError(error)];
 			}
-			return lastDiagnostics;
 		},
 		completion() {
 			return {
@@ -171,7 +168,7 @@ export function createWasmWorkerService(): WorkerLanguageService {
 		hover(document, position) {
 			const word = wordAt(document.text, position).toLowerCase();
 			const description = WASM_HOVER[word];
-			if (!description) return null;
+			if (typeof description !== 'string') return null;
 			return {
 				contents: {
 					kind: 'markdown',
@@ -180,12 +177,8 @@ export function createWasmWorkerService(): WorkerLanguageService {
 			};
 		},
 		async documentSymbols(document) {
-			let module = lastModuleKey === document.text ? lastModule : null;
-			if (!module) {
-				module = await compileModule(document.text);
-				lastModule = module;
-				lastModuleKey = document.text;
-			}
+			const module = await moduleFor(document.text).catch(() => null);
+			if (!module) return [];
 			const range = fullDocumentRange(document.text);
 			const selectionRange = {
 				start: range.start,
@@ -208,7 +201,7 @@ export function createWasmWorkerService(): WorkerLanguageService {
 		},
 		formatting(document) {
 			const trimmed = document.text
-				.split(/\r?\n/u)
+				.split(/\r\n|[\r\n]/u)
 				.map((line) => line.trim())
 				.filter(Boolean)
 				.join('\n');

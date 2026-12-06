@@ -47,6 +47,23 @@ describe('createWasmWorkerService', () => {
 		expect(context.reportProgress).toHaveBeenCalledWith('load-webassembly-runtime');
 	});
 
+	it('returns the same error for overlapping checks on an invalid revision', async () => {
+		const service = createWasmWorkerService();
+		const document = {
+			uri: 'file:///module.wasm',
+			languageId: 'wasm',
+			version: 1,
+			text: '0x0061736d0100000001'
+		};
+		const context = contextFor(document);
+		const [a, b] = await Promise.all([
+			service.diagnostics?.(document, context),
+			service.diagnostics?.(document, context)
+		]);
+		expect(a).toHaveLength(1);
+		expect(b).toEqual(a);
+	});
+
 	it('reports invalid binary input and accepts hex input matching the runtime decoder', async () => {
 		const service = createWasmWorkerService();
 		const invalidDocument: LspDocument = {

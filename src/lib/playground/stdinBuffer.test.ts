@@ -32,7 +32,7 @@ describe('stdinBuffer', () => {
 	});
 
 	it('preserves Unicode and EOF at every payload boundary', () => {
-		const unicode = ['한글', '😀', '𠀀', 'e\u0301', '👩‍👩‍👧‍👦'];
+		const unicode = ['\uFEFF', '한글', '😀', '𠀀', 'e\u0301', '👩‍👩‍👧‍👦'];
 		for (const size of [12, 16, 20, 32, 64, 1024]) {
 			for (let prefix = 0; prefix <= size; prefix += 1) {
 				for (const suffix of unicode) {

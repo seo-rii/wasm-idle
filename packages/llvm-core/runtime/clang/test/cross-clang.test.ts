@@ -99,24 +99,25 @@ function tool(output = elf(), fileName = 'program.elf', noOutput = false): Uint8
 		...section(11, [1, 0, ...constant(0), 0x0b, ...unsigned(data.length), ...data])
 	]);
 }
-function tar(paths: string | readonly string[] = 'usr/include/stdio.h') {
+function tar(paths: string | readonly string[] = 'usr/include/stdio.h', fileSize = 1) {
 	const entries = typeof paths === 'string' ? [paths] : paths;
-	const archive = new Uint8Array((entries.length + 1) * 1024);
+	const entrySize = 512 + Math.ceil(fileSize / 512) * 512;
+	const archive = new Uint8Array(entries.length * entrySize + 1024);
 	for (const [index, path] of entries.entries()) {
-		const bytes = archive.subarray(index * 1024, (index + 1) * 1024);
+		const bytes = archive.subarray(index * entrySize, (index + 1) * entrySize);
 		bytes.set(encoder.encode(path));
 		for (const offset of [100, 108, 116]) bytes.set(encoder.encode('0000000\0'), offset);
 		bytes.set(encoder.encode('00000000000\0'), 136);
-		bytes.set(encoder.encode('00000000001\0'), 124);
-		bytes[156] = 48; bytes.set(encoder.encode('ustar\0'), 257); bytes[512] = 10;
+		bytes.set(encoder.encode(fileSize.toString(8).padStart(11, '0') + '\0'), 124);
+		bytes[156] = 48; bytes.set(encoder.encode('ustar\0'), 257); bytes.fill(10 + index, 512, 512 + fileSize);
 		bytes.fill(32, 148, 156);
 		const checksum = bytes.subarray(0, 512).reduce((sum, value) => sum + value, 0);
 		bytes.set(encoder.encode(`${checksum.toString(8).padStart(6, '0')}\0 `), 148);
 	}
 	return archive;
 }
-function bundle(options: { output?: Uint8Array; fileName?: string; archivePath?: string | readonly string[]; noOutput?: boolean } = {}) {
-	const assets = { clang: tool(options.output, options.fileName, options.noOutput), lld: tool(), sysroot: tar(options.archivePath) };
+function bundle(options: { output?: Uint8Array; fileName?: string; archivePath?: string | readonly string[]; fileSize?: number; noOutput?: boolean } = {}) {
+	const assets = { clang: tool(options.output, options.fileName, options.noOutput), lld: tool(), sysroot: tar(options.archivePath, options.fileSize) };
 	const manifest = {
 		schemaVersion: 1, kind: 'clang-x86_64-linux-gnu', host: 'wasm32-wasip1', target: 'x86_64-unknown-linux-gnu',
 		sysrootPath: '/sysroot', gccToolchain: '/sysroot/usr', resourceDir: '/sysroot/lib/clang/22', compilerPath: '/bin/clang', linkerPath: '/bin/ld.lld', cpuProfiles: ['x86-64', 'x86-64-v3'],
@@ -320,6 +321,46 @@ describe('compile-only x86-64 Clang host', () => {
 		} finally { compiler.dispose(); }
 	});
 
+	it.each([1, 4096])('keeps %i-byte sysroot members isolated on read-only descriptors', async (fileSize) => {
+		const fixture = bundle({ archivePath: ['include/a.h', 'include/b.h'], fileSize });
+		const compiler = await createCrossClangCompiler(fixture.options);
+		const fdstat = PreopenDirectory.prototype.fd_fdstat_get;
+		let checked = false;
+		vi.spyOn(PreopenDirectory.prototype, 'fd_fdstat_get').mockImplementation(function (this: PreopenDirectory) {
+			const root = this.dir.contents.get('sysroot') as Directory;
+			const headers = root.contents.get('include') as Directory;
+			const a = headers.contents.get('a.h') as File;
+			const b = headers.contents.get('b.h') as File;
+			expect(a.data.buffer === b.data.buffer).toBe(fileSize === 4096);
+			const fd = b.path_open(0, BigInt(wasi.RIGHTS_FD_READ), 0).fd_obj;
+			expect(fd.fd_allocate(0n, 3n)).toBe(wasi.ERRNO_PERM);
+			expect(fd.fd_filestat_set_size(0n)).toBe(wasi.ERRNO_PERM);
+			const tail = fd.fd_pread(3, BigInt(fileSize - 1)).data;
+			expect(tail.buffer).toBe(b.data.buffer);
+			expect([...tail]).toEqual([11]);
+			expect(fd.fd_pread(3, 1n << 63n).data.length).toBe(0);
+			expect(fd.fd_tell().offset).toBe(0n);
+			const guest = new WASI([], [], [fd], { debug: false });
+			const memory = new WebAssembly.Memory({ initial: 1 });
+			guest.initialize({ exports: { memory } });
+			const guestView = new DataView(memory.buffer);
+			guestView.setUint32(0, 32, true);
+			guestView.setUint32(4, 3, true);
+			expect(guest.wasiImport.fd_pread(0, 0, 1, BigInt(fileSize - 1), 16)).toBe(wasi.ERRNO_SUCCESS);
+			expect(guestView.getUint32(16, true)).toBe(1);
+			expect(guestView.getUint8(32)).toBe(11);
+			guestView.setUint8(32, 99);
+			expect(fd.fd_read(fileSize).data).toEqual(new Uint8Array(fileSize).fill(11));
+			expect(a.data).toEqual(new Uint8Array(fileSize).fill(10));
+			checked = true;
+			return fdstat.call(this);
+		});
+		try {
+			expect(compiler.compile({ code: 'int main() {}' }).exitCode).toBe(0);
+			expect(checked).toBe(true);
+		} finally { compiler.dispose(); }
+	});
+
 	it('rejects wrong architecture, wrong output type, empty assembly, and success without output', async () => {
 		for (const [options, emit] of [[{ output: elf(2, 183) }, 'executable'], [{ output: elf(1) }, 'executable'], [{ output: new Uint8Array(), fileName: 'program.s' }, 'assembly'], [{ noOutput: true }, 'executable']] as const) {
 			const compiler = await createCrossClangCompiler(bundle(options).options);
@@ -405,9 +446,12 @@ describe('compile-only x86-64 Clang host', () => {
 	it('preserves a leading U+FEFF in a filename and rejects unpaired surrogates', async () => {
 		const compiler = await createCrossClangCompiler(bundle().options);
 		try {
-			const files = ['한.h', '\uFEFF한.h'].map(path => ({ path, contents: '' }));
+			const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+			const files = ['한😀.h', '\uFEFF한😀.h'].map(path => ({ path, contents: '' }));
 			expect(compiler.compile({ code: '', files }).exitCode).toBe(0);
+			for (const { path } of files) expect(encode).not.toHaveBeenCalledWith(path);
 			expect(() => compiler.compile({ code: '', files: [{ path: '\ud800.h', contents: '' }] })).toThrow('path');
+			expect(() => compiler.compile({ code: '', files: [{ path: 'a\udc00.h', contents: '' }] })).toThrow('path');
 		} finally { compiler.dispose(); }
 	});
 
@@ -456,11 +500,23 @@ describe('compile-only x86-64 Clang host', () => {
 			const files = [{ path: 'data', contents: bytes }];
 			expect(() => compiler.compile({ code: '12345', files })).toThrow('workspace exceeds');
 			expect(from.mock.calls.some(([source]) => source === bytes)).toBe(false);
-			for (const text of ['ééa', '한aa', '😀a', '\ud800aa']) {
+			for (const text of ['ééa', '한aa', '😀a', '\ud800aa', 'aaaé', 'a😀']) {
 				expect(() => compiler.compile({ code: '', files: [...files, { path: 'more', contents: text }] })).toThrow('workspace exceeds');
 				expect(encode.mock.calls.some(([source]) => source === text)).toBe(false);
 			}
 			expect(compiler.compile({ code: '😀', files }).exitCode).toBe(0);
+			expect(compiler.compile({ code: '', files: [...files, { path: 'more', contents: 'a\udc00' }] }).exitCode).toBe(0);
+		} finally { compiler.dispose(); }
+	});
+
+	it('requires an array when workspace files are supplied', async () => {
+		const compiler = await createCrossClangCompiler(bundle().options);
+		try {
+			for (const files of ['', false, 0, 42, null, {}]) {
+				expect(() => compiler.compile({ code: '', files } as never)).toThrow('files must be an array');
+			}
+			expect(() => compiler.compile({ code: '', files: Array(1025) })).toThrow('workspace exceeds');
+			expect(compiler.compile({ code: '', files: [] }).exitCode).toBe(0);
 		} finally { compiler.dispose(); }
 	});
 
@@ -513,7 +569,7 @@ describe('compile-only x86-64 Clang host', () => {
 		expect(cancelled.sort()).toEqual(['clang.wasm', 'sysroot.tar']);
 	});
 
-	it('rejects promptly during module preparation and prevents the next compile', async () => {
+	it('starts both tool compiles before either settles and rejects promptly on abort', async () => {
 		const fixture = bundle(), controller = new AbortController();
 		const compile = WebAssembly.compile.bind(WebAssembly);
 		let started!: () => void, resume!: () => void;
@@ -529,7 +585,7 @@ describe('compile-only x86-64 Clang host', () => {
 		controller.abort();
 		try {
 			await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-			expect(compiling).toHaveBeenCalledTimes(1);
+			expect(compiling).toHaveBeenCalledTimes(2);
 		} finally { resume(); }
 	});
 

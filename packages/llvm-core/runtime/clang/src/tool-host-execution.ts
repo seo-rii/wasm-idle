@@ -125,23 +125,19 @@ const isPromise = (value: unknown): boolean => Boolean(value && (typeof value ==
 
 type PreparedTool = { identity: LlvmToolIdentity; module: WebAssembly.Module };
 
-export async function compilePinnedTools(
-	pinned: readonly { executable: LlvmToolExecutable; bytes: Uint8Array<ArrayBuffer>; sha256: string }[],
+export async function compilePinnedTool(
+	tool: { executable: LlvmToolExecutable; bytes: Uint8Array<ArrayBuffer>; sha256: string },
 	signal?: AbortSignal
-): Promise<PreparedTool[]> {
-	const prepared: PreparedTool[] = [];
-	for (const tool of pinned) {
+): Promise<PreparedTool> {
+	signal?.throwIfAborted();
+	let module: WebAssembly.Module;
+	try {
+		module = await waitForRuntimeAssetOperation(WebAssembly.compile(tool.bytes), signal);
+	} catch (cause) {
 		signal?.throwIfAborted();
-		let module: WebAssembly.Module;
-		try {
-			module = await waitForRuntimeAssetOperation(WebAssembly.compile(tool.bytes), signal);
-		} catch (cause) {
-			signal?.throwIfAborted();
-			throw new LlvmToolHostError('COMPILE_FAILED', `Pinned ${tool.executable} is not a supported Wasm module`, { cause });
-		}
-		prepared.push({ identity: { executable: tool.executable, sha256: tool.sha256, bytes: tool.bytes.length }, module });
+		throw new LlvmToolHostError('COMPILE_FAILED', `Pinned ${tool.executable} is not a supported Wasm module`, { cause });
 	}
-	return prepared;
+	return { identity: { executable: tool.executable, sha256: tool.sha256, bytes: tool.bytes.length }, module };
 }
 
 export async function createToolHost(

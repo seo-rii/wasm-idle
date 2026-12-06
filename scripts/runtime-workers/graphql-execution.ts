@@ -7,14 +7,16 @@ import {
 	getOperationAST,
 	parse,
 	validate,
+	validateSchema,
 	type DocumentNode,
 	type ExecutionResult
 } from 'graphql';
+import { validateSDL } from 'graphql/validation/validate.js';
 
 export interface GraphqlRunInput {
 	code: string;
 	activePath?: string;
-	workspaceFiles?: Array<{ path: string; content: string }>;
+	workspaceFiles?: Array<{ path: string; content: string | Uint8Array }>;
 	stdin?: string;
 	args?: string[];
 }
@@ -68,6 +70,7 @@ export function executeGraphql(
 	onExecutionReady: () => void = () => undefined
 ): GraphqlRunResult {
 	const activePath = request.activePath || 'main.graphql';
+	let diagnosticPath = activePath;
 	let errors: readonly GraphQLError[] = [];
 	let result: ExecutionResult;
 	try {
@@ -105,36 +108,49 @@ export function executeGraphql(
 					'GraphQL schema missing: include SDL in the source or add schema.graphql to the workspace.'
 				);
 			}
-			schemaDocument = parse(new Source(schemaFile.content, schemaFile.path));
+			diagnosticPath = schemaFile.path;
+			const schemaText = typeof schemaFile.content === 'string'
+				? schemaFile.content
+				: new TextDecoder('utf-8', { fatal: true }).decode(schemaFile.content);
+			schemaDocument = parse(new Source(schemaText, schemaFile.path));
 		}
-		const schema = buildASTSchema(schemaDocument);
-		errors = validate(schema, executable);
+		errors = validateSDL(schemaDocument);
 		if (errors.length) {
 			result = { errors };
 		} else {
-			const operation = getOperationAST(executable, input.operationName);
-			if (operation?.operation === 'subscription') {
-				throw new GraphQLError(
-					'GraphQL subscriptions require a live event source and are unsupported.'
-				);
+			const schema = buildASTSchema(schemaDocument, { assumeValidSDL: true });
+			errors = validateSchema(schema);
+			if (!errors.length) {
+				diagnosticPath = activePath;
+				errors = validate(schema, executable);
 			}
-			onExecutionReady();
-			result = executeSync({
-				schema,
-				document: executable,
-				rootValue: input.rootValue,
-				variableValues: input.variables,
-				operationName: input.operationName,
-				// JSON input is data, never executable resolvers or inherited Object methods.
-				fieldResolver(source, _args, _context, info) {
-					return source !== null &&
-						typeof source === 'object' &&
-						Object.hasOwn(source, info.fieldName)
-						? source[info.fieldName]
-						: undefined;
+			if (errors.length) {
+				result = { errors };
+			} else {
+				const operation = getOperationAST(executable, input.operationName);
+				if (operation?.operation === 'subscription') {
+					throw new GraphQLError(
+						'GraphQL subscriptions require a live event source and are unsupported.'
+					);
 				}
-			});
-			errors = result.errors || [];
+				onExecutionReady();
+				result = executeSync({
+					schema,
+					document: executable,
+					rootValue: input.rootValue,
+					variableValues: input.variables,
+					operationName: input.operationName,
+					// JSON input is data, never executable resolvers or inherited Object methods.
+					fieldResolver(source, _args, _context, info) {
+						return source !== null &&
+							typeof source === 'object' &&
+							Object.hasOwn(source, info.fieldName)
+							? source[info.fieldName]
+							: undefined;
+					}
+				});
+				errors = result.errors || [];
+			}
 		}
 	} catch (error) {
 		errors = [error instanceof GraphQLError ? error : new GraphQLError(String(error))];
@@ -144,7 +160,7 @@ export function executeGraphql(
 		result,
 		ok: errors.length === 0,
 		diagnostics: errors.flatMap((error) => {
-			const fileName = error.source?.name || error.nodes?.[0]?.loc?.source.name || activePath;
+			const fileName = error.source?.name || error.nodes?.[0]?.loc?.source.name || diagnosticPath;
 			return (error.locations?.length ? error.locations : [{ line: 1, column: 1 }]).map(
 				(location) => ({
 					fileName,

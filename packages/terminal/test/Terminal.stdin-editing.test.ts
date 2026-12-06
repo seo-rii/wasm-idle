@@ -171,7 +171,14 @@ it('erases a word or the line back to the cursor in foreground input', async () 
 	term.input('some text\x15okay\r');
 	term.input('abc한글X\x1b[D\x15새\r');
 	term.input('\x17\x15\r');
-	expect(write.mock.calls.flat()).toEqual(['one okay\n', 'one \n', '앞 \n', 'okay\n', '새X\n', '\n']);
+	expect(write.mock.calls.flat()).toEqual([
+		'one okay\n',
+		'one \n',
+		'앞 \n',
+		'okay\n',
+		'새X\n',
+		'\n'
+	]);
 });
 
 it('moves by word with Ctrl+Arrow while plain arrows keep moving by a grapheme', async () => {
@@ -379,3 +386,15 @@ it.each([2, 90])(
 		history.dispose();
 	}
 );
+
+it('keeps foreground stdin attached after clearing the screen', async () => {
+	const { term, write, eof, control, run } = await runningTerminal();
+	term.input('discard draft');
+	await control.clear();
+	term.input('after clear\r');
+	await control.eof?.();
+	expect(write.mock.calls.flat()).toEqual(['after clear\n']);
+	expect(eof).toHaveBeenCalledOnce();
+	endRun();
+	await run;
+});

@@ -83,6 +83,9 @@ worker.onmessage = async ({ data }) => {
 			].map(([asset, url]) => [url, asset])
 		);
 		class CachedRuntime extends BrowserClangRuntime {
+			// Each unit compiles once in this worker. Skip the object cache's preprocessing pass.
+			override cacheTranslationUnits = false;
+
 			async getCompilerFingerprint() {
 				// This worker is selected only for the bundled, integrity-checked host profile.
 				return BUNDLED_CLANG_ASSET_INTEGRITY['bin/clang.wasm.gz'].sha256;
@@ -155,14 +158,20 @@ worker.onmessage = async ({ data }) => {
 				}
 			});
 		const stdout = output.join('');
-		worker.postMessage({
-			type: 'compiled',
-			artifact,
-			stdout,
-			diagnostics: extractCompilerDiagnostics(stdout),
-			stderr: '',
-			...buildingPrecompiledHeader(runtime)
-		});
+		// compileArtifact returns owned bytes. Transfer only a complete, unshared buffer.
+		const bytes = artifact.bytes;
+		const buffer = ArrayBuffer.isView(bytes) ? bytes.buffer : bytes;
+		worker.postMessage(
+			{
+				type: 'compiled',
+				artifact,
+				stdout,
+				diagnostics: extractCompilerDiagnostics(stdout),
+				stderr: '',
+				...buildingPrecompiledHeader(runtime)
+			},
+			buffer instanceof ArrayBuffer && bytes.byteLength === buffer.byteLength ? [buffer] : []
+		);
 	} catch (error) {
 		if (outputLimitError) return;
 		const stdout = output.join('');

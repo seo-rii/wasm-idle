@@ -1,4 +1,5 @@
-import { createPlaygroundBinding, type ExecutionResult, type Sandbox } from '@wasm-idle/core';
+import type { PlaygroundBinding } from '@wasm-idle/core';
+import { createPlaygroundBinding, DEFAULT_RESTRICTED_RUNTIME_TRUST_PROFILE, type ExecutionResult, type Sandbox } from '@wasm-idle/core';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -20,6 +21,49 @@ function createSandbox(run: Sandbox['run']): Sandbox {
 }
 
 describe('runWasmIdleInNode', () => {
+	it('keeps cache and runtime options fixed while the adapter loads', async () => {
+		const persistentCache = { enabled: true, namespace: 'first' };
+		const runtimeRequirements = {
+			pageOrigin: 'https://host.test', wasmMemoryBytes: 1024, networkUrls: ['https://example.test/first']
+		};
+		const run = vi.fn<Sandbox['run']>(async () => true);
+		const sandbox = createSandbox(run);
+		sandbox.load = async () => {
+			persistentCache.namespace = 'second';
+			runtimeRequirements.wasmMemoryBytes = 2048;
+			runtimeRequirements.networkUrls[0] = 'https://example.test/second';
+		};
+		const playground = createPlaygroundBinding('', async () => sandbox, {
+			trustProfile: {
+				...DEFAULT_RESTRICTED_RUNTIME_TRUST_PROFILE,
+				network: { mode: 'allowlist', allowedOrigins: ['https://example.test'] }
+			}
+		});
+		try {
+			const result = await runWasmIdleInNode({
+				language: 'C', code: '', playground, executionOptions: { persistentCache, runtimeRequirements }
+			});
+			expect(result.ok).toBe(true);
+			expect(run.mock.calls[0]?.[5]).toMatchObject({
+				persistentCache: { namespace: 'first' },
+				runtimeRequirements: { wasmMemoryBytes: 1024, networkUrls: ['https://example.test/first'] }
+			});
+		} finally {
+			await playground.dispose();
+		}
+	});
+
+	it('leaves unsupported workspace content for the normal workspace validator', async () => {
+		const sandbox = createSandbox(vi.fn(async () => true));
+		const result = await runWasmIdleInNode({
+			language: 'C', code: '', loadSandbox: async () => sandbox, stderr: vi.fn(),
+			executionOptions: { workspaceFiles: [{ path: 'data', content: [65] as unknown as Uint8Array }] }
+		});
+		expect(result.ok).toBe(false);
+		expect(result.error).toMatchObject({ code: 'invalid-content' });
+		expect(sandbox.load).not.toHaveBeenCalled();
+	});
+
 	it('reads and writes class-backed accessors on their owning sandbox', async () => {
 		class TimedSandbox {
 			#elapsed = 0;
@@ -327,4 +371,29 @@ describe('executeWasmIdleInNode', () => {
 		});
 		expect(dispose).toHaveBeenCalledOnce();
 	});
+});
+
+it('delivers complete stdin through execution options when write is unavailable', async () => {
+	const sandbox = createSandbox(async (_code, _prepare, _log, _progress, _args, options) =>
+		typeof options?.stdin === 'string' ? options.stdin : false
+	);
+	const result = await runWasmIdleInNode({
+		language: 'C', code: '', stdin: 'hello', loadSandbox: async () => sandbox
+	});
+	expect(result).toMatchObject({ ok: true, result: 'hello' });
+	expect(sandbox.eof).not.toHaveBeenCalled();
+});
+
+it('cleans up acquired sandboxes when installing stdout fails', async () => {
+	const terminate = vi.fn();
+	const sandbox = {
+		set output(_value: unknown) { throw Error('sink unavailable'); },
+		clear: vi.fn(), terminate
+	};
+	const playground = { load: async () => sandbox } as unknown as PlaygroundBinding;
+	const options = { playground, language: 'C', code: '', request: { code: '' }, stderr: vi.fn() };
+	await expect(runWasmIdleInNode(options)).resolves.toMatchObject({ ok: false });
+	expect(terminate).toHaveBeenCalledTimes(1);
+	await expect(executeWasmIdleInNode(options)).rejects.toThrow('sink unavailable');
+	expect(terminate).toHaveBeenCalledTimes(2);
 });

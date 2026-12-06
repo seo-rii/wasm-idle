@@ -22,6 +22,7 @@ let runtimePromise: Promise<{
 		artifact: any,
 		options?: {
 			args?: string[];
+			workspaceFiles?: { path: string; content: string | Uint8Array }[];
 			onReady?: () => void;
 			stdin?: () => string | null;
 			stdout?: (chunk: string) => void;
@@ -214,6 +215,7 @@ self.onmessage = async (event: { data: any }) => {
 			throw new Error('Fennel source debugging is not supported.');
 		const execution = await runtime.executeBrowserLuaArtifact(compiledArtifact, {
 			args,
+			workspaceFiles,
 			...(event.data.debug
 				? {
 						debug: {

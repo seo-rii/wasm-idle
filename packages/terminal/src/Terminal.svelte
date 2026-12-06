@@ -815,7 +815,6 @@
 			debugOutput = '';
 			input = '';
 			inputCursor = 0;
-			sandboxAcceptingInput = false;
 			first = true;
 			await new Promise((r) => setTimeout(r, 100));
 			discardPendingSandboxInput();

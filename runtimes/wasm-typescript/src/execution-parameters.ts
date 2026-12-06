@@ -2,8 +2,12 @@ import type { Pattern } from 'acorn';
 import { parseGuestBody } from './guest-syntax.js';
 
 /** Avoid lexical redeclarations without changing native var/function/arguments semantics. */
-export function executionParameterNames(code: string, injected: readonly string[]): string[] {
-	const { statements } = parseGuestBody(code);
+export function executionParameterNames(
+	code: string,
+	injected: readonly string[],
+	importBody?: ReturnType<typeof parseGuestBody>
+): string[] {
+	const { statements } = importBody ?? parseGuestBody(code);
 	const lexicalNames = new Set<string>();
 	const addBindings = (pattern: Pattern): void => {
 		switch (pattern.type) {
@@ -33,7 +37,13 @@ export function executionParameterNames(code: string, injected: readonly string[
 	for (const statement of statements) {
 		if (statement.type === 'VariableDeclaration' && statement.kind !== 'var') {
 			for (const declaration of statement.declarations) addBindings(declaration.id);
-		} else if (statement.type === 'ClassDeclaration' && statement.id) {
+		} else if (importBody && statement.type === 'ImportDeclaration') {
+			for (const binding of statement.specifiers) lexicalNames.add(binding.local.name);
+		} else if (
+			(statement.type === 'ClassDeclaration' ||
+				(importBody && statement.type === 'FunctionDeclaration')) &&
+			statement.id
+		) {
 			lexicalNames.add(statement.id.name);
 		}
 	}

@@ -154,3 +154,25 @@ describe('owner runtime asset cache', () => {
 		expect(bounded.stats().inFlight).toBe(0);
 	});
 });
+
+it('isolates consumer cancellation and progress when the owner is saturated', async () => {
+	const cache = new RuntimeAssetCache(256, 1);
+	let finish!: () => void;
+	const pending = new Promise<void>((resolve) => { finish = resolve; });
+	const held = cache.share('first', new AbortController().signal, () => pending);
+	const controller = new AbortController();
+	const observer = vi.fn(() => { throw new Error('progress listener failed'); });
+	let notify!: (value: number) => void;
+	const load = cache.share<void, number>('next', controller.signal, async (_signal, report) => {
+		notify = report;
+		report(1);
+		await pending;
+	}, observer);
+	await Promise.resolve();
+	controller.abort();
+	await expect(load).rejects.toBe(controller.signal.reason);
+	notify(2);
+	expect(observer).toHaveBeenCalledTimes(1);
+	finish();
+	await held;
+});

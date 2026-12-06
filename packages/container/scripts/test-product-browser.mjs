@@ -108,10 +108,11 @@ try {
   await page.evaluate(() => globalThis.__resumeWorkbenchWrite());
   await page.waitForFunction(() => !document.querySelector('#input').disabled && document.querySelector('#input').value === '');
   checks.push('UI-15: a pending real stdin write freezes input and Send while EOF, interrupt and Stop remain available; acceptance clears only the frozen submitted text');
-  const remainingInput = '<img src=x onerror="globalThis.injected=true">\n한글\u0000' + 'z'.repeat(40000), input = pausedInput + remainingInput;
+  const endMarker = '[end of echoed input]';
+  const remainingInput = '<img src=x onerror="globalThis.injected=true">\n한글\u0000' + 'z'.repeat(40000) + endMarker, input = pausedInput + remainingInput;
   await page.locator('#input').fill(remainingInput); await page.locator('#send').click();
-  await page.waitForFunction(() => document.querySelector('#stdout').textContent.endsWith('z'.repeat(1024)));
-  assert.equal((await page.locator('#stdout').textContent()).length, 32768);
+  await page.waitForFunction(marker => document.querySelector('#stdout').textContent.endsWith(marker), endMarker);
+  assert.equal(await page.locator('#stdout').textContent(), input.slice(-32768));
   assert.equal(await page.locator('#stdout img').count(), 0); assert.equal(await page.evaluate(() => globalThis.injected), undefined);
   assert.equal(await page.locator('#stderr').textContent(), '');
   await page.locator('#eof').click(); await page.waitForFunction(() => document.querySelector('#terminal-status').textContent.includes('exited; exit 0'));
@@ -234,12 +235,52 @@ try {
     defaultPage.on('pageerror', error => errors.push(error.message));
     defaultPage.on('console', message => { if (message.type() === 'error' && /Content Security Policy|Refused to/iu.test(message.text())) errors.push(message.text()); });
     await defaultPage.goto(`${defaultExample.origin}/?workspace=production-owner-smoke`); await ready(defaultPage);
+    await defaultPage.route('**/assets/terminal.*.wasm', route => route.fulfill({ status: 503, body: 'temporarily unavailable' }), { times: 1 });
+    await defaultPage.locator('#start').click();
+    await defaultPage.waitForFunction(() => document.querySelector('#terminal-status').dataset.state === 'error');
+    assert.equal(await defaultPage.locator('#start').isEnabled(), true);
     await defaultPage.locator('#start').click(); await defaultPage.waitForFunction(() => document.querySelector('#terminal-status').textContent.startsWith('Running process'));
     await defaultPage.locator('#input').fill('normal owner entry\n'); await defaultPage.locator('#send').click(); await defaultPage.locator('#eof').click();
     await defaultPage.waitForFunction(() => document.querySelector('#terminal-status').textContent.includes('exited; exit 0'));
     assert.equal(await defaultPage.locator('#stdout').textContent(), 'normal owner entry\n');
+    await defaultPage.evaluate(async () => {
+      const { client } = await (await import('/main.mjs')).application;
+      await client.fs.mkdir('/workspace/many');
+      for (let index = 0; index < 129; index++) {
+        await client.fs.writeFile('/workspace/many/f' + String(index).padStart(3, '0'), new Uint8Array([65]));
+      }
+    });
+    await defaultPage.locator('#directory').fill('/workspace/many');
+    await defaultPage.locator('#directory-form button').click();
+    await defaultPage.waitForSelector('#more-files:visible');
+    await defaultPage.locator('#directory').fill('/workspace/missing');
+    await defaultPage.locator('#directory-form button').click();
+    await defaultPage.waitForFunction(() => document.querySelector('#file-status').dataset.state === 'error');
+    assert.equal(await defaultPage.locator('#more-files').isHidden(), true);
+    assert.equal(await defaultPage.locator('#files button').count(), 0);
+    await defaultPage.locator('#directory').fill('/workspace/many');
+    await defaultPage.locator('#directory-form button').click();
+    await defaultPage.locator('#more-files').click();
+    await defaultPage.getByRole('button', { name: 'f128', exact: true }).click();
+    await defaultPage.waitForFunction(() => document.querySelector('#file-path').value.endsWith('/f128'));
+    assert.equal(await defaultPage.locator('#more-files').isHidden(), true);
     await defaultPage.locator('#close').click(); await defaultPage.waitForFunction(() => document.querySelector('#connection-status').textContent.startsWith('Owner closed'));
     assert.equal(defaultExample.requests.filter(path => path.startsWith('/assets/')).length, 1);
+    await defaultPage.reload();
+    await defaultPage.evaluate(async () => {
+      const { client, view } = await (await import('/main.mjs')).application;
+      await client.fs.unlink('/workspace/main.c');
+      await client.flush();
+      await view.dispose();
+    });
+    await defaultPage.reload();
+    const restoredFiles = await defaultPage.evaluate(async () => {
+      const { client, view } = await (await import('/main.mjs')).application;
+      const entries = await client.fs.readdir('/workspace');
+      await view.dispose();
+      return entries.map(entry => entry.name);
+    });
+    assert(!restoredFiles.includes('main.c'), 'A saved deletion must survive reopening');
     await defaultPage.close();
   } finally { await defaultExample.close(); }
   checks.push('UI-13: the normal shipped owner entry also runs the real guest and acknowledges clean disposal without test fault hooks');

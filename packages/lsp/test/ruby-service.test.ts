@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const coreMocks = vi.hoisted(() => ({
@@ -104,6 +106,71 @@ afterEach(() => {
 });
 
 describe('createRubyWorkerService', () => {
+	it('builds outlines from Ruby syntax nodes and reports UTF-16 selections', async () => {
+		const assets = new URL('../../../static/wasm-ruby/', import.meta.url);
+		const moduleUrl = new URL('runtime.mjs', assets);
+		const payload = {
+			...createPayload(),
+			moduleJavaScriptBytes: Uint8Array.from(readFileSync(moduleUrl)),
+			wasmBytes: Uint8Array.from(
+				gunzipSync(readFileSync(new URL(RUBY_RUNTIME_ASSET_PATH + '.gz', assets)))
+			)
+		};
+		vi.spyOn(URL, 'createObjectURL').mockReturnValue(moduleUrl.href);
+		const service = createRubyWorkerService();
+		await service.initialize?.({ runtimePreflight: payload }, context());
+		const text = [
+			'class Example',
+			'  note = <<~TEXT',
+			'    class Fake',
+			'    def phantom',
+			'  TEXT',
+			"  '🍋'; def self.total = 1",
+			'end'
+		].join('\n');
+		const symbols = await service.documentSymbols?.({ ...document, text }, context());
+		expect(symbols).toMatchObject([
+			{ name: 'Example', kind: 5 },
+			{
+				name: 'self.total',
+				kind: 12,
+				selectionRange: {
+					start: { line: 5, character: 17 },
+					end: { line: 5, character: 22 }
+				}
+			}
+		]);
+		for (const eol of ['\r', '\r\n', '\n']) {
+			const text = ['', '', '  class Book;', "  '🍋'; def f = 1;", '  end'].join(eol);
+			const symbols = await service.documentSymbols?.({ ...document, text }, context());
+			expect(symbols).toMatchObject([
+				{
+					name: 'Book',
+					selectionRange: {
+						start: { line: 2, character: 8 },
+						end: { line: 2, character: 12 }
+					}
+				},
+				{
+					name: 'f',
+					selectionRange: {
+						start: { line: 3, character: 12 },
+						end: { line: 3, character: 13 }
+					}
+				}
+			]);
+		}
+		const commented = await service.documentSymbols?.(
+			{
+				...document,
+				text: '# comment\rclass Hidden; end\nclass Visible; end'
+			},
+			context()
+		);
+		expect(commented).toMatchObject([
+			{ name: 'Visible', selectionRange: { start: { line: 2, character: 6 } } }
+		]);
+	}, 30_000);
 	it('re-verifies transferred bytes and imports only a fixed-sentinel Blob module without fetching', async () => {
 		const config = fixture('verified-runtime');
 		const payload = config.runtimePreflight;
@@ -147,7 +214,16 @@ describe('createRubyWorkerService', () => {
 			tag: 'verified-runtime',
 			compiledModule
 		});
-		expect(state.evaluated).toContain('RubyVM::InstructionSequence.compile');
+		const interpolated = 'def greet(name)\n  puts "#{name}"\nend';
+		await service.diagnostics?.(
+			{ ...document, uri: 'file:///workspace/#{file}.rb', text: interpolated },
+			context()
+		);
+		expect(state.evaluated).toBe(
+			"RubyVM::InstructionSequence.compile('" +
+				interpolated +
+				"', '#{file}.rb', '#{file}.rb', 1)"
+		);
 	});
 
 	it('rejects invalid preflight bytes before compiling or evaluating runtime code', async () => {
@@ -270,6 +346,37 @@ describe('createRubyWorkerService', () => {
 		expect(revokeObjectUrl).toHaveBeenNthCalledWith(1, badModuleUrl);
 		expect(revokeObjectUrl).toHaveBeenNthCalledWith(2, goodModuleUrl);
 	});
+
+	it('selects a method name even when it is also part of the declaration keyword', async () => {
+		const symbols = await createRubyWorkerService().documentSymbols?.(
+			{ ...document, text: '\n  def f; end' },
+			context()
+		);
+		expect(symbols?.[0]?.selectionRange).toEqual({
+			start: { line: 1, character: 6 },
+			end: { line: 1, character: 7 }
+		});
+	});
+
+	it.each(['\n', '\r', '\r\n'])(
+		'positions declarations after blank lines with %j',
+		async (eol) => {
+			const service = createRubyWorkerService();
+			const symbols = await service.documentSymbols?.(
+				{ ...document, text: ['', '', '  class Book', '  end'].join(eol) },
+				context()
+			);
+			expect(symbols).toEqual([
+				expect.objectContaining({
+					name: 'Book',
+					selectionRange: {
+						start: { line: 2, character: 8 },
+						end: { line: 2, character: 12 }
+					}
+				})
+			]);
+		}
+	);
 
 	it('uses an injected checker and exposes Ruby editor features', async () => {
 		const check = vi.fn(() => [

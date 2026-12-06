@@ -152,13 +152,16 @@ export class Container {
       controller.signal.removeEventListener('abort', onAbort);
       inputClosed = true; inputChunks.length = 0;
       inputReject(new ContainerError('ABORTED', 'Command stopped'));
+      // Disposal may release or reuse the adapter's result buffers.
+      const stdoutBytes = output ? Uint8Array.from(output.stdout) : new Uint8Array();
+      const stderrBytes = output ? Uint8Array.from(output.stderr) : new Uint8Array();
       try { const ending = runtime; runtime = undefined; await ending?.dispose(); }
       catch { result = { code: null, reason: 'runtime-error' }; }
       finally {
         lease?.discard();
         liveLease?.release();
         lease = undefined; liveLease = undefined;
-        stdoutResolve(output?.stdout ?? new Uint8Array()); stderrResolve(output?.stderr ?? new Uint8Array());
+        stdoutResolve(stdoutBytes); stderrResolve(stderrBytes);
         this.#processes.delete(pid);
         lifecycle.finish(result);
       }
@@ -211,7 +214,7 @@ export class Container {
       }
       controller.signal.throwIfAborted();
       lifecycle.transition('starting');
-      const start = { command: definition!, invocation: { command, args: executionArgs, cwd: invocation.cwd, env: invocation.env }, limits: this.#limits, generation: pid, mutationSource, signal: controller.signal };
+      const start = { command: { ...definition!, bytes: Uint8Array.from(definition!.bytes) }, invocation: { command, args: executionArgs, cwd: invocation.cwd, env: invocation.env }, limits: this.#limits, generation: pid, mutationSource, signal: controller.signal };
       let liveRuntime: PreparedLiveRuntime | undefined;
       if (adapter.filesystem === 'live') {
         liveLease = this.fs.acquireLive();
@@ -313,7 +316,7 @@ export class Container {
           const { value, done } = await reader.read(); if (done) break;
           captured += value.length;
           if (captured > max) throw new ContainerError('CAPTURE_LIMIT', 'Combined stdout/stderr capture exceeds its limit');
-          chunks.push(value); size += value.length;
+          chunks.push(Uint8Array.from(value)); size += value.length;
         }
         const result = new Uint8Array(size); let offset = 0;
         for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length; }
@@ -322,9 +325,14 @@ export class Container {
     };
     const send = async () => {
       const writer = process.stdin.getWriter();
-      try { if (bytes?.length) await writer.write(bytes); await writer.close(); }
-      // A command may deliberately finish without consuming the remaining input.
-      catch (error) { if (!(error instanceof PipeError) || error.code !== 'EPIPE') throw error; }
+      try {
+        if (bytes?.length) await writer.write(bytes);
+        await writer.close();
+      } catch (error) {
+        // An already closed stream fulfills writer.closed. Other failed sinks reject it.
+        const code = (error as { code?: unknown } | null)?.code;
+        if (code !== 'EPIPE' && !(await writer.closed.then(() => true, () => false))) throw error;
+      }
       finally { writer.releaseLock(); }
     };
     try {

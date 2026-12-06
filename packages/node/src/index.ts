@@ -1,5 +1,6 @@
 import {
 	createPlaygroundBinding,
+	snapshotExecutionInputs,
 	RuntimeConfigurationError,
 	type BoundSandbox,
 	type ExecutionRequest,
@@ -11,6 +12,7 @@ import {
 	type SandboxRuntimeAssets
 } from '@wasm-idle/core';
 import { pathToFileURL } from 'node:url';
+import { isUint8Array } from 'node:util/types';
 
 export interface NodeSandboxOptions {
 	language: string;
@@ -114,13 +116,27 @@ function reportNodeError(error: unknown, stderr: (chunk: string) => void): strin
 }
 
 export async function runWasmIdleInNode(options: NodeRunOptions): Promise<NodeRunResult> {
+	const execution = snapshotExecutionInputs(options.executionOptions ?? {});
+	options = {
+		...options,
+		args: options.args?.slice(),
+		executionOptions: {
+			...execution,
+			limits: execution.limits && { ...execution.limits },
+			workspaceLimits: execution.workspaceLimits && { ...execution.workspaceLimits },
+			workspaceFiles: execution.workspaceFiles?.map(file => ({
+				...file,
+				content: isUint8Array(file.content) ? new Uint8Array(file.content) : file.content
+			}))
+		}
+	};
 	const sandbox = await loadBoundSandbox(options);
 	const stdout = options.stdout || ((chunk: string) => process.stdout.write(chunk));
 	const stderr = options.stderr || ((chunk: string) => process.stderr.write(chunk));
-	sandbox.output = stdout;
 	let outcome: NodeRunResult;
 	let cleanupErrors: readonly unknown[];
 	try {
+		sandbox.output = stdout;
 		await sandbox.load(
 			options.code,
 			options.log ?? false,
@@ -128,8 +144,11 @@ export async function runWasmIdleInNode(options: NodeRunOptions): Promise<NodeRu
 			options.executionOptions || {},
 			options.progress
 		);
-		if (options.stdin !== undefined) {
-			sandbox.write?.(options.stdin);
+		let runOptions = options.executionOptions || {};
+		if (options.stdin !== undefined && !sandbox.write) {
+			runOptions = { ...runOptions, stdin: options.stdin };
+		} else if (options.stdin !== undefined && sandbox.write) {
+			sandbox.write(options.stdin);
 			sandbox.eof?.();
 		}
 		const result = await sandbox.run(
@@ -138,7 +157,7 @@ export async function runWasmIdleInNode(options: NodeRunOptions): Promise<NodeRu
 			options.log ?? false,
 			options.progress,
 			options.args || [],
-			options.executionOptions || {}
+			runOptions
 		);
 		outcome = {
 			ok: result !== false,
@@ -169,11 +188,11 @@ export async function executeWasmIdleInNode(
 	const sandbox = await loadBoundSandbox(options);
 	const stdout = options.stdout || ((chunk: string) => process.stdout.write(chunk));
 	const stderr = options.stderr || ((chunk: string) => process.stderr.write(chunk));
-	sandbox.output = stdout;
 	let result: ExecutionResult | undefined;
 	let failure: { error: unknown } | undefined;
 	let cleanupErrors: readonly unknown[];
 	try {
+		sandbox.output = stdout;
 		if (!sandbox.execute) {
 			throw new RuntimeConfigurationError(
 				`Runtime ${options.language} does not implement structured execution`,

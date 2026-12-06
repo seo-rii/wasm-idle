@@ -122,21 +122,13 @@ const lldbForbiddenCompileArgPrefixes = [
 
 export type { ClangSourceLanguage } from '../../core/src/clang-profile.js';
 
-const toUtf8 = (text: string) => {
-	const surrogate = encodeURIComponent(text);
-	let result = '';
-	for (let i = 0; i < surrogate.length;) {
-		const character = surrogate[i];
-		i += 1;
-		if (character == '%') {
-			const hex = surrogate.substring(i, (i += 2));
-			if (hex) result += String.fromCharCode(parseInt(hex, 16));
-		} else {
-			result += character;
-		}
-	}
-	return result;
-};
+const sourceEncoder = new TextEncoder();
+
+function validatedSource(text: string) {
+	// TextEncoder would silently replace an unpaired UTF-16 surrogate.
+	if (/\p{Surrogate}/u.test(text)) throw new URIError('URI malformed');
+	return text;
+}
 
 function maskDebugSyntax(line: string, startsInBlockComment: boolean) {
 	const masked = [...line];
@@ -236,6 +228,8 @@ class Clang {
 	private pchFingerprint?: Promise<
 		{ compiler: string; sysroot: string[]; runtimeHeaders: string } | undefined
 	>;
+	// Original file contents underneath the current artifact workspace snapshot.
+	protected readonly mountedWorkspace = new Map<string, Uint8Array | undefined>();
 	private workspaceOverridesSystemHeaders = false;
 	private simdCompatibility = false;
 
@@ -342,7 +336,10 @@ class Clang {
 				`Untarring ${addonUrl}`,
 				Promise.resolve().then(() => {
 					this.signal?.throwIfAborted();
-					return untar(buffer, this.memfs);
+					return untar(buffer, {
+						addDirectory: (path) => this.memfs.addDirectory(path),
+						addFile: (path, bytes) => this.installSysrootFile(path, bytes)
+					});
 				})
 			);
 			this.signal?.throwIfAborted();
@@ -387,10 +384,14 @@ class Clang {
 		});
 		await installClangCppHeaders(
 			{
-				readFile: (path) =>
-					this.memfs.hasFile(path)
-						? this.memfs.getFileContents(path.replace(/^\/+/, ''))
-						: null,
+				readFile: (path) => {
+					const normalized = path.replace(/^\/+/, '');
+					if (this.mountedWorkspace.has(normalized))
+						return this.mountedWorkspace.get(normalized) ?? null;
+					return this.memfs.hasFile(normalized)
+						? this.memfs.getFileContents(normalized)
+						: null;
+				},
 				mkdirTree: (path) => this.memfs.addDirectory(path.replace(/^\/+/, '')),
 				writeFile: (path, contents) => this.installRuntimeHeader(path, contents)
 			},
@@ -398,9 +399,22 @@ class Clang {
 		);
 	}
 
+	private installSysrootFile(path: string, contents: Uint8Array): void {
+		// A lazy add-on may arrive after user files are mounted. Preserve the visible
+		// override, and restore the newly installed system file when the override goes away.
+		if (this.mountedWorkspace.size) {
+			const normalized = normalizeWorkspacePath(path);
+			if (this.mountedWorkspace.has(normalized)) {
+				this.mountedWorkspace.set(normalized, Uint8Array.from(contents));
+				return;
+			}
+		}
+		this.memfs.addFile(path, contents);
+	}
+
 	private installRuntimeHeader(path: string, contents: Uint8Array): void {
 		const normalized = path.replace(/^\/+/, '');
-		this.memfs.addFile(normalized, contents);
+		this.installSysrootFile(normalized, contents);
 		this.runtimeHeaders.set(normalized, Uint8Array.from(contents));
 	}
 
@@ -540,7 +554,7 @@ class Clang {
 			if (safePath.startsWith('include/') || safePath.startsWith('lib/clang/'))
 				this.workspaceOverridesSystemHeaders = true;
 			this.addWorkspaceDirectories(safePath, addedDirectories);
-			this.memfs.addFile(safePath, toUtf8(file.content));
+			this.memfs.addFile(safePath, sourceEncoder.encode(validatedSource(file.content)));
 		}
 	}
 
@@ -1516,7 +1530,7 @@ class Clang {
 		if (typeof options.transformSource === 'function') {
 			source = options.transformSource(source);
 		}
-		const code = toUtf8(source);
+		const code = validatedSource(source);
 
 		const needsCppSysroot = language !== 'C' || hasUnknownLanguageOverride(compileArgs);
 		await (needsCppSysroot ? this.ensureCppSysroot() : this.ready);
@@ -1525,7 +1539,7 @@ class Clang {
 		if (!options.sourceAlreadyMounted) {
 			this.addWorkspaceFiles(options.workspaceFiles, input);
 			this.addWorkspaceDirectories(input);
-			this.memfs.addFile(input, code);
+			this.memfs.addFile(input, sourceEncoder.encode(code));
 		}
 		this.memfs.addFile(obj, new Uint8Array(0));
 		const clang = await this.getModule(this.assetUrls.clang);

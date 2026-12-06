@@ -382,7 +382,7 @@ globalThis.importScripts = (value) => {
       stderr: null,
       Eval(script) {
         parentPort.postMessage({ harnessEval: script });
-        if (script.startsWith('::set ::argv0 ')) return '';
+        if (script.startsWith('::set ::argv0 ') || script.startsWith('::catch {::flush stdout}')) return '';
         interp.stdout('value?');
         const input = [];
         while (true) {

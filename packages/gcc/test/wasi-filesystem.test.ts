@@ -181,6 +181,18 @@ describe('GCC WASI memory filesystem', () => {
 		]);
 	});
 
+	it('reports parent identity through preloaded and newly created nested directory fds', () => {
+		const [root] = createGccWasiFilesystem([{ path: '/work', directories: ['a/b'] }]).fds;
+		const a = open(root, 'a', wasi.OFLAGS_DIRECTORY, 0n);
+		expect(a.path_create_directory('new')).toBe(0);
+		for (const name of ['b', 'new']) {
+			const child = open(a, name, wasi.OFLAGS_DIRECTORY, 0n);
+			expect(child.fd_readdir_single(1n).dirent!.d_ino).toBe(a.fd_filestat_get().filestat!.ino);
+			const same = open(child, '.', wasi.OFLAGS_DIRECTORY, 0n);
+			expect(same.fd_readdir_single(1n).dirent!.d_ino).toBe(a.fd_filestat_get().filestat!.ino);
+		}
+	});
+
 	it('creates nested files through directory descriptors and enumerates file types', () => {
 		const filesystem = createGccWasiFilesystem([{ path: '/work', directories: ['nested'] }]);
 		const root = filesystem.fds[0];
@@ -372,6 +384,18 @@ describe('GCC WASI memory filesystem', () => {
 		expect(filesystem.files()[0].contents).toEqual(encoder.encode('abc'));
 		expect(file.fd_write(encoder.encode('d'))).toEqual({ ret: 0, nwritten: 1 });
 		expect(filesystem.files()[0].contents).toEqual(encoder.encode('abcd'));
+	});
+
+	it('does not reserve capacity for empty writes past the file quota', () => {
+		const [root] = createGccWasiFilesystem(
+			[{ path: '/work', files: [{ path: 'data', contents: 'abc' }] }],
+			{ maxFileBytes: 8 }
+		).fds;
+		const file = open(root, 'data');
+		expect(file.fd_pwrite(new Uint8Array(), 20n)).toEqual({ ret: 0, nwritten: 0 });
+		expect(file.fd_pwrite(new Uint8Array(), -1n).ret).toBe(wasi.ERRNO_INVAL);
+		expect(file.fd_pwrite(Uint8Array.of(1), 20n).ret).toBe(wasi.ERRNO_NOSPC);
+		expect(file.fd_filestat_get().filestat!.size).toBe(3n);
 	});
 
 	it('shares the total byte quota across mounts and returns capacity after truncation', () => {
@@ -603,4 +627,14 @@ describe('GCC WASI memory filesystem', () => {
 			)
 		).toThrow();
 	});
+});
+
+it('retains directories when the final rmdir component is dot', () => {
+	const [root] = createGccWasiFilesystem([{ path: '/work', directories: ['empty'] }]).fds;
+	for (const path of ['empty/.', 'empty/./', '.', './']) {
+		expect(root.path_remove_directory(path)).toBe(wasi.ERRNO_INVAL);
+	}
+	expect(root.path_filestat_get(0, 'empty').ret).toBe(0);
+	expect(root.path_remove_directory('missing/.')).toBe(wasi.ERRNO_NOENT);
+	expect(root.path_remove_directory('empty/')).toBe(0);
 });

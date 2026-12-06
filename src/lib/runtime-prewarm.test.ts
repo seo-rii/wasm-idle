@@ -198,3 +198,26 @@ describe('binding prewarm ownership', () => {
 		await binding.load('JAVA'); expect(f.sandbox.load).not.toHaveBeenCalled(); await binding.dispose();
 	});
 });
+
+it('starts a claimed slot while a different speculative factory is still retiring', async () => {
+	const f = fixture();
+	const old = deferred<typeof f.item>();
+	f.create.mockReturnValueOnce(old.promise);
+	const oldWarm = f.warmer.warm('JAVA');
+	f.idle();
+	await tick();
+	const newWarm = f.warmer.warm('RUBY');
+	f.idle();
+	await tick();
+	expect(f.create).toHaveBeenCalledTimes(1);
+	const foreground = f.warmer.take('RUBY');
+	await tick();
+	expect(f.create).toHaveBeenCalledTimes(2);
+	await expect(foreground).resolves.toBe(f.item);
+	const oldResource = resource();
+	old.resolve(oldResource);
+	expect(await oldWarm).toBe(false);
+	expect(await newWarm).toBe(true);
+	await f.warmer.dispose();
+	expect(oldResource.dispose).toHaveBeenCalledOnce();
+});

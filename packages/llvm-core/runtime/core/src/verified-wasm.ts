@@ -41,7 +41,7 @@ function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 /**
- * Capture an exact private snapshot while forwarding owned chunks. EOF is withheld
+ * Capture an exact snapshot while forwarding its filled ranges to native consumers. EOF is withheld
  * until the receipt passes, so downstream consumers cannot receive an unverified module.
  */
 function verifiedStream(
@@ -106,11 +106,11 @@ function verifiedStream(
 				}
 				if (value.byteLength > bytes - received)
 					throw new Error('Runtime Wasm exceeds receipt byte limit');
-				// Own before both hashing and enqueueing: producer views may be mutated later.
-				const chunk = Uint8Array.from(value);
-				snapshot.set(chunk, received);
-				received += chunk.byteLength;
-				controller.enqueue(chunk);
+				// Copy producer bytes once; each forwarded range stays intact for the digest.
+				const start = received;
+				snapshot.set(value, start);
+				received += value.byteLength;
+				controller.enqueue(snapshot.subarray(start, received));
 				onProgress?.(received, bytes);
 			} catch (error) {
 				rejectVerified(error);

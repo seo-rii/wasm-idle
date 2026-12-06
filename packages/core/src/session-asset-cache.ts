@@ -1,3 +1,5 @@
+import { runtimeAbortReason as abortReason, waitForRuntimeAssetOperation } from './runtime-asset-operation.js';
+
 type SharedAssetOperation = {
 	controller: AbortController;
 	promise: Promise<unknown>;
@@ -11,9 +13,6 @@ type SharedAssetOperation = {
 export interface RuntimeAssetCacheConsumer {
 	setRuntimeAssetCache(cache: RuntimeAssetCache): void;
 }
-
-const abortReason = (signal: AbortSignal) =>
-	signal.reason ?? new DOMException('Runtime asset load aborted', 'AbortError');
 
 /** Immutable bootstrap assets only: never store a worker, Wasm instance, or user filesystem. */
 export class RuntimeAssetCache {
@@ -105,7 +104,14 @@ export class RuntimeAssetCache {
 			) {
 				return Promise.resolve().then(() => {
 					if (signal.aborted) throw abortReason(signal);
-					return start(signal, (progress) => onProgress?.(progress));
+					return waitForRuntimeAssetOperation(start(signal, (progress) => {
+							if (signal.aborted) return;
+							try {
+								onProgress?.(progress);
+							} catch {
+								// Progress is advisory even when no shared slot is available.
+							}
+						}), signal);
 				});
 			}
 			const pending: SharedAssetOperation = {

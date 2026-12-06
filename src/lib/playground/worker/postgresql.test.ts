@@ -60,6 +60,24 @@ describe('PostgreSQL worker', () => {
 		postMessageMock.mockClear();
 	});
 
+	it('reports the filename of an invalid UTF-8 setup script', async () => {
+		const workspaceFiles = [{ path: 'lib/setup.sql', content: Uint8Array.of(0xff) }];
+		const messages = await run('SELECT 1', { workspaceFiles });
+		expect(messages.at(-1)).toEqual({ error: expect.stringContaining('lib/setup.sql:') });
+	});
+
+	it('reports an incomplete response for a non-UTF8 client row', async () => {
+		const messages = await run("SET client_encoding='LATIN1'; SELECT convert_from(decode('e9','hex'),'LATIN1') AS name;");
+		expect(messages.at(-1)).toEqual({ error: expect.stringContaining('client_encoding') });
+		expect(messages.some((message) => message.results)).toBe(false);
+	});
+
+	it('locates PostgreSQL setup errors in the source file', async () => {
+		const messages = await run('SELECT 1', {workspaceFiles: [{path: 'src/setup.sql', content: '\nSELECT 1;\nSELECT nonexistent;'}]});
+		expect(messages).toContainEqual({diagnostic: expect.objectContaining({fileName:'src/setup.sql', lineNumber:3, columnNumber:8})});
+		expect(messages.at(-1)).toEqual({error: expect.stringContaining('src/setup.sql')});
+	});
+
 	it('runs real PostgreSQL and prints result sets as tab-separated tables', async () => {
 		const messages = await run(`CREATE TABLE numbers (n integer NOT NULL, label text);
 INSERT INTO numbers VALUES (4, 'four'), (5, NULL);
@@ -109,6 +127,11 @@ COPY (SELECT 1 AS a, 'x' AS b) TO STDOUT;`);
 		expect(messages).toContainEqual({ output: 'NOTICE:  hello 42\n1\tx\n' });
 	});
 
+	it('preserves a leading U+FEFF in each COPY data row', async () => {
+		const messages = await run("COPY (SELECT chr(65279) || 'abc' FROM generate_series(1,2)) TO STDOUT");
+		expect(messages).toContainEqual({ output: '\uFEFFabc\n\uFEFFabc\n' });
+	});
+
 	it('keeps earlier output and reports server errors with source positions', async () => {
 		const messages = await run(`SELECT 1 AS ok;
 SELECT missing_column
@@ -129,6 +152,16 @@ FROM (SELECT 1) AS t;`);
 		});
 	});
 
+	it('runs SQL setup files in locale-independent path order', async () => {
+		const messages = await run('SELECT n FROM example;', {
+			workspaceFiles: [
+				{ path: 'ä.sql', content: 'INSERT INTO example VALUES (42);' },
+				{ path: 'z.sql', content: 'CREATE TABLE example (n int);' }
+			]
+		});
+		expect(messages).toContainEqual({ output: 'n\n42\n' });
+	});
+
 	it('runs other workspace .sql files before the active script', async () => {
 		const messages = await run('SELECT name FROM people ORDER BY name;', {
 			workspaceFiles: [
@@ -139,6 +172,13 @@ FROM (SELECT 1) AS t;`);
 			]
 		});
 		expect(messages).toContainEqual({ output: 'name\nAda\n' });
+	});
+
+	it.each(['\r', '\r\n', '\n'])('locates errors after the %j line ending', async (eol) => {
+		const messages = await run('SELECT 1;' + eol + 'SELECT missing;');
+		expect(messages).toContainEqual({
+			diagnostic: expect.objectContaining({ lineNumber: 2, columnNumber: 8 })
+		});
 	});
 
 	it('acknowledges prepare requests without executing SQL', async () => {

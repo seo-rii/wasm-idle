@@ -1,4 +1,6 @@
-import type { SandboxWorkspaceFile } from '$lib/playground/options';
+import { sqlField } from './sqlField';
+import type { WorkspaceFile } from '@wasm-idle/core';
+import { workspaceFileError } from '$lib/playground/options';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
 import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
 import { createModuleAssetFetch } from './moduleAssetCache';
@@ -10,12 +12,13 @@ let networkFetch: typeof fetch | undefined;
 declare var self: any;
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 interface PostgresqlProtocolMessage {
 	name: string;
 	fields?: unknown[];
 	chunk?: Uint8Array;
+	binary?: boolean;
 	message?: string;
 	severity?: string;
 	detail?: string;
@@ -24,7 +27,7 @@ interface PostgresqlProtocolMessage {
 }
 
 interface PGliteInstance {
-	exec(query: string): Promise<unknown>;
+	exec(query: string, options?: { blob: Blob; onNotice?: (notice: PostgresqlProtocolMessage) => void }): Promise<unknown>;
 	execProtocol(
 		message: Uint8Array,
 		options?: { throwOnError?: boolean }
@@ -110,16 +113,16 @@ function normalizeWorkspacePath(path: string) {
 		.join('/');
 }
 
-function collectSetupSql(activePath: string, workspaceFiles: SandboxWorkspaceFile[]) {
-	const setupSql: { path: string; content: string }[] = [];
+function collectSetupSql(activePath: string, workspaceFiles: WorkspaceFile[]) {
+	const setupSql: WorkspaceFile[] = [];
 	for (const file of workspaceFiles) {
-		if (!file || typeof file.path !== 'string' || typeof file.content !== 'string') continue;
+		if (!file || typeof file.path !== 'string') continue;
 		const normalizedPath = normalizeWorkspacePath(file.path);
 		if (!normalizedPath || normalizedPath === activePath) continue;
 		if (!normalizedPath.toLowerCase().endsWith('.sql')) continue;
 		setupSql.push({ path: normalizedPath, content: file.content });
 	}
-	return setupSql.sort((left, right) => left.path.localeCompare(right.path));
+	return setupSql.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
 }
 
 /** Frame one simple-query protocol message; the server runs the script exactly as written. */
@@ -142,7 +145,7 @@ function lineAndColumn(source: string, position: number) {
 	const before = Array.from(source)
 		.slice(0, position - 1)
 		.join('');
-	const lines = before.split('\n');
+	const lines = before.split(/\r\n|[\r\n]/u);
 	return { lineNumber: lines.length, columnNumber: lines[lines.length - 1].length + 1 };
 }
 
@@ -160,18 +163,31 @@ function formatServerMessage(message: PostgresqlProtocolMessage) {
 function renderMessages(messages: PostgresqlProtocolMessage[]) {
 	const chunks: string[] = [];
 	let error: PostgresqlProtocolMessage | null = null;
+	let binaryCopy = false;
 	for (const message of messages) {
 		switch (message.name) {
 			case 'rowDescription':
 				chunks.push(
-					`${((message.fields || []) as { name: string }[]).map((field) => field.name).join('\t')}\n`
+					`${((message.fields || []) as { name: string }[]).map((field) => sqlField(field.name)).join('\t')}\n`
 				);
 				break;
 			case 'dataRow':
-				chunks.push(`${(message.fields || []).map(stringifyCell).join('\t')}\n`);
+				chunks.push(`${(message.fields || []).map(value => sqlField(stringifyCell(value))).join('\t')}\n`);
+				break;
+			case 'copyOutResponse':
+				binaryCopy = Boolean(message.binary);
+				if (binaryCopy) chunks.push('\\x');
+				break;
+			case 'copyDone':
+				if (binaryCopy) chunks.push('\n');
+				binaryCopy = false;
 				break;
 			case 'copyData':
-				if (message.chunk) chunks.push(decoder.decode(message.chunk));
+				if (message.chunk) {
+					chunks.push(binaryCopy
+						? Array.from(message.chunk, byte => byte.toString(16).padStart(2, '0')).join('')
+						: decoder.decode(message.chunk));
+				}
 				break;
 			case 'notice':
 				chunks.push(`${formatServerMessage(message)}\n`);
@@ -223,12 +239,30 @@ self.onmessage = async (event: { data: any }) => {
 		});
 		try {
 			const normalizedActivePath = normalizeWorkspacePath(activePath || 'main.sql');
+			const input = new Blob([typeof stdin === 'string' ? stdin : '']);
 			for (const setup of collectSetupSql(normalizedActivePath, workspaceFiles)) {
-				await db.exec(setup.content);
+				let sql: string | undefined;
+				try {
+					sql =
+						typeof setup.content === 'string'
+							? setup.content
+							: new TextDecoder('utf-8', { fatal: true }).decode(setup.content);
+					await db.exec(sql, {
+						blob: input,
+						onNotice: notice => postMessage({ output: formatServerMessage(notice) + '\n' })
+					});
+				} catch (error) {
+					const position = Number((error as {position?: unknown} | null)?.position);
+					if (sql !== undefined && Number.isSafeInteger(position) && position > 0) {
+						postMessage({ diagnostic: {fileName: setup.path, ...lineAndColumn(sql, position), severity: 'error',
+							message: error instanceof Error ? error.message : String(error)} });
+					}
+					throw workspaceFileError(setup.path, error);
+				}
 			}
 			// PGlite exposes caller-provided bytes as the server-side file /dev/blob, so
 			// `COPY ... FROM '/dev/blob'` and `pg_read_file('/dev/blob')` read program stdin.
-			await db._handleBlob(new Blob([typeof stdin === 'string' ? stdin : '']));
+			await db._handleBlob(input);
 			postMessage({
 				progress: {
 					kind: 'ready',
@@ -248,6 +282,11 @@ self.onmessage = async (event: { data: any }) => {
 					throwOnError: false
 				});
 				rendered = renderMessages(result.messages);
+				// A simple-query response ends in ReadyForQuery. PGlite's UTF-8 decoder
+				// can stop mid-row when a script switches the client encoding.
+				if (!rendered.error && !result.messages.some((message) => message.name === 'readyForQuery')) {
+					throw new Error('Incomplete PostgreSQL response. Use UTF8 for client_encoding so the browser can read every row.');
+				}
 			} finally {
 				await db._cleanupBlob().catch(() => {});
 			}

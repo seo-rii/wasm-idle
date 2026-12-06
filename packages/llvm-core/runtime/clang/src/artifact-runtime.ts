@@ -18,7 +18,7 @@ import { resolveWasmMemoryLimit } from './memory-limit.js';
 const buildRoot = '__wasm_idle_build';
 interface LinkedArtifact {
 	key: string;
-	bytes: Uint8Array;
+	bytes: Uint8Array<ArrayBuffer>;
 	module?: WebAssembly.Module;
 }
 
@@ -36,7 +36,6 @@ export default class ArtifactRuntime extends Runtime {
 	private minimalLink = false;
 	private memoryLimit?: number;
 	private linked?: LinkedArtifact;
-	private readonly mountedWorkspace = new Map<string, Uint8Array | undefined>();
 
 	private invalidateArtifact() {
 		this.linked = undefined;
@@ -147,8 +146,8 @@ export default class ArtifactRuntime extends Runtime {
 		this.debugInterruptBuffer = interruptBuffer;
 		this.debugWatchBuffer = watchBuffer;
 		this.debugWatchResultBuffer = watchResultBuffer;
+		// The snapshot includes the active source at its resolved input path.
 		const key = JSON.stringify({
-			code,
 			input,
 			wasm,
 			language,
@@ -255,12 +254,15 @@ export default class ArtifactRuntime extends Runtime {
 	}
 
 	override async compileLink(code: string, options: BrowserClangRuntimeRunOptions = {}) {
-		const linked = await this.buildBytes(code, options);
+		return this.compileLinkedModule(await this.buildBytes(code, options));
+	}
+
+	private async compileLinkedModule(linked: LinkedArtifact) {
 		try {
 			if (!linked.module) {
 				linked.module = await this.hostLogAsync(
 					`Compiling ${this.lastArtifactPath}`,
-					WebAssembly.compile(Uint8Array.from(linked.bytes))
+					WebAssembly.compile(linked.bytes)
 				);
 			}
 			this.wasm = linked.module;
@@ -279,7 +281,14 @@ export default class ArtifactRuntime extends Runtime {
 		// the existing ready-to-execute Module contract and can reuse its compilation.
 		const linked = await this.buildBytes(code, options);
 		const debugMode = resolveDebugMode(options);
-		const wasm = debugMode === 'lldb' ? undefined : await this.compileLink(code, options);
+		let wasm: WebAssembly.Module | undefined;
+		if (debugMode !== 'lldb') {
+			// BrowserClangRuntime is public. Preserve dispatch for custom compileLink overrides.
+			wasm =
+				this.compileLink === ArtifactRuntime.prototype.compileLink
+					? await this.compileLinkedModule(linked)
+					: await this.compileLink(code, options);
+		}
 		const bytes = Uint8Array.from(linked.bytes);
 		const language = options.language || 'CPP';
 		return {

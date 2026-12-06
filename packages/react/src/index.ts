@@ -27,6 +27,13 @@ export interface ReactWasmIdleHost {
 	dispose: () => Promise<void>;
 }
 
+function bindingOptionsKey(options: PlaygroundBindingOptions): string {
+	return JSON.stringify([options.persistentCache, options.prewarm, options.trustProfile], (_key, value) => {
+		if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+		return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
+	});
+}
+
 export function useWasmIdlePlayground(
 	runtimeAssets: SandboxRuntimeAssets,
 	loadSandbox: SandboxLoader,
@@ -36,9 +43,6 @@ export function useWasmIdlePlayground(
 	// The binding only calls the loader from load(), so follow the latest one instead of keying on
 	// it. An insertion effect updates it before any layout or passive effect can call load().
 	const loader = useRef(loadSandbox);
-	useInsertionEffect(() => {
-		loader.current = loadSandbox;
-	});
 	let assetsKey: unknown = runtimeAssets;
 	try {
 		assetsKey = createRuntimeAssetsKey(runtimeAssets);
@@ -58,10 +62,17 @@ export function useWasmIdlePlayground(
 		// Key on values so inline asset and option literals do not replace the binding every render.
 		[
 			assetsKey,
-			JSON.stringify([options.persistentCache, options.prewarm, options.trustProfile]),
+			bindingOptionsKey(options),
 			generation
 		]
 	);
+	useInsertionEffect(() => {
+		if (loader.current !== loadSandbox) {
+			loader.current = loadSandbox;
+			// Detach an unclaimed warm resource before layout effects can call load().
+			void owner.binding.cancelPrewarm?.().catch(() => {});
+		}
+	}, [owner, loadSandbox]);
 	// A hidden <Activity> releases the binding but keeps memoized state. Replace it while rendering
 	// the reveal, so effects committed with it never receive the released binding.
 	if (owner.disposed) recreate();

@@ -1,3 +1,4 @@
+import { isByteArray } from '../bytes.js';
 import { FsError } from './errors.js';
 import { createFileSystemWatch } from './watch.js';
 import type {
@@ -149,13 +150,13 @@ export class MemoryFileSystem {
 
   private advanceGeneration(): void {
     this.revision++;
-    for (const listener of this.generationListeners) {
-      try { listener(this.revision); } catch { /* A listener never vetoes a completed mutation. */ }
-    }
     for (const observer of this.mutationObservers) {
       observer.generation = this.revision;
       if (observer.sources.size < 64 || observer.sources.has(this.mutationSource)) observer.sources.add(this.mutationSource);
       else observer.overflow = true;
+    }
+    for (const listener of this.generationListeners) {
+      try { listener(this.revision); } catch { /* A listener never vetoes a completed mutation. */ }
     }
   }
 
@@ -242,12 +243,12 @@ export class MemoryFileSystem {
   }
 
   private changed(...nodes: Inode[]): void {
-    this.advanceGeneration();
     const now = Date.now();
     for (const node of nodes) {
       node.mtimeMs = node.ctimeMs = now;
       this.invalidateVersion(node);
     }
+    this.advanceGeneration();
   }
 
   private invalidateVersion(node: Inode, descendants = false): void {
@@ -278,7 +279,13 @@ export class MemoryFileSystem {
     if (!node || !this.nodes.has(node) || !node.linked || node.version !== version || node.command) return false;
     this.writable(node);
     const mode = node.mode | ((node.mode & 0o444) >> 2);
-    if (mode !== node.mode) { node.mode = mode; this.changed(node); this.notifyFile(node); }
+    if (mode !== node.mode) {
+      node.mode = mode;
+      node.ctimeMs = Date.now();
+      this.invalidateVersion(node);
+      this.advanceGeneration();
+      this.notifyFile(node);
+    }
     return true;
   }
 
@@ -439,8 +446,8 @@ export class MemoryFileSystem {
     if (values.atimeMs !== undefined) node.atimeMs = values.atimeMs === 'now' ? now : values.atimeMs;
     if (values.mtimeMs !== undefined) node.mtimeMs = values.mtimeMs === 'now' ? now : values.mtimeMs;
     node.ctimeMs = now;
-    this.advanceGeneration();
     this.invalidateVersion(node);
+    this.advanceGeneration();
     this.notifyFile(node);
   }
 
@@ -471,7 +478,7 @@ export class MemoryFileSystem {
 
   /** Validate capacity before replacing data; a failed write never truncates the old file. */
   writeFile(path: string, bytes: Uint8Array, options: PathOptions & { mode?: number } = {}): void {
-    if (!(bytes instanceof Uint8Array)) throw new FsError('EINVAL', 'File content must be Uint8Array');
+    if (!isByteArray(bytes)) throw new FsError('EINVAL', 'File content must be Uint8Array');
     if (options.mode !== undefined) checkMode(options.mode);
     let node: Inode;
     try { node = this.resolve(path, options).node; }
@@ -514,7 +521,7 @@ export class MemoryFileSystem {
   }, options: PathOptions & { createRoot?: boolean } = {}): void {
     if (!changes || !Array.isArray(changes.write) || !Array.isArray(changes.remove)) throw new FsError('EINVAL', 'Invalid file changes');
     for (const entry of changes.write) {
-      if (!entry || !(entry.bytes instanceof Uint8Array)) throw new FsError('EINVAL', 'File content must be Uint8Array');
+      if (!entry || !isByteArray(entry.bytes)) throw new FsError('EINVAL', 'File content must be Uint8Array');
       checkPath(entry.path);
     }
     for (const path of changes.remove) checkPath(path);
@@ -602,7 +609,14 @@ export class MemoryFileSystem {
     if (options.recursive) {
       checkPath(path);
       const parts = components(path);
-      let prefix = path.startsWith('/') ? '' : '.';
+      let prefix = '.';
+      if (path.startsWith('/')) {
+        const { root } = this.context(options);
+        const floor = components(root);
+        if (floor.some((name, index) => name !== parts[index])) throw new FsError('EACCES', 'Path is outside the directory capability');
+        parts.splice(0, floor.length);
+        prefix = root === '/' ? '' : root;
+      }
       for (const part of parts) {
         prefix += `/${part}`;
         try {
@@ -658,6 +672,7 @@ export class MemoryFileSystem {
     if (path.endsWith('/')) throw new FsError('ENOTDIR', 'Trailing slash requires a directory');
     parent.node.children.delete(parent.name);
     node.linked = false;
+    node.ctimeMs = Date.now();
     node.parent = undefined;
     this.invalidateVersion(node);
     this.release(node);
@@ -675,6 +690,7 @@ export class MemoryFileSystem {
     if (node.children.size) throw new FsError('ENOTEMPTY', 'Directory is not empty');
     parent.node.children.delete(parent.name);
     node.linked = false;
+    node.ctimeMs = Date.now();
     node.parent = undefined;
     this.invalidateVersion(node);
     this.release(node);
@@ -708,16 +724,17 @@ export class MemoryFileSystem {
       if (old.type !== 'directory' && node.type === 'directory') throw new FsError('ENOTDIR', 'Destination is not a directory');
       if (old.children.size) throw new FsError('ENOTEMPTY', 'Destination directory is not empty');
       old.linked = false;
+      old.ctimeMs = Date.now();
       old.parent = undefined;
       this.invalidateVersion(old, true);
       this.release(old);
     }
     source.node.children.delete(source.name);
     this.attach(destination.node, destination.name, node);
-    this.changed(source.node, destination.node);
     // The inode's name changed, but its contents and modification time did not.
-    node.ctimeMs = source.node.ctimeMs;
+    node.ctimeMs = Date.now();
     this.invalidateVersion(node, true);
+    this.changed(source.node, destination.node);
     this.notify({ kind: 'rename', path: `${destination.path === '/' ? '' : destination.path}/${destination.name}`, previousPath: sourcePath, inode: node.inode });
   }
 
@@ -820,7 +837,7 @@ export class MemoryFileSystem {
 
   pwrite(fd: number, bytes: Uint8Array, offset: number): number {
     integer(offset, 'offset');
-    if (!(bytes instanceof Uint8Array)) throw new FsError('EINVAL', 'File content must be Uint8Array');
+    if (!isByteArray(bytes)) throw new FsError('EINVAL', 'File content must be Uint8Array');
     const description = this.descriptor(fd);
     if (!description.write) throw new FsError('EBADF', 'Descriptor is not writable');
     const { node } = description;
@@ -974,7 +991,7 @@ export class MemoryFileSystem {
         throw new FsError('EINVAL', 'Invalid virtual command entry');
       }
       if (entry.type === 'file') {
-        if (!(entry.data instanceof Uint8Array) || entry.target !== undefined) throw new FsError('EINVAL', 'Invalid file entry');
+        if (!isByteArray(entry.data) || entry.target !== undefined) throw new FsError('EINVAL', 'Invalid file entry');
         bytes += entry.data.length;
       } else if (entry.type === 'symlink') {
         checkPath(entry.target!);

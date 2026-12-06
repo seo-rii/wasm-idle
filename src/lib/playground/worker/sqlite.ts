@@ -1,3 +1,5 @@
+import { sqlField } from './sqlField';
+import { workspaceFileError } from '$lib/playground/options';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
 
 declare var self: any;
@@ -13,7 +15,13 @@ interface QueryExecResult {
 }
 
 interface Database {
+	prepare(sql: string): { get(params: number[]): unknown[]; free(): boolean };
 	exec(sql: string, params?: undefined, config?: { useBigInt: boolean }): QueryExecResult[];
+	iterateStatements(sql: string): IterableIterator<{
+		step(): boolean;
+		get(params: undefined, options: { useBigInt: boolean }): unknown[];
+		getColumnNames(): string[];
+	}>;
 	close(): void;
 }
 
@@ -61,9 +69,9 @@ function stringifyCell(value: unknown) {
 }
 
 function formatResult(result: QueryExecResult) {
-	const lines = [result.columns.join('\t')];
+	const lines = [result.columns.map(sqlField).join('\t')];
 	for (const row of result.values) {
-		lines.push(row.map(stringifyCell).join('\t'));
+		lines.push(row.map(value => sqlField(stringifyCell(value))).join('\t'));
 	}
 	return `${lines.join('\n')}\n`;
 }
@@ -78,7 +86,7 @@ function normalizeWorkspacePath(path: string) {
 
 function loadWorkspaceFiles(
 	db: Database,
-	workspaceFiles: { path: string; content: string }[],
+	workspaceFiles: { path: string; content: string | Uint8Array }[],
 	activePath: string
 ) {
 	const normalizedActivePath = normalizeWorkspacePath(activePath);
@@ -86,7 +94,14 @@ function loadWorkspaceFiles(
 		const normalizedPath = normalizeWorkspacePath(file.path);
 		if (!normalizedPath || !normalizedPath.toLowerCase().endsWith('.sql')) continue;
 		if (normalizedPath === normalizedActivePath) continue;
-		db.exec(file.content);
+		try {
+			const sql = typeof file.content === 'string'
+				? file.content
+				: new TextDecoder('utf-8', { fatal: true }).decode(file.content);
+			db.exec(sql);
+		} catch (error) {
+			throw workspaceFileError(normalizedPath, error);
+		}
 	}
 }
 
@@ -122,6 +137,13 @@ self.onmessage = async (event: { data: any }) => {
 		}
 
 		const db = new SQL.Database();
+		let realFormatter: ReturnType<Database['prepare']> | undefined;
+		const realText = (value: number) => {
+			// sql.js returns INTEGER as bigint. Ask SQLite to render its REAL values,
+			// including whole-valued doubles and numbers written in exponent notation.
+			realFormatter ??= db.prepare('SELECT CAST(CAST(? AS REAL) AS TEXT)');
+			return String(realFormatter.get([value])[0]);
+		};
 		try {
 			loadWorkspaceFiles(db, workspaceFiles, activePath);
 			postMessage({
@@ -137,13 +159,35 @@ self.onmessage = async (event: { data: any }) => {
 					`[wasm-idle:sqlite-worker] exec start bytes=${code.length} activePath=${activePath}`
 				);
 			}
-			for (const result of db.exec(code, undefined, { useBigInt: true })) {
-				postMessage({ output: formatResult(result) });
+			const statements = db.iterateStatements(code);
+			try {
+				for (const statement of statements) {
+					const values: unknown[][] = [];
+					while (statement.step()) {
+						const row = statement.get(undefined, { useBigInt: true });
+						values.push(row.map(value => typeof value === 'number' ? realText(value) : value));
+					}
+					const columns = statement.getColumnNames();
+					if (columns.length) {
+						postMessage({ output: formatResult({ columns, values }) });
+					}
+				}
+			} catch (error) {
+				// sql.js releases the SQL buffer when next() reaches the end or fails to prepare.
+				try {
+					while (!statements.next().done) {
+						// Prepare the remaining statements without executing them.
+					}
+				} catch {
+					// Keep the original execution error.
+				}
+				throw error;
 			}
 			if (log) {
 				console.log('[wasm-idle:sqlite-worker] exec settled');
 			}
 		} finally {
+			realFormatter?.free();
 			db.close();
 		}
 		postMessage({ results: true });

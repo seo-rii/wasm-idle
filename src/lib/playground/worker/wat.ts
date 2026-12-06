@@ -18,6 +18,8 @@ let runtimePromise: Promise<{
 			files?: SandboxWorkspaceFile[];
 			activePath?: string;
 			imports?: WebAssembly.Imports;
+			args?: readonly string[];
+			readStdin?: (length: number) => Uint8Array;
 		}
 	) => Promise<{
 		exitCode: number | null;
@@ -43,15 +45,24 @@ class WatStdin {
 		this.fixedInitialStdin = typeof initialStdin === 'string';
 	}
 
-	readByte() {
+	private refill() {
 		while (this.currentOffset >= this.currentBytes.length) {
 			const chunk = this.readChunk();
-			if (chunk == null) return -1;
+			if (chunk == null) return false;
 			if (!chunk) continue;
 			this.currentBytes = encoder.encode(chunk);
 			this.currentOffset = 0;
 		}
-		return this.currentBytes[this.currentOffset++] ?? -1;
+		return true;
+	}
+	readByte() {
+		return this.refill() ? this.currentBytes[this.currentOffset++]! : -1;
+	}
+	read(length: number) {
+		if (!length || !this.refill()) return new Uint8Array();
+		const bytes = this.currentBytes.subarray(this.currentOffset, this.currentOffset + length);
+		this.currentOffset += bytes.length;
+		return bytes;
 	}
 
 	private readChunk() {
@@ -134,6 +145,7 @@ self.onmessage = async (event: { data: any }) => {
 		buffer,
 		stdin,
 		activePath = 'main.wat',
+		args = [],
 		workspaceFiles = [],
 		log
 	} = event.data;
@@ -200,6 +212,8 @@ self.onmessage = async (event: { data: any }) => {
 		);
 		const execution = await runtime.executeBrowserWatArtifact(compiledArtifact, {
 			files: workspaceFiles,
+			args,
+			readStdin: (length) => stdinReader.read(length),
 			activePath,
 			onReady: () =>
 				postMessage({

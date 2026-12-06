@@ -660,6 +660,7 @@ self.onmessage = async (event) => {
 		stdin,
 		stdinChannel,
 		activePath = 'main.prolog',
+		args = [],
 		workspaceFiles = [],
 		diagnose = false,
 		log
@@ -694,6 +695,12 @@ self.onmessage = async (event) => {
 		};
 	}
 	let swipl = null;
+	const decoders = { stdout: new TextDecoder('utf-8', { ignoreBOM: true }), stderr: new TextDecoder('utf-8', { ignoreBOM: true }) };
+	const emit = (text) => {
+		if (!text) return;
+		if (diagnose) diagnosticOutput += text;
+		self.postMessage({ output: text });
+	};
 	let terminalError = null;
 	try {
 		if (log) {
@@ -705,7 +712,7 @@ self.onmessage = async (event) => {
 			manifestFingerprint
 		);
 		swipl = await createSwipl({
-			arguments: ['-q'],
+			arguments: ['-q', '--', ...args],
 			print(text) {
 				const output = String(text);
 				if (diagnose) diagnosticOutput += `${output}\n`;
@@ -718,15 +725,36 @@ self.onmessage = async (event) => {
 			},
 			stdin: createStdinReader(stdin, stdinChannel)
 		});
+		// Observe whole libc writes. The default TTY line callbacks discard empty
+		// lines, NULs, and final partial writes before they reach the worker.
+		for (const [fd, channel] of [[1, 'stdout'], [2, 'stderr']]) {
+			const stream = swipl.FS.getStream?.(fd);
+			if (!stream) continue;
+			stream.stream_ops = {
+				...stream.stream_ops,
+				write(_stream, bytes, offset, length) {
+					emit(decoders[channel].decode(bytes.subarray(offset, offset + length), { stream: true }));
+					return length;
+				}
+			};
+		}
 		for (const file of workspaceFiles) writeWorkspaceFile(swipl.FS, file.path, file.content);
 		const mainPath = writeWorkspaceFile(swipl.FS, activePath, code);
 		const query = diagnose
-			? `setup_call_cleanup(open_string(${prologString(code)}, Stream), (repeat, read_term(Stream, Term, [syntax_errors(error)]), (Term == end_of_file -> ! ; fail)), close(Stream)).`
-			: `consult(${prologString(mainPath)}), (current_predicate(main/0) -> main ; true).`;
+			? `setup_call_cleanup(open_string(${prologString(code)}, Stream), (repeat, read_term(Stream, Term, [syntax_errors(error), module(user)]),
+				(Term == end_of_file -> ! ;
+				 (Term = (:- op(Priority, Fixity, Names)), ground(Term) ->
+				  user:op(Priority, Fixity, Names) ; true), fail)), close(Stream)).`
+			: `setup_call_cleanup(
+				asserta((user:message_hook(Term, error, _) :- nb_setval('$wasm_idle_load_error', Term), fail), Ref),
+				consult(${prologString(mainPath)}), erase(Ref)),
+			   (nb_current('$wasm_idle_load_error', LoadError) -> throw(LoadError) ; true),
+			   (current_predicate(main/0) -> main ; true).`;
 		const goal = swipl.prolog.query(query);
 		try {
 			const result = goal.once();
-			if (result === false) throw new Error('Prolog goal failed.');
+			if (result?.error) throw new Error(result.message || 'Prolog goal raised an exception.');
+			if (result === false || result?.success === false) throw new Error('Prolog goal failed.');
 		} finally {
 			goal.close?.();
 		}
@@ -734,7 +762,14 @@ self.onmessage = async (event) => {
 			throw new Error(diagnosticOutput.trim());
 		}
 	} catch (error) {
-		terminalError = error;
+		if (error?.name === 'ExitStatus' && Number.isInteger(error.status)) {
+			// SWI's PL_halt adds its cleanup flags above the process status byte.
+			const status = error.status & 255;
+			if (status) terminalError = new Error(`Prolog exited with status ${status}.`);
+			swipl = null; // halt already shut down the interpreter.
+		} else {
+			terminalError = error;
+		}
 	} finally {
 		if (swipl) {
 			let cleanupError = null;
@@ -765,6 +800,8 @@ self.onmessage = async (event) => {
 				}
 			}
 		}
+		emit(decoders.stdout.decode());
+		emit(decoders.stderr.decode());
 		if (originalConsole) {
 			console.log = originalConsole.log;
 			console.warn = originalConsole.warn;

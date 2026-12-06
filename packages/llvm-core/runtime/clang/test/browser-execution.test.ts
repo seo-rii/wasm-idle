@@ -29,12 +29,14 @@ vi.mock('@bjorn3/browser_wasi_shim', () => {
 	}
 
 	class PreopenDirectory {
+		dir: Directory;
 		path: string;
 		contents: Map<string, unknown>;
 
 		constructor(path: string, contents: Map<string, unknown>) {
 			this.path = path;
 			this.contents = contents;
+			this.dir = new Directory(contents);
 		}
 	}
 
@@ -96,6 +98,16 @@ afterEach(() => {
 });
 
 describe('browser execution', () => {
+	it('preserves an initial U+FEFF across output chunks', async () => {
+		const { createBrowserWasiHost } = await import('../src/browser-execution.js');
+		const host = createBrowserWasiHost();
+		for (const fd of [host.stdout, host.stderr]) {
+			fd.fd_write(Uint8Array.of(0xef, 0xbb));
+			fd.fd_write(Uint8Array.of(0xbf, 0x58));
+			expect(fd.getText()).toBe('\uFEFFX');
+		}
+	});
+
 	it('uses the requested program name when building a WASI host', async () => {
 		const { createBrowserWasiHost } = await import('../src/browser-execution.js');
 
@@ -166,4 +178,14 @@ describe('browser execution', () => {
 			stderr: ''
 		});
 	});
+});
+
+it('does not request interactive input for a zero-length read', async () => {
+	const { createBrowserWasiHost } = await import('../src/browser-execution.js');
+	const stdin = vi.fn(() => 'abc');
+	const [input] = createBrowserWasiHost({ stdin }).fds;
+	expect(input.fd_read(0).data).toHaveLength(0);
+	expect(stdin).not.toHaveBeenCalled();
+	expect(input.fd_read(1).data).toEqual(Uint8Array.of(97));
+	expect(stdin).toHaveBeenCalledOnce();
 });

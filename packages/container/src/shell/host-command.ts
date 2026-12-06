@@ -69,7 +69,7 @@ export interface HostCommandHandler {
 }
 
 function decodeEnvironment(entries: readonly Uint8Array[]): Record<string, string> {
-  const decoder = new TextDecoder('utf-8', { fatal: true }), env: Record<string, string> = Object.create(null);
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }), env: Record<string, string> = Object.create(null);
   for (const entry of entries) {
     if (!(entry instanceof Uint8Array)) throw new ContainerError('INVALID_ARGUMENT', 'Environment entry must be bytes');
     let text: string;

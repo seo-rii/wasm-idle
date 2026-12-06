@@ -1,7 +1,9 @@
 import {
+	positionAt,
 	type LspDiagnostic,
 	type LspDocument,
 	type LspPosition,
+	type LspRange,
 	type WorkerLanguageService
 } from '../lsp.js';
 import {
@@ -61,7 +63,15 @@ export interface RubySyntaxDiagnostic {
 	severity?: 'error' | 'warning' | 'info';
 }
 
+interface RubyDocumentSymbol {
+	name: string;
+	kind: number;
+	range: LspRange;
+	selectionRange: LspRange;
+}
+
 export interface RubySyntaxChecker {
+	documentSymbols?(code: string): Promise<RubyDocumentSymbol[]> | RubyDocumentSymbol[];
 	check(code: string, fileName: string): Promise<RubySyntaxDiagnostic[]> | RubySyntaxDiagnostic[];
 	dispose?: () => void | Promise<void>;
 }
@@ -184,6 +194,10 @@ const verifyRubyWorkerAssets = async (options: RubyWorkerOptions) => {
 	await verifyRubyRuntimePreflightPayload(options.runtimePreflight);
 };
 
+function rubyStringLiteral(value: string) {
+	return "'" + value.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+}
+
 async function loadRubyWasmChecker(options: RubyWorkerOptions): Promise<RubySyntaxChecker> {
 	const payload = options.runtimePreflight;
 	const moduleSource = rewriteVerifiedRubyRuntimeModule(payload);
@@ -212,41 +226,93 @@ async function loadRubyWasmChecker(options: RubyWorkerOptions): Promise<RubySynt
 	const { RubyVM, consolePrinter, wasiShim } = runtime;
 	const { File: WasiFile, OpenFile, WASI } = wasiShim;
 
+	let stderr = '';
+	async function instantiate() {
+		const printer = consolePrinter({
+			stdout() {},
+			stderr(output) {
+				stderr += output;
+			}
+		});
+		const wasi = new WASI(
+			['ruby.wasm'],
+			[],
+			[
+				new OpenFile(new WasiFile([])),
+				new OpenFile(new WasiFile([])),
+				new OpenFile(new WasiFile([]))
+			],
+			{ debug: false }
+		);
+		const { vm } = await RubyVM.instantiateModule({
+			module,
+			wasip1: wasi,
+			args: ['ruby.wasm', '-EUTF-8', '-e_=0'],
+			addToImports(imports) {
+				printer.addToImports(imports);
+			},
+			setMemory(memory) {
+				printer.setMemory(memory);
+			}
+		});
+		return vm;
+	}
+	let vmPromise: Promise<RubyVirtualMachine> | undefined;
+	function getVM() {
+		return (vmPromise ??= instantiate().catch((error) => {
+			vmPromise = undefined;
+			throw error;
+		}));
+	}
 	return {
+		async documentSymbols(code) {
+			const vm = await getVM();
+			return JSON.parse(
+				String(
+					vm.eval(`require 'prism'
+require 'json'
+
+source = ${rubyStringLiteral(code)}
+# Prism locations are byte offsets. LSP counts all three line endings and UTF-16 columns.
+line_starts = [0]
+source.b.scan(/\\r\\n?|\\n/) { line_starts << Regexp.last_match.end(0) }
+position = ->(offset) {
+  line = (line_starts.bsearch_index { |start| start > offset } || line_starts.length) - 1
+  column = source.byteslice(line_starts[line]...offset).encode(Encoding::UTF_16LE).bytesize / 2
+  { line: line, character: column }
+}
+range = ->(loc) {
+  { start: position.call(loc.start_offset), end: position.call(loc.end_offset) }
+}
+nodes = [Prism.parse(source).value]
+symbols = []
+until nodes.empty?
+  node = nodes.pop
+  nodes.concat(node.compact_child_nodes.reverse)
+  case node
+  when Prism::ClassNode, Prism::ModuleNode
+    selection = node.constant_path.location
+    name = selection.slice
+    kind = node.is_a?(Prism::ClassNode) ? 5 : 2
+  when Prism::DefNode
+    selection = node.name_loc
+    name = node.receiver ? "#{node.receiver.location.slice}.#{node.name}" : node.name.to_s
+    kind = 12
+  else
+    next
+  end
+  symbols << { name: name, kind: kind, range: range.call(node.location), selectionRange: range.call(selection) }
+end
+JSON.generate(symbols)`)
+				)
+			) as RubyDocumentSymbol[];
+		},
 		async check(code, fileName) {
-			let stderr = '';
-			const printer = consolePrinter({
-				stdout() {},
-				stderr(output) {
-					stderr += output;
-				}
-			});
-			const wasi = new WASI(
-				['ruby.wasm'],
-				[],
-				[
-					new OpenFile(new WasiFile([])),
-					new OpenFile(new WasiFile([])),
-					new OpenFile(new WasiFile([]))
-				],
-				{ debug: false }
-			);
-			const { vm } = await RubyVM.instantiateModule({
-				module,
-				wasip1: wasi,
-				args: ['ruby.wasm', '-EUTF-8', '-e_=0'],
-				addToImports(imports) {
-					printer.addToImports(imports);
-				},
-				setMemory(memory) {
-					printer.setMemory(memory);
-				}
-			});
+			const vm = await getVM();
+			stderr = '';
 			try {
 				vm.eval(
-					`RubyVM::InstructionSequence.compile(${JSON.stringify(code)}, ${JSON.stringify(
-						fileName
-					)}, ${JSON.stringify(fileName)}, 1)`
+					`RubyVM::InstructionSequence.compile(${rubyStringLiteral(code)}, ${rubyStringLiteral(fileName)}, ${rubyStringLiteral(fileName)}, 1)`
 				);
 				return [];
 			} catch (error) {
@@ -342,7 +408,7 @@ export function createRubyWorkerService(
 		hover(document, position) {
 			const word = wordAt(document.text, position);
 			const description = RUBY_HOVER[word];
-			if (!description) return null;
+			if (typeof description !== 'string') return null;
 			return {
 				contents: {
 					kind: 'markdown',
@@ -351,26 +417,23 @@ export function createRubyWorkerService(
 			};
 		},
 		documentSymbols(document) {
+			if (checker?.documentSymbols) return checker.documentSymbols(document.text);
 			const symbols = [];
-			const pattern = /^\s*(class|module|def)\s+([A-Za-z_][A-Za-z0-9_:!?=]*)/gmu;
+			const pattern = /^[ \t]*(class|module|def)[ \t]+([A-Za-z_][A-Za-z0-9_:!?=]*)/gmu;
 			for (const match of document.text.matchAll(pattern)) {
 				const offset = match.index || 0;
-				const before = document.text.slice(0, offset);
-				const line = before.split('\n').length - 1;
-				const character = offset - before.lastIndexOf('\n') - 1;
+				const { line, character } = positionAt(document.text, offset);
+				const end = character + match[0].length;
 				symbols.push({
 					name: match[2],
 					kind: match[1] === 'def' ? 12 : 5,
 					range: {
 						start: { line, character },
-						end: { line, character: character + match[0].length }
+						end: { line, character: end }
 					},
 					selectionRange: {
-						start: { line, character: character + match[0].indexOf(match[2]) },
-						end: {
-							line,
-							character: character + match[0].indexOf(match[2]) + match[2].length
-						}
+						start: { line, character: end - match[2].length },
+						end: { line, character: end }
 					}
 				});
 			}

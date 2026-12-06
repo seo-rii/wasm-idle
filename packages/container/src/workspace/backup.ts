@@ -113,7 +113,10 @@ export async function restoreWorkspaceBackup(fs: MemoryFileSystem, input: Uint8A
   const lease = fs.acquireSnapshot();
   try {
     next = lease.snapshot.nextInode;
-    const entries = lease.snapshot.entries.filter(entry => !entry.path.startsWith('/workspace/'));
+    const archivedRoot = records.find(entry => entry.path === '/workspace')!;
+    const entries = lease.snapshot.entries.filter(entry => !entry.path.startsWith('/workspace/')).map(entry =>
+      entry.path === '/workspace' ? { ...entry, atimeMs: archivedRoot.atimeMs ?? entry.atimeMs,
+        mtimeMs: archivedRoot.mtimeMs, ctimeMs: archivedRoot.ctimeMs } : entry);
     entries.push(...records.filter(entry => entry.path !== '/workspace').map(entry => ({ ...entry, inode: next++ })));
     lease.commit({ ...lease.snapshot, nextInode: next, entries });
     return Object.freeze({ generation: fs.generation, sourceGeneration: value.generation, entries: records.length });

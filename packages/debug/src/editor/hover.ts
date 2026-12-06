@@ -25,8 +25,41 @@ const PAGE_SIZE = 50;
 const MAX_DEPTH = 8;
 const MAX_ROWS = 500;
 
+interface TokenizedModel {
+	tokenization?: {
+		getLineTokens(line: number): {
+			findTokenIndexAtOffset(offset: number): number;
+			getStandardTokenType(index: number): number;
+		};
+	};
+}
+
+function isCodePosition(
+	Monaco: typeof monaco,
+	model: monaco.editor.ITextModel,
+	position: monaco.IPosition
+) {
+	const offset = position.column - 1;
+	const tokens = (model as TokenizedModel).tokenization?.getLineTokens(position.lineNumber);
+	if (tokens) {
+		// Monaco's standard token types are Other (0), Comment (1), String (2) and RegEx (3).
+		return tokens.getStandardTokenType(tokens.findTokenIndexAtOffset(offset)) === 0;
+	}
+	const line =
+		Monaco.editor.tokenize(
+			model.getLineContent(position.lineNumber),
+			model.getLanguageId()
+		)[0] ?? [];
+	let type = '';
+	for (const token of line) {
+		if (token.offset > offset) break;
+		type = token.type;
+	}
+	return !type.split('.').some((part) => ['string', 'comment', 'regexp'].includes(part));
+}
+
 /** A variable path only; expression evaluation remains owned by the debug controller. */
-export function debugHoverExpression(line: string, column: number): string | null {
+function hoverPathAt(line: string, column: number) {
 	if (!Number.isSafeInteger(column) || column < 1 || column > line.length + 1) return null;
 	const cursor = column - 1;
 	const start = Math.max(0, cursor - 4096);
@@ -49,10 +82,16 @@ export function debugHoverExpression(line: string, column: number): string | nul
 			) {
 				return null;
 			}
-			return match[0].length <= 4096 ? match[0] : null;
+			return match[0].length <= 4096
+				? { expression: match[0], startColumn: begin + 1 }
+				: null;
 		}
 	}
 	return null;
+}
+
+export function debugHoverExpression(line: string, column: number): string | null {
+	return hoverPathAt(line, column)?.expression ?? null;
 }
 
 /** Optional, lazy debugger hover. All target values are rendered as text, never HTML. */
@@ -243,15 +282,13 @@ export function attachMonacoDebugHover(
 				hideSoon();
 				return;
 			}
-			const expression = debugHoverExpression(
-				model.getLineContent(position.lineNumber),
-				position.column
-			);
-			if (!expression) {
+			const path = hoverPathAt(model.getLineContent(position.lineNumber), position.column);
+			if (!path || !isCodePosition(Monaco, model, position)) {
 				hideSoon();
 				return;
 			}
-			const key = `${model.uri.toString()}:${position.lineNumber}:${expression}`;
+			const { expression, startColumn } = path;
+			const key = `${model.uri.toString()}:${position.lineNumber}:${startColumn}:${expression}`;
 			if (pendingKey === key) {
 				clearTimeout(hideTimer);
 				return;

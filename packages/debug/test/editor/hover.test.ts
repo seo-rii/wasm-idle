@@ -7,7 +7,8 @@ function setup(resolve = vi.fn(async () => ({ value: '7' }))) {
 	let modelChange = () => {};
 	const model = {
 		uri: { toString: () => 'file:///main.cpp' },
-		getLineContent: () => 'items[2].value + other'
+		getLanguageId: () => 'cpp',
+		getLineContent: () => 'items[2].value + other + other'
 	};
 	const dispose = vi.fn();
 	const editor = {
@@ -28,6 +29,7 @@ function setup(resolve = vi.fn(async () => ({ value: '7' }))) {
 	};
 	const Monaco = {
 		editor: {
+			tokenize: () => [[{ offset: 0, type: 'identifier.cpp' }]],
 			MouseTargetType: { CONTENT_TEXT: 6 },
 			ContentWidgetPositionPreference: { BELOW: 2, ABOVE: 1 }
 		}
@@ -86,6 +88,42 @@ describe('debugHoverExpression', () => {
 });
 
 describe('debug hover lifecycle', () => {
+	it('relocates the widget for the next occurrence of the same path', async () => {
+		vi.useFakeTimers();
+		const fixture = setup();
+		for (const column of [18, 20, 26]) {
+			fixture.move(column);
+			await vi.runAllTimersAsync();
+		}
+		expect(
+			fixture.editor.addContentWidget.mock.calls.map(
+				([widget]) => widget.getPosition().position.column
+			)
+		).toEqual([18, 26]);
+		fixture.hover.dispose();
+	});
+	it('does not resolve a variable spelled inside a string or comment', async () => {
+		vi.useFakeTimers();
+		const resolve = vi.fn(async () => ({ value: '7' }));
+		const fixture = setup(resolve);
+		const model = fixture.editor.getModel();
+		model.getLineContent = () => 'value + "value" // value';
+		Object.assign(model, {
+			tokenization: {
+				getLineTokens: () => ({
+					findTokenIndexAtOffset: (offset: number) =>
+						offset < 8 ? 0 : offset < 15 ? 1 : 2,
+					getStandardTokenType: (index: number) => [0, 2, 1][index]
+				})
+			}
+		});
+		for (const column of [11, 21, 2]) {
+			fixture.move(column);
+			await vi.runAllTimersAsync();
+		}
+		expect(resolve.mock.calls).toEqual([['value']]);
+		fixture.hover.dispose();
+	});
 	it('keeps keyboard controls available after the pointer leaves', async () => {
 		vi.useFakeTimers();
 		const fixture = setup();
