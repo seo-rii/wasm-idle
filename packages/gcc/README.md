@@ -811,6 +811,10 @@ asset paths, and archives cannot escape `/sysroot`. Download caches belong to ea
 initialization, even with shared `fetchImpl`: integrity-failure retries and new
 digests at the same URL fetch and verify assets again.
 
+On x86, pass `lazyTools: true` to `createCrossGccCompiler()` or `createCrossGccWorker()`
+to load the verified sysroot at startup and fetch the tools required by each request on first use.
+The default verifies and initializes the entire bundle at startup.
+
 Compilation has no result cache. Compiled modules belong to the current instance,
 identified by manifest/sysroot digests, GCC version, host and target. Consumer
 caches must also key source/files, ordered `sources`, language/standard,
@@ -849,59 +853,5 @@ with the producer's immutable corpus and pinned bundle. See
 
 ## Connected example and qualification
 
-From the repository root, run:
-
-```sh
-pnpm exec vite --config examples/gcc-cross/vite.config.mjs
-```
-
-Open `/examples/gcc-cross/` and enter the producer manifest URL/trusted SHA-256.
-The GCC form offers CPU/output controls, downloads, diagnostics, measurements and
-cancellation. Consecutive compilations reuse the verified Worker while the manifest URL and digest
-match. Cancelling the active request terminates that Worker. Cross-origin bundles need CORS.
-Locally, serve `.cache/gcc-bundle/`
-and use `/.cache/gcc-bundle/gcc-toolchain.v1.json` at the server's HTTP origin.
-[Run the ELF in a browser](https://github.com/seo-rii/wasm-idle/tree/main/examples/gcc-cross).
-
-Build the shared core and GCC host before running the following checks. The real
-Chromium qualification loads their emitted package modules and Worker entry.
-
-```sh
-pnpm --dir packages/core build
-pnpm --dir packages/gcc build
-
-# Synthetic transport/filesystem/integrity tests; these are NOT evidence of a GCC port.
-pnpm --dir packages/gcc test
-
-# Required synthetic Chromium contract CI job (separate from Node-only workspace tests).
-pnpm exec playwright-core install chromium
-pnpm run test:browser:gcc-worker-contract
-
-# Binary metadata/WebCrypto/Worker contract only; no compiler qualification claim.
-WASM_IDLE_RUN_GCC_LINK_INPUTS_BROWSER=1 node --test scripts/gcc-link-inputs.browser.test.mjs
-
-# Actual Wasm GCC in Chromium, then known baseline ELF programs run by Linux x86-64.
-node scripts/verify-x86-cross-gcc.mjs \
-  /path/to/gcc-toolchain.v1.json \
-  /path/to/wasm-llvm/producer/gcc-browser/qualification \
-  /path/to/new-results-directory
-
-# Focused C/C++ multi-source suite: separate units, nested headers, failures and recovery.
-node scripts/verify-x86-cross-gcc.mjs \
-  /path/to/gcc-toolchain.v1.json \
-  packages/gcc/test/multiple-sources \
-  /path/to/new-multiple-source-results-directory
-
-# Focused consumer CPU-profile regression suite using the same real Chromium Worker.
-# Checks C/C++ feature macros, AVX2 integer SIMD, vectorization and FMA separation.
-node scripts/verify-x86-cross-gcc.mjs \
-  /path/to/gcc-toolchain.v1.json \
-  packages/gcc/test/cpu-profiles \
-  /path/to/new-cpu-profile-results-directory
-```
-
-The real acceptance path exercises `.ii`, ordinary C/C++, `bits/stdc++.h`, PBDS order
-statistics, exception unwinding, dynamic-input AVX2/FMA and GCC pragma push/pop behavior,
-assembly/disassembly checks, Worker cancellation, failed-output isolation and native
-stdin/stdout. It records manifest, suite and output identities with stage measurements.
-Keep its real-build report separate from the synthetic fixture test report.
+The [GCC browser example and qualification guide](https://github.com/seo-rii/wasm-idle/tree/main/examples/gcc-cross)
+covers serving a producer bundle, running the executable and testing the real toolchain in Chromium.

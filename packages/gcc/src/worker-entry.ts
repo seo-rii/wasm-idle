@@ -1,4 +1,5 @@
 import { createCrossGccCompiler, createGccCompiler } from './compiler.js';
+import { markReceivedGccWorkspace } from './plan.js';
 import type {
 	CreateCrossGccCompilerOptions,
 	CreateGccCompilerOptions,
@@ -44,6 +45,7 @@ scope.onmessage = async ({
 			});
 		} else if (data.type === 'compile') {
 			if (!compiler || !data.request) throw new Error('GCC Worker is not ready');
+			if (!('run' in compiler)) markReceivedGccWorkspace(data.request);
 			const result =
 				'run' in compiler
 					? await compiler.compile(data.request as WasiGccCompileRequest)

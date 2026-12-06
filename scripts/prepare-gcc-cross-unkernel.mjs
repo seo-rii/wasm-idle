@@ -1,6 +1,16 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import {
+	chmod,
+	link,
+	lstat,
+	mkdir,
+	mkdtemp,
+	readFile,
+	rename,
+	rm,
+	writeFile
+} from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -68,9 +78,17 @@ async function readAsset({ name, url, size, sha256 }) {
 const exampleDir = fileURLToPath(new URL('../examples/gcc-cross/', import.meta.url));
 const publicDir = path.join(exampleDir, 'public');
 const destination = path.join(publicDir, 'unkernel');
+async function verifyInstalledFile(name, expected) {
+	const file = path.join(destination, name);
+	if (!(await readFile(file)).equals(expected)) {
+		throw new Error(`Existing ${file} differs from the pinned asset`);
+	}
+}
+
 await mkdir(publicDir, { recursive: true });
 const stage = await mkdtemp(path.join(exampleDir, '.unkernel-'));
 const directoryMode = 0o777 & ~process.umask();
+let qemuApk;
 try {
 	for (const asset of assets) {
 		const bytes = await readAsset(asset);
@@ -89,6 +107,13 @@ try {
 				],
 				{ input: bytes }
 			);
+		} else if (asset.name === 'qemu-x86_64.apk') {
+			qemuApk = bytes;
+			execFileSync(
+				'tar',
+				['-xzf', '-', '-C', stage, '--strip-components=2', 'usr/bin/qemu-x86_64'],
+				{ input: bytes }
+			);
 		} else {
 			await writeFile(path.join(stage, asset.name), bytes);
 		}
@@ -100,18 +125,23 @@ try {
 	} catch (error) {
 		if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
 		// A previous or concurrent preparation may already have installed these exact files.
-		for (const name of [
-			...sdkFiles.map((file) => `sdk/${file}`),
-			'alpine.erofs',
-			'qemu-x86_64.apk'
-		]) {
-			const existing = await readFile(path.join(destination, name));
-			if (!existing.equals(await readFile(path.join(stage, name)))) {
-				throw new Error(
-					`Existing ${path.join(destination, name)} differs from the pinned asset`
-				);
-			}
+		for (const name of [...sdkFiles.map((file) => `sdk/${file}`), 'alpine.erofs']) {
+			await verifyInstalledFile(name, await readFile(path.join(stage, name)));
 		}
+		const qemu = path.join(stage, 'qemu-x86_64');
+		// An older installation has the verified APK. Keep it for older Workers, and
+		// publish the new executable atomically without replacing an existing file.
+		try {
+			await verifyInstalledFile('qemu-x86_64.apk', qemuApk);
+			try {
+				await link(qemu, path.join(destination, 'qemu-x86_64'));
+			} catch (error) {
+				if (error.code !== 'EEXIST') throw error;
+			}
+		} catch (error) {
+			if (error.code !== 'ENOENT') throw error;
+		}
+		await verifyInstalledFile('qemu-x86_64', await readFile(qemu));
 		// Older installations published mkdtemp's owner-only mode.
 		const installed = await lstat(destination);
 		if (installed.isDirectory() && (installed.mode & 0o7777) === 0o700) {

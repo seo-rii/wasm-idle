@@ -39,7 +39,7 @@ async function run({ program, input, assetsUrl }) {
 
 	const [alpine, qemu] = await Promise.all([
 		loadAsset('alpine.erofs', assetsUrl),
-		loadAsset('qemu-x86_64.apk', assetsUrl)
+		loadAsset('qemu-x86_64', assetsUrl)
 	]);
 	// The pinned image is under 4 MiB. A memory-backed read-only disk also works
 	// on static hosts that don't serve byte ranges.
@@ -48,7 +48,7 @@ async function run({ program, input, assetsUrl }) {
 		read: (offset, length) => alpine.subarray(offset, offset + length)
 	});
 	const files = new MemoryFs();
-	files.writeFile('/qemu-x86_64.apk', qemu);
+	files.writeFile('/qemu-x86_64', qemu, { mode: 0o555 });
 	files.writeFile('/program.elf', program, { mode: 0o555 });
 	// Run the kernel in this dedicated Worker. The page owns its lifetime.
 	const vm = await createKernel({
@@ -59,18 +59,8 @@ async function run({ program, input, assetsUrl }) {
 		mounts: { '/input': { fs: files, readOnly: true } }
 	});
 	try {
-		const install = await vm.exec(
-			'/sbin/apk',
-			['--no-network', 'add', '/input/qemu-x86_64.apk'],
-			{
-				user: 'root',
-				maxBuffer
-			}
-		);
-		if (install.exitCode !== 0)
-			throw new Error(`Could not install QEMU: ${install.stderr || install.stdout}`);
 		self.postMessage({ started: true });
-		return await vm.exec('/usr/bin/qemu-x86_64', ['/input/program.elf'], {
+		return await vm.exec('/input/qemu-x86_64', ['/input/program.elf'], {
 			input,
 			user: 'user',
 			maxBuffer

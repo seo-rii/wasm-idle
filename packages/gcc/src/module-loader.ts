@@ -20,6 +20,17 @@ export interface GccFileSystem {
 		}
 	): { path: string; node?: Pick<GccFileSystemNode, 'mode'> & Partial<GccFileSystemNode> };
 	mkdirTree(path: string): void;
+	create?(path: string): GccFileSystemNode;
+	open?(node: GccFileSystemNode, flags: string): unknown;
+	write?(
+		stream: unknown,
+		bytes: Uint8Array,
+		offset: number,
+		length: number,
+		position: number,
+		canOwn: boolean
+	): number;
+	close?(stream: unknown): void;
 	unlink(path: string): void;
 	writeFile(path: string, bytes: Uint8Array, options?: { canOwn?: boolean }): void;
 	utime(path: string, atime: number, mtime: number): void;
