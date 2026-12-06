@@ -111,7 +111,8 @@ export async function createGccWorker(
 			type: 'initialize' | 'compile' | 'run' | 'precompileHeader';
 			[key: string]: unknown;
 		},
-		signal?: AbortSignal
+		signal?: AbortSignal,
+		transfer: ArrayBuffer[] = []
 	): Promise<WorkerMessage> {
 		if (disposed) return Promise.reject(new Error('GCC Worker is disposed'));
 		signal?.throwIfAborted();
@@ -130,7 +131,7 @@ export async function createGccWorker(
 			pending.set(id, { expected, resolve, reject, cleanup });
 			signal?.addEventListener('abort', abort, { once: true });
 			try {
-				worker.postMessage({ ...message, id });
+				worker.postMessage({ ...message, id }, transfer);
 			} catch (error) {
 				pending.delete(id);
 				cleanup();
@@ -146,6 +147,7 @@ export async function createGccWorker(
 					target: options.target,
 					manifestUrl: options.manifestUrl.toString(),
 					manifestSha256: options.manifestSha256,
+					...(options.lazyTools === true ? { lazyTools: true } : {}),
 					...(options.maxAssetBytes === undefined
 						? {}
 						: { maxAssetBytes: options.maxAssetBytes })
@@ -177,6 +179,7 @@ export async function createGccWorker(
 							? { linkInputs: snapshotWasiGccLinkInputs(request.linkInputs) }
 							: {})
 					};
+					const transfer: ArrayBuffer[] = [];
 					if (files) {
 						// Structured clone shares SABs and clones the full backing store of a slice.
 						snapshot.files = files.map(({ path, contents }) => {
@@ -186,12 +189,20 @@ export async function createGccWorker(
 								contents.byteLength !== buffer.byteLength ||
 								Object.prototype.toString.call(buffer) ===
 									'[object SharedArrayBuffer]'
-							)
-								return { path, contents: Uint8Array.from(contents) };
+							) {
+								// Only these private snapshots can move without detaching caller data.
+								const copy = Uint8Array.from(contents);
+								transfer.push(copy.buffer);
+								return { path, contents: copy };
+							}
 							return { path, contents };
 						});
 					}
-					const response = await send({ type: 'compile', request: snapshot }, signal);
+					const response = await send(
+						{ type: 'compile', request: snapshot },
+						signal,
+						transfer
+					);
 					if (response.type !== 'result')
 						throw new Error('GCC Worker returned an invalid compile response');
 					return response.result;

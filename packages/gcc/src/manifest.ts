@@ -78,8 +78,9 @@ function parseAssets(value: unknown, wasi = false) {
 				.filter(([key]) => !wasi || key !== 'ldJs')
 				.map(([key, path]) => {
 					const asset = record(inputAssets[key], `${key} asset`);
+					const compressed = !wasi && (key.endsWith('Wasm') || key === 'sysroot');
 					if (
-						asset.path !== path ||
+						(asset.path !== path && !(compressed && asset.path === path + '.gz')) ||
 						!Number.isSafeInteger(asset.bytes) ||
 						(asset.bytes as number) < 8
 					)
@@ -87,7 +88,7 @@ function parseAssets(value: unknown, wasi = false) {
 					return [
 						key,
 						Object.freeze({
-							path,
+							path: asset.path,
 							bytes: asset.bytes as number,
 							sha256: gccDigest(asset.sha256)
 						})
