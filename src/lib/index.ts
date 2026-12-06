@@ -7,6 +7,22 @@ export {
 	type PythonCompileOptions,
 	type PythonCompileResult
 } from './pythonCompiler';
+export {
+	createPythonSession,
+	type PythonSession,
+	type PythonSessionDisplayEvent,
+	type PythonSessionError,
+	type PythonSessionExecuteOptions,
+	type PythonSessionExecuteResult,
+	type PythonSessionFileEntry,
+	type PythonSessionFileList,
+	type PythonSessionInterruptReason,
+	type PythonSessionMimeBundle,
+	type PythonSessionOptions,
+	type PythonSessionStateLostEvent,
+	type PythonSessionStreamEvent,
+	type PythonSessionStreamName
+} from './pythonSession';
 export { createRuntimeSession } from '$lib/playground/runtimeSession';
 export {
 	configureRuntimeAssetCache,

@@ -18,7 +18,11 @@ import {
 	resetBufferedStdin,
 	waitForBufferedSequenceChange
 } from '$lib/playground/stdinBuffer';
-import { createWasmIdleSharedBuffer, requireSharedArrayBuffer } from '$lib/playground/sharedBuffer';
+import {
+	createWasmIdleSharedBuffer,
+	isSharedBufferBacked,
+	requireSharedArrayBuffer
+} from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerProgress } from '$lib/playground/workerProgress';
 import {
@@ -543,6 +547,110 @@ class Python implements Sandbox {
 			this.elapse = Date.now() - this.begin;
 			if (worker?.onmessage === handler) worker.onmessage = null;
 		});
+	}
+
+	/**
+	 * One request of the persistent session protocol, used by createPythonSession. The worker's
+	 * events for the request are forwarded until it reports completion; nothing here terminates
+	 * the worker, so interpreter state survives every outcome except a worker failure.
+	 */
+	sessionRequest<T = unknown>(
+		request: Record<string, unknown>,
+		options: {
+			onEvent?: (event: Record<string, any>) => void;
+			progress?: SandboxProgress;
+			persistentCache?: SandboxExecutionOptions['persistentCache'];
+		} = {}
+	): Promise<T> {
+		let operation: PythonOperation;
+		try {
+			operation = this.beginOperation('execute');
+		} catch (error) {
+			return Promise.reject(error);
+		}
+		const worker = this.worker;
+		try {
+			if (this.workerLanguage !== 'python') {
+				throw new RuntimeConfigurationError('Sessions are only available for Python', {
+					runtimeId: this.runtimeId
+				});
+			}
+			if (!worker) throw new Error('Python worker not loaded');
+			this.assetBridge?.setExecutionPersistentCache(options.persistentCache);
+		} catch (error) {
+			return Promise.reject(this.releaseBeforeSession(operation, error));
+		}
+		const id = ++this.uid;
+		this.exit = false;
+		this.begin = Date.now();
+		// A signal left by an earlier request must not interrupt this one.
+		new Uint8Array(this.interruptBuffer)[0] = 0;
+		let handler: ((event: MessageEvent) => void) | undefined;
+		const exchange = new Promise<T>((resolve, reject) => {
+			const workerOperation = this.workerSession.beginRun(worker, reject);
+			if (!this.isOperationActive(operation)) return;
+			const finish = (settle: () => void) => {
+				if (!this.isOperationActive(operation)) return;
+				this.workerSession.complete(workerOperation);
+				this.releaseOperation(operation);
+				this.cleanupOperation(operation);
+				settle();
+			};
+			handler = (event) => {
+				if (!this.isOperationActive(operation) || this.worker !== worker) return;
+				try {
+					if (this.assetBridge?.handleMessage(event)) return;
+					reportWorkerProgress(options.progress, event.data?.progress);
+					if (!this.isOperationActive(operation)) return;
+					const reply = event.data?.session;
+					if (!reply || reply.id !== id) return;
+					if (reply.failed !== undefined) {
+						finish(() => reject(new Error(String(reply.failed))));
+					} else if ('done' in reply) {
+						finish(() => resolve(reply.done as T));
+					} else {
+						options.onEvent?.(reply);
+					}
+				} catch (error) {
+					this.cancelOperation(operation, error);
+				}
+			};
+			worker.onmessage = handler;
+			try {
+				worker.postMessage({
+					session: { ...request, id, interrupt: this.interruptBuffer }
+				});
+			} catch (error) {
+				finish(() => reject(error));
+			}
+		});
+		return exchange.finally(() => {
+			this.releaseOperation(operation);
+			this.cleanupOperation(operation);
+			this.exit = true;
+			this.elapse = Date.now() - this.begin;
+			if (worker.onmessage === handler) worker.onmessage = null;
+		});
+	}
+
+	/**
+	 * Ask the active session request to stop without discarding the interpreter: cancel a cell
+	 * that is preparing or waiting and, with `signalRunningCode`, signal running bytecode through
+	 * the interrupt buffer (shared memory only). The signal is withheld while packages install,
+	 * because it would be raised inside the installer and leave it half done.
+	 */
+	sessionInterrupt(signalRunningCode = true) {
+		const worker = this.worker;
+		if (!worker || this.activeOperation?.phase !== 'execute') return false;
+		// Pyodide raises KeyboardInterrupt for SIGINT (2) at its next interrupt check.
+		if (signalRunningCode && isSharedBufferBacked(this.interruptBuffer))
+			new Uint8Array(this.interruptBuffer)[0] = 2;
+		try {
+			worker.postMessage({ session: { type: 'interrupt' } });
+		} catch {
+			// The interrupt buffer still stops running code; the caller's deadline covers the rest.
+		}
+		return true;
 	}
 
 	private flushPendingInput() {

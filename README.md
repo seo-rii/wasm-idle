@@ -1274,6 +1274,32 @@ beside other modules, rather than as orphaned `__pycache__` entries. Bytecode up
 is not a new playground input mode. See Python's [py_compile documentation](https://docs.python.org/3.14/library/py_compile.html)
 and [compiled module behavior](https://docs.python.org/3.14/tutorial/modules.html#compiled-python-files).
 
+### Persistent Python sessions
+
+`createPythonSession` keeps one Pyodide interpreter alive between calls, so an application can
+build a notebook: every `execute` shares one namespace, and results arrive as stdout/stderr
+events and Jupyter-style MIME bundles.
+
+```ts
+import { createPythonSession } from 'wasm-idle';
+
+const session = await createPythonSession({
+	runtimeAssets: { rootUrl: 'https://cdn.example.com/repl' },
+	onStream: ({ name, text, cellId }) => console.log(cellId, name, text),
+	onDisplay: ({ type, data, cellId }) => console.log(cellId, type, Object.keys(data))
+});
+await session.execute('import numpy as np\nx = np.arange(3)', { cellId: 'a' });
+const result = await session.execute('x * 2', { cellId: 'b' });
+// result.status: 'ok' | 'error' | 'interrupted'; Python exceptions resolve, they do not reject.
+session.interrupt(); // KeyboardInterrupt on cross-origin isolated pages
+await session.dispose();
+```
+
+A session runs one operation at a time and rejects concurrent calls with `BusyError`. See
+[persistent Python sessions](docs/python-session.md) for display sources (`display()`,
+`wasm_idle_display`, matplotlib, IPython), interrupt and restart semantics, file access and
+limits.
+
 ### Ruby split standard library
 
 The bundled Ruby runtime also provides a verified `ruby.splitStdlib: true` profile. It compiles the genuine Ruby core Wasm while fetching the complete standard library and bundled gems as a separate read-only filesystem pack. The web demo selects this profile; library consumers retain the embedded-stdlib profile unless they opt in. Custom trust profiles continue to use the embedded path.

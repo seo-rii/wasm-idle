@@ -127,3 +127,47 @@ it('discards unread Python input buffers between executions', async () => {
 		expect(output.join('')).toBe('o\nfresh\nrecovered\n');
 	} finally { install.destroy(); }
 }, 120_000);
+
+it('emits one stream per batch only when streams are separated', () => {
+	const encoder = new TextEncoder();
+	const collect = (separateStreams?: boolean) => {
+		const writers: Array<(bytes: Uint8Array) => number> = [];
+		const emitted: string[] = [];
+		const io = createPythonStdio(
+			{
+				setStdin() {},
+				setStdout: ({ write }) => void (writers[0] ??= write),
+				setStderr: ({ write }) => void (writers[1] ??= write)
+			},
+			{
+				readInput: () => null,
+				emit: (text, stream) => emitted.push(`${stream}:${text}`),
+				separateStreams,
+				maxDelayMs: 60_000
+			}
+		);
+		const euro = encoder.encode('€');
+		for (const [stream, bytes] of [
+			[0, encoder.encode('first')],
+			[0, encoder.encode('a')],
+			[1, encoder.encode('b')],
+			[1, euro.subarray(0, 1)],
+			[0, encoder.encode('c')],
+			[1, euro.subarray(1)],
+			[1, encoder.encode('d')]
+		] as const) {
+			writers[stream](bytes);
+		}
+		io.close();
+		return emitted;
+	};
+	// The default batch still merges both streams; its stream name is that of stdout.
+	expect(collect()).toEqual(['stdout:first', 'stdout:abc€d']);
+	expect(collect(true)).toEqual([
+		'stdout:first',
+		'stdout:a',
+		'stderr:b',
+		'stdout:c',
+		'stderr:€d'
+	]);
+});
