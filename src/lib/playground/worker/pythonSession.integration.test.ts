@@ -97,6 +97,11 @@ class HTML:
 
 const png = (text: string) => Buffer.from(`\x89PNG${text}`, 'latin1').toString('base64');
 
+const displayWireBytes = (output: Exclude<Output, { stream: string }>) =>
+	JSON.stringify(output).replace(/[\u007f-\uffff]/g, (character) =>
+		`\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`
+	).length;
+
 it('keeps one namespace across executes and reports the last expression', async () => {
 	const session = await createSession();
 	try {
@@ -314,7 +319,7 @@ publish({"text/plain": "second"})`);
 it('bounds one bundle and marks what it dropped', async () => {
 	const session = await createSession();
 	try {
-		const limits = { maxDisplayBytes: 1000 };
+		const limits = { maxDisplayBytes: 1100 };
 		const dropped = await session.run(
 			`from wasm_idle_display import publish
 publish({"text/plain": "small", "text/html": "h" * 900, "image/png": b"p" * 1500})`,
@@ -325,7 +330,7 @@ publish({"text/plain": "small", "text/html": "h" * 900, "image/png": b"p" * 1500
 				type: 'display_data',
 				data: { 'text/plain': 'small', 'text/html': 'h'.repeat(900) },
 				metadata: {
-					wasm_idle: { truncated: true, limit: 1000, omitted: { 'image/png': 2000 } }
+					wasm_idle: { truncated: true, limit: 1100, omitted: { 'image/png': 2000 } }
 				}
 			}
 		]);
@@ -334,22 +339,51 @@ publish({"text/plain": "small", "text/html": "h" * 900, "image/png": b"p" * 1500
 			type: 'display_data',
 			data: {
 				'text/plain':
-					'[output omitted: image/png (2000 bytes) exceeds the 1000 byte display limit]'
+					'[output omitted: image/png (2000 bytes) exceeds the 1100 byte display limit]'
 			},
 			metadata: {
-				wasm_idle: { truncated: true, limit: 1000, omitted: { 'image/png': 2000 } }
+				wasm_idle: { truncated: true, limit: 1100, omitted: { 'image/png': 2000 } }
 			}
 		});
 		const truncated = await session.run('"가" * 2000', limits);
 		const text = truncated.displays[0].data['text/plain'];
 		expect(text).toMatch(
-			/^'가+\n\.\.\. \[truncated: 6002 bytes exceed the 1000 byte display limit\]$/
+			/^'가+\n\.\.\. \[truncated: 6002 bytes exceed the 1100 byte display limit\]$/
 		);
-		expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(1000);
+		expect(displayWireBytes(truncated.displays[0])).toBeLessThanOrEqual(limits.maxDisplayBytes);
 		expect(truncated.displays[0].metadata).toEqual({
-			wasm_idle: { truncated: true, limit: 1000, omitted: {} }
+			wasm_idle: { truncated: true, limit: 1100, omitted: {} }
 		});
 		expect(truncated.reply.status).toBe('ok');
+	} finally {
+		session.dispose();
+	}
+}, 120_000);
+
+it('caps encoded display bundles when metadata, escape sequences or notices exceed the limit', async () => {
+	const session = await createSession();
+	try {
+		const tiny = await session.run(
+			'from wasm_idle_display import publish\npublish({"image/png": b"p" * 100})',
+			{ maxDisplayBytes: 1 }
+		);
+		expect(tiny.reply.status).toBe('ok');
+		expect(tiny.displays).toEqual([]);
+
+		const maxDisplayBytes = 200;
+		const html = JSON.stringify('"'.repeat(90));
+		for (const code of [
+			`publish({"text/plain": "kept", "text/html": ${html}})`,
+			'publish({"text/plain": "kept"}, {"comment": "😀" * 1000})'
+		]) {
+			const limited = await session.run(code, { maxDisplayBytes });
+			expect(limited.reply.status).toBe('ok');
+			expect(limited.displays).toHaveLength(1);
+			expect(limited.displays[0].data).toEqual({ 'text/plain': 'kept' });
+			expect(limited.displays[0].metadata).not.toHaveProperty('comment');
+			expect(limited.displays[0].metadata.wasm_idle).toMatchObject({ truncated: true });
+			expect(displayWireBytes(limited.displays[0])).toBeLessThanOrEqual(maxDisplayBytes);
+		}
 	} finally {
 		session.dispose();
 	}
@@ -570,6 +604,52 @@ os.symlink("result.txt", "out/link")`);
 		expect(new TextDecoder().decode(session.kernel.readFile('result.txt', 1024))).toBe(
 			'입력🙂!'
 		);
+	} finally {
+		session.dispose();
+	}
+}, 120_000);
+
+it('reports symlinks in listings without traversing explicit symlink directory paths', async () => {
+	const session = await createSession();
+	try {
+		const created = await session.run(`import os
+os.makedirs("/tmp/listing-target/nested", exist_ok=True)
+open("/tmp/listing-target/nested/note.txt", "w").close()
+os.symlink("/tmp/listing-target", "alias")
+os.mkdir("local")
+os.symlink("/tmp/listing-target", "local/alias")`);
+		expect(created.reply.status).toBe('ok');
+		const options = { recursive: true, maxEntries: 10 };
+		expect(session.kernel.listFiles(undefined, options)).toEqual({
+			entries: [
+				{ path: 'alias', type: 'symlink', size: 0 },
+				{ path: 'local', type: 'directory', size: 0 },
+				{ path: 'local/alias', type: 'symlink', size: 0 }
+			],
+			truncated: false
+		});
+		for (const directory of ['alias', 'alias/nested', 'local/alias', 'local/alias/nested']) {
+			expect(() => session.kernel.listFiles(directory, options)).toThrow();
+		}
+	} finally {
+		session.dispose();
+	}
+}, 120_000);
+
+it('interrupts the synchronous start of a cell and leaves the namespace usable', async () => {
+	const session = await createSession();
+	const interrupt = new Uint8Array(new SharedArrayBuffer(1));
+	session.runtime.setInterruptBuffer(interrupt);
+	try {
+		await session.run('value = 10');
+		const interrupted = await session.run('value = 20', {
+			onStart: () => void Atomics.store(interrupt, 0, 2)
+		});
+		expect(interrupted.reply).toMatchObject({ status: 'interrupted' });
+		expect(Atomics.load(interrupt, 0)).toBe(0);
+		const next = await session.run('value + 1');
+		expect(next.reply.status).toBe('ok');
+		expect(next.displays[0].data).toEqual({ 'text/plain': '11' });
 	} finally {
 		session.dispose();
 	}

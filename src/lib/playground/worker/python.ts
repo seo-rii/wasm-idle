@@ -698,9 +698,13 @@ async function handleSessionMessage(request: Record<string, any>) {
 				onStart: () => reply({ event: 'started' }),
 				onStream: (name, text) => reply({ event: 'stream', name, text }),
 				onDisplay: (output) => reply({ event: 'display', ...output })
+			}).finally(() => {
+				if (!interruptible) return;
+				interruptBufferPyodide[0] = 0;
+				// Pyodide documents no buffer as disabling interrupts. The current declaration
+				// omits that overload.
+				(pyodide.setInterruptBuffer as (buffer?: Uint8Array) => void)();
 			});
-			// An interrupt that arrived too late must not reach a later request.
-			if (interruptible) interruptBufferPyodide[0] = 0;
 			reply({ done: result });
 		} else if (type === 'readFile') {
 			const data = kernel.readFile(request.path, request.maxBytes);

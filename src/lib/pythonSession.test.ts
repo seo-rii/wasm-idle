@@ -469,6 +469,19 @@ describe('createPythonSession', () => {
 		await session.dispose();
 	});
 
+	it.each(['restart', 'dispose'] as const)(
+		'cancels a file request replaced by %s before reaching the worker',
+		async (replace) => {
+			const session = await createPythonSession();
+			const pending = session.readFile('output.txt');
+			const cancelled = expect(pending).rejects.toThrow('restarted or disposed');
+			await session[replace]();
+			await cancelled;
+			expect(workers.flatMap((worker) => worker.requests('readFile'))).toEqual([]);
+			await session.dispose();
+		}
+	);
+
 	it('reports a crashed worker and recovers on the next call', async () => {
 		const onStateLost = vi.fn();
 		const session = await createPythonSession({ onStateLost });

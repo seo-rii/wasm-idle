@@ -121,8 +121,9 @@ export async function createPythonSession(
 		executionCount = 0;
 		options.onStateLost?.({ reason: 'crash' });
 	};
-	const ensureRuntime = async (signal?: AbortSignal) => {
+	const ensureRuntime = async (operation: SessionOperation, signal?: AbortSignal) => {
 		noteWorkerFailure();
+		if (current !== operation || disposal) throw stopped;
 		if (!runtime.worker) await startRuntime(signal);
 	};
 	const requestInterrupt = (
@@ -157,7 +158,8 @@ export async function createPythonSession(
 		const operation: SessionOperation = { kind: 'files' };
 		current = operation;
 		try {
-			await ensureRuntime();
+			await ensureRuntime(operation);
+			if (current !== operation || disposal) throw stopped;
 			return await runtime.sessionRequest<T>(request, {
 				persistentCache: options.persistentCache
 			});
@@ -255,7 +257,7 @@ export async function createPythonSession(
 				if (signal?.aborted) onAbort();
 				if (operation.interruptReason) return interrupted(count, false);
 				try {
-					await ensureRuntime(operation.startup.signal);
+					await ensureRuntime(operation, operation.startup.signal);
 				} catch (error) {
 					if (operation.interruptReason) return interrupted(executionCount, false);
 					throw error;

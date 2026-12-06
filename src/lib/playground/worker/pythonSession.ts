@@ -19,7 +19,7 @@ import { createPythonStdio } from './pythonStdio';
  * those modules are imported, in whichever execute that happens.
  */
 export const PYTHON_SESSION_FACTORY = String.raw`
-def __wasm_idle_make_session(emit):
+def __wasm_idle_make_session(emit, start):
     import ast
     import asyncio
     import base64
@@ -37,6 +37,7 @@ def __wasm_idle_make_session(emit):
     from pyodide.code import should_quiet
 
     compile_source, evaluate = builtins.compile, builtins.eval
+    dump_json = json.dumps
     flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
     main_module = types.ModuleType("__main__")
     scope = main_module.__dict__
@@ -73,29 +74,75 @@ def __wasm_idle_make_session(emit):
         # Structured values such as application/json travel as JSON text.
         return json.dumps(value, default=str)
 
-    def bound(data, metadata):
+    def display_json(value):
+        return dump_json(value, default=str, separators=(",", ":"))
+
+    def bound(kind, data, metadata):
+        # JSON escapes non-ASCII, so the serialized length is its wire byte length.
         limit = state.limit
-        sizes = {mime: len(value.encode("utf-8", "surrogatepass")) for mime, value in data.items()}
-        total = sum(sizes.values())
-        if total <= limit:
-            return
-        omitted = {}
-        # Rich representations are dropped largest first; text/plain remains the fallback.
-        for mime in sorted((mime for mime in data if mime != "text/plain"), key=sizes.get, reverse=True):
-            if total <= limit:
-                break
-            total -= sizes[mime]
-            omitted[mime] = sizes[mime]
-            del data[mime]
-        plain = data.get("text/plain")
-        if plain is None:
-            names = ", ".join(f"{mime} ({count} bytes)" for mime, count in omitted.items())
-            data["text/plain"] = f"[output omitted: {names} exceeds the {limit} byte display limit]"
-        elif total > limit:
-            note = f"\n... [truncated: {sizes['text/plain']} bytes exceed the {limit} byte display limit]"
-            kept = plain.encode("utf-8", "surrogatepass")[:max(0, limit - len(note))]
-            data["text/plain"] = kept.decode("utf-8", "ignore") + note
-        metadata["wasm_idle"] = {"truncated": True, "limit": limit, "omitted": omitted}
+        prefix = '{"type":' + display_json(kind) + ',"data":{'
+        separator = '},"metadata":'
+        available = limit - len(prefix) - len(separator) - 1
+        if available < len("{}"):
+            return None
+
+        def entry(mime, value):
+            return display_json({mime: value})[1:-1]
+
+        values = {mime: encode(value) for mime, value in data.items()
+                  if isinstance(mime, str) and value is not None}
+        entries = {mime: entry(mime, value) for mime, value in values.items()}
+        # Count one comma per entry, with no comma after the last one.
+        used = sum(len(value) + 1 for value in entries.values())
+        details = display_json(metadata)
+
+        def fits(metadata_json):
+            return max(0, used - 1) + len(metadata_json) <= available
+
+        if not fits(details):
+            omitted = {}
+            marker = {"truncated": True, "limit": limit, "omitted": omitted}
+            details = display_json({"wasm_idle": marker})
+            if len(details) > available:
+                details = "{}"
+            # Drop caller metadata, then the largest rich representations in wire bytes.
+            rich = (mime for mime in entries if mime != "text/plain")
+            for mime in sorted(rich, key=lambda mime: len(entries[mime]), reverse=True):
+                if fits(details):
+                    break
+                used -= len(entries.pop(mime)) + 1
+                omitted[mime] = len(values[mime].encode("utf-8", "surrogatepass"))
+            expanded = display_json({"wasm_idle": marker})
+            if fits(expanded) or (not fits(details) and len(expanded) <= available):
+                details = expanded
+
+            if "text/plain" in entries and not fits(details):
+                used -= len(entries.pop("text/plain")) + 1
+                remaining = available - len(details) - used
+                plain = values["text/plain"]
+                size = len(plain.encode("utf-8", "surrogatepass"))
+                note = f"\n... [truncated: {size} bytes exceed the {limit} byte display limit]"
+                if len(entry("text/plain", note)) > remaining:
+                    note = ""
+                if len(entry("text/plain", note)) <= remaining:
+                    low, high = 0, min(len(plain), remaining)
+                    while low < high:
+                        mid = (low + high + 1) // 2
+                        if len(entry("text/plain", plain[:mid] + note)) <= remaining:
+                            low = mid
+                        else:
+                            high = mid - 1
+                    entries["text/plain"] = entry("text/plain", plain[:low] + note)
+            elif "text/plain" not in entries and omitted:
+                remaining = available - len(details) - used
+                names = ", ".join(f"{mime} ({count} bytes)" for mime, count in omitted.items())
+                note = entry("text/plain", f"[output omitted: {names} exceeds the {limit} byte display limit]")
+                if len(note) > remaining:
+                    note = entry("text/plain", "[output omitted]")
+                if len(note) <= remaining:
+                    entries["text/plain"] = note
+
+        return prefix + ",".join(entries.values()) + separator + details + "}"
 
     def send(kind, data, metadata=None):
         if not isinstance(data, dict):
@@ -105,12 +152,11 @@ def __wasm_idle_make_session(emit):
         if not state.active:
             # Output published outside an execute has no cell to belong to.
             return
-        bundle = {mime: encode(value) for mime, value in data.items()
-                  if isinstance(mime, str) and value is not None}
-        details = dict(metadata) if metadata else {}
-        bound(bundle, details)
+        payload = bound(kind, data, metadata or {})
+        if payload is None:
+            return
         flush_streams()
-        emit(json.dumps({"type": kind, "data": bundle, "metadata": details}, default=str))
+        emit(payload)
 
     def repr_method(value, name):
         if isinstance(value, type):
@@ -367,6 +413,10 @@ def __wasm_idle_make_session(emit):
         sys.modules["__main__"] = main_module
         status, error = "ok", None
         try:
+            # A host may signal immediately after receiving this notification.
+            # Enter the cell's interrupt handler before exposing its start.
+            if not start():
+                return json.dumps({"status": "interrupted"})
             try:
                 remember_source(filename, source)
                 ensure_patched()
@@ -476,10 +526,17 @@ export function createPythonSessionKernel(
 		if (!request) return;
 		request.onDisplay(JSON.parse(json));
 	};
+	const start = () => {
+		const current = active;
+		if (!current || current.cancelled) return false;
+		current.running = true;
+		current.request.onStart?.();
+		return true;
+	};
 	const factory = runtime.runPython(PYTHON_SESSION_FACTORY);
 	let helpers: any;
 	try {
-		helpers = factory(emitDisplay);
+		helpers = factory(emitDisplay, start);
 	} finally {
 		factory.destroy();
 	}
@@ -540,8 +597,6 @@ export function createPythonSessionKernel(
 						// Unusual non-mutable streams remain correct, without batching their writes.
 						stdio.disableBatching();
 					}
-					current.running = true;
-					request.onStart?.();
 					const pending = executeCell(
 						request.code,
 						request.executionCount,
@@ -549,13 +604,13 @@ export function createPythonSessionKernel(
 					);
 					try {
 						return JSON.parse(await pending) as PythonSessionExecuteReply;
-					} catch (error: any) {
-						// An interrupt that lands outside the cell's own handlers still ends the cell.
-						if (error?.type === 'KeyboardInterrupt') return { status: 'interrupted' };
-						throw error;
 					} finally {
 						pending.destroy();
 					}
+				} catch (error: any) {
+					// Pyodide can raise on either side of the call into the cell coroutine.
+					if (error?.type === 'KeyboardInterrupt') return { status: 'interrupted' };
+					throw error;
 				} finally {
 					current.running = false;
 					try {
@@ -593,8 +648,15 @@ export function createPythonSessionKernel(
 			limits: { recursive: boolean; maxEntries: number }
 		): PythonSessionFileList {
 			assertOpen();
-			const root = isRoot(directory) ? '' : relativePath(directory!);
-			if (root && !fs.isDir(fs.stat(root).mode)) throw new Error(`Not a directory: ${root}`);
+			const root = isRoot(directory) ? '' : normalizeWorkspacePath(directory!);
+			if (root) {
+				let prefix = '';
+				for (const part of root.split('/')) {
+					prefix = prefix ? `${prefix}/${part}` : part;
+					// lstat only checks the final component, so check each prefix before traversing it.
+					if (!fs.isDir(fs.lstat(prefix).mode)) throw new Error(`Not a directory: ${prefix}`);
+				}
+			}
 			const entries: PythonSessionFileEntry[] = [];
 			const pending = [root];
 			let truncated = false;

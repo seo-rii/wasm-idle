@@ -7,7 +7,7 @@ import {
 } from '@wasm-idle/core';
 import type { SandboxProgress, SandboxRuntimeAssets } from './sandbox';
 
-/** Largest encoded MIME bundle of one display or result before representations are dropped. */
+/** Largest compact ASCII JSON payload for one display or result. */
 export const DEFAULT_PYTHON_SESSION_DISPLAY_BYTES = 8 * 1024 * 1024;
 /** How long an interrupted execute may keep running before its worker is terminated. */
 export const DEFAULT_PYTHON_SESSION_INTERRUPT_GRACE_MS = 2000;
@@ -35,8 +35,8 @@ export interface PythonSessionDisplayEvent {
 	type: 'display_data' | 'execute_result';
 	data: PythonSessionMimeBundle;
 	/**
-	 * Metadata supplied with the bundle. `metadata.wasm_idle` is
-	 * `{ truncated: true, limit, omitted }` when representations exceeded `maxDisplayBytes`.
+	 * Metadata supplied with the bundle. When the size budget permits, `metadata.wasm_idle`
+	 * records truncation and can list omitted representations.
 	 */
 	metadata: Record<string, unknown>;
 	cellId?: string;
@@ -126,7 +126,7 @@ export interface PythonSessionOptions {
 	>;
 	/** Bounds `workspaceFiles` and `writeFiles`. Defaults to the shared workspace limits. */
 	workspaceLimits?: Partial<WorkspaceLimits>;
-	/** Defaults to 8 MiB per bundle. */
+	/** Defaults to 8 MiB for the compact ASCII JSON containing the type, data and metadata. */
 	maxDisplayBytes?: number;
 	/** Defaults to 2000 ms. */
 	interruptGraceMs?: number;

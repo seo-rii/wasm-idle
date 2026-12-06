@@ -165,17 +165,19 @@ publish({'image/png': png_bytes})      # bytes are sent as base64
 
 ### Size limit
 
-One bundle is limited to `maxDisplayBytes` encoded bytes (default 8 MiB). When a bundle is
-larger, rich representations are dropped, largest first, until it fits; `text/plain` is kept and
-truncated only if it alone is too large, or replaced by a note that names what was omitted when
-the object had no `text/plain`. The event then carries a marker:
+`maxDisplayBytes` limits one display payload to 8 MiB by default. The worker measures the compact
+ASCII JSON for `type`, `data` and `metadata`, including MIME keys and escaped characters. To fit the
+limit, the worker can drop metadata and rich representations, shorten `text/plain`, or provide a
+short fallback when the original bundle had no `text/plain`. When the budget allows, the event
+carries a truncation marker:
 
 ```ts
 metadata.wasm_idle = { truncated: true, limit: 8388608, omitted: { 'image/png': 12345678 } };
 ```
 
-`omitted` maps each dropped MIME type to its encoded size. Stream text is not limited by this
-option.
+When present, `omitted` lists each dropped MIME value's UTF-8 size before JSON escaping. A budget
+too small for the minimal display payload suppresses the event. Stream events fall outside the
+display budget.
 
 ## Interrupting
 
@@ -238,8 +240,9 @@ const bytes = await session.readFile('out.json'); // Uint8Array
   missing, is not a regular file, or is larger than `maxBytes` (default 64 MiB).
 - `listFiles(directory?, { recursive, maxEntries })` returns
   `{ entries: { path, type, size }[], truncated }`, sorted by path, with at most `maxEntries`
-  entries (default 1000). `type` is `'file' | 'directory' | 'symlink' | 'other'`; symbolic links
-  are reported and never followed.
+  entries (default 1000). `type` is `'file' | 'directory' | 'symlink' | 'other'`. The listing
+  reports symbolic links as entries and rejects a supplied directory path containing a symbolic
+  link in any segment.
 - `execute(code, { workspaceFiles })` synchronizes a project the way a playground run does: the
   listed files are written, a file from the previous `workspaceFiles` list that is absent now is
   removed, and modules imported from changed files are forgotten so the next `import` sees the
