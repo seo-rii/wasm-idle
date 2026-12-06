@@ -1,0 +1,1 @@
+function e(e){return new Worker(new URL(`../lua-DDNUB7y1.js`,import.meta.url).href,{type:`module`,name:e?.name})}export{e as default};

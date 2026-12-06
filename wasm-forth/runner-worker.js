@@ -290,7 +290,7 @@ self.onmessage = async (event) => {
 		stdinChannel,
 		log
 	} = event.data || {};
-	const decoder = new TextDecoder();
+	const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	try {
 		const key = createKeyReader(stdin, stdinChannel);
 		if (log) console.log(`[wasm-idle:forth-worker] run start baseUrl=${baseUrl}`);

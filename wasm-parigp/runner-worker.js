@@ -70,7 +70,7 @@ function withPartialReads(readByte) {
 }
 
 function createOutput(stream, capture = () => {}) {
-	const decoder = new TextDecoder();
+	const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	const pending = [];
 	const emit = (text) => {
 		if (!text) return;
@@ -198,10 +198,16 @@ self.onmessage = async ({ data }) => {
 			: createBufferedStdinReader(data.stdin);
 		url = URL.createObjectURL(new Blob([payload['gp.mjs']], { type: 'text/javascript' }));
 		const { default: createPari } = await import(url);
-		const gp = await createPari({
+		let gp;
+		gp = await createPari({
 			noInitialRun: true,
 			stdin,
-			stdout: stdout.byte,
+			stdout(byte) {
+				stdout.byte(byte);
+				// The embedding API appends a display newline when its output
+				// state says a line is unfinished. Script output is already exact.
+				gp?._pari_set_last_newline(1);
+			},
 			stderr: stderr.byte,
 			print: stdout.line,
 			printErr: stderr.line,
@@ -232,6 +238,22 @@ self.onmessage = async ({ data }) => {
 			['number', 'number'],
 			[4000000, Math.max(4000000, Math.min(64 * 1024 * 1024, Math.floor(maximum / 4)))]
 		);
+		// quit belongs to the native gp CLI, outside the embedded libpari
+		// function table. Use the GP evaluator for calls and arguments and
+		// cross the host boundary via a private Emscripten device.
+		const exitDevice = 'wasm-idle-exit-' + crypto.randomUUID();
+		let digits = '';
+		let requestedExit;
+		const device = gp.FS.createDevice('/dev', exitDevice, undefined, () => {});
+		gp.FS.getDevice(device.rdev).stream_ops.write = (_stream, bytes, offset, length) => {
+			digits += new TextDecoder().decode(bytes.subarray(offset, offset + length));
+			if (!digits.includes('\n')) return length;
+			requestedExit = Number(digits.trim());
+			throw new Error('PARI/GP requested exit');
+		};
+		gp.ccall('gp_read_str', 'number', ['string'], [
+			`quit(status=0) = { if(type(status) != "t_INT", error("quit: integer expected")); if(abs(status) >= 2^63, error("quit: integer overflow")); write("/dev/${exitDevice}", status % 256) }`
+		]);
 		phase = 'execute';
 		self.postMessage({ type: 'execution-ready' });
 		let status;
@@ -240,7 +262,8 @@ self.onmessage = async ({ data }) => {
 			// A read(active) wrapper makes input() consume subsequent source lines.
 			status = gp.ccall('gp_embedded', 'number', ['string'], [data.code]);
 		} catch (error) {
-			if (error?.name === 'ExitStatus' && error.status === 0) status = 0;
+			if (requestedExit !== undefined) status = requestedExit;
+			else if (error?.name === 'ExitStatus' && error.status === 0) status = 0;
 			else throw error;
 		} finally {
 			flush();
@@ -248,7 +271,7 @@ self.onmessage = async ({ data }) => {
 			stderr.flush(true);
 		}
 		if (status !== 0)
-			throw Object.assign(new Error(errorText.trim() || 'PARI/GP evaluation failed'), {
+			throw Object.assign(new Error(requestedExit !== undefined ? `PARI/GP exited with status ${status}.` : (errorText.trim() || 'PARI/GP evaluation failed')), {
 				code: 'runtime'
 			});
 		self.postMessage({ results: true });

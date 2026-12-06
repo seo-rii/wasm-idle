@@ -604,19 +604,61 @@ function postOutput(text) {
 	if (text) self.postMessage({ output: text });
 }
 
-function createHostModule(runtimePreflight, code, args, stdinReader, activePath, settle) {
-	let stdoutBuffer = '';
-	let stderrBuffer = '';
-	const flushStdout = () => {
-		if (!stdoutBuffer) return;
-		postOutput(stdoutBuffer);
-		stdoutBuffer = '';
+function mountWorkspaceFiles(module, files, activePath) {
+	for (const { path, content } of files) {
+		if (path === activePath) continue;
+		const parts = path.split('/');
+		if (parts.some((part) => !part || part === '.' || part === '..' || part.includes('\0'))) {
+			throw new Error('Invalid workspace path: ' + path);
+		}
+		const name = parts.pop();
+		const directory = '/' + parts.join('/');
+		if (parts.length) module.FS_createPath('/', parts.join('/'), true, true);
+		module.FS_createDataFile(directory, name, typeof content === 'string' ? encoder.encode(content) : content, true, true);
+	}
+}
+
+function createTerminalWriter(postOutput) {
+	const decoders = {
+		stdout: new TextDecoder('utf-8', { ignoreBOM: true }),
+		stderr: new TextDecoder('utf-8', { ignoreBOM: true })
 	};
-	const flushStderr = () => {
-		if (!stderrBuffer) return;
-		postOutput(stderrBuffer);
-		stderrBuffer = '';
+	const bytes = new Uint8Array(4096);
+	let channel = 'stdout';
+	let length = 0;
+	const flush = (end = false) => {
+		if (!length && !end) return;
+		const text = decoders[channel].decode(bytes.subarray(0, length), { stream: !end });
+		length = 0;
+		if (text) postOutput(text);
 	};
+	return {
+		write(nextChannel, byte) {
+			if (nextChannel !== channel) {
+				flush();
+				channel = nextChannel;
+			}
+			if (byte === null) {
+				flush(true);
+				return;
+			}
+			bytes[length++] = byte;
+			if (byte === 10 || length === bytes.length) flush();
+		},
+		flush,
+		finish() {
+			flush();
+			for (const decoder of Object.values(decoders)) {
+				const tail = decoder.decode();
+				if (tail) postOutput(tail);
+			}
+		}
+	};
+}
+
+function createHostModule(runtimePreflight, code, args, stdinReader, activePath, workspaceFiles, settle) {
+	let exitStatus;
+	const terminal = createTerminalWriter(postOutput);
 	const dataBuffer = runtimePreflight.dataBytes.slice().buffer;
 	const module = {
 		noInitialRun: true,
@@ -638,52 +680,53 @@ function createHostModule(runtimePreflight, code, args, stdinReader, activePath,
 			return dataBuffer;
 		},
 		print(text) {
+			terminal.flush();
 			postOutput(normalizeOutput(String(text)));
 		},
 		printErr(text) {
+			terminal.flush();
 			postOutput(normalizeOutput(String(text)));
 		},
-		stdin: stdinReader,
-		stdout(codePoint) {
-			if (codePoint === null || codePoint === 10) {
-				if (codePoint === 10) stdoutBuffer += '\n';
-				flushStdout();
-				return;
-			}
-			stdoutBuffer += String.fromCharCode(codePoint);
+		stdin() {
+			terminal.flush();
+			return stdinReader();
 		},
-		stderr(codePoint) {
-			if (codePoint === null || codePoint === 10) {
-				if (codePoint === 10) stderrBuffer += '\n';
-				flushStderr();
-				return;
-			}
-			stderrBuffer += String.fromCharCode(codePoint);
+		stdout(byte) {
+			terminal.write('stdout', byte);
+		},
+		stderr(byte) {
+			terminal.write('stderr', byte);
+		},
+		onExit(status) {
+			exitStatus = status;
 		},
 		onAbort(reason) {
 			settle.reject(new Error(String(reason || 'Perl runtime aborted')));
 		},
 		onRuntimeInitialized() {
 			try {
-				const fileBaseName = activePath.split('/').pop() || 'main.pl';
-				const fileName = `/tmp/${fileBaseName}`;
-				try {
-					module.FS_createPath('/', 'tmp', true, true);
-				} catch {
-					// Some WebPerl builds create /tmp during startup.
+				mountWorkspaceFiles(module, workspaceFiles, activePath);
+				const parts = activePath.split('/');
+				if (parts.some((part) => !part || part === '.' || part === '..' || part.includes('\0'))) {
+					throw new Error('Invalid Perl source path: ' + activePath);
 				}
-				module.FS_createDataFile('/tmp', fileBaseName, encoder.encode(code), true, true);
-				const status = module.callMain([fileName, ...args]);
-				flushStdout();
-				flushStderr();
+				const name = parts.pop();
+				const directory = '/' + parts.join('/');
+				if (parts.length) module.FS_createPath('/', parts.join('/'), true, true);
+				module.FS_createDataFile(directory, name, encoder.encode(code), true, true);
+				const fileName = activePath;
+				// The shipped glue resets this during startup; make the script's exit observable.
+				module.noExitRuntime = false;
+				const result = module.callMain(['--', fileName, ...args]);
+				const status = exitStatus ?? result;
+				terminal.finish();
 				if (typeof status === 'number' && status !== 0) {
 					settle.reject(new Error(`Perl exited with status ${status}.`));
 					return;
 				}
 				settle.resolve();
 			} catch (error) {
-				flushStdout();
-				flushStderr();
+				terminal.finish();
 				settle.reject(error);
 			}
 		}
@@ -691,7 +734,7 @@ function createHostModule(runtimePreflight, code, args, stdinReader, activePath,
 	return module;
 }
 
-async function runVerifiedWebPerl(runtimePreflight, code, args, stdinReader, activePath) {
+async function runVerifiedWebPerl(runtimePreflight, code, args, stdinReader, activePath, workspaceFiles) {
 	const previousModule = snapshotModuleGlobal();
 	let failure;
 	try {
@@ -706,6 +749,7 @@ async function runVerifiedWebPerl(runtimePreflight, code, args, stdinReader, act
 			args,
 			stdinReader,
 			activePath,
+			workspaceFiles,
 			settle
 		);
 		assignModule(module, 'WebPerl host Module could not be installed');
@@ -744,6 +788,7 @@ self.onmessage = async (event) => {
 		stdin,
 		stdinChannel,
 		activePath = 'main.pl',
+		workspaceFiles = [],
 		log
 	} = event.data || {};
 	try {
@@ -759,7 +804,7 @@ self.onmessage = async (event) => {
 		}
 		const stdinReader = createStdinReader(stdin, stdinChannel);
 		const verified = await verifyRuntimePreflight(runtimePreflight, maxAssetBytes);
-		await runVerifiedWebPerl(verified, code, args, stdinReader, activePath);
+		await runVerifiedWebPerl(verified, code, args, stdinReader, activePath, workspaceFiles);
 		if (log) console.log('[wasm-idle:perl-worker] run settled');
 		self.postMessage({ results: true });
 	} catch (error) {

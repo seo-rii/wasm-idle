@@ -3,13 +3,13 @@
   "packages": [
     {
       "id": "shell",
-      "identity": "sha256:e4fe2cf474b0276d79c0899ab233f2f1a0fca3ad494c842345a21ea5ed69c711",
+      "identity": "sha256:969ed051790bb62184e8a0bf2e06aa05ee088f7782cac22ff10cfabafc0cd02d",
       "dependencies": [],
       "mount": "/opt/toolchains/bash",
       "producer": {
         "repository": "https://github.com/seo-rii/wasm-idle",
-        "revision": "65c335b48fe2fade4f24d4c8ff00c03f5c9b16b3",
-        "receiptSha256": "4953449c949841bdf8cc17d40103e5cf2be466a39da695ef89ebefb1d2645d64"
+        "revision": "cf228a81ddae92f4a6e2ec96af3d0ae239192efc",
+        "receiptSha256": "4bd30773468d0fcfe1bb41a3f04a8f16266251189a5476baba3494c4060d1cb0"
       },
       "capabilities": [
         "wasix"
@@ -32,16 +32,16 @@
         },
         {
           "id": "bash",
-          "url": "https://seo-rii.github.io/wasm-idle/container-app/objects/7b96d6c3fba3c6978fa16c0bb523ce76a106ba006e6a9104384ad61336617604/bash.webc.bin",
+          "url": "https://seo-rii.github.io/wasm-idle/container-app/objects/ae7dcc11371244b16273af3f1e11988c9293d1cd86743015f955bb464ad91c91/bash.webc.bin",
           "encoding": "identity",
           "delivery": {
-            "bytes": 1814180,
-            "sha256": "7b96d6c3fba3c6978fa16c0bb523ce76a106ba006e6a9104384ad61336617604",
+            "bytes": 1823229,
+            "sha256": "ae7dcc11371244b16273af3f1e11988c9293d1cd86743015f955bb464ad91c91",
             "mediaType": "application/octet-stream"
           },
           "logical": {
-            "bytes": 1814180,
-            "sha256": "7b96d6c3fba3c6978fa16c0bb523ce76a106ba006e6a9104384ad61336617604",
+            "bytes": 1823229,
+            "sha256": "ae7dcc11371244b16273af3f1e11988c9293d1cd86743015f955bb464ad91c91",
             "mediaType": "application/octet-stream"
           }
         }
@@ -574,5 +574,5 @@
       ]
     }
   ],
-  "distributionId": "website-bc7a0d3bfe795fb289381d6e2bc7dafd195c2554de11388c99b48d9838b7f7cc"
+  "distributionId": "website-5c0496e278f02da4566dcf39a88db74c24e56cd3fbe425e73183259eba28a76a"
 }

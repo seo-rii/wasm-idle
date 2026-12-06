@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "hostHash": "292fb21466f858200f12b4f59215adc654d4e844c66a08ac9a53d3a6b034000b",
+  "hostHash": "1343ff6360b5ff7561cbd51f12f5c260d01763ccf3549d4662d4a9d7cff8b070",
   "profile": "live",
   "sysrootProfile": "c-base-v1",
-  "containerVersion": "0.2.2",
+  "containerVersion": "0.3.0",
   "containerSource": "workspace",
   "containerProfile": "virtual-metadata-v1",
-  "manifestSha256": "efb203a625aa7368233da9cae8795e55f673f13932720867510ddc3ad3249636",
+  "manifestSha256": "22762f876fe277c0ef0ea8634e2bfa9696042f38859551faf9b94f4ab0a65e50",
   "baseURL": "https://seo-rii.github.io/wasm-idle/container-app/"
 }
