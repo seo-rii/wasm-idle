@@ -717,7 +717,9 @@ describe('Python session dispatch', () => {
 				maxDisplayBytes: 99
 			})
 		);
-		expect(pyodide.setInterruptBuffer).toHaveBeenCalledOnce();
+		const installedInterrupt = new Uint8Array(interrupt);
+		expect(pyodide.setInterruptBuffer.mock.calls).toEqual([[installedInterrupt], []]);
+		expect(pyodide.setInterruptBuffer.mock.calls[0][0].buffer).toBe(interrupt);
 		expect(pyodide.FS.writeFile.mock.calls).toEqual([
 			['helper.py', 'import other'],
 			['data.csv', 'import nothing']
@@ -765,7 +767,12 @@ describe('Python session dispatch', () => {
 				}
 			}
 		});
-		expect(pyodide.setInterruptBuffer).toHaveBeenCalledTimes(2);
+		expect(pyodide.setInterruptBuffer.mock.calls).toEqual([
+			[installedInterrupt],
+			[],
+			[installedInterrupt],
+			[]
+		]);
 	});
 
 	it('reports preparation and kernel failures without posting a run result', async () => {
