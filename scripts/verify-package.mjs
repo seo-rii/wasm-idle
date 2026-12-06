@@ -87,7 +87,8 @@ export const scenarios = [
 		// The x86 Clang working file and shared ELF check bring the root install to 7,670,047 bytes / 877 files.
 		// The packed x86 SDKs bring this install to 7,672,107 bytes.
 		// The worker and WASI fixes measure 7,673,354 bytes in the pinned root install.
-		budget: { maxBytes: 7673856, maxFiles: 877, maxPackages: 6 },
+		// SDK 1.6.0 measures 7,730,053 bytes and 887 files in the pinned root install.
+		budget: { maxBytes: 7730176, maxFiles: 887, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',
 			'java-parser',
@@ -519,7 +520,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The combined Clang, GCC and shared ELF changes add 11,084 bytes and four files.
 		// Round the 43,452,678-byte aggregate to the next KiB.
 		// The combined worker, WASI, debugger, and language-service fixes measure 43,476,859 bytes.
-		budget: { maxBytes: 43476992, maxFiles: 3506, maxPackages: 70 },
+		// SDK 1.6.0 measures 43,579,881 bytes and 3,518 files in the pinned aggregate.
+		budget: { maxBytes: 43580416, maxFiles: 3518, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
