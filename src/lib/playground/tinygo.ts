@@ -22,6 +22,7 @@ import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
 	flushBufferedEof,
 	flushQueuedStdin,
+	prepareStdinBuffer,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
 import { createWasmIdleSharedBuffer } from '$lib/playground/sharedBuffer';
@@ -271,6 +272,7 @@ class TinyGo implements Sandbox {
 	compiledArtifactExecutionError = '';
 	compiledCacheKey = '';
 	waitingForInput = false;
+	private messageInput = false;
 	pendingEof = false;
 	lastActivityLog = '';
 	runtimeProgress: SandboxProgress | undefined = undefined;
@@ -765,6 +767,14 @@ class TinyGo implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageInput) {
+			if (!this.pendingInput.length && !this.pendingEof) return;
+			const chunk = this.pendingInput.shift() ?? null;
+			this.waitingForInput = false;
+			if (chunk === null) this.pendingEof = false;
+			this.worker?.postMessage({ control: 'stdin', runId: this.uid, chunk });
+			return;
+		}
 		const buffer = this.activeOperation?.buffer ?? this.buffer;
 		if (flushQueuedStdin(this.pendingInput, buffer)) {
 			this.waitingForInput = false;
@@ -804,6 +814,7 @@ class TinyGo implements Sandbox {
 					if (!this.isOperationActive(operation) || this.worker !== worker) return;
 					const message = event.data ?? {};
 					if (message.load) {
+						this.messageInput = message.jspi === true;
 						resolve();
 						return;
 					}
@@ -1510,7 +1521,11 @@ class TinyGo implements Sandbox {
 							);
 							const hasError = Object.prototype.hasOwnProperty.call(message, 'error');
 							const { output, results, error, buffer, progress } = message;
-							if (buffer && !hasExplicitStdin) {
+							if (
+								buffer &&
+								!hasExplicitStdin &&
+								(!this.messageInput || message.runId === runUid)
+							) {
 								if (!prepare) {
 									_prog?.report?.({
 										kind: 'ready',
@@ -1550,7 +1565,9 @@ class TinyGo implements Sandbox {
 						try {
 							worker.postMessage({
 								artifact: new Uint8Array(compiledArtifact),
-								buffer,
+								...(this.messageInput
+									? { runId: runUid }
+									: { buffer: prepareStdinBuffer(buffer) }),
 								args: request.programArgs,
 								log: _log,
 								stdin: request.stdin
