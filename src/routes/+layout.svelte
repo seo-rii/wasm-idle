@@ -13,8 +13,9 @@
 					const registration = await navigator.serviceWorker.register(workerPath, {
 						scope: resolve('')
 					});
-					console.log('COOP/COEP Service Worker registered', registration.scope);
+					console.log('Runtime asset service worker registered', registration.scope);
 					await navigator.serviceWorker.ready;
+					if (new URL(window.location.href).searchParams.get('isolated') !== '1') return;
 					// Reload at most once per tab: isolation can stay unreachable (for example in a
 					// cross-origin iframe without allow="cross-origin-isolated"), and the page must
 					// then stay usable in degraded mode instead of reloading forever.
@@ -29,7 +30,7 @@
 						// Without sessionStorage the one-shot guard cannot hold, so do not reload.
 					}
 				} catch (err) {
-					console.log('COOP/COEP Service Worker failed to register', err);
+					console.log('Runtime asset service worker failed to register', err);
 				}
 			} else {
 				console.warn('Cannot register a service worker');

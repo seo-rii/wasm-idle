@@ -708,19 +708,9 @@ describe('Monaco route debug sync', () => {
 		expect(libIndex).not.toContain('@wasm-idle/debug');
 	});
 
-	it('serves the app with cross-origin isolation headers for browser compiler runtimes', async () => {
-		const viteConfig = await readFile(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
-		const pagesHeaders = await readFile(path.resolve(process.cwd(), 'static/_headers'), 'utf8');
-
-		for (const sourceText of [viteConfig, pagesHeaders]) {
-			expect(sourceText).toContain('Cross-Origin-Opener-Policy');
-			expect(sourceText).toContain('same-origin');
-			expect(sourceText).toContain('Cross-Origin-Embedder-Policy');
-			expect(sourceText).toContain('require-corp');
-			expect(sourceText).toContain('Cross-Origin-Resource-Policy');
-		}
-		expect(viteConfig).toContain('server:');
-		expect(viteConfig).toContain('preview:');
-		expect(pagesHeaders).toContain('/*');
+	it('serves the default app without an isolation header requirement', async () => {
+		const headers = await readFile(path.resolve(process.cwd(), 'static/_headers'), 'utf8');
+		expect(headers).toContain('Cross-Origin-Resource-Policy: same-origin');
+		expect(headers).not.toContain('Cross-Origin-Embedder-Policy');
 	});
 });

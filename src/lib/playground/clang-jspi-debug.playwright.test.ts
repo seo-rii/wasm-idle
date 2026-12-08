@@ -1,0 +1,115 @@
+// @vitest-environment node
+import { it, expect } from 'vitest';
+import { chromium } from 'playwright-core';
+import { addBrowserTestCookies } from '../../../scripts/browser-test-cookies.mjs';
+import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-lib.mjs';
+
+import { startBrowserPreviewServer } from '../../../scripts/browser-preview-server.mjs';
+import { disableBrowserPrewarm } from '../../../scripts/browser-test-prewarm.mjs';
+import { isStdinEditorReady } from '../../../scripts/stdin-browser-probe-lib.mjs';
+
+const enabled = process.env.WASM_IDLE_RUN_JSPI_BROWSER === '1';
+it(
+	'debugs C at a breakpoint, evaluates a watch, steps, and reads stdin without isolation',
+	{
+		skip: !enabled,
+		timeout: 240_000,
+		meta: { browser: true, requiredBrowser: enabled }
+	},
+	async () => {
+		const server = process.env.WASM_IDLE_BROWSER_URL
+			? { browserUrl: process.env.WASM_IDLE_BROWSER_URL, close: async () => {} }
+			: await startBrowserPreviewServer({ isolated: false });
+		const browser = await chromium.launch({
+			executablePath: await resolveChromiumExecutable(
+				process.env.WASM_IDLE_CHROMIUM_EXECUTABLE || ''
+			)
+		});
+		try {
+			const context = await browser.newContext();
+			await addBrowserTestCookies(context, server.browserUrl);
+			await disableBrowserPrewarm(context);
+			const code = [
+				'#include <stdio.h>',
+				'int main(void) {',
+				'    int value = 4;',
+				'    value += 2;',
+				'    scanf("%d", &value);',
+				'    printf("result=%d\\n", value);',
+				'    return 0;',
+				'}'
+			].join('\n');
+			await context.addInitScript((content) => {
+				localStorage.setItem(
+					'wasm-idle:example-workspace:v3',
+					JSON.stringify({
+						version: 6,
+						language: 'C',
+						activePath: 'main.c',
+						files: [{ path: 'main.c', content }],
+						lspEnabled: false
+					})
+				);
+			}, code);
+			const page = await context.newPage();
+			expect(
+				(await page.goto(server.browserUrl, { waitUntil: 'domcontentloaded' }))?.ok()
+			).toBe(true);
+			await page.waitForFunction(isStdinEditorReady, 'C', { timeout: 120_000 });
+			expect(
+				await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
+			).toEqual([false, 'undefined']);
+			await page.evaluate(() => (window as any).__wasmIdleDebug.setBreakpoints([4]));
+			await page.getByRole('button', { name: 'Debug', exact: true }).click();
+			const stopped = async (line?: number) => {
+				try {
+					await page.waitForFunction(
+						(expected) => {
+							const state = (window as any).__wasmIdleDebug?.getDebugState();
+							return (
+								state?.paused &&
+								(expected === undefined || state.pausedLine === expected)
+							);
+						},
+						line,
+						{ timeout: 90_000 }
+					);
+				} catch (cause) {
+					const status = await page.evaluate(() => ({
+						execution: (window as any).__wasmIdleDebug?.getExecutionState(),
+						debug: (window as any).__wasmIdleDebug?.getDebugState(),
+						output: document
+							.querySelector('[data-testid="terminal-debug-output"]')
+							?.textContent?.slice(-600)
+					}));
+					throw new Error(
+						'Expected stop at ' + (line ?? 'entry') + ': ' + JSON.stringify(status),
+						{ cause }
+					);
+				}
+			};
+			await stopped();
+			await page.getByRole('button', { name: 'Continue', exact: true }).click();
+			await stopped(4);
+			const watch = page.locator('.watch-row input');
+			await watch.fill('value + 1');
+			await watch.press('Enter');
+			await page.waitForFunction(
+				() =>
+					document.querySelector('.debug-entry--watch .debug-value')?.textContent === '5'
+			);
+			await page.getByRole('button', { name: 'Next Line', exact: true }).click();
+			await stopped(5);
+			await page.getByRole('button', { name: 'Continue', exact: true }).click();
+			await page.evaluate(() => (window as any).__wasmIdleDebug.writeTerminalInput('73\n'));
+			await page.waitForFunction(() =>
+				document
+					.querySelector('[data-testid="terminal-debug-output"]')
+					?.textContent?.includes('result=73')
+			);
+		} finally {
+			await browser.close();
+			await server.close();
+		}
+	}
+);

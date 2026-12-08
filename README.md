@@ -41,9 +41,18 @@ pnpm install
 pnpm dev
 ```
 
-`pnpm dev` builds the public workspace packages, then starts Vite with the cross-origin isolation
-headers that `SharedArrayBuffer` requires. The app is served under the `/wasm-idle` base path, for
-example `http://localhost:5173/wasm-idle/`.
+The demo at `http://localhost:5173/wasm-idle/` runs without COOP or COEP by default.
+On JSPI-capable browsers, C/C++, Python, Hy, Fortran (f2c), raw Wasm and the bundled WASI
+interpreters (including Wren) accept terminal input and EOF. C/C++ trace and Python debugging
+can pause, evaluate watches, step and resume. Each input request suspends the Wasm guest until
+its Worker receives a reply. Stop terminates the execution Worker, including a compute-bound guest.
+
+Choose **Open isolated mode** (or visit `/wasm-idle/?isolated=1`) for the pthread-based Bash
+shell, clangd and native LLDB/WAMR. On static hosting the asset service worker handles this
+navigation. For local development or preview, `WASM_IDLE_CROSS_ORIGIN_ISOLATED=1` also enables
+the headers server-wide. Other languages retain their runtime-specific input and debug modes.
+After preparing the Clang assets, run `pnpm test:browser:jspi` to exercise terminal input, trace
+controls and the isolated-mode link in Chromium.
 
 Most runtime assets are checked in under `static/`. Some compiler payloads are gitignored and must
 be prepared locally before those languages can run:
@@ -231,7 +240,7 @@ debug target connects.
 `@wasm-idle/llvm-core/debug` owns the browser session and `wasm-llvm` owns the pinned LLDB/WAMR
 producers and binary manifests.
 
-Debugging requires `SharedArrayBuffer` and a cross-origin-isolated deployment. Because verified
+Native LLDB debugging requires `SharedArrayBuffer` and a cross-origin-isolated deployment. Because verified
 runtime bytes are executed through Blob-backed ES modules and nested pthread Workers, the deployed
 Content Security Policy's `script-src`, `worker-src`, and `connect-src` must permit `blob:`. The
 LLDB and WAMR assets are not downloaded until a supported debug session starts. The bundled raw manifest is

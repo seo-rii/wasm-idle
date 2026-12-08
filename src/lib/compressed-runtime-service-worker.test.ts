@@ -227,7 +227,7 @@ describe('compressed runtime service worker', () => {
 			const response = await harness.request(modulePath);
 
 			expect(await response.text()).toBe('network module');
-			expect(response.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+			expect(response.headers.get('cross-origin-embedder-policy')).toBeNull();
 			expect(consoleError).toHaveBeenCalledOnce();
 		} finally {
 			consoleError.mockRestore();
@@ -343,7 +343,7 @@ describe('compressed runtime service worker', () => {
 				expect(harness.cachesOpen).toHaveBeenCalledWith('wasm-idle-immutable-default');
 				const cached = await harness.request(path);
 				expect(await cached.text()).toBe('module');
-				expect(cached.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+				expect(cached.headers.get('cross-origin-embedder-policy')).toBeNull();
 				expect(assetFetches(harness, path)).toBe(1);
 			}
 		);
@@ -418,14 +418,14 @@ describe('compressed runtime service worker', () => {
 		[`container-app/objects/${'a'.repeat(64)}/sdk.wasm`, { credentials: 'same-origin' }],
 		[`container-app/objects/${'a'.repeat(64)}/sdk.wasm`, { headers: { range: 'bytes=0-3' } }]
 	] as const)(
-		'keeps ordinary isolation handling for unqualified container request %s',
+		'preserves network headers for unqualified container request %s',
 		async (assetPath, init) => {
 			const harness = await createServiceWorkerHarness({}, undefined, {
 				[assetPath]: new TextEncoder().encode('network')
 			});
 			const response = await harness.request(assetPath, init);
-			expect(response.url).toBe('');
-			expect(response.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+			expect(response.url).toBe(new URL(assetPath, scope).href);
+			expect(response.headers.get('cross-origin-embedder-policy')).toBeNull();
 		}
 	);
 
@@ -458,8 +458,8 @@ describe('compressed runtime service worker', () => {
 			'wasm-awk/wasm_exec.js': new TextEncoder().encode('awk')
 		});
 
-		expect((await harness.request(`other/wasm_exec.js?v=${receipt}`)).url).toBe('');
-		expect((await harness.request(`wasm-awk/wasm_exec.js?v=${receipt}&extra=1`)).url).toBe('');
+		expect((await harness.request(`other/wasm_exec.js?v=${receipt}`)).url).toBe(new URL(`other/wasm_exec.js?v=${receipt}`, scope).href);
+		expect((await harness.request(`wasm-awk/wasm_exec.js?v=${receipt}&extra=1`)).url).toBe(new URL(`wasm-awk/wasm_exec.js?v=${receipt}&extra=1`, scope).href);
 	});
 
 	it('preserves exact final URLs for every pinned TinyGo executable graph module', async () => {
@@ -487,9 +487,9 @@ describe('compressed runtime service worker', () => {
 			'other/upstream.js': new TextEncoder().encode('other')
 		});
 
-		expect((await harness.request(`other/upstream.js?v=${receipt}`)).url).toBe('');
-		expect((await harness.request(`${assetPath}?v=${receipt}&extra=1`)).url).toBe('');
-		expect((await harness.request(`${assetPath}?v=${receipt.toUpperCase()}`)).url).toBe('');
+		expect((await harness.request(`other/upstream.js?v=${receipt}`)).url).toBe(new URL(`other/upstream.js?v=${receipt}`, scope).href);
+		expect((await harness.request(`${assetPath}?v=${receipt}&extra=1`)).url).toBe(new URL(`${assetPath}?v=${receipt}&extra=1`, scope).href);
+		expect((await harness.request(`${assetPath}?v=${receipt.toUpperCase()}`)).url).toBe(new URL(`${assetPath}?v=${receipt.toUpperCase()}`, scope).href);
 	});
 
 	it('bypasses compressed synthesis for a pinned TinyGo graph module', async () => {

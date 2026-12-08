@@ -560,6 +560,7 @@ describe('workspace storage browser integration', () => {
 							})
 						).toString('base64url');
 				}
+				url.searchParams.set('isolated', '1');
 				// The worker takes control on the second navigation and supplies isolation.
 				await page.route(
 					(requestUrl) => requestUrl.pathname === url.pathname,
@@ -675,6 +676,7 @@ describe('workspace storage browser integration', () => {
 				);
 				const url = new URL(browserUrl);
 				url.searchParams.set('workspace', id);
+				url.searchParams.set('isolated', '1');
 				// Let the real service worker supply isolation on the second navigation.
 				await page.route(
 					(requestUrl) => requestUrl.href === url.href,

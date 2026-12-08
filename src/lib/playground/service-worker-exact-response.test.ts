@@ -94,29 +94,33 @@ function createServiceWorkerHarness() {
 		skipWaiting: vi.fn()
 	};
 
-	runInNewContext(serviceWorkerSource, {
-		Date,
-		DecompressionStream,
-		Headers,
-		Request,
-		Response,
-		URL,
-		caches: { open: vi.fn() },
-		console,
-		fetch: fetchMock,
-		self: workerSelf
-	});
+	const matchesPinnedDelivery = runInNewContext(
+		serviceWorkerSource + '\nshouldPreserveExactResponseUrl',
+		{
+			Date,
+			DecompressionStream,
+			Headers,
+			Request,
+			Response,
+			URL,
+			caches: { open: vi.fn() },
+			console,
+			fetch: fetchMock,
+			self: workerSelf
+		}
+	);
 
 	const fetchListener = listeners.get('fetch')?.[0];
 	if (!fetchListener) throw new Error('service worker did not register a fetch listener');
 
 	return {
-		async request(input: string, init?: RequestInit, destination = '') {
+		async request(input: string, init?: RequestInit, destination = '', navigate = false) {
 			const request = new Request(new URL(input, scope), {
 				credentials: 'omit',
 				...init
 			});
 			Object.defineProperty(request, 'destination', { value: destination });
+			if (navigate) Object.defineProperty(request, 'mode', { value: 'navigate' });
 			let responsePromise: Promise<Response | undefined> | undefined;
 			fetchListener({
 				request,
@@ -130,12 +134,34 @@ function createServiceWorkerHarness() {
 			const fetchedResponse = fetchedResponses.get(request.url);
 			if (!fetchedResponse)
 				throw new Error(`network response was not fetched for ${request.url}`);
-			return { fetchedResponse, response };
+			return {
+				fetchedResponse,
+				response,
+				pinned: matchesPinnedDelivery(request, new URL(request.url))
+			};
 		}
 	};
 }
 
 describe('service worker exact network responses', () => {
+	it.each([
+		['', false],
+		['?isolated=1', true]
+	] as const)('selects the document isolation policy for %s', async (query, isolated) => {
+		const { response } = await createServiceWorkerHarness().request(
+			query,
+			undefined,
+			'document',
+			true
+		);
+		expect(response.headers.get('cross-origin-embedder-policy')).toBe(
+			isolated ? 'require-corp' : null
+		);
+		expect(response.headers.get('cross-origin-opener-policy')).toBe(
+			isolated ? 'same-origin' : null
+		);
+	});
+
 	it.each(
 		exactResponseRuntimeContracts.flatMap(({ runtime, assetPaths, assetReceipts }) =>
 			assetPaths.map((assetPath) => ({
@@ -148,10 +174,11 @@ describe('service worker exact network responses', () => {
 		'preserves the fetched $runtime response object for $assetPath',
 		async ({ assetPath, assetReceipt }) => {
 			const harness = createServiceWorkerHarness();
-			const { fetchedResponse, response } = await harness.request(
+			const { fetchedResponse, response, pinned } = await harness.request(
 				`${assetPath}?v=${assetReceipt}`
 			);
 
+			expect(pinned).toBe(true);
 			expect(response).toBe(fetchedResponse);
 			expect(response.url).toBe(new URL(`${assetPath}?v=${assetReceipt}`, scope).href);
 			expect(response.headers.get('cross-origin-embedder-policy')).toBeNull();
@@ -165,33 +192,35 @@ describe('service worker exact network responses', () => {
 			wrongReceipt: module.storage.sha256 === receipt ? 'b'.repeat(64) : receipt
 		}))
 	)(
-		'clones a Rust graph response with the wrong receipt for $assetPath',
+		'uses the ordinary network response on a cache miss with the wrong receipt for $assetPath',
 		async ({ assetPath, wrongReceipt }) => {
 			const harness = createServiceWorkerHarness();
-			const { fetchedResponse, response } = await harness.request(
+			const { fetchedResponse, response, pinned } = await harness.request(
 				`${assetPath}?v=${wrongReceipt}`
 			);
 
-			expect(response).not.toBe(fetchedResponse);
-			expect(response.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
-			expect(response.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+			expect(pinned).toBe(false);
+			expect(response).toBe(fetchedResponse);
+			expect(response.headers.get('cross-origin-embedder-policy')).toBeNull();
+			expect(response.headers.get('cross-origin-opener-policy')).toBeNull();
 		}
 	);
 
-	it('clones an obsolete Rust executable URL even when its receipt matches', async () => {
+	it('preserves a network response on cache miss for an obsolete Rust executable URL', async () => {
 		const entry = Object.entries(WASM_RUST_EXECUTABLE_GRAPH_PROFILE.modules).find(
 			([modulePath, module]) => module.delivery.storagePath === `${modulePath}.bin`
 		);
 		if (!entry) throw new Error('Rust executable graph has no identity fixture');
 		const [modulePath, module] = entry;
 		const harness = createServiceWorkerHarness();
-		const { fetchedResponse, response } = await harness.request(
+		const { fetchedResponse, response, pinned } = await harness.request(
 			`wasm-rust/${modulePath}?v=${module.storage.sha256}`
 		);
 
-		expect(response).not.toBe(fetchedResponse);
-		expect(response.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
-		expect(response.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+		expect(pinned).toBe(false);
+		expect(response).toBe(fetchedResponse);
+		expect(response.headers.get('cross-origin-embedder-policy')).toBeNull();
+		expect(response.headers.get('cross-origin-opener-policy')).toBeNull();
 	});
 
 	it.each([
@@ -239,16 +268,20 @@ describe('service worker exact network responses', () => {
 			input: `wasm-awk/wasm_exec.js?v=${receipt}`,
 			destination: 'script'
 		}
-	])('clones the network response for $case', async ({ input, init, destination }) => {
-		const harness = createServiceWorkerHarness();
-		const { fetchedResponse, response } = await harness.request(
-			input,
-			init as RequestInit | undefined,
-			destination
-		);
+	])(
+		'preserves network responses without imposing isolation for $case',
+		async ({ input, init, destination }) => {
+			const harness = createServiceWorkerHarness();
+			const { fetchedResponse, response, pinned } = await harness.request(
+				input,
+				init as RequestInit | undefined,
+				destination
+			);
 
-		expect(response).not.toBe(fetchedResponse);
-		expect(response.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
-		expect(response.headers.get('cross-origin-opener-policy')).toBe('same-origin');
-	});
+			expect(pinned).toBe(false);
+			expect(response).toBe(fetchedResponse);
+			expect(response.headers.get('cross-origin-embedder-policy')).toBeNull();
+			expect(response.headers.get('cross-origin-opener-policy')).toBeNull();
+		}
+	);
 });

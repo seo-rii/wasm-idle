@@ -267,13 +267,14 @@ async function waitForHttp(url, timeoutMs, child, logs) {
 }
 
 /**
- * @param {{ origin?: string; basePath?: string; timeoutMs?: number; serverMode?: 'dev' | 'preview' }} options
+ * @param {{ origin?: string; basePath?: string; timeoutMs?: number; serverMode?: 'dev' | 'preview'; isolated?: boolean }} options
  */
 export async function startBrowserPreviewServer({
 	origin = 'http://localhost:4173',
 	basePath = DEFAULT_BROWSER_BASE_PATH,
 	timeoutMs = 120_000,
-	serverMode = 'dev'
+	serverMode = 'dev',
+	isolated = true
 } = {}) {
 	const originUrl = new URL(origin);
 	if (!isLocalHost(originUrl.hostname)) {
@@ -345,7 +346,11 @@ export async function startBrowserPreviewServer({
 		],
 		{
 			cwd: REPO_ROOT,
-			env: createBrowserPreviewChildEnv(),
+			// Existing browser families exercise pthread runtimes, including LLDB and WASIX.
+			env: {
+				...createBrowserPreviewChildEnv(),
+				WASM_IDLE_CROSS_ORIGIN_ISOLATED: isolated ? '1' : '0'
+			},
 			stdio: ['ignore', 'pipe', 'pipe']
 		}
 	);

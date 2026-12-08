@@ -78,6 +78,13 @@ starts. The target uses the full runtime artifact, original source snapshots and
 provenance. The existing LLDB manifest controls expression and memory capabilities. Languages
 without a qualified trace implementation do not silently fall back to trace mode.
 
+On a non-isolated page, C and C++ use the instrumented Clang trace debugger when the Worker
+supports JSPI. Breakpoints, expression evaluation in the stopped frame, stepping and terminal
+input use Worker messages. While the program runs, instrumented line hooks periodically yield to
+accept Pause and breakpoint changes. Stop terminates the Worker, including while it awaits input.
+This backend supports a single translation unit. Multi-file native debugging, memory inspection
+and data breakpoints use LLDB/WAMR on an isolated page.
+
 ## Reproduce
 
 Prepare the repository's pinned runtime assets and start the usual Vite development server.

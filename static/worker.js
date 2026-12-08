@@ -143,14 +143,6 @@ let layerDecompressionQueue = Promise.resolve();
 let currentLayerKeys = new Set();
 const runtimeAssetManifestMaxAgeMs = 5000;
 
-function shouldBypassIsolationHeaders(url) {
-	return (
-		url.pathname.includes('/webr/') &&
-		!url.pathname.endsWith('/R.js') &&
-		!url.pathname.endsWith('/webr-worker.js')
-	);
-}
-
 function shouldPreserveExactResponseUrl(request, url) {
 	const scopeUrl = new URL(self.registration.scope);
 	const assetPath = url.pathname.startsWith(scopeUrl.pathname)
@@ -718,7 +710,7 @@ self.addEventListener('fetch', function (event) {
 						(await fetchCompressedRuntimeAsset(event.request, url));
 				} catch (e) {
 					// A failed local lookup falls back to the network rather than becoming a
-					// network error; the fallback still receives the isolation headers below.
+					// network error.
 					console.error(e);
 				}
 				if (localResponse) return localResponse;
@@ -731,16 +723,15 @@ self.addEventListener('fetch', function (event) {
 				return response;
 			})
 			.then(function (response) {
-				// Receipt-verified runtime consumers require the browser's network Response URL.
-				// Cloning into a synthetic Response clears it, so preserve these pinned
-				// same-origin responses exactly as fetched.
-				if (shouldPreserveExactResponseUrl(event.request, url)) return response;
-				// It seems like we only need to set the headers for index.html
-				// If you want to be on the safe side, comment this out
-				// if (!response.url.includes("index.html")) return response;
-
-				if (shouldBypassIsolationHeaders(url)) return response;
-				return withIsolationHeaders(response);
+				// Each navigation selects its own policy. Keep worker entries compatible with an
+				// isolated parent, including nested workers started by a pthread runtime.
+				const { destination, mode } = event.request;
+				const isolatedPage = mode === 'navigate' && url.searchParams.get('isolated') === '1';
+				if (relativePathInScope(url) !== null &&
+					(isolatedPage || destination === 'worker' || destination === 'sharedworker')) {
+					return withIsolationHeaders(response);
+				}
+				return response;
 			})
 			.catch(function (e) {
 				console.error(e);

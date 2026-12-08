@@ -447,6 +447,7 @@ export async function runStdinBrowserProbe(options) {
 		throw new Error('runStdinBrowserProbe requires a browserUrl');
 	}
 	const requestedBrowserUrl = new URL(browserUrl);
+	if (requireSharedArrayBuffer) requestedBrowserUrl.searchParams.set('isolated', '1');
 	const executablePath = await resolveChromiumExecutable(chromiumExecutable);
 	const browser = await chromium.launch({
 		headless: true,
@@ -499,7 +500,9 @@ export async function runStdinBrowserProbe(options) {
 
 	try {
 		await page.goto(requestedBrowserUrl.href, { waitUntil: 'domcontentloaded' });
-		await page.waitForTimeout(2_000);
+		await page.waitForFunction(() => !!navigator.serviceWorker?.controller, undefined, {
+			timeout: runTimeoutMs
+		});
 
 		const isProbeReady = (
 			/** @type {{ crossOriginIsolated: boolean; sharedArrayBuffer: boolean; serviceWorkerControlled: boolean }} */ state
@@ -689,7 +692,8 @@ export async function runStdinBrowserProbe(options) {
 		}
 		if (checkLoadingProgress) await installLoadingProgressProbe(page);
 		activeState = await readActiveState(page);
-		const usePreloadedStdin = preloadStdin || !activeState.sharedArrayBuffer;
+		const usePreloadedStdin =
+			preloadStdin || (await page.getByLabel('Preloaded stdin', { exact: true }).count()) > 0;
 		if (usePreloadedStdin) {
 			const stdinPrepared = await page.evaluate((text) => {
 				const api = /** @type {any} */ (window).__wasmIdleDebug;

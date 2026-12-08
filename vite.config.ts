@@ -51,11 +51,7 @@ export default defineConfig({
 		// Worker entry points are requested directly and fall outside SvelteKit's source directories.
 		fs: { allow: [fileURLToPath(new URL('./packages/lsp/dist/', import.meta.url))] },
 		allowedHosts: true,
-		headers: {
-			'Cross-Origin-Opener-Policy': 'same-origin',
-			'Cross-Origin-Embedder-Policy': 'require-corp',
-			'Cross-Origin-Resource-Policy': 'same-origin'
-		}
+		headers: createReleasePreviewSecurityHeaders(false)
 	},
 	preview: {
 		headers: releasePreviewSecurityHeaders

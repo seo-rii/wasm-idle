@@ -42,6 +42,7 @@
 		type DebugSnapshotVariable
 	} from '@wasm-idle/debug';
 	import { page } from '$app/state';
+	import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 	import { browser } from '$app/env';
 	import * as publicEnvironment from '$app/env/public';
 	import { replaceState } from '$app/navigation';
@@ -133,6 +134,7 @@
 		argsHelpLanguages,
 		argsLabels,
 		clangdLspLanguages,
+		jspiStdinLanguages,
 		debugLspLanguages,
 		dotnetLspLanguages,
 		editorLanguages,
@@ -492,6 +494,19 @@
 	let fileInput = $state<HTMLInputElement | null>(null);
 	let dragActive = $state(false);
 	const sharedBufferAvailable = $derived(!browser || isSharedArrayBufferAvailable());
+	const clangJspiAvailable = $derived(
+		(language === 'C' || language === 'CPP') && supportsJspi()
+	);
+	const liveStdinAvailable = $derived(
+		!preloadedStdinLanguages.has(language) &&
+		(sharedBufferAvailable || (jspiStdinLanguages.has(language) && supportsJspi()))
+	);
+
+	function isolationUrl() {
+		const url = new URL(page.url.href);
+		url.searchParams.set('isolated', '1');
+		return url.href;
+	}
 
 	const executionOptionResolvers: Partial<
 		Record<PlaygroundLanguage, () => Partial<SandboxExecutionOptions>>
@@ -582,7 +597,7 @@
 			: []
 	);
 	const clangdLspEnabled = $derived(
-		lspEnabled && (clangdRequested || clangdLspLanguages.has(language))
+		sharedBufferAvailable && lspEnabled && (clangdRequested || clangdLspLanguages.has(language))
 	);
 	const clangdWorkspaceFiles = $derived(
 		clangdLspEnabled
@@ -864,8 +879,11 @@
 	const executionObserver = createExecutionObserver();
 
 	const debugLanguage = $derived(debugLanguageAdapters[language] ?? null);
+	const debugTransportAvailable = $derived(
+		sharedBufferAvailable || clangJspiAvailable || (language === 'PYTHON' && supportsJspi())
+	);
 	const selectedDebugMode = $derived(
-		lldbDebugLanguages.has(language)
+		lldbDebugLanguages.has(language) && sharedBufferAvailable
 			? ('lldb' as const)
 			: language === 'LUA'
 				? ('mobdebug' as const)
@@ -877,8 +895,8 @@
 		language !== 'RUST' || rustTargetTriple === 'wasm32-wasip1'
 	);
 	const debugUnavailableReason = $derived(
-		!sharedBufferAvailable
-			? 'Debugging requires SharedArrayBuffer'
+		!debugTransportAvailable
+			? 'This debugger requires cross-origin isolation'
 			: !debugTargetAvailable
 				? 'Rust LLDB debugging currently supports wasm32-wasip1 only'
 				: 'Debug'
@@ -997,7 +1015,7 @@
 	const debugStatusLabel = $derived(
 		debug.paused
 			? 'Paused'
-			: activeDebugBackend === 'trace' && lldbDebugLanguages.has(language)
+			: activeDebugBackend === 'trace' && selectedDebugMode === 'lldb'
 				? 'Trace fallback'
 				: debug.active
 					? 'Running'
@@ -1010,7 +1028,7 @@
 	const knownGoTargets = ['wasip1/wasm', 'wasip2/wasm', 'wasip3/wasm', 'js/wasm'] as const;
 	const debugTitle = $derived(
 		activeDebugBackend === 'trace' && lldbDebugLanguages.has(language)
-			? `${languageLabels[language] ?? language} · Trace fallback`
+			? `${languageLabels[language] ?? language} · ${selectedDebugMode === 'trace' ? 'Trace' : 'Trace fallback'}`
 			: (debugTitles[language] ?? 'Pyodide Trace')
 	);
 	const loading = $derived(progressVisible);
@@ -3210,7 +3228,7 @@
 		if (!editor || !terminal || !activeFile) return Promise.resolve();
 		if (!executionAvailable) return Promise.resolve();
 		if (enableDebug && !debugLanguage) return Promise.resolve();
-		if (enableDebug && !sharedBufferAvailable) return Promise.resolve();
+		if (enableDebug && !debugTransportAvailable) return Promise.resolve();
 		if (enableDebug && !debugTargetAvailable) return Promise.resolve();
 		if (runningMode) return Promise.resolve();
 		executionErrorMessage = '';
@@ -3337,10 +3355,7 @@
 					progressOutcome = 'cancelled';
 					return;
 				}
-				const preloadedStdin =
-					sharedBufferAvailable && !preloadedStdinLanguages.has(language)
-						? undefined
-						: stdinInput;
+				const preloadedStdin = liveStdinAvailable ? undefined : stdinInput;
 				const result = await executeTerminalRun({
 					terminal,
 					playground,
@@ -4128,7 +4143,7 @@
 							class="action-button debug-control"
 							onclick={() => debug.pause()}
 							disabled={(activeDebugBackend !== 'lldb' &&
-								!(language === 'JAVA' && activeDebugBackend === 'trace')) ||
+								!((language === 'JAVA' || clangJspiAvailable) && activeDebugBackend === 'trace')) ||
 								!debug.active ||
 								debug.paused}
 							title={language === 'JAVA'
@@ -4807,7 +4822,7 @@
 			<Terminal
 				bind:terminal
 				{playground}
-				shell={playground.shell}
+				shell={sharedBufferAvailable ? playground.shell : undefined}
 				font={terminalFont}
 				dark={darkMode}
 				ondebug={onDebugEvent}
@@ -5159,7 +5174,7 @@
 						onclick={() => exec(true)}
 						disabled={!!runningMode ||
 							!debugLanguage ||
-							!sharedBufferAvailable ||
+							!debugTransportAvailable ||
 							!debugTargetAvailable}
 						title={debugUnavailableReason}
 					>
@@ -5766,7 +5781,7 @@
 							<button onclick={downloadWorkspaceBackup}>Export workspace</button>
 						</div>
 					{/if}
-					{#if !sharedBufferAvailable || preloadedStdinLanguages.has(language)}
+					{#if !liveStdinAvailable}
 						<div class="stdin-panel">
 							<div>
 								<strong>Preloaded stdin</strong>
@@ -5876,6 +5891,13 @@
 				<input id="prewarm-toggle" type="checkbox" bind:checked={prewarmEnabled} />
 				<span>Prewarm</span>
 			</label>
+			{#if !sharedBufferAvailable && page.url.searchParams.get('isolated') !== '1'}
+				<a
+					href={isolationUrl()}
+					data-sveltekit-reload
+					title="Enable the Bash shell, clangd and native LLDB">Open isolated mode</a
+				>
+			{/if}
 			<label class="switch" for="lsp-toggle" title="Language server features in the editor">
 				<input id="lsp-toggle" type="checkbox" bind:checked={lspEnabled} />
 				<span>LSP</span>
