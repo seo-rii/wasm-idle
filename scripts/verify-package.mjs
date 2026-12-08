@@ -89,7 +89,8 @@ export const scenarios = [
 		// The packed x86 SDKs bring this install to 7,672,107 bytes.
 		// The worker and WASI fixes measure 7,673,354 bytes in the pinned root install.
 		// SDK 1.6.0 measures 7,730,053 bytes and 887 files in the pinned root install.
-		budget: { maxBytes: 8039424, maxFiles: 938, maxPackages: 6 },
+		// The private debugger flow-control update measures 8,041,780 pinned root bytes.
+		budget: { maxBytes: 8042496, maxFiles: 938, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',
 			'java-parser',
@@ -333,7 +334,8 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 			'@wasm-idle/llvm-core'
 		],
 		// The pinned container install with managed output batching is 8,605,732 bytes.
-		budget: { maxBytes: 8606720, maxFiles: 1100, maxPackages: 7 },
+		// The private debugger flow-control update measures 8,608,585 pinned container bytes.
+		budget: { maxBytes: 8608768, maxFiles: 1100, maxPackages: 7 },
 		absentPackageNames: [
 			'@wasm-idle/terminal',
 			'@wasm-idle/debug',
@@ -432,7 +434,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Cross Clang directory lookup and read-only tool files bring the LSP install to 5,898,407 bytes.
 		// The x86 working file and ELF changes bring this install to 5,905,321 bytes.
 		// The Ruby outline and language-service fixes measure 5,909,865 bytes in the pinned LSP install.
-		budget: { maxBytes: 6067200, maxFiles: 1050, maxPackages: 10 },
+		// The LSP install includes llvm-core and measures 6,067,289 pinned bytes.
+		budget: { maxBytes: 6068224, maxFiles: 1050, maxPackages: 10 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/debug',
@@ -531,7 +534,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The combined worker, WASI, debugger, and language-service fixes measure 43,476,859 bytes.
 		// SDK 1.6.0 measures 43,579,881 bytes and 3,518 files in the pinned aggregate.
 		// Managed output batching brings the pinned aggregate to 43,927,792 bytes.
-		budget: { maxBytes: 43928576, maxFiles: 3581, maxPackages: 70 },
+		// Private debugger flow control brings the pinned aggregate to 43,930,645 bytes.
+		budget: { maxBytes: 43931648, maxFiles: 3581, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
