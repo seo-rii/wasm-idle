@@ -55,8 +55,10 @@ it.skipIf(process.env.WASM_IDLE_RUN_PRIVATE_TERMINAL !== '1')(
 					.then((s) => stripVTControlCharacters(s ?? '').replaceAll('\r', ''));
 			await expect.poll(transcript, { timeout: 60_000 }).toContain('/workspace/BASH');
 			await terminal.focus();
+			await page.keyboard.press('v');
+			await expect.poll(transcript, { timeout: 5_000 }).toMatch(/\$ v$/);
 			await page.keyboard.type(
-				'value=terminal; printf \'bash=%s:%s\\n\' "$BASH_VERSION" "$value"; cat main.sh | tr a-z A-Z'
+				'alue=terminal; printf \'bash=%s:%s\\n\' "$BASH_VERSION" "$value"; cat main.sh | tr a-z A-Z'
 			);
 			await page.keyboard.press('Enter');
 			await expect

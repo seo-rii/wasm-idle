@@ -99,6 +99,22 @@ try {
 		const call = (method, args = []) => shell.call(method, args, AbortSignal.timeout(10000));
 		try {
 			await call('shellStart', [{ cwd: '/workspace/C', env: { PS1: 'term$ ' } }]);
+			await call('shellWrite', ['e']);
+			await wait(/term\$ e$/);
+			await call('shellWrite', ['cho typo']);
+			await wait(/echo typo$/);
+			await call('shellWrite', ['\x7f']);
+			await call('shellWrite', ['e\n']);
+			await wait(/\ntype\r?\n/);
+			await call('shellWrite', [
+				'if read -t 0; then echo unexpected-input; else echo tty-empty; fi; ' +
+					'if read -t 0 < edit.txt; then echo file-ready; fi\n'
+			]);
+			await wait(/\ntty-empty\r?\nfile-ready\r?\n/);
+			await call('shellWrite', [
+				'if read -t 0; then read -r queued; echo "tty-ready=$queued"; fi\npasted\n'
+			]);
+			await wait(/\ntty-ready=pasted\r?\n/);
 			await call('shellWrite', [
 				'name=first; printf \'SHELL:%s:%s\\n\' "$BASH_VERSION" "$name"\n'
 			]);
