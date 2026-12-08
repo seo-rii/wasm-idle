@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { installWebRConsole, loadWebRModule } from './runtime-workers/webr-console.mjs';
 import { chmod, cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,13 +61,103 @@ async function collectDirectoryFiles(sourceDir, relativeDir, files) {
 	}
 }
 
-async function computeFingerprint(sourceDir, assetFiles) {
+// The bundled R extension registers literal EM_ASM functions during startup.
+// Compile the known section into its loader so the pinned runtime works under
+// script-src 'wasm-unsafe-eval'. Third-party extensions retain WebR's loader.
+function compileBundledEmAsm(loader, wasm) {
+	const start = wasm.indexOf(Buffer.from('{Module.canvasCtx.lineWidth = $0;}\0'));
+	if (start < 0) throw new Error('Missing WebR embedded callback section.');
+	const entries = [];
+	let cursor = start;
+	while (wasm[cursor] === 123) {
+		const end = wasm.indexOf(0, cursor);
+		if (end < 0) throw new Error('Unterminated WebR embedded callback.');
+		const body = wasm.toString('utf8', cursor, end);
+		if (!body.endsWith('}')) break;
+		const args = [];
+		while (body.includes('$' + args.length)) args.push('$' + args.length);
+		entries.push(`[${JSON.stringify(body)},(${args.join(',')})=>${body}]`);
+		cursor = end + 1;
+	}
+	const digest = createHash('sha256').update(wasm.subarray(start, cursor)).digest('hex');
+	if (digest !== '0d6f65a74f89797e7b5c4a1330425b3ce630312f67650d2a451c3fae30f6f4d5')
+		throw new Error('Unexpected WebR embedded callback section.');
+	const original = 'ASM_CONSTS[start]=eval(func)';
+	if (loader.split(original).length !== 2) throw new Error('Unsupported WebR EM_ASM loader.');
+	return (
+		'const wasmIdleEmAsm=new Map([' +
+		entries.join(',') +
+		']);\n' +
+		loader.replace(original, 'ASM_CONSTS[start]=wasmIdleEmAsm.get(body)??eval(func)')
+	);
+}
+
+async function consoleAssets(sourceDir) {
+	let main = await readFile(path.join(sourceDir, 'webr.js'), 'utf8');
+	const replacements = [
+		[
+			'let o={type:"init",data:{config:t,channelType:U.PostMessage}}',
+			'this.openWasmIdleConsole=p=>n.postMessage({type:"wasm-idle-open-r-console"},[p]);let o={type:"init",data:{config:t,channelType:U.PostMessage}}'
+		],
+		[
+			'this.objs={},this.Shelter',
+			'this.openWasmIdleConsole=p=>this.#e.openWasmIdleConsole(p),this.objs={},this.Shelter'
+		]
+	];
+	for (const [before, after] of replacements) {
+		if (main.split(before).length !== 2)
+			throw new Error('Unsupported WebR channel glue: ' + before);
+		main = main.replace(before, after);
+	}
+	const binary = await readFile(path.join(REPO_ROOT, 'src/lib/playground/worker/r-console.wasm'));
+	const wasm = await readFile(path.join(sourceDir, 'R.wasm'));
+	const loader = compileBundledEmAsm(await readFile(path.join(sourceDir, 'R.js'), 'utf8'), wasm);
+	const hashes = {};
+	for (const [file, bytes] of [
+		['R.js', loader],
+		['R.wasm', wasm],
+		['libRlapack.so', await readFile(path.join(sourceDir, 'libRlapack.so'))]
+	]) {
+		hashes[file] = createHash('sha256').update(bytes).digest('hex');
+	}
+	let worker = await readFile(path.join(sourceDir, 'webr-worker.js'), 'utf8');
+	const startup = 'setTimeout(()=>{let t=`${X.baseUrl}R.js`;Tt(t)})';
+	const inflateImage = 's.gzip&&(o=Lr(o).buffer)';
+	if (worker.split(startup).length !== 2 || worker.split(inflateImage).length !== 3)
+		throw new Error('Unsupported WebR worker startup or filesystem image glue.');
+	worker = worker.replace(
+		startup,
+		`setTimeout(()=>wasmIdleLoadR(X.baseUrl,c,Tt,${JSON.stringify(hashes)}).catch(error=>setTimeout(()=>{throw error})))`
+	);
+	// An HTTP Content-Encoding header may already have decoded the upstream VFS image.
+	worker = worker.replaceAll(
+		inflateImage,
+		's.gzip&&new Uint8Array(o)[0]===31&&new Uint8Array(o)[1]===139&&(o=Lr(o).buffer)'
+	);
+	return new Map([
+		['R.js', loader],
+		['webr.js', main],
+		[
+			'webr-worker.js',
+			"'use strict';\nconst wasmIdleLoadR=" +
+				loadWebRModule.toString() +
+				';\n(' +
+				installWebRConsole.toString() +
+				')(' +
+				JSON.stringify(binary.toString('base64')) +
+				');\n' +
+				worker
+		]
+	]);
+}
+
+async function computeFingerprint(sourceDir, assetFiles, derived) {
 	const hash = createHash('sha256');
 	for (const fileName of assetFiles) {
 		const sourcePath = path.join(sourceDir, fileName);
 		hash.update(fileName);
 		hash.update('\0');
-		hash.update(await readFile(sourcePath));
+		hash.update(derived.get(fileName) ?? (await readFile(sourcePath)));
 		hash.update('\n');
 	}
 	return hash.digest('hex').slice(0, 16);
@@ -93,14 +184,16 @@ export async function syncWebRAssets({
 	}
 	const assetFiles = await collectAssetFiles(sourceDir);
 
-	const fingerprint = await computeFingerprint(sourceDir, assetFiles);
+	const derived = await consoleAssets(sourceDir);
+	const fingerprint = await computeFingerprint(sourceDir, assetFiles, derived);
 	const versionedTargetDir = path.join(targetDir, fingerprint);
 	await rm(targetDir, { recursive: true, force: true });
 	await mkdir(versionedTargetDir, { recursive: true });
 	for (const fileName of assetFiles) {
 		const targetPath = path.join(versionedTargetDir, fileName);
 		await mkdir(path.dirname(targetPath), { recursive: true });
-		await cp(path.join(sourceDir, fileName), targetPath);
+		if (derived.has(fileName)) await writeFile(targetPath, derived.get(fileName));
+		else await cp(path.join(sourceDir, fileName), targetPath);
 		if (fileName.endsWith('.wasm') || fileName.endsWith('.so')) await chmod(targetPath, 0o644);
 	}
 	await writeVersionModule(versionModulePath, fingerprint);
