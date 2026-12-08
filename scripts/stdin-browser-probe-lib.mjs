@@ -1,3 +1,4 @@
+import { bashPrivateProfile } from '../src/lib/playground/bashPrivateProfile.ts';
 import { addBrowserTestCookies } from './browser-test-cookies.mjs';
 import { disableBrowserPrewarm } from './browser-test-prewarm.mjs';
 
@@ -412,6 +413,20 @@ async function runFollowUp(page, run, runTimeoutMs, language) {
 	};
 }
 
+/** The ordinary page starts its persistent Bash terminal before selecting a program.
+ * @param {URL | string} browserUrl
+ */
+export function privateShellStartupAssetUrls(browserUrl) {
+	const base = new URL('wasm-bash-private/', browserUrl);
+	return new Set(
+		[bashPrivateProfile.glue, bashPrivateProfile.wasm].map((asset) => {
+			const url = new URL(asset.filename, base);
+			url.searchParams.set('v', asset.sha256);
+			return url.href;
+		})
+	);
+}
+
 /** Execution probes track compiler/runtime assets separately from editor-only tools.
  * @param {string} pathname
  */
@@ -458,6 +473,7 @@ export async function runStdinBrowserProbe(options) {
 		throw new Error('runStdinBrowserProbe requires a browserUrl');
 	}
 	const requestedBrowserUrl = new URL(browserUrl);
+	const shellStartupAssets = privateShellStartupAssetUrls(requestedBrowserUrl);
 	if (requireSharedArrayBuffer) requestedBrowserUrl.searchParams.set('isolated', '1');
 	const executablePath = await resolveChromiumExecutable(chromiumExecutable);
 	const browser = await chromium.launch({
@@ -492,6 +508,8 @@ export async function runStdinBrowserProbe(options) {
 	let languageSelected = false;
 	// Container guests run in nested Workers; their requests belong to the context.
 	context.on('request', (request) => {
+		if (!languageSelected && !requireSharedArrayBuffer && shellStartupAssets.has(request.url()))
+			return;
 		const pathname = new URL(request.url()).pathname;
 		if (isExecutionRuntimeAssetPath(pathname)) {
 			(languageSelected ? selectedRuntimeRequests : preselectionRuntimeRequests).push(
