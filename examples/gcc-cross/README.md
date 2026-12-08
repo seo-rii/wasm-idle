@@ -10,8 +10,10 @@ pnpm exec vite --config examples/gcc-cross/vite.config.mjs
 
 Open `/examples/gcc-cross/`, supply the manifest URL and SHA-256, and compile with
 **Static ELF executable** selected. Enter standard input and choose **Run compiled
-executable**. The page displays stdout, stderr, and the exit status or signal.
-**Cancel** stops the run and leaves the ELF available for download. For local development, serve the producer bundle from
+executable**. To answer prompts as they appear, select **Enter input while running**
+before starting. **Send line** submits the text with a newline and **End input**
+closes stdin. Stdout and stderr appear as the guest writes them. The page displays
+the exit status or signal when the program finishes. **Cancel** stops the run and leaves the ELF available for download. For local development, serve the producer bundle from
 `.cache/gcc-bundle/` and enter `/.cache/gcc-bundle/gcc-toolchain.v1.json` on the Vite origin.
 
 The example loads GCC tools on first use and reuses the Worker while the manifest URL
@@ -27,6 +29,12 @@ no external network, persistent disk, or host directory mounts. Files created by
 program disappear when its Worker terminates. The runner accepts 64 KiB of UTF-8 stdin,
 captures up to 1 MiB on each output stream, and terminates runs after 60 seconds including
 guest startup.
+
+The example's `runElf(bytes, stdin, options)` accepts preloaded text or a
+`ReadableStream<string | Uint8Array>`. Closing the stream sends EOF.
+The optional `onStdout(text)` and `onStderr(text)` callbacks receive UTF-8
+text incrementally. The completed result includes `stdout`, `stderr`,
+`exitCode`, and `signal`.
 
 ## Hosting and verification
 

@@ -2,7 +2,7 @@ import { createCrossGccWorker } from '@wasm-idle/gcc';
 
 const element = (id) => document.getElementById(id);
 let executable, activeController, downloadUrl, compiler, loadedUrl, loadedDigest;
-let preparedHeader;
+let preparedHeader, inputController;
 
 function releaseCompiler() {
 	compiler?.dispose();
@@ -53,11 +53,50 @@ function clearRunOutput() {
 	element('output').hidden = true;
 }
 
+element('send-input').addEventListener('click', () => {
+	if (!inputController) return;
+	const field = element('stdin');
+	inputController.enqueue(field.value.endsWith('\n') ? field.value : field.value + '\n');
+	field.value = '';
+	element('send-input').disabled = true;
+	field.focus();
+});
+
+element('end-input').addEventListener('click', () => {
+	inputController?.close();
+	inputController = undefined;
+	element('send-input').disabled = true;
+	element('end-input').disabled = true;
+});
+
+function showOutput(id, text) {
+	element(id).append(text);
+	element('output').hidden = false;
+}
+
 element('run').addEventListener('click', async () => {
 	if (activeController || !executable) return;
 	const controller = new AbortController();
 	const program = executable;
-	const input = element('stdin').value;
+	const interactive = element('interactive').checked;
+	const input = interactive
+		? new ReadableStream(
+				{
+					start(controller) {
+						inputController = controller;
+					},
+					pull() {
+						element('send-input').disabled = false;
+					}
+				},
+				{ highWaterMark: 0 }
+			)
+		: element('stdin').value;
+	element('interactive').disabled = true;
+	element('send-input').hidden = !interactive;
+	element('send-input').disabled = true;
+	element('end-input').hidden = !interactive;
+	element('end-input').disabled = false;
 	activeController = controller;
 	updateHeaderButton();
 	element('run').disabled = true;
@@ -69,12 +108,12 @@ element('run').addEventListener('click', async () => {
 		const { runElf } = await import('./run-elf.js');
 		const result = await runElf(program, input, {
 			signal: controller.signal,
+			onStdout: (text) => showOutput('stdout', text),
+			onStderr: (text) => showOutput('stderr', text),
 			onStarted: () => {
 				element('run-status').textContent = 'Running the executable…';
 			}
 		});
-		element('stdout').textContent = result.stdout;
-		element('stderr').textContent = result.stderr;
 		element('output').hidden = false;
 		element('run-status').textContent =
 			result.exitCode === null
@@ -85,6 +124,10 @@ element('run').addEventListener('click', async () => {
 			? 'Execution cancelled.'
 			: `Execution failed: ${error?.message || error}`;
 	} finally {
+		inputController = undefined;
+		element('interactive').disabled = false;
+		element('send-input').hidden = true;
+		element('end-input').hidden = true;
 		activeController = undefined;
 		updateHeaderButton();
 		element('run').disabled = !executable;

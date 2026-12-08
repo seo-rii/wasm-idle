@@ -27,11 +27,32 @@ const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'gcc-unkernel-qualific
 const outDir = path.join(temporary, 'dist');
 const base = '/qualification/';
 const source = `#include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 int main(void) {
     int n;
+    printf("number? ");
+    fflush(stdout);
     if (scanf("%d", &n) != 1) return 2;
-    if (n < 0) { for (;;) { } }
+    if (n == -1) { for (;;) { } }
+    if (n == -2) {
+        char value[128], extra;
+        fprintf(stderr, "value? ");
+        if (scanf("%127s", value) != 1) return 4;
+        printf("[%s] EOF? ", value);
+        fflush(stdout);
+        if (scanf(" %c", &extra) != EOF) return 5;
+        fprintf(stderr, "done\\n");
+        return 9;
+    }
+    if (n == -3 || n == -4) {
+        char block[4096];
+        memset(block, 'x', sizeof(block));
+        block[sizeof(block) - 1] = '\\n';
+        FILE *out = n == -3 ? stdout : stderr;
+        for (int i = 0; i < 257; ++i) fwrite(block, 1, sizeof(block), out);
+        return 0;
+    }
     FILE *marker = fopen("/tmp/gcc-qualification-marker", "wx");
     if (!marker) return 3;
     fclose(marker);
@@ -71,7 +92,10 @@ try {
 	await addBrowserTestCookies(context, origin + base);
 	const page = await context.newPage();
 	await page.goto(origin + base + 'examples/gcc-cross/');
-	assert.deepEqual(await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer]), [false, 'undefined']);
+	assert.deepEqual(await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer]), [
+		false,
+		'undefined'
+	]);
 	await page.locator('#manifest').fill(origin + base + 'compiler-fixture/' + manifestName);
 	await page.locator('#sha256').fill(digest(manifestBytes));
 	await page.locator('#language').selectOption('c');
@@ -102,7 +126,7 @@ try {
 			timeout: 120_000
 		});
 		assert.match(await page.locator('#run-status').innerText(), /exited with code 7/i);
-		assert.equal(await page.locator('#stdout').textContent(), `result=${input * 3}\n`);
+		assert.equal(await page.locator('#stdout').textContent(), `number? result=${input * 3}\n`);
 		assert.equal(await page.locator('#stderr').textContent(), `input=${input}\n`);
 	}
 
@@ -113,6 +137,62 @@ try {
 	assert.equal(elf.readUInt16LE(18), 62);
 	await run(17);
 	await run(23); // The second guest must be able to create the same exclusive file.
+
+	async function waitForOutput(id, text) {
+		await page.waitForFunction(
+			({ id, text }) =>
+				document.getElementById(id).textContent.includes(text) ||
+				document.getElementById('cancel').disabled,
+			{ id, text },
+			{ timeout: 65_000 }
+		);
+		assert(
+			(await page.locator('#' + id).textContent()).includes(text),
+			await page.locator('#run-status').innerText()
+		);
+	}
+
+	await page.locator('#interactive').check();
+	await page.locator('#run').click();
+	await waitForOutput('stdout', 'number? ');
+	await page.locator('#cancel').click();
+	await page.waitForFunction(() => document.querySelector('#cancel').disabled);
+	assert.match(await page.locator('#run-status').innerText(), /cancel/i);
+
+	await page.locator('#run').click();
+	await waitForOutput('stdout', 'number? ');
+	await page.locator('#stdin').fill('-2');
+	await page.locator('#send-input').click();
+	await waitForOutput('stderr', 'value? ');
+	await page.locator('#stdin').fill('여름λ');
+	await page.locator('#send-input').click();
+	await waitForOutput('stdout', '[여름λ] EOF? ');
+	await page.locator('#end-input').click();
+	await page.waitForFunction(() => document.querySelector('#cancel').disabled);
+	assert.match(await page.locator('#run-status').innerText(), /exited with code 9/i);
+	assert.equal(await page.locator('#stderr').textContent(), 'value? done\n');
+	await page.locator('#run').click();
+	await waitForOutput('stdout', 'number? ');
+	await page.locator('#stdin').fill('λ'.repeat(32 * 1024));
+	await page.locator('#send-input').click(); // The final newline exceeds 64 KiB.
+	await page.waitForFunction(() => document.querySelector('#cancel').disabled);
+	assert.match(await page.locator('#run-status').innerText(), /input exceeds 64 KiB/);
+	await page.locator('#interactive').uncheck();
+
+	for (const [input, name] of [
+		['-3', 'stdout'],
+		['-4', 'stderr']
+	]) {
+		await page.locator('#stdin').fill(input);
+		await page.locator('#run').click();
+		await page.waitForFunction(() => document.querySelector('#cancel').disabled, undefined, {
+			timeout: 65_000
+		});
+		assert.match(
+			await page.locator('#run-status').innerText(),
+			new RegExp(name + ' exceeds 1 MiB')
+		);
+	}
 
 	await page.locator('#stdin').fill('-1\n');
 	await page.locator('#run').click();
@@ -143,7 +223,7 @@ try {
 		);
 	}
 	console.log(
-		`Passed GCC compile, guest stdin/stdout/stderr/exit, fresh runs, cancellation, hard timeout, download, and compile-only checks in Chromium ${browser.version()}.`
+		`Passed GCC compile, preloaded and delayed UTF-8 guest stdin, EOF, live stdout/stderr, byte limits, exit, fresh runs, cancellation, hard timeout, download, and compile-only checks in Chromium ${browser.version()}.`
 	);
 } finally {
 	await browser?.close();

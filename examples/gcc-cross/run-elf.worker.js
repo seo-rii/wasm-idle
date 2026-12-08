@@ -24,6 +24,42 @@ async function loadAsset(name, assetsUrl) {
 	return new Uint8Array(await response.arrayBuffer());
 }
 
+let pendingRead;
+
+async function feedInput(stream, input) {
+	const writer = stream.getWriter();
+	try {
+		if (input !== null) {
+			if (input.byteLength) await writer.write(input);
+		} else {
+			for (;;) {
+				const bytes = await new Promise((resolve) => {
+					pendingRead = resolve;
+					self.postMessage({ read: true });
+				});
+				if (bytes === null) break;
+				if (bytes.byteLength) await writer.write(bytes);
+			}
+		}
+		await writer.close();
+	} finally {
+		writer.releaseLock();
+	}
+}
+
+async function forwardOutput(stream, name) {
+	const decoder = new TextDecoder();
+	let total = 0;
+	for await (const bytes of stream) {
+		total += bytes.byteLength;
+		if (total > maxBuffer) throw new Error(`Guest ${name} exceeds 1 MiB.`);
+		const text = decoder.decode(bytes, { stream: true });
+		if (text) self.postMessage({ [name]: text });
+	}
+	const tail = decoder.decode();
+	if (tail) self.postMessage({ [name]: tail });
+}
+
 async function run({ program, input, assetsUrl }) {
 	checkProgram(program);
 	const sdkUrl = new URL('sdk/dist/web.mjs', assetsUrl);
@@ -59,18 +95,43 @@ async function run({ program, input, assetsUrl }) {
 		mounts: { '/input': { fs: files, readOnly: true } }
 	});
 	try {
-		self.postMessage({ started: true });
-		return await vm.exec('/input/qemu-x86_64', ['/input/program.elf'], {
-			input,
-			user: 'user',
-			maxBuffer
+		const child = await vm.spawn('/input/qemu-x86_64', ['/input/program.elf'], {
+			pty: false,
+			user: 'user'
 		});
+		self.postMessage({ started: true });
+		// Programs may exit early or close stdin while the terminal is waiting for input.
+		void feedInput(child.stdin, input).catch((error) => {
+			if (error?.code !== 'EPIPE')
+				self.postMessage({ error: error?.message || String(error) });
+		});
+		try {
+			const [end] = await Promise.all([
+				child.ended,
+				forwardOutput(child.stdout, 'stdout'),
+				forwardOutput(child.stderr, 'stderr')
+			]);
+			if (end.type === 'exit') return { exitCode: end.code, signal: null };
+			if (end.type === 'signal') return { exitCode: null, signal: end.signal };
+			throw new Error('The guest disconnected before the program exited.');
+		} catch (error) {
+			child.kill('KILL');
+			throw error;
+		} finally {
+			pendingRead?.(null);
+			pendingRead = undefined;
+		}
 	} finally {
 		await vm.stop();
 	}
 }
 
 self.onmessage = async ({ data }) => {
+	if ('stdin' in data) {
+		pendingRead?.(data.stdin);
+		pendingRead = undefined;
+		return;
+	}
 	try {
 		self.postMessage({ result: await run(data) });
 	} catch (error) {
