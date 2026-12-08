@@ -1,3 +1,8 @@
+import { closeSyncChannel, createSyncChannel, writeSyncChannel } from './syncWorkerChannel';
+import { bashPrivateProfile } from './bashPrivateProfile';
+import { WASM_BASH_RUNTIME_PROFILE } from './wasmBashVersion';
+import { fetchPinnedRuntimeAsset } from '@wasm-idle/core';
+import type { PrivateBashImage } from './bashWorkerProtocol';
 import type { WorkspaceFile } from '@wasm-idle/core';
 import {
 	resolveBashRuntimeAssetConfig,
@@ -44,6 +49,7 @@ import {
 } from '@wasm-idle/core';
 
 type ResolvedBashConfig = {
+	privateProfile: boolean;
 	baseUrl: string;
 	manifestUrl: string;
 	moduleUrl: string;
@@ -57,13 +63,14 @@ type ResolvedBashConfig = {
 
 type BashOwnedDelivery = {
 	identity: string;
-	payload: BashRuntimePreflightPayload | null;
+	payload: BashRuntimePreflightPayload | PrivateBashImage | null;
 	sessionId: number;
 	state: 'available' | 'consumed' | 'retired';
 	transferables: ArrayBuffer[];
 };
 
 type BashWorkerHandle = {
+	jspi?: boolean;
 	identity: string;
 	ready: boolean;
 	retired: boolean;
@@ -83,6 +90,7 @@ type BashRunRequest = {
 };
 
 type BashOperation = {
+	stdinChannel?: string;
 	persistentCache?: RuntimeAssetCacheOptions;
 	config: ResolvedBashConfig | null;
 	decoders: Readonly<{
@@ -189,7 +197,10 @@ class Bash implements Sandbox {
 		});
 		const operation: BashOperation = {
 			config: null,
-			decoders: { stderr: new TextDecoder('utf-8', { ignoreBOM: true }), stdout: new TextDecoder('utf-8', { ignoreBOM: true }) },
+			decoders: {
+				stderr: new TextDecoder('utf-8', { ignoreBOM: true }),
+				stdout: new TextDecoder('utf-8', { ignoreBOM: true })
+			},
 			handle: null,
 			kind: 'load',
 			outputBytes: 0,
@@ -224,6 +235,18 @@ class Bash implements Sandbox {
 			);
 			const config: ResolvedBashConfig = {
 				...resolved,
+				privateProfile:
+					globalThis.crossOriginIsolated === false &&
+					resolved.manifestFingerprint ===
+						WASM_BASH_RUNTIME_PROFILE.manifestFingerprint &&
+					resolved.moduleUrl ===
+						`${resolved.baseUrl}sdk/index.mjs.bin?v=${resolved.preflightProfile.sdkJavaScriptReceipt.sha256}` &&
+					resolved.webcUrl ===
+						`${resolved.baseUrl}bash.webc.gz.bin?v=${resolved.preflightProfile.webcReceipt.sha256}` &&
+					resolved.wasmerWasmUrl ===
+						`${resolved.baseUrl}sdk/wasmer_js_bg.wasm.gz.bin?v=${resolved.preflightProfile.wasmerWasmReceipt.sha256}` &&
+					resolved.manifestUrl ===
+						`${resolved.baseUrl}runtime-manifest.v2.json?v=${resolved.manifestFingerprint}`,
 				identity: createBashConfigIdentity(resolved.preflightKey, limits),
 				limits
 			};
@@ -296,7 +319,10 @@ class Bash implements Sandbox {
 		});
 		const operation: BashOperation = {
 			config: this.loadedConfig,
-			decoders: { stderr: new TextDecoder('utf-8', { ignoreBOM: true }), stdout: new TextDecoder('utf-8', { ignoreBOM: true }) },
+			decoders: {
+				stderr: new TextDecoder('utf-8', { ignoreBOM: true }),
+				stdout: new TextDecoder('utf-8', { ignoreBOM: true })
+			},
 			handle: null,
 			kind: 'run',
 			outputBytes: 0,
@@ -580,6 +606,7 @@ class Bash implements Sandbox {
 	}
 
 	private cleanupOperation(operation: BashOperation) {
+		if (operation.stdinChannel) closeSyncChannel(operation.stdinChannel);
 		if (operation.timeout !== undefined) {
 			try {
 				clearTimeout(operation.timeout);
@@ -648,34 +675,59 @@ class Bash implements Sandbox {
 			config.preflightProfile.sdkJavaScriptReceipt.bytes! +
 			config.preflightProfile.wasmerWasmReceipt.bytes! +
 			config.preflightProfile.webcReceipt.bytes!;
-		let payload: BashRuntimePreflightPayload | null = null;
+		let payload: BashRuntimePreflightPayload | PrivateBashImage | null = null;
 		try {
-			payload = await preflightBashRuntimeAssets({
-				baseUrl: config.baseUrl,
-				manifestUrl: config.manifestUrl,
-				sdkJavaScriptUrl: config.moduleUrl,
-				wasmerWasmUrl: config.wasmerWasmUrl,
-				webcUrl: config.webcUrl,
-				profile: config.preflightProfile,
-				limits: config.limits,
-				persistentCache: operation.persistentCache,
-				signal: preflightController.signal,
-				reportProgress: ({ assetKey, loadedBytes }) => {
-					loadedByAsset.set(assetKey, loadedBytes);
-					let totalLoaded = 0;
-					for (const loaded of loadedByAsset.values()) totalLoaded += loaded;
-					operation.progress?.set?.(
-						Math.min(0.75, (totalLoaded / deliveryTotal) * 0.75),
-						`Verifying Bash ${assetKey}`
-					);
-				},
-				reportDecompressionProgress: (asset, loadedBytes, totalBytes) => {
-					operation.progress?.set?.(
-						0.75 + Math.min(0.2, (loadedBytes / totalBytes) * 0.2),
-						`Decompressing Bash ${asset}`
-					);
-				}
-			});
+			if (config.privateProfile) {
+				const base = new URL('../wasm-bash-private/', config.baseUrl);
+				const read = (
+					receipt: (typeof bashPrivateProfile)[keyof typeof bashPrivateProfile]
+				) => {
+					if (receipt.uncompressedBytes > config.limits.maxAssetBytes)
+						throw new AssetTooLargeError('GNU Bash image exceeds the asset budget', {
+							limit: config.limits.maxAssetBytes,
+							actual: receipt.uncompressedBytes,
+							runtimeId: 'BASH'
+						});
+					return fetchPinnedRuntimeAsset({
+						url: new URL(receipt.filename + '?v=' + receipt.sha256, base).href,
+						receipt,
+						persistentCache: operation.persistentCache,
+						signal: preflightController.signal,
+						maxAssetBytes: config.limits.maxAssetBytes
+					});
+				};
+				const [glue, wasm] = await Promise.all([
+					read(bashPrivateProfile.glue),
+					read(bashPrivateProfile.wasm)
+				]);
+				payload = Object.freeze({ glue, wasm });
+			} else
+				payload = await preflightBashRuntimeAssets({
+					baseUrl: config.baseUrl,
+					manifestUrl: config.manifestUrl,
+					sdkJavaScriptUrl: config.moduleUrl,
+					wasmerWasmUrl: config.wasmerWasmUrl,
+					webcUrl: config.webcUrl,
+					profile: config.preflightProfile,
+					limits: config.limits,
+					persistentCache: operation.persistentCache,
+					signal: preflightController.signal,
+					reportProgress: ({ assetKey, loadedBytes }) => {
+						loadedByAsset.set(assetKey, loadedBytes);
+						let totalLoaded = 0;
+						for (const loaded of loadedByAsset.values()) totalLoaded += loaded;
+						operation.progress?.set?.(
+							Math.min(0.75, (totalLoaded / deliveryTotal) * 0.75),
+							`Verifying Bash ${assetKey}`
+						);
+					},
+					reportDecompressionProgress: (asset, loadedBytes, totalBytes) => {
+						operation.progress?.set?.(
+							0.75 + Math.min(0.2, (loadedBytes / totalBytes) * 0.2),
+							`Decompressing Bash ${asset}`
+						);
+					}
+				});
 		} catch (error) {
 			this.failOperation(operation, error, false);
 			throw error;
@@ -688,7 +740,9 @@ class Bash implements Sandbox {
 		}
 		let WorkerConstructor: new () => Worker;
 		try {
-			WorkerConstructor = (await import('$lib/playground/worker/bash?worker')).default;
+			WorkerConstructor = config.privateProfile
+				? (await import('$lib/playground/worker/bashPrivate?worker')).default
+				: (await import('$lib/playground/worker/bash?worker')).default;
 		} catch (cause) {
 			const error = new WorkerStartupError('Failed to load the Bash outer worker module', {
 				cause,
@@ -731,12 +785,14 @@ class Bash implements Sandbox {
 		}
 		const transferables: ArrayBuffer[] = [];
 		const uniqueBuffers = new Set<ArrayBuffer>();
-		for (const bytes of [
-			payload.manifestBytes,
-			payload.sdkJavaScriptBytes,
-			payload.wasmerWasmBytes,
-			payload.webcBytes
-		]) {
+		for (const bytes of 'glue' in payload
+			? [payload.glue, payload.wasm]
+			: [
+					payload.manifestBytes,
+					payload.sdkJavaScriptBytes,
+					payload.wasmerWasmBytes,
+					payload.webcBytes
+				]) {
 			const buffer = bytes.buffer;
 			if (
 				bytes.byteLength <= 0 ||
@@ -800,7 +856,7 @@ class Bash implements Sandbox {
 			delivery.identity !== config.identity ||
 			delivery.sessionId !== handle.sessionId ||
 			!delivery.payload ||
-			delivery.transferables.length !== 4
+			delivery.transferables.length !== (config.privateProfile ? 2 : 4)
 		) {
 			this.failOperation(
 				operation,
@@ -818,11 +874,12 @@ class Bash implements Sandbox {
 		delivery.payload = null;
 		delivery.state = 'consumed';
 		const message: BashHostToWorkerMessage = {
-			type: 'load',
+			...('glue' in runtimePreflight
+				? { type: 'load-private' as const, image: runtimePreflight }
+				: { type: 'load' as const, runtimePreflight }),
 			protocolVersion: BASH_WORKER_PROTOCOL_VERSION,
 			sessionId: handle.sessionId,
 			requestId: operation.requestId,
-			runtimePreflight,
 			limits: config.limits,
 			log
 		};
@@ -837,6 +894,13 @@ class Bash implements Sandbox {
 		const request = operation.runRequest;
 		if (!request || !this.isActive(operation) || operation.handle !== handle) return;
 		operation.stage = 'execute';
+		if (
+			this.requireConfig(operation).privateProfile &&
+			request.stdin === undefined &&
+			(handle.jspi === false ||
+				typeof (WebAssembly as { Suspending?: unknown }).Suspending !== 'function')
+		)
+			operation.stdinChannel = createSyncChannel();
 		operation.requestId = ++this.requestUid;
 		const message: BashHostToWorkerMessage = {
 			type: 'run',
@@ -848,6 +912,7 @@ class Bash implements Sandbox {
 			workspaceFiles: request.workspaceFiles,
 			programArgs: request.programArgs,
 			stdin: request.stdin,
+			...(operation.stdinChannel ? { stdinChannel: operation.stdinChannel } : {}),
 			limits: request.limits,
 			workspaceLimits: request.workspaceLimits,
 			log: request.log
@@ -936,6 +1001,7 @@ class Bash implements Sandbox {
 				}
 				return;
 			case 'loaded': {
+				handle.jspi = message.jspi;
 				if (operation.stage !== 'startup') {
 					this.failProtocol(operation, 'Bash worker loaded outside startup', message);
 					return;
@@ -1096,6 +1162,10 @@ class Bash implements Sandbox {
 		if (!handle || !this.isActive(operation) || !operation.stdinReady) return;
 		while (this.pendingInput.length > 0 && this.isActive(operation)) {
 			const input = this.pendingInput.shift()!;
+			if (operation.stdinChannel) {
+				writeSyncChannel(operation.stdinChannel, input);
+				continue;
+			}
 			const bytes = textEncoder.encode(input);
 			const message: BashHostToWorkerMessage = {
 				type: 'stdin',
@@ -1108,6 +1178,10 @@ class Bash implements Sandbox {
 		}
 		if (this.pendingEof && this.isActive(operation)) {
 			this.pendingEof = false;
+			if (operation.stdinChannel) {
+				writeSyncChannel(operation.stdinChannel, null);
+				return;
+			}
 			this.postMessage(operation, handle, {
 				type: 'stdin-eof',
 				protocolVersion: BASH_WORKER_PROTOCOL_VERSION,

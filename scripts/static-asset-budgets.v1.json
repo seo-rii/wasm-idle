@@ -46,8 +46,12 @@
 			"maxFiles": 8
 		},
 		"wasm-bash": {
-			"maxBytes": 6500000,
+			"maxBytes": 7500000,
 			"maxFiles": 16
+		},
+		"wasm-bash-private": {
+			"maxBytes": 870000,
+			"maxFiles": 4
 		},
 		"wasm-bash-lsp": {
 			"maxBytes": 4000000,

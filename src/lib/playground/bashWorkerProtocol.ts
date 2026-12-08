@@ -32,6 +32,17 @@ interface BashWorkerEnvelope {
 	readonly requestId: number;
 }
 
+export interface PrivateBashImage {
+	readonly glue: Uint8Array;
+	readonly wasm: Uint8Array;
+}
+export interface BashPrivateLoadMessage extends BashWorkerEnvelope {
+	readonly type: 'load-private';
+	readonly image: PrivateBashImage;
+	readonly limits: ExecutionLimits;
+	readonly log?: boolean;
+}
+
 export interface BashWorkerLoadMessage extends BashWorkerEnvelope {
 	readonly type: 'load';
 	readonly runtimePreflight: BashRuntimePreflightPayload;
@@ -46,6 +57,7 @@ export interface BashWorkerRunMessage extends BashWorkerEnvelope {
 	readonly workspaceFiles: ReadonlyArray<Readonly<WorkspaceFile>>;
 	readonly programArgs: readonly string[];
 	readonly stdin?: string;
+	readonly stdinChannel?: string;
 	readonly limits: ExecutionLimits;
 	readonly workspaceLimits: WorkspaceLimits;
 	readonly log?: boolean;
@@ -61,6 +73,7 @@ export interface BashWorkerStdinEofMessage extends BashWorkerEnvelope {
 }
 
 export type BashHostToWorkerMessage =
+	| BashPrivateLoadMessage
 	| BashWorkerLoadMessage
 	| BashWorkerRunMessage
 	| BashWorkerStdinMessage
@@ -74,6 +87,7 @@ export interface BashWorkerProgressMessage extends BashWorkerEnvelope {
 
 export interface BashWorkerLoadedMessage extends BashWorkerEnvelope {
 	readonly type: 'loaded';
+	readonly jspi?: boolean;
 }
 
 export interface BashWorkerStdinReadyMessage extends BashWorkerEnvelope {
@@ -187,7 +201,8 @@ function hasWorkspaceFiles(value: unknown): value is BashWorkerRunMessage['works
 		Array.isArray(value) &&
 		value.every(
 			(file) =>
-				isRecord(file) && typeof file.path === 'string' &&
+				isRecord(file) &&
+				typeof file.path === 'string' &&
 				(typeof file.content === 'string' || isUint8Array(file.content))
 		)
 	);
@@ -200,6 +215,13 @@ function hasStringArray(value: unknown): value is readonly string[] {
 export function isBashHostToWorkerMessage(value: unknown): value is BashHostToWorkerMessage {
 	if (!isRecord(value) || !hasEnvelope(value)) return false;
 	switch (value.type) {
+		case 'load-private':
+			return (
+				isRecord(value.image) &&
+				value.image.glue instanceof Uint8Array &&
+				value.image.wasm instanceof Uint8Array &&
+				hasResolvedExecutionLimits(value.limits)
+			);
 		case 'load':
 			return (
 				hasRuntimePreflight(value.runtimePreflight) &&
@@ -210,6 +232,7 @@ export function isBashHostToWorkerMessage(value: unknown): value is BashHostToWo
 			return (
 				typeof value.code === 'string' &&
 				typeof value.activePath === 'string' &&
+				(value.stdinChannel === undefined || typeof value.stdinChannel === 'string') &&
 				hasWorkspaceFiles(value.workspaceFiles) &&
 				hasStringArray(value.programArgs) &&
 				(value.stdin === undefined || typeof value.stdin === 'string') &&

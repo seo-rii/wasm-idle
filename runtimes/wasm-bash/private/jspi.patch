@@ -1,0 +1,99 @@
+--- a/bash
++++ b/bash
+@@ -418,0 +419,15 @@
++  if (Module.jspi) {
++    for (const name of Object.keys(wasmImports)) {
++      if (!name.startsWith('invoke_')) continue;
++      wasmImports[name] = new WebAssembly.Suspending(async (...args) => {
++        const sp = stackSave();
++        try {
++          return await wasmExports['dynCall_' + name.slice('invoke_'.length)](...args);
++        } catch (e) {
++          stackRestore(sp);
++          if (typeof e !== 'number') throw e;
++          _setThrew(1, 0);
++        }
++      });
++    }
++  }
+@@ -3969,0 +3985 @@
++          writers: 1,
+@@ -4045,0 +4062 @@
++          if ((stream.flags & 3) === 1) stream.node.pipe.writers++;
+@@ -4066,0 +4084 @@
++            if (!pipe.writers) return 0;
+@@ -4171,0 +4190 @@
++          if ((stream.flags & 3) === 1) pipe.writers--;
+@@ -4413,0 +4433,17 @@
++            // read_builtin can call back through JS exception trampolines. Every
++            // active Wasm entry between stdin and main must permit suspension.
++            if (Module.jspi && (x === 'main' || x.startsWith('dynCall_'))) {
++              const promising = WebAssembly.promising(original);
++              wrapper = async (...args) => {
++                Asyncify.exportCallStack.push(original);
++                try {
++                  return await promising(...args);
++                } finally {
++                  if (!ABORT) {
++                    Asyncify.exportCallStack.pop();
++                    Asyncify.maybeStopUnwind();
++                  }
++                }
++              };
++              Asyncify.funcWrappers.set(original, wrapper);
++            }
+@@ -4715 +4751 @@
+-  resume(value) {
++  async resume(value) {
+@@ -4718 +4754 @@
+-            return SliccFork.rewind(value);
++            return await SliccFork.rewind(value);
+@@ -4730 +4766 @@
+-  settle(ret) {
++  async settle(ret) {
+@@ -4747 +4783 @@
+-              ret = SliccFork.resume(pid);
++              ret = await SliccFork.resume(pid);
+@@ -4751 +4787 @@
+-            ret = SliccFork.resume(0);
++            ret = await SliccFork.resume(0);
+@@ -4755 +4791 @@
+-          ret = SliccFork.resume(SliccFork.finish((ret & 0xff) << 8));
++          ret = await SliccFork.resume(SliccFork.finish((ret & 0xff) << 8));
+@@ -5079,0 +5116,21 @@
++  function readInput(fd, iov, count, result) {
++    if (!FS.getStream(fd) || FS.getStream(fd).node !== FS.lookupPath('/dev/stdin').node) {
++      return _fd_read(fd, iov, count, result);
++    }
++    let capacity = 0;
++    for (let n = 0; n < count; n++) capacity += HEAPU32[(iov >> 2) + n * 2 + 1];
++    const copy = (bytes) => {
++      let copied = 0;
++      for (let n = 0; n < count && copied < bytes.length; n++) {
++        const address = HEAPU32[(iov >> 2) + n * 2];
++        const length = Math.min(HEAPU32[(iov >> 2) + n * 2 + 1], bytes.length - copied);
++        HEAPU8.set(bytes.subarray(copied, copied + length), address);
++        copied += length;
++      }
++      HEAPU32[result >> 2] = copied;
++      return 0;
++    };
++    const bytes = Module.readInput(capacity);
++    return bytes instanceof Promise ? bytes.then(copy) : copy(bytes);
++  }
++
+@@ -5194 +5251 @@
+-  var sliccRunMain = (args = []) => {
++  var sliccRunMain = async (args = []) => {
+@@ -5207 +5264 @@
+-        const ret = SliccFork.settle(_main(argc, argv));
++        const ret = await SliccFork.settle(await _main(argc, argv));
+@@ -5219 +5276 @@
+-  var sliccForkChild = (state) => {
++  var sliccForkChild = async (state) => {
+@@ -5237 +5294 @@
+-        const ret = SliccFork.settle(SliccFork.resume(0));
++        const ret = await SliccFork.settle(await SliccFork.resume(0));
+@@ -5513 +5570 @@
+-  fd_read: _fd_read,
++  fd_read: Module.jspi ? new WebAssembly.Suspending(readInput) : readInput,
