@@ -366,7 +366,7 @@ const awkGoShimBytes = Uint8Array.from(
 	readFileSync(resolve(process.cwd(), 'static/wasm-awk/wasm_exec.js'))
 );
 const awkWasmGzipBytes = Uint8Array.from(
-	readFileSync(resolve(process.cwd(), 'static/wasm-awk/goawk.wasm.gz.bin'))
+	readFileSync(resolve(process.cwd(), 'static/wasm-awk/goawk-stream.wasm.gz.bin'))
 );
 const awkWorkerSource = readFileSync(
 	resolve(process.cwd(), 'static/wasm-awk/runner-worker.v2.js'),
@@ -994,7 +994,7 @@ function createStaticWorkerFetchResponse(input: RequestInfo | URL) {
 			input
 		);
 	}
-	if (inputUrl.includes('/wasm-awk/goawk.wasm.gz.bin')) {
+	if (inputUrl.includes('/wasm-awk/goawk-stream.wasm.gz.bin')) {
 		return withExactResponseUrl(
 			new Response(Uint8Array.from(awkWasmGzipBytes), {
 				status: 200,
@@ -3066,7 +3066,7 @@ describe('static worker backed language sandboxes', () => {
 				manifestUrl: `http://localhost:3000/absproxy/5173/wasm-awk/runtime-manifest.v2.json?v=${WASM_AWK_ASSET_VERSION}`,
 				manifestFingerprint: WASM_AWK_ASSET_VERSION,
 				args: ['demo=1'],
-				stdin: 'ok\n',
+				stdinChannel: { protocol: 'wasm-idle-message-stdin' },
 				activePath: 'main.awk'
 			})
 		);
@@ -3099,7 +3099,7 @@ describe('static worker backed language sandboxes', () => {
 		for (const expectedPath of [
 			'runtime-manifest.v2.json',
 			'wasm_exec.js',
-			'goawk.wasm.gz.bin',
+			'goawk-stream.wasm.gz.bin',
 			'runner-worker.v2.js'
 		]) {
 			const fetchIndex = runtimeLifecycleEvents.findIndex(
@@ -3125,7 +3125,7 @@ describe('static worker backed language sandboxes', () => {
 
 	it('rejects a corrupt AWK asset before creating its runner', async () => {
 		vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
-			if (!String(input).includes('/wasm-awk/goawk.wasm.gz.bin')) {
+			if (!String(input).includes('/wasm-awk/goawk-stream.wasm.gz.bin')) {
 				return createStaticWorkerFetchResponse(input);
 			}
 			const corruptWasmGzipBytes = Uint8Array.from(awkWasmGzipBytes);

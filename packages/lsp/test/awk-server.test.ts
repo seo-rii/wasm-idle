@@ -110,7 +110,7 @@ describe('getAwkLanguageServer host preflight', () => {
 			new Set([
 				`https://app.example.com/wasm-idle/wasm-awk/runtime-manifest.v2.json?v=${BUNDLED_AWK_RUNTIME_PROFILE.manifestFingerprint}`,
 				`https://app.example.com/wasm-idle/wasm-awk/wasm_exec.js?v=${BUNDLED_AWK_RUNTIME_PROFILE.goShimReceipt.sha256}`,
-				`https://app.example.com/wasm-idle/wasm-awk/goawk.wasm.gz.bin?v=${BUNDLED_AWK_RUNTIME_PROFILE.wasmReceipt.sha256}`,
+				`https://app.example.com/wasm-idle/wasm-awk/goawk-stream.wasm.gz.bin?v=${BUNDLED_AWK_RUNTIME_PROFILE.wasmReceipt.sha256}`,
 				`https://app.example.com/wasm-idle/wasm-awk/${AWK_RUNTIME_WORKER_PATH}?v=${BUNDLED_AWK_RUNTIME_PROFILE.workerReceipt.sha256}`
 			])
 		);
@@ -197,7 +197,7 @@ describe('getAwkLanguageServer host preflight', () => {
 		handle.dispose();
 	});
 
-	it.each([AWK_RUNTIME_WORKER_PATH, 'goawk.wasm.gz.bin'] as const)(
+	it.each([AWK_RUNTIME_WORKER_PATH, 'goawk-stream.wasm.gz.bin'] as const)(
 		'rejects corrupt %s before creating the outer worker',
 		async (asset) => {
 			const corruptBytes = Uint8Array.from(awkTestAssetBytes[asset]);

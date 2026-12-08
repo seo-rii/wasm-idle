@@ -332,8 +332,13 @@ describe('GoAWK runner worker', () => {
 			uncompressedBytes: logicalWasmBytes.byteLength,
 			uncompressedSha256: sha256(logicalWasmBytes)
 		}).toEqual(manifest.assets.wasm);
-		expect(await readRuntimeFile('goawk.wasm.gz')).toEqual(storedWasmBytes);
+		const legacyWasm = await readRuntimeFile('goawk.wasm.gz');
+		expect(await readRuntimeFile('goawk.wasm.gz.bin')).toEqual(legacyWasm);
+		expect(sha256(gunzipSync(legacyWasm))).toBe(
+			'04ea6a3b3024ce6c4fd779a620eb5569a23879fb8fe2afaac87103ea7dd4b7a6'
+		);
 		expect(WASM_AWK_RUNTIME_PROFILE).toEqual({
+			wasmStoragePath: manifest.assets.wasm.path,
 			profileId: manifest.profileId,
 			goVersion: manifest.goVersion,
 			goawkVersion: manifest.goawkVersion,
@@ -469,6 +474,99 @@ describe('GoAWK runner worker', () => {
 		expect(messages.some((message) => message?.output?.includes('main=안녕'))).toBe(true);
 		expect(messages.at(-1)).toEqual({ results: true });
 	});
+
+	it.each(['v1', 'v2'])(
+		'executes the real %s Go interpreter and reads delayed UTF-8 and EOF',
+		async (version) => {
+			const legacy = version === 'v1';
+			const shim = await readRuntimeFile('wasm_exec.js');
+			const storage = legacy ? 'goawk.wasm.gz' : WASM_AWK_RUNTIME_PROFILE.wasmStoragePath;
+			const wasm = gunzipSync(await readRuntimeFile(storage));
+			const worker = new NodeWorker(
+				`
+			const { parentPort, workerData } = require('node:worker_threads');
+			globalThis.self = globalThis;
+			globalThis.postMessage = (message) => parentPort.postMessage(message);
+			globalThis.importScripts = () => (0, eval)(workerData.shim);
+			globalThis.fetch = async () => new Response(workerData.wasm);
+			const listeners = new Set();
+			globalThis.addEventListener = (name, fn) => listeners.add(fn);
+			globalThis.removeEventListener = (name, fn) => listeners.delete(fn);
+			(0, eval)(workerData.worker);
+			parentPort.on('message', (data) => {
+				const event = { data, isTrusted: true };
+				for (const listener of [...listeners]) listener(event);
+				self.onmessage(event);
+			});
+		`,
+				{
+					eval: true,
+					workerData: {
+						shim: shim.toString('utf8'),
+						wasm,
+						worker: await readFile(
+							legacy ? staticLegacyWorkerUrl : staticVerifiedWorkerUrl,
+							'utf8'
+						)
+					}
+				}
+			);
+			const code =
+				'BEGIN { print "ready"; fflush(); getline line; print length(line); getline tail; print tail; if (getline == 0) print "eof" }';
+			// Exceed GoAWK's initial byte buffer so the message reader must retain an unconsumed suffix.
+			const text = 'A'.repeat(90_000) + '\n안녕\n';
+			const ring = legacy
+				? new StaticStdinRingHost({ capacity: 100_000, maxBufferedBytes: 120_000 })
+				: undefined;
+			const output: string[] = [];
+			let sent = false;
+			try {
+				await new Promise<void>((resolve, reject) => {
+					worker.on('error', reject);
+					worker.on('message', (message) => {
+						if (message.output) output.push(message.output);
+						if (message.error) reject(new Error(message.error));
+						if (message.results) resolve();
+						if (message.type !== 'stdin-request') return;
+						if (ring) {
+							if (!sent) {
+								ring.enqueue(text);
+								ring.close();
+							}
+							ring.consumerRequestedInput();
+						} else {
+							worker.postMessage({
+								type: 'stdin-response',
+								runId: 'static-99',
+								chunk: 'stale'
+							});
+							worker.postMessage({
+								type: 'stdin-response',
+								runId: 'static-1',
+								chunk: sent ? null : text
+							});
+						}
+						sent = true;
+					});
+					const request = legacy
+						? { baseUrl: 'https://runtime.example/awk/' }
+						: appRunRequest(Uint8Array.from(shim), Uint8Array.from(wasm));
+					worker.postMessage({
+						...request,
+						code,
+						args: [],
+						stdin: undefined,
+						stdinChannel: ring?.descriptor ?? { protocol: 'wasm-idle-message-stdin' }
+					});
+				});
+				expect(output.join('')).toBe('ready\n90000\n안녕\neof\n');
+			} finally {
+				ring?.cancel();
+				await worker.terminate();
+			}
+		},
+		15_000
+	);
 
 	it('fails closed on a malformed shared stdin descriptor', async () => {
 		const messages = await runHarness({

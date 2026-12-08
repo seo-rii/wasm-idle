@@ -1,14 +1,14 @@
 {
   "format": "wasm-awk-runtime-manifest-v2",
   "runtime": "GoAWK",
-  "profileId": "goawk-v1.31.0-go1.25.3",
+  "profileId": "goawk-v1.31.0-go1.25.3-stream",
   "goVersion": "go1.25.3",
   "goawkVersion": "v1.31.0",
   "assets": {
     "worker": {
       "path": "runner-worker.v2.js",
-      "bytes": 14556,
-      "sha256": "da45c719e6e92a7ceadf79906b2ab4038b0a887532d8145cda41f4d28dcd9055"
+      "bytes": 16132,
+      "sha256": "0676ab7ef579235e08a13b863b5ea1c769bc45c408939cc57951fba023b2ea74"
     },
     "goShim": {
       "path": "wasm_exec.js",
@@ -16,12 +16,12 @@
       "sha256": "0c949f4996f9a89698e4b5c586de32249c3b69b7baadb64d220073cc04acba14"
     },
     "wasm": {
-      "path": "goawk.wasm.gz.bin",
-      "bytes": 1289352,
-      "sha256": "1e152f3ecfc0e5f66820c8e08987ab9a05d594968ac6af500e93a8a556a2d86e",
-      "uncompressedBytes": 4697052,
-      "uncompressedSha256": "04ea6a3b3024ce6c4fd779a620eb5569a23879fb8fe2afaac87103ea7dd4b7a6"
+      "path": "goawk-stream.wasm.gz.bin",
+      "bytes": 1293137,
+      "sha256": "f49ccebb2499c7fd8a25aff6e9cdc939ca0fe794bd17fa038de7020b5156df16",
+      "uncompressedBytes": 4712451,
+      "uncompressedSha256": "a9de13e0fc799dfc1f9d557c7e44b5b0fc43f65563beb763dd97f99a591d3d1f"
     }
   },
-  "fingerprint": "71633d565cd9f098cf20ec87e602b9db9910faddd0a334b32383037c0f84c27e"
+  "fingerprint": "95dcf5e7045b20d81febf1df64ab7f43a6852bd7b415e33a8901897008fec8e7"
 }

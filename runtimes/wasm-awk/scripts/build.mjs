@@ -48,25 +48,27 @@ export async function buildWasmAwkRuntime({ distDir = DEFAULT_DIST_DIR } = {}) {
 	const wasmExecPath = path.join(goRoot, 'lib', 'wasm', 'wasm_exec.js');
 	await rm(distDir, { recursive: true, force: true });
 	await mkdir(distDir, { recursive: true });
-	run(
-		'go',
-		[
-			'build',
-			'-buildvcs=false',
-			'-trimpath',
-			'-ldflags=-s -w -buildid=',
-			'-o',
-			path.join(distDir, 'goawk.wasm'),
-			'./cmd/wasm-awk'
-		],
-		{
-			env: {
-				GOOS: 'js',
-				GOARCH: 'wasm'
-			}
-		}
-	);
-	await assertWasmFile(path.join(distDir, 'goawk.wasm'));
+	for (const [filename, tags] of [
+		['goawk.wasm', []],
+		['goawk-stream.wasm', ['-tags=awk_stream']]
+	]) {
+		const output = path.join(distDir, filename);
+		run(
+			'go',
+			[
+				'build',
+				'-buildvcs=false',
+				'-trimpath',
+				'-ldflags=-s -w -buildid=',
+				...tags,
+				'-o',
+				output,
+				'./cmd/wasm-awk'
+			],
+			{ env: { GOOS: 'js', GOARCH: 'wasm' } }
+		);
+		await assertWasmFile(output);
+	}
 	await cp(wasmExecPath, path.join(distDir, 'wasm_exec.js'));
 	await writeFile(
 		path.join(distDir, 'runtime-build.json'),

@@ -400,6 +400,7 @@ export interface TclRuntimeAssetConfig {
 }
 
 export interface AwkRuntimeAssetConfig {
+	wasmStoragePath?: AwkRuntimePreflightProfile['wasmStoragePath'];
 	baseUrl?: string;
 	workerUrl?: string;
 	manifestUrl?: string;
@@ -2914,6 +2915,7 @@ export function resolveAwkRuntimeAssetConfig(
 			configured.profileId,
 			configured.goVersion,
 			configured.goawkVersion,
+			configured.wasmStoragePath,
 			configured.manifestFingerprint,
 			configured.manifestReceipt,
 			configured.workerReceipt,
@@ -2929,6 +2931,7 @@ export function resolveAwkRuntimeAssetConfig(
 				profileId: configured?.profileId?.trim(),
 				goVersion: configured?.goVersion?.trim(),
 				goawkVersion: configured?.goawkVersion?.trim(),
+				wasmStoragePath: configured?.wasmStoragePath ?? bundledProfile.wasmStoragePath,
 				manifestFingerprint: configured?.manifestFingerprint?.trim(),
 				manifestReceipt: configured?.manifestReceipt,
 				workerReceipt: configured?.workerReceipt,

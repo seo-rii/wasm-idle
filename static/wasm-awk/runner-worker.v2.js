@@ -28,14 +28,14 @@ const lspRunKeys = [
 	'stdin'
 ];
 const pinnedRuntimeProfile = Object.freeze({
-	profileId: 'goawk-v1.31.0-go1.25.3',
+	profileId: 'goawk-v1.31.0-go1.25.3-stream',
 	goShimReceipt: Object.freeze({
 		bytes: Number('16992'),
 		sha256: '0c949f4996f9a89698e4b5c586de32249c3b69b7baadb64d220073cc04acba14'
 	}),
 	logicalWasmReceipt: Object.freeze({
-		bytes: Number('4697052'),
-		sha256: '04ea6a3b3024ce6c4fd779a620eb5569a23879fb8fe2afaac87103ea7dd4b7a6'
+		bytes: Number('4712451'),
+		sha256: 'a9de13e0fc799dfc1f9d557c7e44b5b0fc43f65563beb763dd97f99a591d3d1f'
 	})
 });
 const deniedNetworkGlobals = [
@@ -122,6 +122,40 @@ function createStdinReader(stdin, channel) {
 				Atomics.wait(control, 0, write, 100);
 			}
 		}
+	};
+}
+
+// Go parks its interpreter goroutine while the browser delivers the next UTF-8 chunk.
+function createMessageReader(runId) {
+	let remaining = new Uint8Array();
+	let eof = false;
+	return (limit, complete) => {
+		const deliver = () => {
+			if (eof) return complete(null);
+			const bytes = remaining.subarray(0, limit);
+			remaining = remaining.subarray(bytes.length);
+			complete(bytes);
+		};
+		if (remaining.length || eof) {
+			deliver();
+			return;
+		}
+		const onMessage = (event) => {
+			const reply = event.data;
+			if (
+				!event.isTrusted ||
+				reply?.type !== 'stdin-response' ||
+				reply.runId !== runId ||
+				(reply.chunk !== null && typeof reply.chunk !== 'string')
+			)
+				return;
+			self.removeEventListener('message', onMessage);
+			eof = reply.chunk === null;
+			if (!eof) remaining = textEncoder.encode(reply.chunk);
+			deliver();
+		};
+		self.addEventListener('message', onMessage);
+		self.postMessage({ type: 'stdin-request' });
 	};
 }
 
@@ -408,6 +442,7 @@ async function loadRuntime(runtimePreflight) {
 }
 
 self.onmessage = async (event) => {
+	if (event.data?.type === 'stdin-response') return;
 	if (runState !== 'idle') {
 		self.postMessage({ error: 'Invalid or repeated GoAWK run request.' });
 		return;
@@ -441,15 +476,35 @@ self.onmessage = async (event) => {
 		} else {
 			stdoutSink = createOutputSink(postOutput);
 			stderrSink = createOutputSink(postOutput);
-			result = runAwk(
-				request.code,
-				createStdinReader(request.stdin, request.stdinChannel),
-				request.args,
-				{
-					stdout: (chunk) => stdoutSink.write(chunk),
-					stderr: (chunk) => stderrSink.write(chunk)
+			const sinks = {
+				stdout: (chunk) => stdoutSink.write(chunk),
+				stderr: (chunk) => stderrSink.write(chunk)
+			};
+			if (request.stdinChannel.protocol === 'wasm-idle-message-stdin') {
+				if (
+					!hasExactKeys(request.stdinChannel, ['protocol']) ||
+					typeof globalThis.wasmIdleRunAwkAsync !== 'function'
+				) {
+					throw new Error('GoAWK message stdin is unavailable for this runtime.');
 				}
-			);
+				const read = createMessageReader(request.runId);
+				result = await new Promise((resolve) => {
+					globalThis.wasmIdleRunAwkAsync(
+						request.code,
+						read,
+						request.args,
+						sinks,
+						resolve
+					);
+				});
+			} else {
+				result = runAwk(
+					request.code,
+					createStdinReader(request.stdin, request.stdinChannel),
+					request.args,
+					sinks
+				);
+			}
 			stdoutSink.finish();
 			stderrSink.finish();
 		}
