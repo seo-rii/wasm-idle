@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { createCoreSourceAliasMap } from '../../scripts/core-source-aliases.mjs';
 
 const directory = dirname(fileURLToPath(import.meta.url)), root = resolve(directory, '../..');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -15,7 +16,6 @@ export async function buildWorkbenchModules(options) {
   const resources = new Map(), sourceHashes = {};
   if (options.sdkImportURL !== undefined && !/^(?:\/sdk\/sha256-[a-f0-9]{64}|\.\/sdk)\/index\.mjs$/u.test(options.sdkImportURL)) throw new Error('Only an explicit pinned SDK package or relative immutable SDK module can be imported');
   const aliases = Object.fromEntries([
-    ['@wasm-idle/core', 'packages/core/src/index.ts'],
     ['@wasm-idle/llvm-core/tool-host', 'packages/llvm-core/runtime/clang/src/tool-host.ts'],
     ['@wasm-idle/container', 'packages/container/src/index.ts'],
     ['@wasm-idle/container/adapters/wasix', 'packages/container/src/adapters/wasix/index.ts'],
@@ -28,7 +28,7 @@ export async function buildWorkbenchModules(options) {
   ].map(([name, path]) => [name, resolve(root, path)]));
   const output = await build({ absWorkingDir: root, entryPoints: { main: resolve(directory, 'main.mjs'), owner: options.ownerEntry, 'live-worker': resolve(root, 'packages/container/src/adapters/wasi-live/worker.ts'), ...options.entries },
     outdir: resolve(directory, '.build'), outExtension: { '.js': '.mjs' }, bundle: true, format: 'esm', platform: 'browser', target: 'es2022', write: false, metafile: true,
-    alias: { ...aliases, ...options.alias }, define: { __CONTAINER_WORKBENCH_PROFILE__: JSON.stringify(options.profile), ...options.define }, logLevel: 'silent',
+    alias: { ...createCoreSourceAliasMap(root), ...aliases, ...options.alias }, define: { __CONTAINER_WORKBENCH_PROFILE__: JSON.stringify(options.profile), ...options.define }, logLevel: 'silent',
     plugins: [{ name: 'record-example-source-bytes', setup(builder) {
       if (options.sdkImportURL) builder.onResolve({ filter: /^@wasm-idle\/pinned-wasix-sdk$/ }, () => ({ path: options.sdkImportURL, external: true }));
       builder.onLoad({ filter: /\.[cm]?[jt]s$/ }, async ({ path }) => {

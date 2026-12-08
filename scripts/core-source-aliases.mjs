@@ -13,12 +13,18 @@ const publicSourceModules = {
 
 /** @param {string} root */
 export function createCoreSourceAliasMap(root) {
-	return Object.fromEntries(
-		Object.entries(publicSourceModules).map(([specifier, name]) => [
-			specifier,
-			path.join(root, 'packages/core/src', `${name}.ts`)
-		])
-	);
+	return {
+		'@wasm-idle/llvm-core/clang/jspi': path.join(
+			root,
+			'packages/llvm-core/runtime/clang/src/jspi.ts'
+		),
+		...Object.fromEntries(
+			Object.entries(publicSourceModules).map(([specifier, name]) => [
+				specifier,
+				path.join(root, 'packages/core/src', `${name}.ts`)
+			])
+		)
+	};
 }
 
 /** @param {string} root */
