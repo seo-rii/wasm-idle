@@ -257,7 +257,10 @@ self.onmessage = async ({ data }) => {
 			pending.push(chunk);
 			if (chunk.includes(10) || pending.length > 64) flush();
 		};
-		const readStdin = grainStdin(data.stdin, data.stdinChannel);
+		const messageStdin = data.stdinChannel?.protocol === 'wasm-idle-message-stdin'
+			? self.createStaticWasiStdin(data.runId, flush)
+			: undefined;
+		const readStdin = messageStdin ? undefined : grainStdin(data.stdin, data.stdinChannel);
 		const wasi = createGrainWasi({
 			args: data.args || [],
 			readStdin(maxLength) {
@@ -271,6 +274,7 @@ self.onmessage = async ({ data }) => {
 			}
 		});
 		const imports = wasi.imports(module);
+		messageStdin?.install(imports, () => instance.exports.memory);
 		phase = 'execute';
 		self.postMessage({ type: 'execution-ready' });
 		const instance = await WebAssembly.instantiate(module, imports);
@@ -279,7 +283,8 @@ self.onmessage = async ({ data }) => {
 		try {
 			if (typeof instance.exports._start !== 'function')
 				throw new Error('Grain program does not export _start');
-			instance.exports._start();
+			if (messageStdin) await messageStdin.start(instance.exports._start);
+			else instance.exports._start();
 		} catch (error) {
 			const exitStatus = wasi.exitStatus(error);
 			if (exitStatus === null) throw error;

@@ -1,3 +1,4 @@
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 import { resolveGrainBaseUrl } from '$lib/playground/assets';
 import { StaticWorkerRuntimeSandbox } from '$lib/playground/staticWorkerRuntime';
 import {
@@ -83,6 +84,7 @@ class Grain extends StaticWorkerRuntimeSandbox {
 			runtimePreflightDelivery: 'transfer-owned',
 			stdin: {
 				mode: 'streaming',
+				useMessageStdin: supportsJspi,
 				sourceHintPattern: /\bFile\.(?:fdRead|stdin)\b|"wasi\/file"/u
 			},
 			inlineVerifiedWorker: true,

@@ -100,7 +100,7 @@ export type StaticWorkerRuntimeStdin =
 			readonly mode: 'streaming';
 			readonly sourceHintPattern: RegExp;
 			/** A JSPI-capable worker can receive input directly over postMessage. */
-			readonly useMessageStdin?: () => boolean;
+			readonly useMessageStdin?: (workerReceipt: StaticWorkerReceipt | null) => boolean;
 	  };
 
 export interface StaticWorkerRuntimeConfig {
@@ -468,7 +468,7 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 
 	get stdinMode(): RuntimeStdinMode {
 		if (this.config.stdin.mode !== 'streaming') return this.config.stdin.mode;
-		return this.config.stdin.useMessageStdin?.() ||
+		return this.config.stdin.useMessageStdin?.(this.workerReceipt) ||
 			syncChannelAvailable() ||
 			supportsStdinRing()
 			? 'streaming'
@@ -2432,7 +2432,7 @@ self.postMessage = (message, transferOrOptions) => {
 					);
 					if (
 						this.config.stdin.mode === 'streaming' &&
-						this.config.stdin.useMessageStdin?.()
+						this.config.stdin.useMessageStdin?.(this.workerReceipt)
 					) {
 						stdinRing = new StaticPullStdinHost(
 							{ protocol: 'wasm-idle-message-stdin' },

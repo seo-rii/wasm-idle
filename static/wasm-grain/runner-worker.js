@@ -1,3 +1,5 @@
+(()=>{var y=class{constructor(e){this.readInput=e}readInput;bytes=new Uint8Array(0);offset=0;eof=!1;accept(e){if(e===null){this.eof=!0;return}this.bytes=typeof e=="string"?new TextEncoder().encode(e):new Uint8Array(e),this.offset=0}read(e,f=!0){if(e===0)return new Uint8Array(0);for(;!this.eof&&this.offset>=this.bytes.length;){let n=this.readInput?.()??null;if(n!==null&&typeof n=="object"&&"then"in n){if(!f)throw Promise.resolve(n).catch(()=>{}),new Error("Asynchronous stdin requires WebAssembly JSPI.");return Promise.resolve(n).then(t=>(this.accept(t),this.read(e)))}this.accept(n)}let i=this.bytes.subarray(this.offset,this.offset+e);return this.offset+=i.byteLength,i}readIovecs(e,f,i,n){let t=new DataView(e.buffer),r=[],p=0;for(let o=0;o<i>>>0;++o){let a=(f>>>0)+8*o,s=t.getUint32(a,!0),l=t.getUint32(a+4,!0);l>0&&(r.push({address:s,length:l}),p+=l)}let d=o=>{let a=new Uint8Array(e.buffer),s=0;for(let{address:l,length:g}of r){if(s===o.length)break;let m=o.subarray(s,s+g);a.set(m,l),s+=m.byteLength}return new DataView(a.buffer).setUint32(n>>>0,s,!0),0},c=this.read(p);return c instanceof Promise?c.then(d):d(c)}};function b(){if(typeof WebAssembly>"u")return;let u=WebAssembly;if(typeof u.Suspending=="function"&&typeof u.promising=="function")return u}function h(u,e){let f=b();if(!f||typeof u!="string")throw new Error("Message stdin requires WebAssembly JSPI and a run ID.");let i,n=new y(()=>new Promise(t=>{i=t,e?.(),self.postMessage({type:"stdin-request",runId:u})}));return self.addEventListener("message",t=>{let{data:r}=t;if(!t.isTrusted||r?.type!=="stdin-response"||r.runId!==u||!i||r.chunk!==null&&typeof r.chunk!="string")return;let p=i;i=void 0,p(r.chunk)}),{install(t,r){for(let p of Object.values(t)){let d=p.fd_read;typeof d=="function"&&(p.fd_read=new f.Suspending((c,o,a,s)=>c===0?n.readIovecs(r(),o,a,s):d(c,o,a,s)))}},start:t=>f.promising(t)()}}self.createStaticWasiStdin=h;})();
+
 // Host services for the upstream js_of_ocaml Grain compiler and the WASI programs it emits.
 // scripts/sync-wasm-grain.mjs inlines this file (without `export`) into the runner worker and
 // also uses it in Node to precompile the bundled standard library with the same host.
@@ -746,7 +748,10 @@ self.onmessage = async ({ data }) => {
 			pending.push(chunk);
 			if (chunk.includes(10) || pending.length > 64) flush();
 		};
-		const readStdin = grainStdin(data.stdin, data.stdinChannel);
+		const messageStdin = data.stdinChannel?.protocol === 'wasm-idle-message-stdin'
+			? self.createStaticWasiStdin(data.runId, flush)
+			: undefined;
+		const readStdin = messageStdin ? undefined : grainStdin(data.stdin, data.stdinChannel);
 		const wasi = createGrainWasi({
 			args: data.args || [],
 			readStdin(maxLength) {
@@ -760,6 +765,7 @@ self.onmessage = async ({ data }) => {
 			}
 		});
 		const imports = wasi.imports(module);
+		messageStdin?.install(imports, () => instance.exports.memory);
 		phase = 'execute';
 		self.postMessage({ type: 'execution-ready' });
 		const instance = await WebAssembly.instantiate(module, imports);
@@ -768,7 +774,8 @@ self.onmessage = async ({ data }) => {
 		try {
 			if (typeof instance.exports._start !== 'function')
 				throw new Error('Grain program does not export _start');
-			instance.exports._start();
+			if (messageStdin) await messageStdin.start(instance.exports._start);
+			else instance.exports._start();
 		} catch (error) {
 			const exitStatus = wasi.exitStatus(error);
 			if (exitStatus === null) throw error;
