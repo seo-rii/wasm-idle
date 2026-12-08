@@ -148,6 +148,7 @@ async function preloadClangdAssets(
 					? { clangdWasmGz: wasm.compressed }
 					: {
 							clangdModule: wasm.module,
+							...(wasm.privateMemory ? { clangdPrivateMemory: true } : {}),
 							clangdWasmBytes: wasm.bytes,
 							clangdWasmSha256: wasm.sha256
 						}),

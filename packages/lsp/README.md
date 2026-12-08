@@ -35,7 +35,11 @@ In particular:
 - Java uses upstream javacs and the OpenJDK compiler compiled with TeaVM, in a dedicated worker.
   Deploy the verified producer assets separately and pass `java.baseUrl`; `rootUrl` resolves them
   under `wasm-java-lsp/`. The Java execution runtime has a separate asset configuration.
-- Clangd and other compiler-backed language servers use their corresponding runtime asset config.
+- The pinned LLVM 22 clangd runs on ordinary Wasm memory in non-isolated contexts. It runs
+  requests on the worker thread, suspends on JSON-RPC input with JSPI when available, and
+  uses its embedded Asyncify fallback on older engines. The isolated profile also supports
+  background indexing and filesystem compilation databases. Both profiles use workspace
+  headers and the editor's per-language compile flags.
 
 Clangd and Python deliberately have no document-relative fallback. Supply their individual asset
 configuration or one explicit deployment root before creating the provider:

@@ -111,6 +111,7 @@ interface MonacoTestGlobal {
 
 const diagnosticSelector = '.squiggly-error, .squiggly-warning, .squiggly-info';
 const browserTimeoutMs = Number(process.env.WASM_IDLE_LSP_BROWSER_TIMEOUT_MS || '180000');
+const isolated = process.env.WASM_IDLE_LSP_BROWSER_ISOLATED !== '0';
 const suiteTimeoutMs = Number(process.env.WASM_IDLE_LSP_BROWSER_SUITE_TIMEOUT_MS || '1800000');
 const rustExecutableGraphModules = Object.entries(WASM_RUST_EXECUTABLE_GRAPH_PROFILE.modules);
 const rustExecutableStoragePathnames = rustExecutableGraphModules.map(
@@ -1045,6 +1046,13 @@ async function waitForPreparedPage(page: Page, browserUrl: string) {
 						violation.blockedUri === 'eval' && violation.disposition === 'enforce'
 				)
 			).toBe(true);
+		}
+		if (!isolated) {
+			expect(
+				await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
+			).toEqual([false, 'undefined']);
+			await waitForEditorWorkspace(page);
+			return;
 		}
 		const ready = await page
 			.evaluate(
@@ -2452,9 +2460,10 @@ describe('Monaco LSP browser integration', () => {
 								? {
 										origin: new URL(configuredBrowserUrl).origin,
 										basePath: new URL(configuredBrowserUrl).pathname,
+										isolated,
 										serverMode
 									}
-								: { origin: 'http://localhost:4593', serverMode }
+								: { origin: 'http://127.0.0.1:4593', serverMode, isolated }
 						);
 				const browser = await chromium.launch({
 					headless: true,

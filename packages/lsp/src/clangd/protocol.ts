@@ -10,6 +10,7 @@ export interface ClangdPreloadedAssets {
 	clangdWasmIntegrity?: RuntimeAssetIntegrityEntry;
 	/** Only supplied after both transport and logical integrity gates have passed. */
 	clangdModule?: WebAssembly.Module;
+	clangdPrivateMemory?: boolean;
 	clangdWasmBytes?: number;
 	clangdWasmSha256?: string;
 	clangdHeaders?: ClangdHeaderAsset;
