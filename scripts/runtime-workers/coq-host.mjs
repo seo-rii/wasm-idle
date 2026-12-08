@@ -1,3 +1,5 @@
+import { requestStdinChunk } from './pull-stdin.mjs';
+
 /** Host I/O for the unchanged jsCoq kernel; this module never parses Coq source. */
 export function coqWorkspacePath(value) {
 	if (
@@ -39,12 +41,20 @@ export function coqPpText(message, state = { vertical: false }) {
 }
 
 /** Read bytes unchanged until EOF: only the real Coq Load command parses the input. */
-export function readCoqCommandInput(channel, maxBytes, notify) {
-	const reader = channel?.reader ?? createCoqRingReader(channel, notify);
+export async function readCoqCommandInput(channel, maxBytes, notify, runId) {
+	const reader =
+		channel?.protocol === 'wasm-idle-message-stdin'
+			? {
+					read: async () => {
+						const text = await requestStdinChunk(runId, notify);
+						return text === null ? new Uint8Array() : new TextEncoder().encode(text);
+					}
+				}
+			: (channel?.reader ?? createCoqRingReader(channel, notify));
 	const chunks = [];
 	let length = 0;
 	for (;;) {
-		const chunk = reader.read(65536);
+		const chunk = await reader.read(65536);
 		if (!chunk.length) break;
 		length += chunk.length;
 		if (length > maxBytes)

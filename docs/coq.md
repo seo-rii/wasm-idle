@@ -24,8 +24,10 @@ bytes. Diagnostic paths are mapped back to the user file name. Explicitly select
 Coq `.v` files work directly.
 
 Standard input is a **Coq command stream**, as with commands supplied after a
-loaded source file to `coqtop`. Source results appear first. Buffered or delayed
-stdin is collected unchanged until EOF, then passed to a second native `Load` in
+loaded source file to `coqtop`. Source results appear first. The worker requests input directly
+from the document with ordinary messages, including on browsers without JSPI or
+cross-origin isolation. It collects input until EOF, then passes the unchanged bytes to
+a second native `Load` in
 the same proof state. Definitions from the source are available to those commands.
 For example, source `Definition answer := 42.` and stdin `Check answer. Compute
 answer.` print its type and computed value. Periods in comments and strings,

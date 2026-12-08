@@ -24,10 +24,10 @@ export const COQ_PROFILE = {
 	}
 } as const;
 export const COQ_WORKER_RECEIPT = {
-	bytes: 26738,
-	sha256: '3db47fc3803b7c1a2fb849d4325b8b99f3099f87cca6f3a92363b7ca97f5267b'
+	bytes: 27697,
+	sha256: '6ce1ac97d7cc50b80cac6f6759217b278b947a59ab2e04ad1cb121905d154fb8'
 } as const;
 export const COQ_MANIFEST_RECEIPT = {
 	bytes: 6434,
-	sha256: '3cb9f7338a8e1b4d68ddac150680c351ee2ea91f7c74e4077049f982b2e5e2f7'
+	sha256: '78f0a721a6485cf05eb987b16f1531ed8d095161cbdd0849d3ea320d06e0528c'
 } as const;

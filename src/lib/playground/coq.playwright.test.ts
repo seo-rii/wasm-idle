@@ -8,7 +8,8 @@ import { compressStaticRuntimeAssets } from '../../../scripts/compress-static-ru
 import { startBrowserPreviewServer } from '../../../scripts/browser-preview-server.mjs';
 import { addBrowserTestCookies } from '../../../scripts/browser-test-cookies.mjs';
 import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-lib.mjs';
-import { prepareContainerRuntimePage } from '../../../scripts/container-runtime-browser-observer.mjs';
+import { disableBrowserPrewarm } from '../../../scripts/browser-test-prewarm.mjs';
+import { isStdinEditorReady } from '../../../scripts/stdin-browser-probe-lib.mjs';
 import { editorDefaults } from '../../routes/editor-defaults';
 
 const enabled = process.env.WASM_IDLE_RUN_REAL_BROWSER_COQ === '1';
@@ -23,7 +24,8 @@ describe.skipIf(!enabled)('real Coq browser kernel', () => {
 		productionFiles = new Set(await readdir(path.join(productionRoot, 'wasm-coq')));
 		server = await startBrowserPreviewServer({
 			origin: 'http://127.0.0.1:5087',
-			serverMode: 'dev'
+			serverMode: 'dev',
+			isolated: false
 		});
 		browser = await chromium.launch({
 			headless: true,
@@ -55,7 +57,7 @@ describe.skipIf(!enabled)('real Coq browser kernel', () => {
 		'uses genuine proofs, source and EOF command streams, imports, errors, quotas and recovery',
 		{ timeout: 240000, meta: browserMeta },
 		async () => {
-			const context = await browser.newContext();
+			const context = await browser.newContext({ serviceWorkers: 'block' });
 			await useProductionAssets(context);
 			await addBrowserTestCookies(context, server.browserUrl);
 			const page = await context.newPage();
@@ -65,11 +67,7 @@ describe.skipIf(!enabled)('real Coq browser kernel', () => {
 				await context.route(url, (route) =>
 					route.fulfill({
 						contentType: 'text/html',
-						body: '<!doctype html><title>Coq consumer</title>',
-						headers: {
-							'Cross-Origin-Opener-Policy': 'same-origin',
-							'Cross-Origin-Embedder-Policy': 'require-corp'
-						}
+						body: '<!doctype html><title>Coq consumer</title>'
 					})
 				);
 				await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -220,7 +218,7 @@ describe.skipIf(!enabled)('real Coq browser kernel', () => {
 					}
 				}, base);
 				process.stdout.write('Coq browser acceptance: ' + JSON.stringify(results) + '\n');
-				expect(results.isolated).toBe(true);
+				expect(results.isolated).toBe(false);
 				expect(results.controlled).toBe(false);
 				expect(results.proof).toMatchObject({ value: true });
 				expect(results.proof.output).toContain('42');
@@ -282,13 +280,18 @@ describe.skipIf(!enabled)('real Coq browser kernel', () => {
 		'runs the registered default from the selector and executes delayed terminal commands at EOF',
 		{ timeout: 240000, meta: browserMeta },
 		async () => {
-			const context = await browser.newContext();
+			const context = await browser.newContext({ serviceWorkers: 'block' });
+			await disableBrowserPrewarm(context);
 			await useProductionAssets(context);
 			await addBrowserTestCookies(context, server.browserUrl);
 			const page = await context.newPage();
 			page.setDefaultTimeout(90000);
 			try {
-				await prepareContainerRuntimePage(page, server.browserUrl);
+				await page.goto(server.browserUrl, { waitUntil: 'domcontentloaded' });
+				await page.waitForFunction(isStdinEditorReady);
+				expect(
+					await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
+				).toEqual([false, 'undefined']);
 				await page.locator('#language-select').selectOption('COQ');
 				await page.waitForFunction(() =>
 					(window as any).__wasmIdleDebug.getEditorValue().includes('Definition twice')

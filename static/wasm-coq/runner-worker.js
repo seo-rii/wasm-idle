@@ -477,6 +477,26 @@
     return files;
   }
 
+  // scripts/runtime-workers/pull-stdin.mjs
+  function requestStdinChunk(runId, notify) {
+    return new Promise((resolve) => {
+      const onMessage = (event) => {
+        const message = event.data;
+        if (!event.isTrusted || message?.type !== "stdin-response" || message.runId !== runId || message.chunk !== null && typeof message.chunk !== "string")
+          return;
+        self.removeEventListener("message", onMessage);
+        resolve(message.chunk);
+      };
+      self.addEventListener("message", onMessage);
+      try {
+        notify();
+      } catch (error) {
+        self.removeEventListener("message", onMessage);
+        throw error;
+      }
+    });
+  }
+
   // scripts/runtime-workers/coq-host.mjs
   function coqWorkspacePath(value) {
     if (typeof value !== "string" || !value || /[\\\0]/u.test(value) || value.startsWith("/") || value.split("/").some((part) => !part || part === "." || part === ".."))
@@ -506,12 +526,17 @@
         throw new Error("Unknown Coq pretty-print protocol element");
     }
   }
-  function readCoqCommandInput(channel, maxBytes, notify) {
-    const reader = channel?.reader ?? createCoqRingReader(channel, notify);
+  async function readCoqCommandInput(channel, maxBytes, notify, runId) {
+    const reader = channel?.protocol === "wasm-idle-message-stdin" ? {
+      read: async () => {
+        const text = await requestStdinChunk(runId, notify);
+        return text === null ? new Uint8Array() : new TextEncoder().encode(text);
+      }
+    } : channel?.reader ?? createCoqRingReader(channel, notify);
     const chunks = [];
     let length = 0;
     for (; ; ) {
-      const chunk = reader.read(65536);
+      const chunk = await reader.read(65536);
       if (!chunk.length) break;
       length += chunk.length;
       if (length > maxBytes)
@@ -763,10 +788,11 @@
       phase = "execute";
       publish({ type: "execution-ready" });
       loadFile(coqWorkspacePath(activePath));
-      const input = data.stdinChannel ? readCoqCommandInput(
+      const input = data.stdinChannel ? await readCoqCommandInput(
         data.stdinChannel,
         limits.maxWorkspaceBytes - fs.usage(),
-        () => publish({ type: "stdin-request" })
+        () => publish({ type: "stdin-request" }),
+        data.runId
       ) : new TextEncoder().encode(data.stdin || "");
       fs.check(fs.usage() + input.length);
       if (input.length) {
