@@ -73,7 +73,7 @@ let initializeParams: any;
 let initializeId: string | number | undefined;
 let active: Document | undefined;
 let generation = 0;
-const pending = new Set<string | number>();
+const pending = new Map<string | number, { request: Rpc; version: number } | undefined>();
 const futureDiagnostics = new Map<string | number, Rpc>();
 const early: Rpc[] = [];
 const serverRequests = new Map<string, string | number>();
@@ -84,7 +84,7 @@ function cancelPending(message: string, cancelEarly = false) {
 		error(initializeId, -32603, message);
 		initializeId = undefined;
 	}
-	for (const id of pending) error(id, -32801, message);
+	for (const id of pending.keys()) error(id, -32801, message);
 	pending.clear();
 	futureDiagnostics.clear();
 	if (cancelEarly)
@@ -211,7 +211,7 @@ function fileOutput(message: Rpc) {
 	}
 }
 
-async function openDocument(document: Document) {
+async function openDocument(document: Document, importRestart = false) {
 	if (!initializeParams)
 		throw new Error('Lean LSP must be initialized before opening a document.');
 	const uri = new URL(document.uri);
@@ -223,6 +223,19 @@ async function openDocument(document: Document) {
 		document.text.length > 8 * 1024 ** 2
 	)
 		throw new Error('Lean LSP requires a local .lean document of at most 8 MiB.');
+	// FileWorker can publish the edited version's diagnostics just before requesting a
+	// restart. A client may already have queried that version on the retiring process.
+	if (importRestart) {
+		for (const [id, entry] of pending) {
+			const request =
+				futureDiagnostics.get(id) ??
+				(entry?.version === document.version ? entry.request : undefined);
+			if (request && early.length < 128) {
+				early.push(request);
+				pending.delete(id);
+			}
+		}
+	}
 	cancelPending('Lean document process was replaced.');
 	fileProcess?.dispose();
 	serverRequests.clear();
@@ -241,7 +254,7 @@ async function openDocument(document: Document) {
 			if (code === 2 && active) {
 				// The original FileWorker requests this restart when imports/header state changes.
 				// Hold client traffic until initialize and didOpen are queued for the new process.
-				const restart = openDocument(active);
+				const restart = openDocument(active, true);
 				restarting = restart;
 				void restart.catch(fail).finally(() => {
 					if (restarting === restart) restarting = undefined;
@@ -339,11 +352,25 @@ function forward(message: Rpc) {
 			);
 			return;
 		}
-		pending.add(message.id);
+		pending.set(message.id, undefined);
 		futureDiagnostics.set(message.id, message);
 		return;
 	}
-	if (message.id !== undefined) pending.add(message.id);
+	if (message.method === '$/cancelRequest' && pending.has(message.params?.id))
+		pending.set(message.params.id, undefined);
+	if (message.id !== undefined) {
+		const documentRead =
+			active &&
+			pending.size < 128 &&
+			message.method?.startsWith('textDocument/') &&
+			(message.params?.textDocument?.uri === active.uri ||
+				(message.method === 'textDocument/waitForDiagnostics' &&
+					message.params?.uri === active.uri));
+		pending.set(
+			message.id,
+			documentRead ? { request: message, version: active!.version } : undefined
+		);
+	}
 	fileProcess.send(message);
 }
 

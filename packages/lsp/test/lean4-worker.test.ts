@@ -142,6 +142,15 @@ describe('Lean process lifecycle', () => {
 
 	it('keeps requests and edits behind initialize/didOpen during an import restart', async () => {
 		const first = await open();
+		const hoverBeforeExit = {
+			jsonrpc: '2.0',
+			id: 40,
+			method: 'textDocument/hover',
+			params: { textDocument: { uri } }
+		};
+		send(hoverBeforeExit);
+		await tick();
+		expect(read(first)).toEqual([hoverBeforeExit]);
 		event(first, { exit: 2 });
 		await tick();
 		const restarted = latest();
@@ -169,9 +178,12 @@ describe('Lean process lifecycle', () => {
 			'initialize',
 			'textDocument/didOpen',
 			'textDocument/hover',
+			'textDocument/hover',
 			'textDocument/didChange'
 		]);
 		expect(messages[1].params.textDocument).toEqual(document);
+		expect(messages[2]).toEqual(hoverBeforeExit);
+		expect(posted.find((m) => m.id === 40)?.error).toBeUndefined();
 	});
 
 	it.each(['runtime', 'pthread'])(
