@@ -58,7 +58,11 @@ export type ContainerWorkerRequest = {
 	channel: string;
 	id: number;
 } & (
-	| { type: 'init'; settings: ContainerWorkerInitialization }
+	| {
+			type: 'init';
+			settings: ContainerWorkerInitialization;
+			syncIO?: import('../playground/syncWorkerChannel.js').SyncWorkerRelay;
+	  }
 	| { type: 'call'; method: string; args: unknown[] }
 	| { type: 'cancel' }
 );

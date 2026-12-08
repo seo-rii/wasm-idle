@@ -12,6 +12,7 @@ import { ScriptExitError } from './executionObservation';
 import { resolveRuntimeAssetConfig, type PlaygroundRuntimeAssets } from '$lib/playground/assets';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	prepareStdinBuffer,
 	bufferedSequence,
 	flushBufferedEof,
 	flushQueuedStdin,
@@ -935,7 +936,7 @@ class Python implements Sandbox {
 					code,
 					prepare,
 					language: this.workerLanguage,
-					buffer: this.buffer,
+					buffer: prepareStdinBuffer(this.buffer),
 					debugBuffer: this.debugBuffer,
 					watchBuffer: this.watchBuffer,
 					...(debugChannel ? { debugPort: debugChannel.port2 } : {}),

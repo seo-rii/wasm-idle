@@ -102,7 +102,7 @@ function waitForBufferedStdin(control) {
 	}
 }
 
-function createStdinReader(buffer, initialStdin, log) {
+function createStdinReader(buffer, initialStdin, log, channel) {
 	const chunks = [];
 	if (typeof initialStdin === 'string') chunks.push(initialStdin);
 	let currentBytes = new Uint8Array();
@@ -119,7 +119,22 @@ function createStdinReader(buffer, initialStdin, log) {
 				return null;
 			} else if (control) {
 				currentRun?.terminal.flushPrompt();
-				const chunk = waitForBufferedStdin(control);
+				let chunk;
+				if (channel) {
+					self.postMessage({ buffer: true });
+					for (;;) {
+						const request = new XMLHttpRequest();
+						request.open('POST', channel, false);
+						request.send();
+						if (request.getResponseHeader('X-Wasm-Idle-IO') !== '1') throw new Error('Octave input channel unavailable');
+						if (request.status === 204) continue;
+						if (request.status !== 200 && request.status !== 410) throw new Error('Octave input read failed');
+						chunk = request.status === 410 ? null : JSON.parse(request.responseText);
+						break;
+					}
+				} else {
+					chunk = waitForBufferedStdin(control);
+				}
 				if (log) {
 					console.log(
 						chunk == null
@@ -337,7 +352,7 @@ self.onmessage = async (event) => {
 				if (isKnownOctaveShutdownError(message)) return;
 				outputLine(message);
 			},
-			stdin: createStdinReader(buffer, stdin, log),
+			stdin: createStdinReader(buffer, stdin, log, event.data.stdinChannel),
 			onRuntimeInitialized() {
 				postMessage({
 					progress: {

@@ -22,6 +22,7 @@ import { createWasmIdleSharedBuffer } from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerInputReady } from '$lib/playground/workerProgress';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -679,7 +680,7 @@ class Cobol implements Sandbox {
 					worker.postMessage({
 						code,
 						prepare,
-						buffer: this.buffer,
+						buffer: prepareStdinBuffer(this.buffer),
 						stdin,
 						log,
 						compileArgs,

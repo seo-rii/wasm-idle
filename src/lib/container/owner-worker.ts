@@ -1,3 +1,4 @@
+import { acceptSyncWorkerRelay } from '../playground/syncWorkerChannel.js';
 import { ContainerError, createContainer, type Container } from '@wasm-idle/container';
 import { installWasixWorkerGroup } from '@wasm-idle/container/adapters/wasix';
 import type { ProgressLike, WorkspaceFile } from '@wasm-idle/core';
@@ -605,6 +606,7 @@ export function serveContainerWorker(options: ContainerWorkerOptions): {
 			return;
 		if (request.type === 'init') {
 			if (initialized) return;
+			if (request.syncIO) acceptSyncWorkerRelay(request.syncIO);
 			initialized = true;
 			channel = request.channel;
 			void initialize(request.settings).then(

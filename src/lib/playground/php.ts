@@ -6,6 +6,7 @@ import {
 } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -650,7 +651,7 @@ class Php implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: this.buffer,
+					buffer: prepareStdinBuffer(this.buffer),
 					args: request.programArgs,
 					stdin: request.stdin,
 					activePath: request.activePath,

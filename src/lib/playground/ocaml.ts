@@ -11,6 +11,7 @@ import {
 } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -955,7 +956,7 @@ class Ocaml implements Sandbox {
 						target,
 						wasmBinaryenMode,
 						log: _log,
-						buffer,
+						buffer: prepareStdinBuffer(buffer),
 						stdin,
 						activePath: workspace.activePath,
 						workspaceFiles: workspace.workspaceFiles

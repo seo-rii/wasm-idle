@@ -23,7 +23,7 @@ function createState() {
 	};
 }
 const realm = globalThis as typeof globalThis & { [stateKey]?: ReturnType<typeof createState> };
-const state = realm[stateKey] ??= createState();
+const state = (realm[stateKey] ??= createState());
 const { channels, bufferOwners, ownerPorts, listeners, NativeXHR } = state;
 
 function setEndpoint(next?: string) {
@@ -40,12 +40,15 @@ export const syncChannelStatus = {
 	subscribe(listener: (ready: boolean) => void) {
 		listeners.add(listener);
 		listener(syncChannelAvailable());
-		return () => { listeners.delete(listener); };
+		return () => {
+			listeners.delete(listener);
+		};
 	}
 };
 
 function receiveRead(event: MessageEvent) {
-	if (event.data?.type !== readRequest || event.source !== navigator.serviceWorker.controller) return;
+	if (event.data?.type !== readRequest || event.source !== navigator.serviceWorker.controller)
+		return;
 	const port = event.ports[0];
 	if (!port) return;
 	const owner = new URL(event.data.url).searchParams.get('owner');
@@ -59,7 +62,10 @@ function receiveRead(event: MessageEvent) {
 
 function answerRead(data: { url: string; poll: boolean }, port: MessagePort) {
 	const channel = channels.get(data.url);
-	const send = (reply: Reply) => { port.postMessage(reply); port.close(); };
+	const send = (reply: Reply) => {
+		port.postMessage(reply);
+		port.close();
+	};
 	if (!channel) return send({ status: 410 });
 	const value = channel.queued.shift();
 	if (value !== undefined) return send({ status: 200, value });
@@ -76,7 +82,12 @@ function answerRead(data: { url: string; poll: boolean }, port: MessagePort) {
 	};
 }
 
-if (!state.connected && typeof window !== 'undefined' && typeof navigator !== 'undefined' && navigator.serviceWorker) {
+if (
+	!state.connected &&
+	typeof window !== 'undefined' &&
+	typeof navigator !== 'undefined' &&
+	navigator.serviceWorker
+) {
 	state.connected = true;
 	const container = navigator.serviceWorker;
 	container.addEventListener('message', receiveRead);
@@ -202,11 +213,14 @@ export function readSyncChannel(url: string, blocking = true): string | null {
 		request.open('POST', address.href, false);
 		request.send();
 		if (request.getResponseHeader('X-Wasm-Idle-IO') !== '1') {
-			throw new Error(`Worker input requires the active wasm-idle service worker (HTTP ${request.status})`);
+			throw new Error(
+				`Worker input requires the active wasm-idle service worker (HTTP ${request.status})`
+			);
 		}
 		if (request.status === 200) return JSON.parse(request.responseText) as string;
 		if (request.status === 410) return null;
-		if (request.status !== 204) throw new Error(`Worker input read failed (HTTP ${request.status})`);
+		if (request.status !== 204)
+			throw new Error(`Worker input read failed (HTTP ${request.status})`);
 		if (!blocking) return '';
 	}
 }

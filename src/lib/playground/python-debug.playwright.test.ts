@@ -566,17 +566,17 @@ try {
 		await waitForCompletion("b'abc'", []);
 	});
 
-	it.skipIf(!isolated)('reads live input through native descriptor zero on an isolated page', browserTestOptions, async () => {
+	it('reads live input through native descriptor zero in both isolation modes', browserTestOptions, async () => {
 		await page.evaluate(() => globalThis.__pythonDebugFixture.start(
 			'import os\nprint("ready", flush=True)\nprint(os.read(0,2) + open(0,"rb",closefd=False).read())', []
 		));
 		await page.waitForFunction(() => globalThis.__pythonDebugFixture.output.includes('ready'));
 		await page.evaluate(() => {
 			const python = globalThis.__pythonDebugFixture.python;
-			python.write('abc');
+			python.write('\ufeffabc');
 			python.eof();
 		});
-		await waitForCompletion("ready\nb'abc'", []);
+		await waitForCompletion("ready\nb'\\xef\\xbb\\xbfabc'", []);
 	});
 
 	it('cancels a paused program after inspecting its locals', browserTestOptions, async () => {

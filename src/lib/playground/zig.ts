@@ -28,6 +28,7 @@ import {
 } from '@wasm-idle/core';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -804,7 +805,7 @@ class Zig extends CompiledLldbSandbox implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: this.buffer,
+					buffer: prepareStdinBuffer(this.buffer),
 					args: programArgs,
 					compileArgs,
 					stdin,

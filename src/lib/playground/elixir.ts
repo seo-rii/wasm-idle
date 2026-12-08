@@ -19,6 +19,7 @@ import {
 	validateExecutionWorkspace
 } from '@wasm-idle/core';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -707,7 +708,7 @@ class Elixir implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: this.buffer,
+					buffer: prepareStdinBuffer(this.buffer),
 					language: this.language,
 					log,
 					stdin

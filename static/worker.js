@@ -684,11 +684,37 @@ function withIsolationHeaders(response) {
 	});
 }
 
+// The owner keeps input and EOF in its window so a service-worker restart cannot lose them.
+self.addEventListener('message', (event) => {
+	if (event.data?.type === 'wasm-idle:connect-sync-io' && event.source?.type === 'window') {
+		event.ports[0]?.postMessage({ clientId: event.source.id, scope: self.registration.scope });
+	}
+});
+
+async function readWorkerChannel(url) {
+	const headers = { 'X-Wasm-Idle-IO': '1', 'Cache-Control': 'no-store', 'Content-Type': 'application/json' };
+	const client = await self.clients.get(url.searchParams.get('client'));
+	if (!client || client.type !== 'window') return new Response(null, { status: 410, headers });
+	const poll = url.searchParams.get('poll') === '1';
+	url.searchParams.delete('poll');
+	const { port1, port2 } = new MessageChannel();
+	const reply = await new Promise((resolve) => {
+		const timer = setTimeout(() => resolve({ status: 410 }), 15000);
+		port1.onmessage = ({ data }) => { clearTimeout(timer); resolve(data); };
+		client.postMessage({ type: 'wasm-idle:read-sync-io', url: url.href, poll }, [port2]);
+	}).finally(() => port1.close());
+	return new Response(reply.status === 200 ? JSON.stringify(reply.value) : null, { status: reply.status, headers });
+}
+
 self.addEventListener('fetch', function (event) {
 	if (event.request.cache === 'only-if-cached' && event.request.mode !== 'same-origin') {
 		return;
 	}
 	const url = new URL(event.request.url);
+	if (event.request.method === 'POST' && relativePathInScope(url) === '__wasm_idle_io__') {
+		event.respondWith(readWorkerChannel(url));
+		return;
+	}
 
 	event.respondWith(
 		Promise.resolve()

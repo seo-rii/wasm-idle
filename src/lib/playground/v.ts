@@ -23,6 +23,7 @@ import { createWasmIdleSharedBuffer, requireSharedArrayBuffer } from '$lib/playg
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerInputReady } from '$lib/playground/workerProgress';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -744,7 +745,7 @@ class VLang extends CompiledLldbSandbox implements Sandbox {
 					worker.postMessage({
 						code,
 						prepare,
-						buffer: this.buffer,
+						buffer: prepareStdinBuffer(this.buffer),
 						stdin,
 						log,
 						compileArgs,

@@ -8,9 +8,9 @@ On a JSPI-capable unisolated page, Pyodide suspends a Python or Hy stream read w
 the same buffered stream. EOF is retained for subsequent reads.
 
 Direct descriptor reads such as `os.read(0, n)`, `open(0)`, and reads by native extensions
-use Pyodide's Emscripten device. Supply preloaded stdin for those programs or use the
-isolated demo for live descriptor input. Python source debugging uses the same stream
-during breakpoints and stepping.
+use Pyodide's Emscripten device. The demo's service worker bridges these synchronous
+reads to the terminal on a non-isolated page. Preloaded input and isolated execution
+use the same device. Python source debugging also supports input while stepping.
 
 ## Preserve language behavior, optimize the transport
 

@@ -1,3 +1,10 @@
+import {
+	closeSyncChannel,
+	readSyncChannel,
+	resetSyncChannel,
+	syncChannelUrl,
+	writeSyncChannel
+} from './syncWorkerChannel';
 import { isSharedBufferBackedView } from './sharedBuffer';
 
 const SEQUENCE_INDEX = 0;
@@ -31,10 +38,20 @@ const splitChunk = (input: string, maxBytes: number) => {
 	};
 };
 
+export function prepareStdinBuffer<T extends ArrayBufferLike>(buffer: T): T {
+	if (buffer instanceof ArrayBuffer) resetSyncChannel(buffer);
+	return buffer;
+}
+
 export const flushQueuedStdin = (queue: string[], buffer: StdinBuffer) => {
 	if (!queue.length) return false;
 
 	const control = controlViewOf(buffer);
+	const channel = syncChannelUrl(control.buffer);
+	if (channel) {
+		writeSyncChannel(channel, queue.shift()!);
+		return true;
+	}
 	const payload = payloadViewOf(control);
 	const next = queue[0];
 	const { bytes, rest } = splitChunk(next, payload.length);
@@ -105,6 +122,11 @@ export const waitForBufferedSequenceChange = (
 
 export const flushBufferedEof = (buffer: StdinBuffer) => {
 	const control = controlViewOf(buffer);
+	const channel = syncChannelUrl(control.buffer);
+	if (channel) {
+		writeSyncChannel(channel, null);
+		return;
+	}
 	const payload = payloadViewOf(control);
 	payload.fill(0);
 	Atomics.store(control, LENGTH_INDEX, EOF_LENGTH);
@@ -116,7 +138,13 @@ export const waitForBufferedStdin = (
 	buffer: Int32Array | null | undefined,
 	requestInput: () => void
 ) => {
-	if (!buffer || !isSharedBufferBackedView(buffer)) return null;
+	if (!buffer) return null;
+	if (!isSharedBufferBackedView(buffer)) {
+		const url = syncChannelUrl(buffer.buffer);
+		if (!url) return null;
+		requestInput();
+		return readSyncChannel(url);
+	}
 	const sequence = Atomics.load(buffer, SEQUENCE_INDEX);
 	requestInput();
 	while (true) {
@@ -129,6 +157,7 @@ export const waitForBufferedStdin = (
 
 export const resetBufferedStdin = (buffer: StdinBuffer) => {
 	const control = controlViewOf(buffer);
+	closeSyncChannel(control.buffer);
 	const payload = payloadViewOf(control);
 	payload.fill(0);
 	Atomics.store(control, SEQUENCE_INDEX, 0);

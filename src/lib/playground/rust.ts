@@ -17,6 +17,7 @@ import {
 } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -953,7 +954,7 @@ class Rust implements Sandbox {
 						...(moduleBroker ? { rustcModuleBroker: moduleBroker.port2 } : {}),
 						code,
 						prepare,
-						buffer: this.buffer,
+						buffer: prepareStdinBuffer(this.buffer),
 						debugBuffer: this.debugBuffer,
 						stdin: options.stdin,
 						args: programArgs,
