@@ -77,7 +77,7 @@ describe('bundled wasm-rust compiler', () => {
 		expect(graph).toEqual(WASM_RUST_EXECUTABLE_GRAPH_PROFILE);
 		expect(graphLock.authorities['published-static']).toEqual(graph);
 		expect(sha256(canonicalRustExecutableGraphProfile(graph))).toBe(graph.fingerprint);
-		expect(Object.keys(graph.modules)).toHaveLength(47);
+		expect(Object.keys(graph.modules)).toHaveLength(48);
 		expect(graph.modules['runtime-asset-cache.js']).toBeDefined();
 		expect(graph.modules['runtime-asset-cache-service.js']).toBeDefined();
 		expect(graph.modules['runtime-delivery-budget.js']).toBeDefined();

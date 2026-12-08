@@ -1,3 +1,4 @@
+import { BrowserClangTraceCommands } from '@wasm-idle/llvm-core/clang';
 import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 import { WorkerProgramInput } from './programInput';
 import { isSharedBufferBackedView } from '$lib/playground/sharedBuffer';
@@ -17,11 +18,19 @@ import {
 
 declare var self: any;
 
+type LocalAssetBudget = {
+	readonly schemaVersion: 2;
+	readonly maxBytes: number;
+	readonly state: ArrayBuffer;
+};
+type RustAssetBudget = RuntimeAssetDeliveryBudgetDescriptor | LocalAssetBudget;
+
 type RustWorkerDebugMode = 'none' | 'trace' | 'lldb';
 type RustcModuleServiceFactory = () => { port: MessagePort; close(): void } | undefined;
 const lowercaseSha256Pattern = /^[0-9a-f]{64}$/u;
 
 interface RustCompilerModule {
+	createLocalRuntimeAssetDeliveryBudget?: (maxBytes: number) => LocalAssetBudget;
 	configureVerifiedRuntimeExecutableModuleUrls?: (
 		moduleUrls: Readonly<Record<string, string>>,
 		graphFingerprint: string
@@ -42,6 +51,7 @@ interface RustCompilerModule {
 			stdin?: () => string | null | Promise<string | null>;
 			stdout?: (chunk: string) => void;
 			stderr?: (chunk: string) => void;
+			afterStderrWrite?: () => void | Promise<void>;
 		}
 	) => Promise<{
 		exitCode: number | null;
@@ -81,7 +91,7 @@ self.document = {
 };
 
 const programInput = new WorkerProgramInput();
-let debugBufferRust: Int32Array | null = null;
+let activeTrace: { runId: number; commands: BrowserClangTraceCommands } | undefined;
 let compilerUrl = '';
 let debugModuleUrl = '';
 let runtimeBaseUrl = '';
@@ -94,13 +104,14 @@ let acceptedCompilerBootstrap = false;
 let activeExecution = false;
 let persistentCacheBaseline: ResolvedRuntimeAssetCacheOptions | undefined;
 let compilerPromise: Promise<{
+	createLocalBudget?: RustCompilerModule['createLocalRuntimeAssetDeliveryBudget'];
 	compiler: any;
 	createCompiler: (createRustcModuleService: RustcModuleServiceFactory) => Promise<any>;
 	executeBrowserRustArtifact: NonNullable<RustCompilerModule['executeBrowserRustArtifact']>;
 }> | null = null;
 let compiledArtifact: any = null;
 let compiledCacheKey = '';
-let compiledAssetDeliveryBudget: RuntimeAssetDeliveryBudgetDescriptor | null = null;
+let compiledAssetDeliveryBudget: RustAssetBudget | null = null;
 let loadedDebugModuleUrl = '';
 let debugInstrumenterPromise: Promise<RustDebugInstrumenter> | null = null;
 
@@ -333,6 +344,7 @@ async function loadCompiler(
 			throw new Error('wasm-rust module must export executeBrowserRustArtifact');
 		}
 		return {
+			createLocalBudget: module.createLocalRuntimeAssetDeliveryBudget,
 			compiler: await factory({
 				dependencies: { runtimeProfile: bootstrap.profile }
 			}),
@@ -396,48 +408,25 @@ function refreshRustDebugBreakpoints(state: RustDebugState, control: Int32Array)
 	state.breakpoints = next;
 }
 
-function waitForRustDebugCommand(
-	state: RustDebugState,
-	control: Int32Array,
-	locationKey: string,
-	line: number,
-	depth: number
-) {
-	while (true) {
+function readRustDebugCommand(control: Int32Array) {
+	for (;;) {
+		const sequence = Atomics.load(control, 0);
 		const command = Atomics.exchange(control, 1, 0);
-		if (!command) {
-			const sequence = Atomics.load(control, 0);
-			Atomics.wait(control, 0, sequence, 100);
-			continue;
-		}
-		state.resumeSkip = locationKey;
-		state.stepMode = null;
-		state.nextDepth = null;
-		state.nextLine = null;
-		state.stepOutDepth = null;
-		if (command === 2) {
-			state.stepMode = 'step';
-		} else if (command === 3) {
-			state.stepMode = 'next';
-			state.nextDepth = depth;
-			state.nextLine = line;
-		} else if (command === 4) {
-			state.stepMode = 'out';
-			state.stepOutDepth = Math.max(0, depth - 1);
-		}
-		return;
+		if (command) return command;
+		Atomics.wait(control, 0, sequence);
 	}
 }
 
 function createRustDebugHost(options: {
-	control: Int32Array;
+	control: Int32Array | null;
+	commands?: BrowserClangTraceCommands;
 	breakpoints: unknown;
 	pauseOnEntry: boolean;
 	marker: string;
 }) {
 	const state: RustDebugState = {
-		breakpointVersion: Atomics.load(options.control, 2),
-		breakpoints: normalizedBreakpointSet(options.breakpoints),
+		breakpointVersion: options.control ? Atomics.load(options.control, 2) : 0,
+		breakpoints: options.commands?.breakpoints ?? normalizedBreakpointSet(options.breakpoints),
 		pauseOnEntry: options.pauseOnEntry,
 		stepMode: null,
 		resumeSkip: null,
@@ -449,8 +438,9 @@ function createRustDebugHost(options: {
 	let stderrBuffer = '';
 	const markerPrefix = `${options.marker}:`;
 
+	const queuedMarkers: { line: number; name: string }[] = [];
 	const handleMarker = (line: number, functionName: string) => {
-		refreshRustDebugBreakpoints(state, options.control);
+		if (options.control) refreshRustDebugBreakpoints(state, options.control);
 		const normalizedFunctionName = functionName || 'main';
 		const currentFrame = state.callStack.at(-1);
 		if (!currentFrame) {
@@ -480,6 +470,8 @@ function createRustDebugHost(options: {
 		let reason: DebugPauseReason | null = null;
 		if (state.pauseOnEntry) {
 			reason = 'entry';
+		} else if (options.commands?.pauseRequested) {
+			reason = 'pause';
 		} else if (state.breakpoints.has(line)) {
 			reason = 'breakpoint';
 		} else if (state.stepMode === 'step') {
@@ -515,7 +507,34 @@ function createRustDebugHost(options: {
 				callStack
 			}
 		});
-		waitForRustDebugCommand(state, options.control, skipKey, line, depth);
+		const resume = (command: number) => {
+			state.resumeSkip = skipKey;
+			if (command === 2) state.stepMode = 'step';
+			else if (command === 3) {
+				state.stepMode = 'next';
+				state.nextDepth = depth;
+				state.nextLine = line;
+			} else if (command === 4) {
+				state.stepMode = 'out';
+				state.stepOutDepth = Math.max(0, depth - 1);
+			}
+		};
+		if (options.commands) {
+			return options.commands
+				.waitForResume(() => '?')
+				.then((command) => {
+					resume(
+						command === 'stepInto'
+							? 2
+							: command === 'nextLine'
+								? 3
+								: command === 'stepOut'
+									? 4
+									: 1
+					);
+				});
+		}
+		if (options.control) resume(readRustDebugCommand(options.control));
 	};
 
 	const consumeLine = (line: string, hasNewline: boolean) => {
@@ -523,10 +542,10 @@ function createRustDebugHost(options: {
 			const payload = line.slice(markerPrefix.length);
 			const separator = payload.indexOf(':');
 			if (separator >= 0) {
-				handleMarker(
-					Math.max(1, Number(payload.slice(0, separator) || 1)),
-					payload.slice(separator + 1) || 'main'
-				);
+				const lineNumber = Math.max(1, Number(payload.slice(0, separator) || 1));
+				const name = payload.slice(separator + 1) || 'main';
+				if (options.commands) queuedMarkers.push({ line: lineNumber, name });
+				else handleMarker(lineNumber, name);
 			}
 			return '';
 		}
@@ -534,6 +553,18 @@ function createRustDebugHost(options: {
 	};
 
 	return {
+		afterStderrWrite() {
+			if (!queuedMarkers.length) return;
+			const pending = queuedMarkers.splice(0);
+			return (async () => {
+				for (const marker of pending) {
+					const checkpoint = options.commands?.checkpoint();
+					if (checkpoint) await checkpoint;
+					const waiting = handleMarker(marker.line, marker.name);
+					if (waiting) await waiting;
+				}
+			})();
+		},
 		handleStderr(chunk: string) {
 			stderrBuffer += chunk;
 			const parts = stderrBuffer.split('\n');
@@ -551,6 +582,22 @@ function createRustDebugHost(options: {
 
 self.onmessage = async (event: { data: any }) => {
 	if (programInput.handleMessage(event.data)) return;
+	if (event.data.control) {
+		if (!activeTrace || event.data.runId !== activeTrace.runId) return;
+		const commands = activeTrace.commands;
+		switch (event.data.control) {
+			case 'breakpoints':
+				commands.setBreakpoints(event.data.lines);
+				break;
+			case 'pause':
+				commands.pauseRequested = true;
+				break;
+			case 'resume':
+				commands.dispatch(event.data.command);
+				break;
+		}
+		return;
+	}
 	const {
 		load,
 		persistentCache,
@@ -635,9 +682,14 @@ self.onmessage = async (event: { data: any }) => {
 			debugMode === 'none' ? requestedOptimizationProfile : 'interactive';
 		const nonDebugResourceLimits =
 			debugMode === 'none' ? snapshotRustNonDebugResourceLimits(executionLimits) : undefined;
-		debugBufferRust = debugBuffer ? new Int32Array(debugBuffer) : null;
+		const debugBufferRust = debugBuffer ? new Int32Array(debugBuffer) : null;
+		if (debugMode === 'trace' && event.data.runId !== undefined && supportsJspi()) {
+			activeTrace = { runId: event.data.runId, commands: new BrowserClangTraceCommands() };
+			activeTrace.commands.setBreakpoints(breakpoints);
+		}
 		if (
 			debugMode === 'trace' &&
+			!activeTrace &&
 			(!debugBufferRust || !isSharedBufferBackedView(debugBufferRust))
 		) {
 			postMessage({ error: 'Rust debugging requires SharedArrayBuffer.' });
@@ -676,8 +728,12 @@ self.onmessage = async (event: { data: any }) => {
 			compileCode
 		].join('\n');
 		if (!compiledArtifact || compiledCacheKey !== compileCacheKey) {
+			const createBudget =
+				typeof SharedArrayBuffer === 'undefined' && runtime.createLocalBudget
+					? runtime.createLocalBudget
+					: createRuntimeAssetDeliveryBudget;
 			const assetDeliveryBudget = nonDebugResourceLimits
-				? createRuntimeAssetDeliveryBudget(nonDebugResourceLimits.maxAssetDeliveryBytes)
+				? createBudget(nonDebugResourceLimits.maxAssetDeliveryBytes)
 				: undefined;
 			if (log) {
 				console.log(
@@ -852,9 +908,10 @@ self.onmessage = async (event: { data: any }) => {
 			);
 		}
 		const rustDebugHost =
-			debugMode === 'trace' && debugBufferRust && debugInstrumenter
+			debugMode === 'trace' && (activeTrace || debugBufferRust) && debugInstrumenter
 				? createRustDebugHost({
 						control: debugBufferRust,
+						commands: activeTrace?.commands,
 						breakpoints,
 						pauseOnEntry: !!pauseOnEntry,
 						marker: debugInstrumenter.RUST_DEBUG_MARKER
@@ -878,6 +935,9 @@ self.onmessage = async (event: { data: any }) => {
 			{
 				...(debugMode === 'none' && compiledAssetDeliveryBudget
 					? { assetDeliveryBudget: compiledAssetDeliveryBudget }
+					: {}),
+				...(activeTrace && rustDebugHost
+					? { afterStderrWrite: rustDebugHost.afterStderrWrite }
 					: {}),
 				args,
 				env: {
@@ -933,6 +993,7 @@ self.onmessage = async (event: { data: any }) => {
 		});
 	} finally {
 		if (ownsExecution) {
+			activeTrace = undefined;
 			activeExecution = false;
 			ownsExecution = false;
 		}
