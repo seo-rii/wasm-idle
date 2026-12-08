@@ -42,8 +42,8 @@
 			"maxFiles": 10
 		},
 		"wasm-awk": {
-			"maxBytes": 2700000,
-			"maxFiles": 8
+			"maxBytes": 4000000,
+			"maxFiles": 9
 		},
 		"wasm-bash": {
 			"maxBytes": 7500000,
@@ -203,7 +203,7 @@
 			"maxFiles": 13
 		},
 		"wasm-lean4": {
-			"maxBytes": 145000000,
+			"maxBytes": 164000000,
 			"maxFiles": 16,
 			"optional": true
 		},

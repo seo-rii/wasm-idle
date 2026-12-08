@@ -196,10 +196,9 @@ one active document per handle, completion, hover, local definitions, semantic f
 error diagnostics. Lake/package builds and watchdog project-wide operations are unavailable.
 
 Provide `rootUrl` (assets under `wasm-lean4/`) or `lean4.baseUrl` pointing to the pinned distribution
-prepared by `sync:wasm-lean4`. The first payload is about 143 MB and shares the execution asset
-cache. This provider requires cross-origin isolation, SharedArrayBuffer, nested module workers,
-and WebAssembly exceptions; Chromium is tested. It preallocates a bounded 64-thread pthread pool
-and defaults to a 1 GiB Wasm ceiling per document. See [the host and profile details](../../docs/lean4.md#original-language-server).
+prepared by `sync:wasm-lean4`. The provider shares the verified Init packages with the compiler. A JSPI-capable browser runs
+the watchdog and document worker with private Wasm memory. An isolated browser without JSPI
+uses the 64-thread pthread profile. Both profiles default to a 1 GiB Wasm ceiling per document. See [the host and profile details](../../docs/lean4.md#original-language-server).
 
 ## Nim (original nimlsp and embedded nimsuggest)
 

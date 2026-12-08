@@ -1841,7 +1841,7 @@ const runtimeDetailsByLanguage = new Map([
 			packageBase:
 				`GoAWK ${manifestValue('static/wasm-awk/runtime-manifest.v1.json', ['goawkVersion'])} / ` +
 				manifestValue('static/wasm-awk/runtime-manifest.v1.json', ['goVersion']),
-			execution: `static worker runs ${code('goawk.wasm')}; supports ${code('stdin')} and ${code('programArgs')}`,
+			execution: `GoAWK yields its execution goroutine while waiting for terminal bytes, supports delayed input, EOF and ${code('programArgs')}`,
 			customization: staticWorkerCustomizationFor('awk', 'AWK')
 		}
 	],
@@ -2188,7 +2188,7 @@ const runtimeDetailsByLanguage = new Map([
 		'Lean 4',
 		{
 			packageBase: `receipt-pinned ${code('wasm-llvm/producer/lean-browser')} release downloaded from its immutable commit into ${code('static/wasm-lean4')}`,
-			execution: `real Lean 4.34.1 frontend and IR interpreter (${code('lean --run')}) built for wasm32 Emscripten with pthreads; imports a wasm32 ${code('Init')} library compiled by that build; shared-ring stdin supports interactive ${code('getLine')} and EOF`,
+			execution: `real Lean 4.34.1 frontend and IR interpreter (${code('lean --run')}) built for wasm32 Emscripten with private memory and JSPI or with pthreads; imports the pinned wasm32 ${code('Init')} library; supports interactive ${code('getLine')} and EOF`,
 			customization: `${code('runtimeAssets.lean4.baseUrl')} relocates the reviewed bundle; ${code('stdin')}, program arguments, ${code('activePath')}, cancellation and execution limits; single-file programs importing ${code('Init')} only (no ${code('Std')}/${code('Lean')} imports or Lake packages)`
 		}
 	],
@@ -2249,7 +2249,7 @@ const runtimeDetailsByLanguage = new Map([
 			packageBase: `versioned static ${code('static/webr/<hash>/webr.js')} / ${npmPackage('webr')}`,
 			execution:
 				`loads the browser ESM entry ${code('webr.js')} and its WebR runtime files from the configured static asset tree ` +
-				`on demand; supports ${code('stdin')}, ${code('programArgs')}, and workspace files`,
+				`on demand; the bundled profile streams the native R console through JSPI and supports ${code('programArgs')} and workspace files`,
 			customization:
 				`${code('runtimeAssets.r.baseUrl')} or ${code('PUBLIC_WASM_R_BASE_URL')}; ` +
 				`${code('stdin')}, ${code('programArgs')}, ${code('activePath')}, ${code('workspaceFiles')}`
@@ -2501,7 +2501,8 @@ Choosing **Open isolated mode** explicitly selects the shared-ring debugger.
 Debug sessions load the manifest on demand and verify its release receipt before parsing it.
 The private profile verifies two module factories and two Wasm modules. The shared profile
 also verifies its two pthread worker scripts. Custom runtimes require an explicit manifest
-SHA-256. The Content Security Policy must permit the verified Blob-backed ES modules.
+SHA-256. Workers receive the verified executable bytes before launch. For Blob-backed ES modules
+and pthread assets, \`script-src\`, \`worker-src\`, and \`connect-src\` must permit \`blob:\`.
 Clean Pages builds fetch the exact pinned producer revision and
 manifest receipt through the shared release profile before the application build. The deployment
 refuses publication when any logical LLDB/WAMR asset is missing or mismatched after re-verifying
