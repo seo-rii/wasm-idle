@@ -104,8 +104,42 @@ export const WASM_LEAN4_PROFILE = {
 			}
 		}
 	},
+	cooperative: {
+		profileId: 'lean4-4.34.1-wasm32-jspi-v1',
+		producer: {
+			repository: 'https://github.com/seo-rii/wasm-llvm',
+			revision: 'd1aa84dd85fddb25531d01b516c18bd062079444',
+			path: 'artifacts/lean-browser-cooperative'
+		},
+		assets: {
+			'producer-receipt.json': {
+				path: 'lean-jspi-receipt.json',
+				upstream: 'producer-receipt.json',
+				bytes: 3022,
+				sha256: '2c0df6afd5a0734fb26e3bd30c3635e81fc826a330c25ac1b093abb945002795'
+			},
+			'lean.mjs': {
+				path: 'lean-jspi.mjs',
+				upstream: 'lean.mjs',
+				bytes: 91563,
+				sha256: '8fdcd0cb5c5658ec9ce424da0f9f65658e4f63e3cc1f1dcc6ce0834296a924e9'
+			},
+			'lean.wasm.gz.bin': {
+				path: 'lean-jspi.wasm.gz.bin',
+				upstream: 'lean.wasm.gz',
+				logicalName: 'lean.wasm',
+				encoding: 'gzip',
+				bytes: 20486892,
+				sha256: 'dfae16f245959acdaeee1a19f3886cf567181fd417f0ff1456c384f245f94a8f',
+				uncompressed: {
+					bytes: 114392373,
+					sha256: 'add956ddcc026705f997fb5fd4f0e374a4f1ee842a7a46cb7cb0105fc3290e3e'
+				}
+			}
+		}
+	},
 	workerReceipt: {
-		bytes: 19885,
-		sha256: '3d300ea3887339e64060d4097b32f2432bf5b65fb5313cf9f44c1a816691389c'
+		bytes: 20773,
+		sha256: '9967bb694bc0743a802647edfab97619b5f8d6c014758b726464295830a15915'
 	}
 } as const;
