@@ -71,6 +71,8 @@ export const playgroundLanguages: PlaygroundLanguage[] = [
 export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 	'C',
 	'CPP',
+	'OBJC',
+	'OBJECTIVECXX',
 	'PYTHON',
 	'HY',
 	'FORTRAN',

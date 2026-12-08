@@ -1,0 +1,46 @@
+import { asset, resolve } from '$app/paths';
+import type { ClientInit } from '@sveltejs/kit';
+
+function reloadIsolatedDocument() {
+	if (new URL(window.location.href).searchParams.get('isolated') !== '1') return;
+	const isolationReloadKey = 'wasm-idle:isolation-reload';
+	try {
+		if (crossOriginIsolated) sessionStorage.removeItem(isolationReloadKey);
+		else if (sessionStorage.getItem(isolationReloadKey) === null) {
+			sessionStorage.setItem(isolationReloadKey, '1');
+			window.location.reload();
+		}
+	} catch {
+		// A blocked iframe or storage policy must not create a reload loop.
+	}
+}
+
+export const init: ClientInit = async () => {
+	const container = navigator.serviceWorker;
+	if (!container) return;
+	const workerPath = `${asset('worker.js')}?build=${encodeURIComponent(__WASM_IDLE_BUILD__.builtAt)}`;
+	const registration = container.register(workerPath, { scope: resolve('') });
+	void registration
+		.then(async () => {
+			await container.ready;
+			reloadIsolatedDocument();
+		})
+		.catch((error) => {
+			console.warn('Runtime asset service worker failed to register', error);
+		});
+	if (container.controller) return;
+
+	// A worker created before the first claim can keep an uncontrolled fetch context for
+	// its entire lifetime. Wait before Svelte starts the container owner and runtime prewarm.
+	await new Promise<void>((done) => {
+		const finish = () => {
+			clearTimeout(timer);
+			container.removeEventListener('controllerchange', finish);
+			done();
+		};
+		const timer = setTimeout(finish, 5000);
+		container.addEventListener('controllerchange', finish);
+		if (container.controller) finish();
+		void registration.catch(finish);
+	});
+};

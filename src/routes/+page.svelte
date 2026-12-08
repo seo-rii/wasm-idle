@@ -42,6 +42,7 @@
 		type DebugSnapshotVariable
 	} from '@wasm-idle/debug';
 	import { page } from '$app/state';
+	import { syncChannelStatus } from '$lib/playground/syncWorkerChannel';
 	import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 	import { browser } from '$app/env';
 	import * as publicEnvironment from '$app/env/public';
@@ -242,17 +243,19 @@
 		'V',
 		'ZIG'
 	]);
-	const traceFallbackLanguages = new Set<PlaygroundLanguage>(['C', 'CPP', 'RUST', 'OBJC']);
+	const traceFallbackLanguages = new Set<PlaygroundLanguage>([
+		'C', 'CPP', 'RUST', 'OBJC', 'OBJECTIVECXX'
+	]);
 	// Runtimes that consume stdin once at start, even when terminal streaming is available.
 	const preloadedStdinLanguages = new Set<PlaygroundLanguage>([
 		'GRAPHQL',
 		'BASH',
 		'DUCKDB',
-		'POSTGRESQL',
-		'SCALA',
-		'CSHARP',
-		'FSHARP',
-		'VBNET'
+		'POSTGRESQL'
+	]);
+	// These adapters can stream only through the terminal service worker.
+	const serviceWorkerStdinLanguages = new Set<PlaygroundLanguage>([
+		'SCALA', 'CSHARP', 'FSHARP', 'VBNET'
 	]);
 	const debugLanguageAdapters: Partial<Record<PlaygroundLanguage, DebugLanguageAdapter>> = {
 		C: cppDebugLanguageAdapter,
@@ -495,11 +498,13 @@
 	let dragActive = $state(false);
 	const sharedBufferAvailable = $derived(!browser || isSharedArrayBufferAvailable());
 	const clangJspiAvailable = $derived(
-		(language === 'C' || language === 'CPP') && supportsJspi()
+		['C', 'CPP', 'OBJC', 'OBJECTIVECXX'].includes(language) && supportsJspi()
 	);
 	const liveStdinAvailable = $derived(
 		!preloadedStdinLanguages.has(language) &&
-		(sharedBufferAvailable || (jspiStdinLanguages.has(language) && supportsJspi()))
+		($syncChannelStatus ||
+			(sharedBufferAvailable && !serviceWorkerStdinLanguages.has(language)) ||
+			(jspiStdinLanguages.has(language) && supportsJspi()))
 	);
 
 	function isolationUrl() {
@@ -565,8 +570,18 @@
 			: {})
 	}));
 	const editorLanguage = $derived(editorLanguages[language]);
+	const isolatedExecutionLanguages = new Set<PlaygroundLanguage>([
+		'RUST', 'BASH', 'LEAN4', 'ELIXIR', 'ERLANG'
+	]);
+	const executionNeedsIsolation = $derived(
+		!sharedBufferAvailable && isolatedExecutionLanguages.has(language)
+	);
 	const executionUnavailableReason = $derived(
-		language === 'MOONBIT' ? MOONBIT_SERVICE_POLICY.message : ''
+		language === 'MOONBIT'
+			? MOONBIT_SERVICE_POLICY.message
+			: executionNeedsIsolation
+				? `The bundled ${languageLabels[language]} runtime uses WebAssembly threads.`
+				: ''
 	);
 	const executionAvailable = $derived(
 		!editorOnlyLanguages.has(language) && !executionUnavailableReason
@@ -597,7 +612,7 @@
 			: []
 	);
 	const clangdLspEnabled = $derived(
-		sharedBufferAvailable && lspEnabled && (clangdRequested || clangdLspLanguages.has(language))
+		lspEnabled && (clangdRequested || clangdLspLanguages.has(language))
 	);
 	const clangdWorkspaceFiles = $derived(
 		clangdLspEnabled
@@ -880,7 +895,8 @@
 
 	const debugLanguage = $derived(debugLanguageAdapters[language] ?? null);
 	const debugTransportAvailable = $derived(
-		sharedBufferAvailable || clangJspiAvailable || (language === 'PYTHON' && supportsJspi())
+		sharedBufferAvailable || clangJspiAvailable || (language === 'PYTHON' && supportsJspi()) ||
+		($syncChannelStatus && ['LUA', 'RUBY', 'JAVA', 'GO'].includes(language))
 	);
 	const selectedDebugMode = $derived(
 		lldbDebugLanguages.has(language) && sharedBufferAvailable
@@ -5208,7 +5224,12 @@
 	<div class="workspace-configuration">
 		{#if executionUnavailableReason}
 			<p role="status" data-testid="runtime-unavailable">
-				{executionUnavailableReason} Editing and saving source remain available.
+				{executionUnavailableReason}
+				{#if executionNeedsIsolation}
+					<a href={isolationUrl()} data-sveltekit-reload>Open isolated mode to run this program</a>
+				{:else}
+					Editing and saving source remain available.
+				{/if}
 			</p>
 		{/if}
 		{#if language === 'PYTHON'}
@@ -5789,7 +5810,7 @@
 									{language === 'GRAPHQL'
 										? 'Optional JSON input: rootValue, variables and operationName. Leave empty to use the schema alone. Input is read when you click Run.'
 										: language === 'SCALA'
-											? 'Scala.js accepts buffered stdin only. Enter it before Run; extra reads receive EOF. Interactive terminal input is unavailable.'
+											? 'Enter Scala stdin before Run when the terminal service worker is unavailable.'
 											: language === 'BASH'
 												? 'The Bash WASIX package accepts stdin when the process starts. Enter it before Run; extra reads receive EOF.'
 												: language === 'DUCKDB'
@@ -5799,8 +5820,8 @@
 													: language === 'CSHARP' ||
 														  language === 'FSHARP' ||
 														  language === 'VBNET'
-														? 'C#, F#, and VB.NET read all stdin when the program starts. Enter it before Run; extra reads receive EOF. Output appears when the program finishes.'
-														: 'SharedArrayBuffer is unavailable here, so terminal input cannot be sent while the program is running. Enter stdin before Run; extra reads receive EOF.'}
+														? 'Enter .NET stdin before Run when the terminal service worker is unavailable.'
+														: 'Enter stdin before Run. The program receives EOF after this input.'}
 								</span>
 							</div>
 							<textarea
@@ -5895,7 +5916,7 @@
 				<a
 					href={isolationUrl()}
 					data-sveltekit-reload
-					title="Enable the Bash shell, clangd and native LLDB">Open isolated mode</a
+					title="Enable threaded runtimes and native LLDB">Open isolated mode</a
 				>
 			{/if}
 			<label class="switch" for="lsp-toggle" title="Language server features in the editor">

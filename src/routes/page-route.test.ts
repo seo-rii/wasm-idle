@@ -3,6 +3,7 @@ import { createDebugSessionController } from '@wasm-idle/debug/controller';
 import { normalizeWorkspaceFilePath, workspaceFilePath } from './workspacePath';
 import { createProjectBreakpointSelection, workspaceDebugPath } from './workspaceBreakpoints';
 import layoutSource from './+layout.svelte?raw';
+import clientHook from '../hooks.client.ts?raw';
 import source from './+page.svelte?raw';
 import { createApplicationRuntimeAssets } from '$lib/playground/applicationAssets';
 import { emptyProjectDirectories } from '$lib/container/workspace';
@@ -1000,11 +1001,8 @@ describe('example route debug actions', () => {
 	});
 
 	it('only reloads for an explicit isolated navigation, at most once', () => {
-		expect(layoutSource).toMatch(/await navigator\.serviceWorker\.ready;/);
-		expect(layoutSource).not.toMatch(/!navigator\.serviceWorker\.controller/);
-		const isolationGuard = layoutSource.match(
-			/await navigator\.serviceWorker\.ready;([\s\S]*?)\} catch \(err\) \{/
-		)?.[1];
+		expect(clientHook).toContain("container.addEventListener('controllerchange', finish)");
+		const isolationGuard = clientHook.match(/function reloadIsolatedDocument\(\) \{([\s\S]*?)\n\}/)?.[1];
 		expect(isolationGuard).toBeTruthy();
 		const stored = new Map<string, string>();
 		const storage = {
@@ -1514,6 +1512,7 @@ describe('example route debug actions', () => {
 		'CSHARP',
 		'FSHARP',
 		'VBNET',
+		'SCALA',
 		'JAVA'
 	])('selects terminal input for %s according to the available transport', (language) => {
 		const languages = source.match(
@@ -1522,19 +1521,27 @@ describe('example route debug actions', () => {
 		const expression = source.match(/const liveStdinAvailable = \$derived\(([\s\S]*?)\);/)![1];
 		for (const sharedBufferAvailable of [true, false]) {
 			for (const jspi of [true, false]) {
-				const preloaded = ['DUCKDB', 'CSHARP', 'FSHARP', 'VBNET'].includes(language);
-				const live = runInNewContext(
-					`const preloadedStdinLanguages = new Set(${languages}); ${expression}`,
-					{
-						language,
-						sharedBufferAvailable,
-						supportsJspi: () => jspi,
-						jspiStdinLanguages
-					}
-				);
-				expect(live).toBe(
-					!preloaded && (sharedBufferAvailable || (jspi && language !== 'JAVA'))
-				);
+				for (const bridge of [true, false]) {
+					const preloaded = language === 'DUCKDB';
+					const serviceOnly = new Set(['SCALA', 'CSHARP', 'FSHARP', 'VBNET']);
+					const live = runInNewContext(
+						`const preloadedStdinLanguages = new Set(${languages}); ${expression}`,
+						{
+							language,
+							sharedBufferAvailable,
+							supportsJspi: () => jspi,
+							$syncChannelStatus: bridge,
+							jspiStdinLanguages,
+							serviceWorkerStdinLanguages: serviceOnly
+						}
+					);
+					expect(live).toBe(
+						!preloaded &&
+							(bridge ||
+								(!serviceOnly.has(language) &&
+									(sharedBufferAvailable || (jspi && language !== 'JAVA'))))
+					);
+				}
 			}
 		}
 	});
