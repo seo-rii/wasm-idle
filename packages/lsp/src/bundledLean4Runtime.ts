@@ -7,14 +7,14 @@ export const WASM_LEAN4_PROFILE = {
 	license: 'Apache-2.0 AND MIT',
 	producer: {
 		repository: 'https://github.com/seo-rii/wasm-llvm',
-		revision: '14ea5ecbc514b0c87338aebf8f2b567020be5750',
+		revision: '5c0c250aba14706059471c9fe9fe40c90d602e2f',
 		path: 'artifacts/lean-browser'
 	},
 	assets: {
 		'producer-receipt.json': {
 			upstream: 'producer-receipt.json',
 			bytes: 9768,
-			sha256: '335bd6e1720371fc161859cb7c2858600ec12314c30da1f0e5e503e324a96d42'
+			sha256: 'b0d9768f76777f7f68224862e51a161a642027fb95e3088cb2768aa99b6fd285'
 		},
 		'lean.mjs': {
 			upstream: 'lean.mjs',
@@ -105,7 +105,7 @@ export const WASM_LEAN4_PROFILE = {
 		}
 	},
 	workerReceipt: {
-		bytes: 18159,
-		sha256: 'cdce922c90620979e0e2a88c1b92c4b03b95202e7651b4457931e5fe5e54c9c1'
+		bytes: 19885,
+		sha256: '3d300ea3887339e64060d4097b32f2432bf5b65fb5313cf9f44c1a816691389c'
 	}
 } as const;

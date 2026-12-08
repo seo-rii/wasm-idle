@@ -75,7 +75,7 @@ function createSharedStdinReader(channel, flush = () => {}) {
 	return readByte;
 }
 
-function createBoundedMemory(maxBytes) {
+function createBoundedMemory(maxBytes, shared) {
 	if (!Number.isSafeInteger(maxBytes) || maxBytes < INITIAL_MEMORY_BYTES) {
 		const error = new Error(
 			`Lean requires at least ${INITIAL_MEMORY_BYTES} bytes of Wasm memory.`
@@ -89,11 +89,11 @@ function createBoundedMemory(maxBytes) {
 		});
 		throw error;
 	}
-	// The pthread build requires shared memory; the maximum enforces the configured limit.
+	// The imported memory enforces the configured limit in both compiler profiles.
 	return new WebAssembly.Memory({
 		initial: INITIAL_MEMORY_BYTES / PAGE_BYTES,
 		maximum: Math.min(MAX_PAGES, Math.floor(maxBytes / PAGE_BYTES)),
-		shared: true
+		shared
 	});
 }
 
@@ -123,11 +123,14 @@ async function inflate(bytes, expected, name) {
 
 /** Re-verify delivered bytes against the bundled lock and return the logical (decoded) files. */
 async function verifyPayload(payload) {
-	if (!payload || payload.fingerprint !== LEAN4_LOCK.assets['producer-receipt.json'].sha256) {
+	const cooperative = LEAN4_LOCK.cooperative;
+	const privateMemory = !!cooperative && cooperative.assets['producer-receipt.json'].sha256 === payload?.fingerprint;
+	const assets = privateMemory ? { ...LEAN4_LOCK.assets, ...cooperative.assets } : LEAN4_LOCK.assets;
+	if (!payload || payload.fingerprint !== assets['producer-receipt.json'].sha256) {
 		throw new Error('Lean verified preflight payload is missing or stale.');
 	}
 	const logical = {};
-	for (const [name, receipt] of Object.entries(LEAN4_LOCK.assets)) {
+	for (const [name, receipt] of Object.entries(assets)) {
 		const delivered = payload[name];
 		if (!(delivered instanceof Uint8Array) || delivered.byteLength !== receipt.bytes)
 			throw new Error(`Lean ${name} verified bytes are missing or have the wrong size.`);
@@ -141,7 +144,7 @@ async function verifyPayload(payload) {
 		}
 		logical[receipt.logicalName || name] = bytes;
 	}
-	return logical;
+	return { logical, privateMemory, wasmSha256: assets['lean.wasm.gz.bin'].uncompressed.sha256 };
 }
 
 function unpackLibrary(payload) {
@@ -316,8 +319,38 @@ function workspacePath(value) {
 	return `${WORKSPACE}/${value}`;
 }
 
+// One outstanding read is owned by this execution. Preserve unread UTF-8 bytes between libc reads.
+let inputRequest;
+function createMessageStdin(runId, flush) {
+	let bytes = new Uint8Array();
+	let eof = false;
+	return async (capacity) => {
+		flush();
+		if (!bytes.length && !eof) {
+			const chunk = await new Promise((resolve) => {
+				inputRequest = { runId, resolve };
+				self.postMessage({ type: 'stdin-request' });
+			});
+			eof = chunk === null;
+			if (!eof) bytes = new TextEncoder().encode(chunk);
+		}
+		const part = bytes.subarray(0, capacity);
+		bytes = bytes.subarray(part.length);
+		return part;
+	};
+}
+
 let used = false;
-self.onmessage = async ({ data }) => {
+self.onmessage = async ({ data, isTrusted }) => {
+	if (data?.type === 'stdin-response') {
+		if (isTrusted && inputRequest && data.runId === inputRequest.runId &&
+			(data.chunk === null || typeof data.chunk === 'string')) {
+			const { resolve } = inputRequest;
+			inputRequest = undefined;
+			resolve(data.chunk);
+		}
+		return;
+	}
 	if (!data?.run) return;
 	let moduleUrl;
 	try {
@@ -330,19 +363,24 @@ self.onmessage = async ({ data }) => {
 		)
 			throw new Error('Lean program arguments must be strings.');
 		self.postMessage({ progress: { percent: 0.18, stage: 'Verifying the Lean 4 toolchain' } });
-		const payload = await verifyPayload(data.runtimePreflight);
+		const { logical: payload, privateMemory, wasmSha256 } = await verifyPayload(data.runtimePreflight);
 		self.postMessage({ progress: { percent: 0.24, stage: 'Preparing the Lean 4 library' } });
 		const library = unpackLibrary(payload);
-		const wasmMemory = createBoundedMemory(data.limits?.maxWasmMemoryBytes);
+		const wasmMemory = createBoundedMemory(data.limits?.maxWasmMemoryBytes, !privateMemory);
 		const report = createDiagnosticReporter(data);
 		const stdoutDiagnostics = createDiagnostics(report);
 		const stderrDiagnostics = createDiagnostics(report);
 		const stdout = createOutput('stdout', stdoutDiagnostics);
 		const stderr = createOutput('stderr', stderrDiagnostics);
-		const stdin = createSharedStdinReader(data.stdinChannel, () => {
+		const flush = () => {
 			stdout.flush();
 			stderr.flush();
-		});
+		};
+		if (privateMemory && (data.stdinChannel?.protocol !== 'wasm-idle-message-stdin' ||
+			typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function'))
+			throw new Error('Lean private execution requires JSPI and message stdin in the worker.');
+		const stdin = privateMemory ? undefined : createSharedStdinReader(data.stdinChannel, flush);
+		const readStdin = privateMemory ? createMessageStdin(data.runId, flush) : undefined;
 		moduleUrl = URL.createObjectURL(
 			new Blob([payload['lean.mjs']], { type: 'text/javascript' })
 		);
@@ -360,6 +398,7 @@ self.onmessage = async ({ data }) => {
 				throw new Error(`Unverified Lean asset request: ${name}`);
 			},
 			stdin,
+			readStdin,
 			stdout: stdout.byte,
 			stderr: stderr.byte,
 			print: stdout.line,
@@ -368,7 +407,7 @@ self.onmessage = async ({ data }) => {
 				exitCode = status;
 			}
 		});
-		lean.FS.getStream(0).stream_ops.read = stdin.read;
+		if (stdin) lean.FS.getStream(0).stream_ops.read = stdin.read;
 		stdoutDiagnostics.bindWrites(lean.FS.getStream(1));
 		stderrDiagnostics.bindWrites(lean.FS.getStream(2));
 		// `IO.appPath` reports /lean/bin/lean; Lean resolves its library relative to that directory.
@@ -393,7 +432,7 @@ self.onmessage = async ({ data }) => {
 		});
 		try {
 			// `lean --run` elaborates the file with the upstream frontend and interprets `main`.
-			exitCode = lean.callMain(['-j1', '--run', active, ...args]);
+			exitCode = await lean.callMain(['-j1', '--run', active, ...args]);
 		} catch (error) {
 			if (error?.name === 'ExitStatus' && Number.isInteger(error.status))
 				exitCode = error.status;
@@ -409,7 +448,8 @@ self.onmessage = async ({ data }) => {
 				protocol: 'wasm-idle-lean4-evidence-v1',
 				leanVersion: LEAN4_LOCK.version,
 				leanCommit: LEAN4_LOCK.source,
-				wasmSha256: LEAN4_LOCK.assets['lean.wasm.gz.bin'].uncompressed.sha256,
+				wasmSha256,
+				sharedMemory: !(wasmMemory.buffer instanceof ArrayBuffer),
 				libraryFiles: library.length,
 				finalMemoryBytes: wasmMemory.buffer.byteLength,
 				exitCode

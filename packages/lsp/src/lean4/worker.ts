@@ -1,9 +1,8 @@
 import type { Message } from 'vscode-jsonrpc';
 import { resolveExecutionLimits } from '@wasm-idle/core';
-import { WASM_LEAN4_PROFILE as profile } from '../bundledLean4Runtime.js';
-import { preflightLean4RuntimeAssets } from './assets.js';
+import { getLean4AssetProfile, preflightLean4RuntimeAssets } from './assets.js';
 import { adaptLean4Glue } from './platform.js';
-import { LeanStdin, LspFrameDecoder } from './stdio.js';
+import { LeanMessageStdin, LeanStdin, LspFrameDecoder } from './stdio.js';
 
 type Rpc = Message & {
 	id?: string | number;
@@ -62,6 +61,7 @@ const hex = (data: ArrayBuffer) =>
 let library: Record<string, Uint8Array>;
 let wasmModule: WebAssembly.Module;
 let glueText = '';
+let privateMemory = false;
 let maxMemoryBytes = 1024 ** 3;
 let processStartupTimeoutMs = 120000;
 let initialized = false;
@@ -74,6 +74,7 @@ let initializeId: string | number | undefined;
 let active: Document | undefined;
 let generation = 0;
 const pending = new Set<string | number>();
+const futureDiagnostics = new Map<string | number, Rpc>();
 const early: Rpc[] = [];
 const serverRequests = new Map<string, string | number>();
 let nextServerId = 0;
@@ -85,6 +86,7 @@ function cancelPending(message: string, cancelEarly = false) {
 	}
 	for (const id of pending) error(id, -32801, message);
 	pending.clear();
+	futureDiagnostics.clear();
 	if (cancelEarly)
 		for (const request of early.splice(0))
 			if (request.method && request.id !== undefined) error(request.id, -32801, message);
@@ -96,11 +98,15 @@ function startProcess(
 	output: (message: Rpc) => void,
 	exit: (code: number) => void
 ): Process {
-	const stdin = new LeanStdin();
 	const frames = new LspFrameDecoder();
 	const worker = createProcessWorker(new URL('./runtime-worker.js', import.meta.url).href);
+	const stdin = privateMemory
+		? new LeanMessageStdin((bytes) => worker.postMessage({ stdinBytes: bytes }))
+		: new LeanStdin();
 	const glueUrl = URL.createObjectURL(
-		new Blob([adaptLean4Glue(glueText, pool)], { type: 'text/javascript' })
+		new Blob([privateMemory ? glueText : adaptLean4Glue(glueText, pool)], {
+			type: 'text/javascript'
+		})
 	);
 	let disposed = false;
 	const pthreads = new Map<number, RemoteWorker>();
@@ -120,7 +126,12 @@ function startProcess(
 	worker.onmessage = ({ data }) => {
 		if (disposed) return;
 		try {
-			if (data.thread) {
+			if (data.stdinRequest !== undefined) {
+				if (!(stdin instanceof LeanMessageStdin))
+					throw new Error('Unexpected Lean message stdin request.');
+				stdin.pull(data.stdinRequest);
+			} else if (data.thread) {
+				if (privateMemory) throw new Error('The private Lean process requested a pthread.');
 				const thread = data.thread;
 				if (thread.type === 'create') {
 					if (thread.url !== glueUrl || pthreads.size >= pool || pthreads.has(thread.id))
@@ -178,7 +189,8 @@ function startProcess(
 	);
 	worker.postMessage({
 		args,
-		stdin: stdin.descriptor,
+		privateMemory,
+		stdin: stdin instanceof LeanStdin ? stdin.descriptor : undefined,
 		library,
 		wasmModule,
 		glueUrl,
@@ -304,6 +316,33 @@ function forward(message: Rpc) {
 			error(message.id, -32801, 'Lean LSP has a different active document.');
 		return;
 	}
+	if (message.method === '$/cancelRequest' && futureDiagnostics.delete(message.params?.id)) {
+		pending.delete(message.params.id);
+		error(message.params.id, -32800, 'Lean diagnostics request was cancelled.');
+		return;
+	}
+	// FileWorker captures its current document in each request. Dispatch a versioned wait
+	// after applying that edit so its polling task can complete on a single executor.
+	if (
+		message.method === 'textDocument/waitForDiagnostics' &&
+		message.id !== undefined &&
+		active &&
+		message.params?.uri === active.uri &&
+		Number.isSafeInteger(message.params.version) &&
+		message.params.version > active.version
+	) {
+		if (futureDiagnostics.size >= 128) {
+			error(
+				message.id,
+				-32000,
+				'Too many Lean requests waiting for future document versions.'
+			);
+			return;
+		}
+		pending.add(message.id);
+		futureDiagnostics.set(message.id, message);
+		return;
+	}
 	if (message.id !== undefined) pending.add(message.id);
 	fileProcess.send(message);
 }
@@ -355,6 +394,11 @@ async function handle(message: Rpc) {
 			}
 			active.version = message.params.textDocument.version;
 			forward(message);
+			for (const [id, request] of futureDiagnostics) {
+				if (request.params.version > active.version) continue;
+				futureDiagnostics.delete(id);
+				forward(request);
+			}
 			return;
 		}
 		case 'shutdown':
@@ -387,8 +431,10 @@ function fail(cause: unknown) {
 }
 
 async function init(data: any) {
-	if (!scope.crossOriginIsolated || typeof SharedArrayBuffer !== 'function')
-		throw new Error('Lean LSP requires cross-origin isolation and SharedArrayBuffer.');
+	const profile = getLean4AssetProfile();
+	privateMemory = profile.privateMemory;
+	if (!privateMemory && (!scope.crossOriginIsolated || typeof SharedArrayBuffer !== 'function'))
+		throw new Error('Lean LSP requires JSPI or an isolated origin for its pthread fallback.');
 	maxMemoryBytes = data.options.maxMemoryBytes;
 	processStartupTimeoutMs = data.options.processStartupTimeoutMs ?? 120000;
 	const limits = resolveExecutionLimits({
@@ -406,7 +452,7 @@ async function init(data: any) {
 	for (const [name, receipt] of Object.entries(profile.assets)) {
 		const delivered = (payload as Record<string, unknown>)[name] as Uint8Array;
 		let bytes = delivered;
-		if ('encoding' in receipt && receipt.encoding === 'gzip') {
+		if (receipt.encoding === 'gzip' && receipt.uncompressed) {
 			const stream = new Blob([new Uint8Array(delivered)])
 				.stream()
 				.pipeThrough(new DecompressionStream('gzip'));
@@ -430,14 +476,17 @@ async function init(data: any) {
 			)
 				throw new Error(`Lean ${name} decoded receipt mismatch.`);
 		}
-		const logicalName = 'logicalName' in receipt ? receipt.logicalName : name;
+		const logicalName = receipt.logicalName ?? name;
 		if (logicalName === 'lean.wasm')
 			wasmModule = await WebAssembly.compile(new Uint8Array(bytes));
 		else if (name === 'lean.mjs') glueText = new TextDecoder().decode(bytes);
 		else if (name === 'lean-init.index.json' || logicalName.endsWith('.pack')) {
-			const shared = new Uint8Array(new SharedArrayBuffer(bytes.length));
-			shared.set(bytes);
-			library[logicalName] = shared;
+			if (privateMemory) library[logicalName] = bytes;
+			else {
+				const shared = new Uint8Array(new SharedArrayBuffer(bytes.length));
+				shared.set(bytes);
+				library[logicalName] = shared;
+			}
 		}
 	}
 	bootstrap = startProcess(

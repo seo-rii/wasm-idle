@@ -97,11 +97,13 @@ export async function runLean4SdkBrowserProbe() {
 		)
 			throw Error('Original definition missing local declaration.');
 		const symbols = await earlySymbols;
+		const diagnosticsForEdit = request('textDocument/waitForDiagnostics', { uri, version: 2 });
 		await connection.sendNotification('textDocument/didChange', {
 			textDocument: { uri, version: 2 },
 			contentChanges: [{ text: 'def answer : Nat := "bad"\n#check answer\n' }]
 		});
 		phase('invalid-diagnostic');
+		await diagnosticsForEdit;
 		const diagnostic = await waitFor(() =>
 			notifications.find(
 				(m) =>

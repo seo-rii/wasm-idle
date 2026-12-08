@@ -4,19 +4,19 @@ import { StaticStdinRingOverflowError } from './staticStdinRing';
 const encoder = new TextEncoder();
 
 /** The worker pulls one UTF-8 chunk at a time, including when input preceded the run. */
-export class StaticServiceStdinHost {
-	readonly descriptor;
+export class StaticPullStdinHost {
 	private queue: { text: string; bytes: number }[] = [];
 	private queuedBytes = 0;
 	private waiting = false;
 	private closed = false;
 
 	constructor(
-		url: string,
-		private readonly limit: number
-	) {
-		this.descriptor = { protocol: 'wasm-idle-service-stdin', url };
-	}
+		readonly descriptor:
+			| { protocol: 'wasm-idle-service-stdin'; url: string }
+			| { protocol: 'wasm-idle-message-stdin' },
+		private readonly limit: number,
+		private readonly send: (chunk: string | null) => void
+	) {}
 
 	enqueue(text: string) {
 		if (this.closed) throw new Error('Static stdin is closed');
@@ -43,7 +43,8 @@ export class StaticServiceStdinHost {
 		this.closed = true;
 		this.queue.length = 0;
 		this.queuedBytes = 0;
-		closeSyncChannel(this.descriptor.url);
+		if (this.descriptor.protocol === 'wasm-idle-service-stdin')
+			closeSyncChannel(this.descriptor.url);
 	}
 
 	private flush() {
@@ -52,6 +53,14 @@ export class StaticServiceStdinHost {
 		if (!chunk && !this.closed) return;
 		this.waiting = false;
 		if (chunk) this.queuedBytes -= chunk.bytes;
-		writeSyncChannel(this.descriptor.url, chunk?.text ?? null);
+		this.send(chunk?.text ?? null);
+	}
+}
+
+export class StaticServiceStdinHost extends StaticPullStdinHost {
+	constructor(url: string, limit: number) {
+		super({ protocol: 'wasm-idle-service-stdin', url }, limit, (chunk) =>
+			writeSyncChannel(url, chunk)
+		);
 	}
 }

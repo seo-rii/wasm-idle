@@ -38,8 +38,12 @@ import {
 	type SandboxExecutionOptions
 } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
-import { createSyncChannel, getServiceWorkerContainer, syncChannelAvailable } from '$lib/playground/syncWorkerChannel';
-import { StaticServiceStdinHost } from './staticServiceStdin';
+import {
+	createSyncChannel,
+	getServiceWorkerContainer,
+	syncChannelAvailable
+} from '$lib/playground/syncWorkerChannel';
+import { StaticPullStdinHost, StaticServiceStdinHost } from './staticServiceStdin';
 import staticServiceStdinSource from './staticServiceStdin.worker.js?raw';
 import { isSharedArrayBufferAvailable } from './sharedBuffer';
 import { StaticStdinRingHost } from '$lib/playground/staticStdinRing';
@@ -95,6 +99,8 @@ export type StaticWorkerRuntimeStdin =
 	| {
 			readonly mode: 'streaming';
 			readonly sourceHintPattern: RegExp;
+			/** A JSPI-capable worker can receive input directly over postMessage. */
+			readonly useMessageStdin?: () => boolean;
 	  };
 
 export interface StaticWorkerRuntimeConfig {
@@ -185,7 +191,7 @@ type ActiveRun = {
 	resolve: (result: boolean | string) => void;
 	reject: (reason: unknown) => void;
 	settledReported: boolean;
-	stdinRing?: StaticStdinRingHost | StaticServiceStdinHost;
+	stdinRing?: StaticStdinRingHost | StaticPullStdinHost;
 	stdinRingClosed?: boolean;
 	startExecutionDeadline?: () => void;
 	compilerModuleWorker?: Worker;
@@ -462,7 +468,11 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 
 	get stdinMode(): RuntimeStdinMode {
 		if (this.config.stdin.mode !== 'streaming') return this.config.stdin.mode;
-		return syncChannelAvailable() || supportsStdinRing() ? 'streaming' : 'prebuffered';
+		return this.config.stdin.useMessageStdin?.() ||
+			syncChannelAvailable() ||
+			supportsStdinRing()
+			? 'streaming'
+			: 'prebuffered';
 	}
 
 	async load(
@@ -2412,7 +2422,7 @@ self.postMessage = (message, transferOrOptions) => {
 
 		this.exit = false;
 		return new Promise<boolean | string>((resolve, reject) => {
-			let stdinRing: StaticStdinRingHost | StaticServiceStdinHost | undefined;
+			let stdinRing: StaticStdinRingHost | StaticPullStdinHost | undefined;
 			let stdinRingClosed = false;
 			if (this.stdinMode === 'streaming') {
 				try {
@@ -2420,13 +2430,30 @@ self.postMessage = (message, transferOrOptions) => {
 						128 * 1024,
 						controls.limits.maxWorkspaceBytes
 					);
-					const serviceUrl = supportsStdinRing() ? undefined : createSyncChannel();
-					stdinRing = serviceUrl
-						? new StaticServiceStdinHost(serviceUrl, maxBufferedBytes)
-						: new StaticStdinRingHost({
-								capacity: Math.min(64 * 1024, maxBufferedBytes),
-								maxBufferedBytes
-							});
+					if (
+						this.config.stdin.mode === 'streaming' &&
+						this.config.stdin.useMessageStdin?.()
+					) {
+						stdinRing = new StaticPullStdinHost(
+							{ protocol: 'wasm-idle-message-stdin' },
+							maxBufferedBytes,
+							(chunk) =>
+								this.worker?.postMessage({
+									type: 'stdin-response',
+									runId: id,
+									chunk
+								})
+						);
+					} else if (supportsStdinRing()) {
+						stdinRing = new StaticStdinRingHost({
+							capacity: Math.min(64 * 1024, maxBufferedBytes),
+							maxBufferedBytes
+						});
+					} else {
+						const url = createSyncChannel();
+						if (!url) throw new Error('Static stdin service worker is unavailable.');
+						stdinRing = new StaticServiceStdinHost(url, maxBufferedBytes);
+					}
 					const explicitStdin = typeof options.stdin === 'string';
 					const initialInput = explicitStdin
 						? (options.stdin ?? '')

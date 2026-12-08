@@ -56,7 +56,16 @@ function unpackLibrary(payload) {
 	return files;
 }
 
+let pendingInput;
 self.onmessage = async ({ data }) => {
+	if (data.stdinBytes instanceof Uint8Array) {
+		if (pendingInput) {
+			const resolve = pendingInput;
+			pendingInput = undefined;
+			resolve(data.stdinBytes);
+		}
+		return;
+	}
 	if (data.threadEvent) {
 		const event = data.threadEvent;
 		const thread = threads.get(event.id);
@@ -78,10 +87,17 @@ self.onmessage = async ({ data }) => {
 			onExit,
 			lspProcessExit: onExit,
 			lspStdin: data.stdin,
+			readStdin: data.privateMemory
+				? (capacity) =>
+						new Promise((resolve) => {
+							pendingInput = resolve;
+							self.postMessage({ stdinRequest: capacity });
+						})
+				: undefined,
 			wasmMemory: new WebAssembly.Memory({
 				initial: 4096,
 				maximum: data.maxMemoryBytes / 65536,
-				shared: true
+				shared: !data.privateMemory
 			}),
 			mainScriptUrlOrBlob: data.glueUrl,
 			instantiateWasm(imports, receive) {
@@ -139,11 +155,11 @@ self.onmessage = async ({ data }) => {
 			const path = LIBRARY_ROOT + '/' + file.path;
 			lean.FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
 			// Copy into this process: a document's #eval must never modify the shared source pack.
-			lean.FS.writeFile(path, file.bytes);
+			lean.FS.writeFile(path, file.bytes, { canOwn: data.privateMemory });
 		}
 		lean.FS.chdir('/workspace');
 		self.postMessage({ ready: true });
-		const code = lean.callMain(data.args);
+		const code = await lean.callMain(data.args);
 		onExit(code);
 	} catch (error) {
 		self.postMessage({ error: String(error), stack: error?.stack });

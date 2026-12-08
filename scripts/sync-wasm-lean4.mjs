@@ -32,6 +32,12 @@ const validDigest = (asset, max) =>
 /** @param {Uint8Array} bytes */
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
+const PRIVATE_FILES = {
+	'producer-receipt.json': 'lean-jspi-receipt.json',
+	'lean.mjs': 'lean-jspi.mjs',
+	'lean.wasm.gz.bin': 'lean-jspi.wasm.gz.bin'
+};
+
 /** Reject an incomplete or unsafe lock before reading local paths or downloading files. @param {any} lock */
 export function validateLean4Lock(lock) {
 	if (lock.schemaVersion !== 1 || !lock.assets || !lock.notices)
@@ -66,6 +72,35 @@ export function validateLean4Lock(lock) {
 				throw new Error(`Invalid Lean 4 decoded receipt ${name}.`);
 		} else if (asset.encoding || asset.uncompressed || asset.logicalName) {
 			throw new Error(`Unexpected Lean 4 encoding for ${name}.`);
+		}
+	}
+	if (lock.cooperative) {
+		const candidate = lock.cooperative;
+		if (
+			candidate.profileId !== `lean4-${lock.version}-wasm32-jspi-v1` ||
+			candidate.producer?.path !== 'artifacts/lean-browser-cooperative' ||
+			!candidate.assets ||
+			Object.keys(candidate.assets).length !== 3
+		)
+			throw new Error('Invalid Lean private compiler profile.');
+		releaseBaseUrl(candidate);
+		for (const [name, delivery] of Object.entries(PRIVATE_FILES)) {
+			const asset = candidate.assets[name];
+			if (
+				asset?.path !== delivery ||
+				asset.upstream !== name.replace(/\.gz\.bin$/, '.gz') ||
+				!validDigest(asset, MAX_ASSET_BYTES)
+			)
+				throw new Error(`Invalid Lean private asset ${name}.`);
+			if (name === 'lean.wasm.gz.bin') {
+				if (
+					asset.logicalName !== 'lean.wasm' ||
+					asset.encoding !== 'gzip' ||
+					!validDigest(asset.uncompressed, MAX_WASM_BYTES)
+				)
+					throw new Error('Invalid Lean private Wasm receipt.');
+			} else if (asset.logicalName || asset.encoding || asset.uncompressed)
+				throw new Error(`Unexpected Lean private encoding for ${name}.`);
 		}
 	}
 }
@@ -235,6 +270,51 @@ export function verifyLean4Release(lock, verified) {
 		throw new Error('Lean 4 library pack digest mismatch.');
 }
 
+/** @param {any} lock @param {Map<string, Uint8Array>} verified */
+function verifyPrivateCompiler(lock, verified) {
+	const candidate = lock.cooperative;
+	const receiptBytes = verified.get(PRIVATE_FILES['producer-receipt.json']);
+	if (!receiptBytes) throw new Error('Private Lean receipt is missing.');
+	const receipt = JSON.parse(Buffer.from(receiptBytes).toString());
+	const node = receipt.acceptance?.node;
+	const browser = receipt.acceptance?.browser;
+	if (
+		receipt.schemaVersion !== 1 ||
+		receipt.producerId !== 'wasm-llvm/lean-browser-cooperative' ||
+		receipt.sources?.lean4?.commit !== lock.source ||
+		receipt.sources?.lean4?.version !== lock.version ||
+		receipt.baseReceiptSha256 !== lock.assets['producer-receipt.json'].sha256 ||
+		receipt.runtime?.privateMemory !== true ||
+		receipt.runtime.stdin !== 'message' ||
+		node?.program?.exitCode !== 0 ||
+		node?.diagnostic?.exitCode !== 1 ||
+		node?.tasks !== '42\n' ||
+		browser?.privateMemory !== true ||
+		browser?.isolated !== false ||
+		browser?.shared !== 'undefined' ||
+		browser?.exitCode !== 0 ||
+		browser?.reads !== 2 ||
+		JSON.stringify(browser?.lines) !== JSON.stringify(['ready', 'echo=한글🙂', 'eof'])
+	)
+		throw new Error('Private Lean receipt does not qualify this compiler and Init library.');
+	for (const name of ['lean.mjs', 'lean.wasm.gz.bin']) {
+		const expected = candidate.assets[name];
+		const entry = receipt.assets?.[expected.upstream];
+		if (
+			entry?.sha256 !== expected.sha256 ||
+			entry.bytes !== expected.bytes ||
+			JSON.stringify(entry.uncompressed) !== JSON.stringify(expected.uncompressed)
+		)
+			throw new Error(`Private Lean receipt mismatch for ${name}.`);
+	}
+	const wasm = candidate.assets['lean.wasm.gz.bin'];
+	const delivery = verified.get(wasm.path);
+	if (!delivery) throw new Error('Private Lean compiler is missing.');
+	const bytes = gunzipSync(delivery, { maxOutputLength: wasm.uncompressed.bytes });
+	if (bytes.length !== wasm.uncompressed.bytes || sha256(bytes) !== wasm.uncompressed.sha256)
+		throw new Error('Invalid decoded private Lean compiler.');
+}
+
 /** @param {any} lock */
 export function releaseBaseUrl(lock) {
 	const { repository, revision, path: artifactPath } = lock.producer;
@@ -287,6 +367,28 @@ export async function syncWasmLean4Assets({
 		verified.set(name, bytes);
 	}
 	verifyLean4Release(lock, verified);
+	if (lock.cooperative) {
+		const candidateBase = releaseBaseUrl(lock.cooperative);
+		for (const receipt of Object.values(lock.cooperative.assets)) {
+			const bytes = sourceDir
+				? new Uint8Array(
+						await readFile(
+							path.resolve(sourceDir, '../lean-browser-cooperative', receipt.upstream)
+						)
+					)
+				: await download(
+						new URL(receipt.upstream, candidateBase).href,
+						receipt.bytes,
+						fetchImpl
+					);
+			if (bytes.length !== receipt.bytes || sha256(bytes) !== receipt.sha256)
+				throw new Error(
+					`Private Lean ${receipt.upstream} does not match the reviewed lock.`
+				);
+			verified.set(receipt.path, bytes);
+		}
+		verifyPrivateCompiler(lock, verified);
+	}
 	const workerSource = await readFile(WORKER_URL, 'utf8');
 	if (workerSource.split(PLACEHOLDER).length !== 2)
 		throw new Error('Lean 4 worker must contain exactly one asset-lock placeholder.');

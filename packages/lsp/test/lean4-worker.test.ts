@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { frameMessage, LspFrameDecoder } from '../src/lean4/stdio.js';
 
 // Exercise the real supervisor and byte transport without downloading the compiler.
-vi.mock('../src/bundledLean4Runtime.js', () => ({ WASM_LEAN4_PROFILE: { assets: {} } }));
-vi.mock('../src/lean4/assets.js', () => ({ preflightLean4RuntimeAssets: async () => ({}) }));
+vi.mock('../src/lean4/assets.js', () => ({
+	getLean4AssetProfile: () => ({ privateMemory: false, assets: {} }),
+	preflightLean4RuntimeAssets: async () => ({})
+}));
 vi.mock('../src/lean4/platform.js', () => ({ adaptLean4Glue: () => '' }));
 
 const uri = 'file:///workspace/Main.lean';
@@ -81,6 +83,37 @@ describe('Lean process lifecycle', () => {
 		send({ jsonrpc: '2.0', id: 'cleanup', method: 'shutdown' });
 		await tick();
 		vi.unstubAllGlobals();
+	});
+
+	it('dispatches diagnostics waits after the requested edit and cancels unreached waits', async () => {
+		const id = await open();
+		for (const [requestId, version] of [
+			[20, 2],
+			[21, 3]
+		])
+			send({
+				jsonrpc: '2.0',
+				id: requestId,
+				method: 'textDocument/waitForDiagnostics',
+				params: { uri, version }
+			});
+		await tick();
+		expect(read(id)).toEqual([]);
+		send({ jsonrpc: '2.0', method: '$/cancelRequest', params: { id: 21 } });
+		send({
+			jsonrpc: '2.0',
+			method: 'textDocument/didChange',
+			params: {
+				textDocument: { uri, version: 2 },
+				contentChanges: [{ text: 'def value := 2' }]
+			}
+		});
+		await tick();
+		expect(read(id).map((m) => m.method)).toEqual([
+			'textDocument/didChange',
+			'textDocument/waitForDiagnostics'
+		]);
+		expect(posted.find((m) => m.id === 21)).toMatchObject({ error: { code: -32800 } });
 	});
 
 	it('preserves requests queued before the first didOpen', async () => {

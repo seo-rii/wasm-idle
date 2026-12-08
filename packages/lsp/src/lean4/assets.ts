@@ -1,3 +1,4 @@
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 import {
 	defineRuntimeRegistryManifest,
 	preflightRuntimeAssets,
@@ -19,6 +20,7 @@ export const LEAN4_INITIAL_MEMORY_BYTES = 256 * 1024 * 1024;
 export const LEAN4_DEFAULT_WASM_MEMORY_BYTES = 1024 ** 3;
 
 type Lean4AssetReceipt = {
+	readonly path?: string;
 	readonly bytes: number;
 	readonly sha256: string;
 	readonly encoding?: 'gzip';
@@ -26,7 +28,29 @@ type Lean4AssetReceipt = {
 	readonly uncompressed?: { readonly bytes: number; readonly sha256: string };
 };
 
-const assets = Object.entries(profile.assets) as [string, Lean4AssetReceipt][];
+type Lean4PrivateProfile = {
+	profileId: string;
+	assets: Record<string, Lean4AssetReceipt>;
+};
+const privateProfile = (profile as typeof profile & { cooperative?: Lean4PrivateProfile })
+	.cooperative;
+
+/** Selected independently in the Window and language-server worker. */
+export function usesLean4MessageStdin() {
+	return !!privateProfile && supportsJspi();
+}
+
+export function getLean4AssetProfile() {
+	const cooperative = usesLean4MessageStdin() ? privateProfile : undefined;
+	return {
+		profileId: cooperative?.profileId ?? profile.profileId,
+		privateMemory: !!cooperative,
+		assets: { ...profile.assets, ...cooperative?.assets } as Record<string, Lean4AssetReceipt>
+	};
+}
+
+const selected = getLean4AssetProfile();
+const assets = Object.entries(selected.assets);
 
 function mediaType(name: string) {
 	// These are raw compressed delivery bytes, decoded and hashed before Wasm compilation.
@@ -40,7 +64,7 @@ function mediaType(name: string) {
 export const LEAN4_RUNTIME_MANIFEST = defineRuntimeRegistryManifest({
 	schemaVersion: 2,
 	manifestId: 'wasm-idle/lean4',
-	revision: profile.assets['producer-receipt.json'].sha256,
+	revision: selected.assets['producer-receipt.json'].sha256,
 	runtimes: [
 		{
 			runtimeId: 'LEAN4',
@@ -49,11 +73,11 @@ export const LEAN4_RUNTIME_MANIFEST = defineRuntimeRegistryManifest({
 				implementationId: 'lean4-emscripten',
 				implementationVersion: profile.version,
 				profile: {
-					profileId: profile.profileId,
+					profileId: selected.profileId,
 					manifestSchemaVersion: 1,
-					manifestSha256: profile.assets['producer-receipt.json'].sha256,
+					manifestSha256: selected.assets['producer-receipt.json'].sha256,
 					protocolVersion: 1,
-					trustProfileId: profile.profileId,
+					trustProfileId: selected.profileId,
 					trustProfileSchemaVersion: 1
 				}
 			},
@@ -65,11 +89,13 @@ export const LEAN4_RUNTIME_MANIFEST = defineRuntimeRegistryManifest({
 				streamingOutput: true
 			},
 			workerLifetime: { mode: 'per-run' },
-			requiredBrowserFeatures: ['wasm', 'wasm-exceptions', 'shared-array-buffer'],
+			requiredBrowserFeatures: selected.privateMemory
+				? ['wasm', 'wasm-exceptions', 'jspi']
+				: ['wasm', 'wasm-exceptions', 'shared-array-buffer'],
 			assetRoot: '.',
 			assets: assets.map(([name, receipt]) => ({
 				key: name,
-				path: name,
+				path: receipt.path ?? name,
 				compressedSha256: receipt.sha256,
 				uncompressedSha256: receipt.uncompressed?.sha256 ?? receipt.sha256,
 				compressedBytes: receipt.bytes,
@@ -113,7 +139,7 @@ export function resolveLean4RuntimeAssetConfig(
 	return {
 		baseUrl: baseUrl.href,
 		workerUrl: workerUrl.href,
-		manifestFingerprint: profile.assets['producer-receipt.json'].sha256,
+		manifestFingerprint: selected.assets['producer-receipt.json'].sha256,
 		workerReceipt: profile.workerReceipt
 	};
 }
@@ -144,7 +170,10 @@ export async function preflightLean4RuntimeAssets(
 		runtimeId: 'LEAN4',
 		rootUrl: baseUrl,
 		assetUrls: Object.fromEntries(
-			assets.map(([name, asset]) => [name, new URL(`${name}?v=${asset.sha256}`, baseUrl)])
+			assets.map(([name, asset]) => [
+				name,
+				new URL(`${asset.path ?? name}?v=${asset.sha256}`, baseUrl)
+			])
 		),
 		limits: options.limits,
 		persistentCache: options.persistentCache,
@@ -163,7 +192,7 @@ export async function preflightLean4RuntimeAssets(
 		}
 	});
 	return Object.freeze({
-		fingerprint: profile.assets['producer-receipt.json'].sha256,
+		fingerprint: selected.assets['producer-receipt.json'].sha256,
 		...Object.fromEntries(
 			Object.entries(result.assets).map(([name, asset]) => [name, asset.bytes])
 		)
