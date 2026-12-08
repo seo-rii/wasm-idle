@@ -7,6 +7,7 @@ export interface RuntimeWorkerDiagnosticRequest extends LanguageToolPersistentOp
 	runtime?: LanguageToolAssetRuntime;
 	workerAsset?: string;
 	workerUrl?: string;
+	workerType?: WorkerType;
 	workerReceipt?: RuntimeAssetIntegrityEntry;
 	workerBytes?: Uint8Array;
 	message: Record<string, unknown>;
@@ -110,7 +111,9 @@ export async function runRuntimeWorkerDiagnostics(
 
 	let worker: Worker;
 	try {
-		worker = new Worker(workerUrl);
+		worker = request.workerType
+			? new Worker(workerUrl, { type: request.workerType })
+			: new Worker(workerUrl);
 	} finally {
 		if (blobUrl) {
 			try {
