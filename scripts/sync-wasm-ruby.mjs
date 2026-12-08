@@ -781,6 +781,47 @@ async function validateInstalledInputs(options) {
 	};
 }
 
+// Keep the pinned upstream lowering/lifting of WIT strings and Ruby value handles.
+// The two expressions below are the native export and the outer JavaScript entry.
+function rubyJspiEvaluator() {
+	return {
+		name: 'ruby-wasi-jspi-evaluator',
+		enforce: /** @type {const} */ ('pre'),
+		/** @param {string} code @param {string} id */
+		transform(code, id) {
+			if (!id.includes('/@ruby/wasm-wasi/dist/esm/')) return;
+			if (id.endsWith('/bindgen/legacy/rb-abi-guest.js')) {
+				const start = code.indexOf('    rbEvalStringProtect(arg0) {');
+				const end = code.indexOf('    rbFuncallvProtect(', start);
+				const method = code.slice(start, end);
+				const call = /const ret = (this\._exports\[[^\n]+?\])\(ptr0, len0\);/u;
+				if (start < 0 || end < 0 || !call.test(method))
+					throw new Error('Unknown Ruby eval WIT binding');
+				const suspending = method.replace('rbEvalStringProtect(', 'async rbEvalStringSuspending(')
+					.replace(call, 'const ret = await WebAssembly.promising($1)(ptr0, len0);');
+				return code.slice(0, end) + suspending + code.slice(end);
+			}
+			if (id.endsWith('/vm.js')) {
+				const method = '    eval(code) {';
+				if (!code.includes(method)) throw new Error('Unknown Ruby VM evaluation entry');
+				return code.replace(method, `    async evalSuspending(code) {
+        if (this.interfaceState.hasJSFrameAfterRbFrame)
+            throw new Error("Cannot suspend a nested Ruby VM call");
+        const context = this.privateObject();
+        try {
+            const [value, status] = await this.guest.rbEvalStringSuspending(code + "\\0");
+            checkStatusTag(status, this, context);
+            return new RbValue(value, this, context);
+        } catch (error) {
+            return wrapRbOperation(this, () => { throw error; });
+        }
+    }
+` + method);
+			}
+		}
+	};
+}
+
 /** @param {{ entryPath: string; outDir: string; repoRoot: string }} options */
 async function buildRubyRuntime(options) {
 	await viteBuild({
@@ -789,6 +830,7 @@ async function buildRubyRuntime(options) {
 		publicDir: false,
 		logLevel: 'warn',
 		base: './',
+		plugins: [rubyJspiEvaluator()],
 		assetsInclude: ['**/*.wasm'],
 		build: {
 			target: 'es2022',

@@ -8,14 +8,14 @@ export const RUBY_RUNTIME_GENERATED_PROFILE = Object.freeze({
 	rubyWasmRevision: 'c7151435f55e1f078ca823231593f56e6a855873' as const,
 	wasiSdkVersion: '22.0' as const,
 	manifestFingerprint:
-		'45146a821c16192efe93ed2b16ce30e73716fc83d2e437d2fdb9dd6dac78b37b' as const,
+		'da715fac41c978cf26da3bbbe9d9385d6852204a7a09b0feac18eb096edab205' as const,
 	manifestReceipt: Object.freeze({
 		bytes: 7782,
-		sha256: '4e5f21e2835571078893032f47775460e74722994d906c2983f0621864b6a5e0' as const
+		sha256: 'e85f7f63822ac44a0f099b60358f6521403f1b2b48345591114f634d62eee834' as const
 	}),
 	moduleJavaScriptReceipt: Object.freeze({
-		bytes: 54866,
-		sha256: 'd1d33ccf090d3e99d8e3fd54a4e18c258d468e101711d0aee360e51dc2e26fd9' as const
+		bytes: 55475,
+		sha256: '2fd23954f41d65f5e31d51f5f7705747a4d2c7344dda3bf1a110038e3f3ee7be' as const
 	}),
 	wasmReceipt: Object.freeze({
 		bytes: 9058728,

@@ -94,8 +94,8 @@
     },
     "script": {
       "path": "scripts/sync-wasm-ruby.mjs",
-      "bytes": 46815,
-      "sha256": "d2c7defde8ad5c9c813edcba9f37fe4f3fd2ebb4c5b7ecf1bf81a41936036bc9"
+      "bytes": 48662,
+      "sha256": "e8fd3ffbef3dce5dcd4e84108f8da2a6297a4a737b81a833df0c6d0b611d33e2"
     },
     "tool": {
       "name": "vite",
@@ -167,8 +167,8 @@
     },
     {
       "path": "scripts/sync-wasm-ruby.mjs",
-      "bytes": 46815,
-      "sha256": "d2c7defde8ad5c9c813edcba9f37fe4f3fd2ebb4c5b7ecf1bf81a41936036bc9"
+      "bytes": 48662,
+      "sha256": "e8fd3ffbef3dce5dcd4e84108f8da2a6297a4a737b81a833df0c6d0b611d33e2"
     },
     {
       "path": "node_modules/@ruby/3.4-wasm-wasi/dist/ruby+stdlib.wasm",
@@ -186,8 +186,8 @@
     {
       "path": "runtime.mjs",
       "mediaType": "text/javascript",
-      "size": 54866,
-      "sha256": "d1d33ccf090d3e99d8e3fd54a4e18c258d468e101711d0aee360e51dc2e26fd9"
+      "size": 55475,
+      "sha256": "2fd23954f41d65f5e31d51f5f7705747a4d2c7344dda3bf1a110038e3f3ee7be"
     }
   ]
 }

@@ -2,11 +2,11 @@
 const freeze = <T>(value: T): Readonly<T> => { if(value && typeof value === 'object') { for(const child of Object.values(value)) freeze(child); Object.freeze(value); } return value; };
 export const RUBY_SPLIT_BUNDLE = freeze({
   "profileId": "ruby-3.4.1-ruby-wasm-2.10.1-split-stdlib-v1",
-  "version": "57880188dbfe3299bc9932e1136e56cf9591ee07b1556dbcd85afd5fd8e80907",
+  "version": "086c51f88e37b81f760491c4ea8ae750d808d924185f40d5e691635ebbfe2bf2",
   "manifest": {
     "path": "runtime-split.v1.json",
     "bytes": 4259,
-    "sha256": "57880188dbfe3299bc9932e1136e56cf9591ee07b1556dbcd85afd5fd8e80907"
+    "sha256": "086c51f88e37b81f760491c4ea8ae750d808d924185f40d5e691635ebbfe2bf2"
   },
   "mountPaths": [
     "/usr",
@@ -22,10 +22,10 @@ export const RUBY_SPLIT_BUNDLE = freeze({
     "module": {
       "path": "runtime.mjs.bin",
       "encoding": "identity",
-      "bytes": 54866,
-      "sha256": "d1d33ccf090d3e99d8e3fd54a4e18c258d468e101711d0aee360e51dc2e26fd9",
-      "logicalBytes": 54866,
-      "logicalSha256": "d1d33ccf090d3e99d8e3fd54a4e18c258d468e101711d0aee360e51dc2e26fd9"
+      "bytes": 55475,
+      "sha256": "2fd23954f41d65f5e31d51f5f7705747a4d2c7344dda3bf1a110038e3f3ee7be",
+      "logicalBytes": 55475,
+      "logicalSha256": "2fd23954f41d65f5e31d51f5f7705747a4d2c7344dda3bf1a110038e3f3ee7be"
     },
     "wasm": {
       "path": "ruby-core.wasm.gz.bin",
