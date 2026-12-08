@@ -10,10 +10,10 @@ afterEach(() => {
 });
 
 describe('probe-tinygo-browser script', () => {
-	it('selects TinyGo through the dedicated language selector', async () => {
+	it('initializes the TinyGo workspace before navigation', async () => {
 		const source = await readFile('scripts/tinygo-browser-probe-lib.mjs', 'utf8');
 
-		expect(source).toContain("page.locator('#language-select').selectOption('TINYGO')");
+		expect(source).toContain("await initializeGoBrowserWorkspace(context, 'TINYGO')");
 		expect(source).not.toMatch(/(?:locator|waitForSelector)\('select'/u);
 	});
 

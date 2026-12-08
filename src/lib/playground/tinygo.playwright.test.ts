@@ -63,8 +63,10 @@ describe('wasm-idle TinyGo browser playwright integration', () => {
 						stdinText: '5\n'
 					});
 
-					expect(summary.activeState.crossOriginIsolated).toBe(true);
-					expect(summary.activeState.sharedArrayBuffer).toBe(true);
+					const isolated =
+						new URL(previewServer.browserUrl).searchParams.get('isolated') === '1';
+					expect(summary.activeState.crossOriginIsolated).toBe(isolated);
+					expect(summary.activeState.sharedArrayBuffer).toBe(isolated);
 					expect(summary.activeState.serviceWorkerControlled).toBe(true);
 					expect(summary.pageErrors).toEqual([]);
 					expect(summary.transcript).not.toContain('artifact probe failed:');

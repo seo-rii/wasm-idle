@@ -90,8 +90,10 @@ describe('wasm-idle Go browser playwright integration', () => {
 							stdinMethod: 'keyboard'
 						});
 
-						expect(summary.activeState.crossOriginIsolated).toBe(true);
-						expect(summary.activeState.sharedArrayBuffer).toBe(true);
+						const isolated =
+							new URL(previewServer.browserUrl).searchParams.get('isolated') === '1';
+						expect(summary.activeState.crossOriginIsolated).toBe(isolated);
+						expect(summary.activeState.sharedArrayBuffer).toBe(isolated);
 						expect(summary.activeState.serviceWorkerControlled).toBe(true);
 						expect(summary.availableGoTargets).toEqual(expectedGoTargets);
 						expect(summary.selectedGoTarget).toBe(target);

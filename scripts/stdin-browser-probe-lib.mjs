@@ -226,6 +226,17 @@ export async function withWallClockTimeout(promise, timeoutMs, label = 'browser 
 }
 
 /**
+ * @param {{ crossOriginIsolated: boolean; sharedArrayBuffer: boolean; serviceWorkerControlled: boolean }} state
+ * @param {boolean} requireSharedArrayBuffer
+ */
+export function isProbeReady(state, requireSharedArrayBuffer) {
+	return (
+		state.serviceWorkerControlled &&
+		(!requireSharedArrayBuffer || (state.crossOriginIsolated && state.sharedArrayBuffer))
+	);
+}
+
+/**
  * @param {import('playwright-core').Page} page
  */
 async function readActiveState(page) {
@@ -504,15 +515,9 @@ export async function runStdinBrowserProbe(options) {
 			timeout: runTimeoutMs
 		});
 
-		const isProbeReady = (
-			/** @type {{ crossOriginIsolated: boolean; sharedArrayBuffer: boolean; serviceWorkerControlled: boolean }} */ state
-		) =>
-			state.serviceWorkerControlled &&
-			(!requireSharedArrayBuffer || (state.crossOriginIsolated && state.sharedArrayBuffer));
-
 		let activeState = await readActiveState(page);
 		for (let attempt = 0; attempt < 4; attempt += 1) {
-			if (isProbeReady(activeState)) {
+			if (isProbeReady(activeState, requireSharedArrayBuffer)) {
 				break;
 			}
 			try {
@@ -535,7 +540,7 @@ export async function runStdinBrowserProbe(options) {
 			await page.waitForTimeout(2_500 + attempt * 500);
 			activeState = await readActiveState(page);
 		}
-		if (!isProbeReady(activeState)) {
+		if (!isProbeReady(activeState, requireSharedArrayBuffer)) {
 			throw new Error(
 				`page is not ready for stdin browser probe\n${JSON.stringify(
 					await readProbeSummary(page, activeState, pageErrors, consoleMessages),

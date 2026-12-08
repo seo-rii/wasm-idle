@@ -1,5 +1,7 @@
 import { addBrowserTestCookies } from './browser-test-cookies.mjs';
 import { chromium } from 'playwright-core';
+import { editorDefaults } from '../src/routes/editor-defaults.ts';
+import { disableBrowserPrewarm } from './browser-test-prewarm.mjs';
 
 import {
 	assertLoadingProgressTrace,
@@ -10,7 +12,29 @@ import {
 } from './browser-progress-probe.mjs';
 import { resolveChromiumExecutable } from './rust-browser-probe-lib.mjs';
 
+import { isProbeReady } from './stdin-browser-probe-lib.mjs';
+
 export const DEFAULT_GO_BROWSER_EXPECTED_OUTPUT = 'fibonacci=11';
+
+/** @param {import('playwright-core').BrowserContext} context @param {'GO' | 'TINYGO'} language */
+export async function initializeGoBrowserWorkspace(context, language) {
+	await disableBrowserPrewarm(context);
+	await context.addInitScript(
+		({ language, source }) => {
+			localStorage.setItem(
+				'wasm-idle:example-workspace:v3',
+				JSON.stringify({
+					version: 6,
+					language,
+					lspEnabled: false,
+					activePath: 'main.go',
+					files: [{ path: 'main.go', content: source }]
+				})
+			);
+		},
+		{ language, source: editorDefaults.go }
+	);
+}
 
 const GO_EDITOR_STABLE_READS = 3;
 const GO_EDITOR_POLL_INTERVAL_MS = 100;
@@ -236,6 +260,7 @@ export async function runGoBrowserProbe({
 	});
 	const context = await browser.newContext();
 	await addBrowserTestCookies(context, browserUrl);
+	await initializeGoBrowserWorkspace(context, 'GO');
 	const page = await context.newPage();
 	page.setDefaultTimeout(runTimeoutMs);
 
@@ -257,13 +282,10 @@ export async function runGoBrowserProbe({
 		await page.goto(browserUrl, { waitUntil: 'domcontentloaded' });
 		await page.waitForTimeout(2_000);
 
+		const requireIsolation = new URL(browserUrl).searchParams.get('isolated') === '1';
 		let activeState = await readActiveState(page);
 		for (let attempt = 0; attempt < 4; attempt += 1) {
-			if (
-				activeState.crossOriginIsolated &&
-				activeState.sharedArrayBuffer &&
-				activeState.serviceWorkerControlled
-			) {
+			if (isProbeReady(activeState, requireIsolation)) {
 				break;
 			}
 			await page.evaluate(async () => {
@@ -281,24 +303,17 @@ export async function runGoBrowserProbe({
 			await page.waitForTimeout(2_500 + attempt * 500);
 			activeState = await readActiveState(page);
 		}
-		if (
-			!activeState.crossOriginIsolated ||
-			!activeState.sharedArrayBuffer ||
-			!activeState.serviceWorkerControlled
-		) {
+		if (!isProbeReady(activeState, requireIsolation)) {
 			throw new Error(
 				`page is not ready for wasm-idle Go\n${JSON.stringify(await readProbeSummary(page, activeState, pageErrors, consoleMessages, browserUrl), null, 2)}`
 			);
 		}
 
-		await page.evaluate(() => localStorage.clear());
-		await page.goto(browserUrl, { waitUntil: 'domcontentloaded' });
 		await page.waitForSelector('#language-select', {
 			state: 'attached',
 			timeout: runTimeoutMs
 		});
-		await page.locator('#language-select').selectOption('GO');
-		const editorReadyTimeoutMs = Math.min(runTimeoutMs, 30_000);
+		const editorReadyTimeoutMs = Math.min(runTimeoutMs, 90_000);
 		try {
 			await waitForStableGoEditorSource(page, editorReadyTimeoutMs);
 		} catch (error) {

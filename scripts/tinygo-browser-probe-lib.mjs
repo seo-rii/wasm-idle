@@ -1,5 +1,6 @@
 import { addBrowserTestCookies } from './browser-test-cookies.mjs';
 import { chromium } from 'playwright-core';
+import { initializeGoBrowserWorkspace } from './go-browser-probe-lib.mjs';
 
 import {
 	assertLoadingProgressTrace,
@@ -9,7 +10,7 @@ import {
 	stopLoadingProgressProbe
 } from './browser-progress-probe.mjs';
 import { resolveChromiumExecutable } from './rust-browser-probe-lib.mjs';
-import { classifyTerminalRun } from './stdin-browser-probe-lib.mjs';
+import { classifyTerminalRun, isProbeReady } from './stdin-browser-probe-lib.mjs';
 
 /**
  * @typedef {{ type: string; text: string }} BrowserConsoleMessage
@@ -49,6 +50,7 @@ function isInitialNavigationError(error) {
  * @param {number} timeoutMs
  */
 export async function waitForInitialTinyGoBrowserReadiness(page, browserUrl, timeoutMs) {
+	const requireIsolation = new URL(browserUrl).searchParams.get('isolated') === '1';
 	const deadline = Date.now() + timeoutMs;
 	/** @type {Awaited<ReturnType<typeof readActiveState>> | undefined} */
 	let activeState;
@@ -75,11 +77,7 @@ export async function waitForInitialTinyGoBrowserReadiness(page, browserUrl, tim
 		try {
 			remainingTimeout();
 			activeState = await readActiveState(page);
-			if (
-				activeState.crossOriginIsolated &&
-				activeState.sharedArrayBuffer &&
-				activeState.serviceWorkerControlled
-			) {
+			if (isProbeReady(activeState, requireIsolation)) {
 				return activeState;
 			}
 			if (reloads === 4) throw notReadyError();
@@ -165,6 +163,7 @@ export async function runTinyGoBrowserProbe({
 	const context = await browser.newContext();
 	const resolvedBrowserUrl = new URL(browserUrl);
 	await addBrowserTestCookies(context, browserUrl);
+	await initializeGoBrowserWorkspace(context, 'TINYGO');
 	const page = await context.newPage();
 	page.setDefaultTimeout(runTimeoutMs);
 
@@ -192,7 +191,6 @@ export async function runTinyGoBrowserProbe({
 			state: 'attached',
 			timeout: runTimeoutMs
 		});
-		await page.locator('#language-select').selectOption('TINYGO');
 		await page.waitForFunction(() => {
 			const debug = /** @type {any} */ (window).__wasmIdleDebug;
 			const source = debug?.getEditorValue?.() ?? '';

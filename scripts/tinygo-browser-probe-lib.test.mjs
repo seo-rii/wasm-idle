@@ -4,8 +4,8 @@ import { test } from 'node:test';
 import { waitForInitialTinyGoBrowserReadiness } from './tinygo-browser-probe-lib.mjs';
 
 const ready = {
-	crossOriginIsolated: true,
-	sharedArrayBuffer: true,
+	crossOriginIsolated: false,
+	sharedArrayBuffer: false,
 	serviceWorkerControlled: true
 };
 const notReady = { ...ready, serviceWorkerControlled: false };
@@ -57,6 +57,16 @@ test('initial readiness survives a service-worker navigation before measuring CO
 test('initial readiness retains the existing controlled-page navigation fallback', async (t) => {
 	const page = mockPage(t, [notReady, ready]);
 	assert.deepEqual(await waitForInitialTinyGoBrowserReadiness(page, url, 10_000), ready);
+	assert.equal(page.calls.navigations.length, 2);
+});
+
+test('an opted-in isolated page also waits for shared memory', async (t) => {
+	const isolated = { ...ready, crossOriginIsolated: true, sharedArrayBuffer: true };
+	const page = mockPage(t, [ready, isolated]);
+	assert.deepEqual(
+		await waitForInitialTinyGoBrowserReadiness(page, url + '?isolated=1', 10_000),
+		isolated
+	);
 	assert.equal(page.calls.navigations.length, 2);
 });
 
