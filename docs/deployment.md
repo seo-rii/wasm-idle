@@ -53,13 +53,20 @@ path.
 
 ## Cross-origin isolation
 
-Debugging and streaming (interactive) stdin need `SharedArrayBuffer`, which browsers expose only
-to cross-origin-isolated pages. Without isolation, static-worker runtimes fall back to stdin that
-is supplied before the run starts (`stdinMode` in `src/lib/playground/staticWorkerRuntime.ts`),
-and features that require shared memory fail with an explanatory error
-(`src/lib/playground/sharedBuffer.ts`).
+The default demo works on an ordinary HTTPS page. Supported Wasm runtimes use JSPI to
+suspend for terminal input and debugger commands. The service worker delivers input to
+synchronous runtimes, including nested workers. Serve `worker.js` from the same origin and
+base path as the app and let it handle POST requests at `<base>/__wasm_idle_io__`.
+Static file hosting is sufficient for this endpoint.
 
-The preferred setup is a host that sends these headers on every response:
+Choose **Open isolated mode** for native LLDB/WAMR, rustc, WASIX Bash, Lean 4 or AtomVM
+(Elixir and Erlang). The link navigates to `?isolated=1`. On static hosts such as GitHub
+Pages, the service worker adds COOP and COEP to that navigation and to worker entry scripts.
+An initial visit directly to `?isolated=1` can reload once after worker activation.
+
+To serve an entirely isolated development or release preview, set
+`WASM_IDLE_CROSS_ORIGIN_ISOLATED=1` before starting Vite. A host choosing that configuration
+can send the following headers on its responses.
 
 ```http
 Cross-Origin-Opener-Policy: same-origin
@@ -67,28 +74,11 @@ Cross-Origin-Embedder-Policy: require-corp
 Cross-Origin-Resource-Policy: same-origin
 ```
 
-The Vite dev server (`server.headers` in `vite.config.ts`) and the release preview
-(`createReleasePreviewSecurityHeaders` in `scripts/content-security-policy.mjs`) send all three.
-`static/_headers` declares the same headers for every path; it is copied into `build/` for hosts
-that read `_headers` files, such as Netlify or Cloudflare Pages.
-
-### Service worker fallback
-
-Hosts that cannot set headers, such as GitHub Pages, rely on `static/worker.js`.
-`src/routes/+layout.svelte` registers it on page load with a `?build=<timestamp>` query, so every
-build installs a new worker; the worker activates immediately and claims open pages. The worker
-copies each response it serves and adds `Cross-Origin-Embedder-Policy: require-corp` and
-`Cross-Origin-Opener-Policy: same-origin`. It does not add `Cross-Origin-Resource-Policy`.
-
-The first document load is not served by the worker. When the page is still not cross-origin
-isolated after the worker becomes ready, the layout reloads it so that the worker serves the
-document. If the browser has no service worker support or registration fails, the page logs the
-problem and continues without isolation.
-
-Two kinds of responses pass through without the added headers: files under `/webr/` other than
-`R.js` and `webr-worker.js`, and a fixed list of receipt-pinned Rust, TinyGo and AWK files
-requested with their exact `?v=<sha256>` query. The worker returns the latter untouched so that
-their `Response.url` survives for verification.
+The default `static/_headers` declares `Cross-Origin-Resource-Policy: same-origin`.
+The client startup hook in `src/hooks.client.ts` registers the service worker with a
+build-specific query. On a first visit it waits briefly for the worker to claim the page
+before starting runtime workers. With service workers unavailable, JSPI runtimes can still
+use message-based input, and synchronous adapters can take preloaded input.
 
 ## Compressed runtime assets
 
@@ -186,8 +176,9 @@ suite runs with `WASM_IDLE_STRICT_CSP=1`.
 
 - Serve the complete `build/` directory, unchanged, at the configured base path (`/wasm-idle/`
   unless you changed `paths.base`).
-- Send the three isolation headers on every response, or let the service worker supply COOP and
-  COEP. Serve `worker.js` from the same origin and base path as the page.
+- Serve `worker.js` at the application base on HTTPS (or localhost during development).
+  The default document needs no COOP or COEP. The service worker can supply them for
+  the isolated profile.
 - Do not add `Content-Encoding` to `.gz`, `.gz.bin`, `.bin` or `.pack.gz` files, and do not
   recompress or transcode them. The service worker tolerates a `Content-Encoding: gzip` response,
   but loaders that fetch storage files directly verify the stored bytes, and some reject
