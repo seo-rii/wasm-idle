@@ -22,7 +22,10 @@ import { FORTRAN_EXECUTION_ASSET_NAMES } from '$lib/playground/fortranAssets';
 import type { SandboxExecutionOptions } from '$lib/playground/options';
 import { resolveSandboxExecutionArgs } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
-import { createWasmIdleSharedBuffer } from '$lib/playground/sharedBuffer';
+import {
+	createWasmIdleSharedBuffer,
+	type WasmIdleSharedBuffer
+} from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerInputReady } from '$lib/playground/workerProgress';
 import {
@@ -67,7 +70,8 @@ class Fortran implements Sandbox {
 	language = 'FORTRAN';
 	output?: (data: string) => void;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(4096);
+	buffer: WasmIdleSharedBuffer = new ArrayBuffer(8);
+	private messageInput = false;
 	pendingInput: string[] = [];
 	begin = 0;
 	elapse = 0;
@@ -397,6 +401,10 @@ class Fortran implements Sandbox {
 								}
 							}
 							if (event.data?.load) {
+								this.messageInput = event.data.jspi === true;
+								this.buffer = this.messageInput
+									? new ArrayBuffer(8)
+									: createWasmIdleSharedBuffer(4096);
 								this.log = log;
 								this.activeFortranAssetsKey = nextFortranAssetsKey;
 								resolveOperation();
@@ -474,6 +482,14 @@ class Fortran implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageInput) {
+			if (!this.pendingInput.length && !this.pendingEof) return;
+			const chunk = this.pendingInput.shift() ?? null;
+			this.waitingForInput = false;
+			if (chunk === null) this.pendingEof = false;
+			this.worker?.postMessage({ control: 'stdin', runId: this.uid, chunk });
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -589,7 +605,11 @@ class Fortran implements Sandbox {
 							buffer,
 							progress
 						} = event.data;
-						if (buffer && !hasExplicitStdin) {
+						if (
+							buffer &&
+							!hasExplicitStdin &&
+							(!this.messageInput || event.data.runId === runUid)
+						) {
 							this.waitingForInput = true;
 							if (!prepare) {
 								reportWorkerInputReady(prog, 'Fortran runtime ready for input');
@@ -650,7 +670,7 @@ class Fortran implements Sandbox {
 					worker.postMessage({
 						code,
 						prepare,
-						buffer: this.buffer,
+						...(this.messageInput ? { runId: runUid } : { buffer: this.buffer }),
 						stdin,
 						log,
 						compileArgs,

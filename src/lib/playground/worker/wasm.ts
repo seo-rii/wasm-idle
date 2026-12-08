@@ -13,7 +13,13 @@ import {
 	validateExecutionWorkspace,
 	type WorkspaceFile
 } from '@wasm-idle/core';
-import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
+import {
+	BufferedExecutionInput,
+	getJspi,
+	supportsJspi,
+	suspendingWasiImports
+} from '@wasm-idle/llvm-core/clang/jspi';
+import { WorkerProgramInput } from './programInput';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
 import type { WasiInterpreterProfile } from '$lib/playground/wasiInterpreters';
 import { fetchRuntimeAssetBytes } from './runtimeAssetFetch';
@@ -42,21 +48,11 @@ const encoder = new TextEncoder();
 let interpreter: WasiInterpreterProfile | undefined;
 let interpreterBytes: Uint8Array<ArrayBuffer> | undefined;
 
-let stdinChunkWasm = new Uint8Array(0);
-let stdinChunkOffsetWasm = 0;
+const programInput = new WorkerProgramInput();
 
 class WasmStdin extends Fd {
-	private initialStdin: string | null;
-	private readonly hasInitialStdin: boolean;
-
-	constructor(
-		initialStdin: string | undefined,
-		private readonly buffer: Int32Array | null,
-		private readonly log: boolean
-	) {
+	constructor(readonly input: BufferedExecutionInput) {
 		super();
-		this.initialStdin = typeof initialStdin === 'string' ? initialStdin : null;
-		this.hasInitialStdin = typeof initialStdin === 'string';
 	}
 
 	fd_fdstat_get() {
@@ -74,73 +70,7 @@ class WasmStdin extends Fd {
 	}
 
 	fd_read(size: number) {
-		// wasi-libc readv may put an empty vector before its actual read buffer.
-		// An empty read must not consume a queued chunk or the terminal EOF marker.
-		if (size === 0) return { ret: wasi.ERRNO_SUCCESS, data: new Uint8Array(0) };
-		if (stdinChunkOffsetWasm >= stdinChunkWasm.length) {
-			const nextChunk = this.readNextChunk();
-			if (nextChunk === null) {
-				stdinChunkWasm = new Uint8Array(0);
-				stdinChunkOffsetWasm = 0;
-				return {
-					ret: wasi.ERRNO_SUCCESS,
-					data: new Uint8Array(0)
-				};
-			}
-			stdinChunkWasm = encoder.encode(nextChunk);
-			stdinChunkOffsetWasm = 0;
-		}
-
-		const end = Math.min(stdinChunkOffsetWasm + size, stdinChunkWasm.length);
-		const data = stdinChunkWasm.slice(stdinChunkOffsetWasm, end);
-		stdinChunkOffsetWasm = end;
-		return {
-			ret: wasi.ERRNO_SUCCESS,
-			data
-		};
-	}
-
-	readByte() {
-		if (stdinChunkOffsetWasm >= stdinChunkWasm.length) {
-			const nextChunk = this.readNextChunk();
-			if (nextChunk === null) {
-				stdinChunkWasm = new Uint8Array(0);
-				stdinChunkOffsetWasm = 0;
-				return -1;
-			}
-			stdinChunkWasm = encoder.encode(nextChunk);
-			stdinChunkOffsetWasm = 0;
-		}
-		return stdinChunkWasm[stdinChunkOffsetWasm++] ?? -1;
-	}
-
-	private readNextChunk() {
-		if (this.hasInitialStdin) {
-			const chunk = this.initialStdin;
-			this.initialStdin = null;
-			this.logRead(chunk);
-			return chunk;
-		}
-
-		if (!this.buffer) {
-			this.logRead(null);
-			return null;
-		}
-
-		const chunk = waitForBufferedStdin(this.buffer, () => postMessage({ buffer: true }));
-		this.logRead(chunk);
-		return chunk;
-	}
-
-	private logRead(chunk: string | null) {
-		if (!this.log) return;
-		if (chunk === null) {
-			console.log('[wasm-idle:wasm-stdin] read(bytes=0, eof=true)');
-			return;
-		}
-		console.log(
-			`[wasm-idle:wasm-stdin] read(bytes=${encoder.encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
-		);
+		return { ret: wasi.ERRNO_SUCCESS, data: this.input.read(size, false) };
 	}
 }
 
@@ -241,6 +171,7 @@ function decodeWasmBytes(source: string) {
 }
 
 self.onmessage = async (event: { data: any }) => {
+	if (programInput.handleMessage(event.data)) return;
 	const {
 		load,
 		code,
@@ -287,10 +218,14 @@ self.onmessage = async (event: { data: any }) => {
 				);
 				interpreter = profile;
 				interpreterBytes = bytes;
-				postMessage({ load: true, initialMemoryBytes: evidence.initialBytes });
+				postMessage({
+					load: true,
+					jspi: supportsJspi(),
+					initialMemoryBytes: evidence.initialBytes
+				});
 				return;
 			}
-			postMessage({ load: true });
+			postMessage({ load: true, jspi: supportsJspi() });
 			return;
 		}
 
@@ -346,13 +281,22 @@ self.onmessage = async (event: { data: any }) => {
 			return;
 		}
 
-		stdinChunkWasm = new Uint8Array(0);
-		stdinChunkOffsetWasm = 0;
-		const stdinReader = new WasmStdin(
-			stdin,
-			buffer ? new Int32Array(buffer) : null,
-			Boolean(log)
-		);
+		const read = programInput.forRun(stdin, buffer, event.data.runId);
+		const logRead = (chunk: string | null) => {
+			if (log) {
+				const info =
+					chunk === null
+						? 'bytes=0, eof=true'
+						: `bytes=${encoder.encode(chunk).byteLength}, text=${JSON.stringify(chunk)}`;
+				console.log(`[wasm-idle:wasm-stdin] read(${info})`);
+			}
+			return chunk;
+		};
+		const input = new BufferedExecutionInput(() => {
+			const chunk = read();
+			return chunk instanceof Promise ? chunk.then(logRead) : logRead(chunk);
+		});
+		const stdinReader = new WasmStdin(input);
 		const stdoutDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 		const stderrDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 		const stdout = new ConsoleStdout((chunk) => {
@@ -411,14 +355,18 @@ self.onmessage = async (event: { data: any }) => {
 		const usesWasi =
 			importModules.includes('wasi_snapshot_preview1') ||
 			importModules.includes('wasi_unstable');
+		const jspi = event.data.runId !== undefined ? getJspi() : undefined;
+		const wasiImports = jspi
+			? suspendingWasiImports(jspi, wasiRuntime, stdinReader, input)
+			: wasiRuntime.wasiImport;
+		const readByte = () => {
+			const data = input.read(1);
+			return data instanceof Promise ? data.then((bytes) => bytes[0] ?? -1) : (data[0] ?? -1);
+		};
 		const instance = await WebAssembly.instantiate(compiledModule, {
-			env: {
-				readByte() {
-					return stdinReader.readByte();
-				}
-			},
-			wasi_snapshot_preview1: wasiRuntime.wasiImport,
-			wasi_unstable: wasiRuntime.wasiImport,
+			env: { readByte: jspi ? new jspi.Suspending(readByte) : readByte },
+			wasi_snapshot_preview1: wasiImports,
+			wasi_unstable: wasiImports,
 			...(interpreter?.hostProfile === 'busybox-text-v1'
 				? createBusyboxTextImports(() => wasiRuntime.inst?.exports.memory)
 				: {})
@@ -434,6 +382,11 @@ self.onmessage = async (event: { data: any }) => {
 		});
 		let exitCode = 0;
 		let printed = false;
+		const invoke = (fn: Function) => {
+			const entry = fn as () => unknown;
+			return jspi ? jspi.promising(entry)() : entry();
+		};
+		if (usesWasi) wasiRuntime.inst = instance as Parameters<WASI['start']>[0];
 
 		try {
 			if (
@@ -441,17 +394,12 @@ self.onmessage = async (event: { data: any }) => {
 				typeof exportsObject._start === 'function' &&
 				exportsObject._start.length === 0
 			) {
-				exitCode = wasiRuntime.start(
-					instance as { exports: { memory: WebAssembly.Memory; _start: () => unknown } }
-				);
+				await invoke(exportsObject._start);
 			} else if (usesWasi && typeof exportsObject.memory === 'object') {
-				wasiRuntime.initialize(
-					instance as {
-						exports: { memory: WebAssembly.Memory; _initialize?: () => unknown };
-					}
-				);
+				if (typeof exportsObject._initialize === 'function')
+					await invoke(exportsObject._initialize);
 				if (typeof exportsObject.main === 'function' && exportsObject.main.length === 0) {
-					const result = numericResult((exportsObject.main as () => unknown)());
+					const result = numericResult(await invoke(exportsObject.main));
 					if (result !== undefined) {
 						postMessage({ output: `main=${result}\n` });
 						printed = true;
@@ -461,7 +409,7 @@ self.onmessage = async (event: { data: any }) => {
 				typeof exportsObject._start === 'function' &&
 				exportsObject._start.length === 0
 			) {
-				const result = numericResult((exportsObject._start as () => unknown)());
+				const result = numericResult(await invoke(exportsObject._start));
 				if (result !== undefined) {
 					postMessage({ output: `_start=${result}\n` });
 					printed = true;
@@ -470,7 +418,7 @@ self.onmessage = async (event: { data: any }) => {
 				typeof exportsObject.main === 'function' &&
 				exportsObject.main.length === 0
 			) {
-				const result = numericResult((exportsObject.main as () => unknown)());
+				const result = numericResult(await invoke(exportsObject.main));
 				if (result !== undefined) {
 					postMessage({ output: `main=${result}\n` });
 					printed = true;
@@ -479,7 +427,7 @@ self.onmessage = async (event: { data: any }) => {
 				for (const [name, value] of Object.entries(exportsObject)) {
 					if (name.startsWith('_') || typeof value !== 'function' || value.length !== 0)
 						continue;
-					const result = numericResult((value as () => unknown)());
+					const result = numericResult(await invoke(value));
 					if (result !== undefined) {
 						postMessage({ output: `${name}=${result}\n` });
 						printed = true;

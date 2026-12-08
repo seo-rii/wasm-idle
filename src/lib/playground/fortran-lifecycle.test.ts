@@ -729,6 +729,42 @@ describe('Fortran worker lifecycle', () => {
 		await expect(sandbox.run('      END', false)).resolves.toBe(true);
 	});
 
+	it('sends queued input and EOF to a suspended JSPI run using its run id', async () => {
+		autoResolveLoad = false;
+		autoResolveRun = false;
+		const sandbox = new Fortran();
+		const loading = sandbox.load('/assets');
+		await vi.waitFor(() => expect(workerInstances[0]?.postMessage).toHaveBeenCalled());
+		const worker = workerInstances[0];
+		worker.onmessage?.({ data: { load: true, jspi: true } } as MessageEvent);
+		await loading;
+		const running = sandbox.run('      END', false);
+		const request = worker.postMessage.mock.calls.at(-1)![0];
+		expect(request.buffer).toBeUndefined();
+		expect(typeof request.runId).toBe('number');
+		sandbox.write('한글\n');
+		sandbox.eof();
+		const requestInput = (runId: number) =>
+			worker.onmessage?.({ data: { buffer: true, runId } } as MessageEvent);
+		requestInput(request.runId - 1);
+		expect(worker.postMessage).toHaveBeenLastCalledWith(request);
+		requestInput(request.runId);
+		expect(worker.postMessage).toHaveBeenLastCalledWith({
+			control: 'stdin',
+			runId: request.runId,
+			chunk: '한글\n'
+		});
+		requestInput(request.runId);
+		expect(worker.postMessage).toHaveBeenLastCalledWith({
+			control: 'stdin',
+			runId: request.runId,
+			chunk: null
+		});
+		worker.resolveRun();
+		await expect(running).resolves.toBe(true);
+		await sandbox.dispose();
+	});
+
 	it('keeps explicit stdin authoritative and clears only its queued terminal input', async () => {
 		autoResolveRun = false;
 		const sandbox = new Fortran();

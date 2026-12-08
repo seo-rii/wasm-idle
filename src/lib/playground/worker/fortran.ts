@@ -1,6 +1,7 @@
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 import { WASI } from '@bjorn3/browser_wasi_shim';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
-import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
+import { WorkerProgramInput } from './programInput';
 import {
 	snapshotFortranExecutionAssetReceipts,
 	type FortranExecutionAssetName,
@@ -85,13 +86,9 @@ FILE *tmpfile(void) {
 }
 `;
 
-let stdinBufferFortran: Int32Array | null = null;
+const programInput = new WorkerProgramInput();
 let clang: Clang | null = null;
 let f2cModule: WebAssembly.Module | null = null;
-let hasInitialStdinFortran = false;
-let initialStdinFortran: string | null = null;
-let initialStdinConsumedFortran = false;
-
 const normalizeWorkspacePath = (value: string) =>
 	value
 		.replaceAll('\\', '/')
@@ -196,15 +193,6 @@ async function loadFortranRuntime(
 	nextClang.memfs.addFile('libf2c.a', libf2cBytes);
 	clang = nextClang;
 	f2cModule = nextF2cModule;
-}
-
-function readProgramStdin() {
-	if (hasInitialStdinFortran) {
-		if (initialStdinConsumedFortran) return null;
-		initialStdinConsumedFortran = true;
-		return initialStdinFortran ?? '';
-	}
-	return waitForBufferedStdin(stdinBufferFortran, () => postMessage({ buffer: true }));
 }
 
 function workspaceFilesForF2c(
@@ -357,6 +345,7 @@ async function compileAndLinkFortran(cPath: string, cSource: string, compileArgs
 
 self.onmessage = async (event: { data: any }) => {
 	if (handleWorkerAssetMessage(event.data)) return;
+	if (programInput.handleMessage(event.data)) return;
 	const {
 		code,
 		buffer,
@@ -375,7 +364,7 @@ self.onmessage = async (event: { data: any }) => {
 		configureRuntimeAssetCache(event.data.persistentCache ?? {});
 		try {
 			await loadFortranRuntime(clangAssets, fortranAssets, log);
-			postMessage({ load: true });
+			postMessage({ load: true, jspi: supportsJspi() });
 		} catch (error: any) {
 			postMessage({ error: error?.message || String(error) });
 		}
@@ -388,10 +377,6 @@ self.onmessage = async (event: { data: any }) => {
 			return;
 		}
 		clang.log = log;
-		stdinBufferFortran = new Int32Array(buffer);
-		hasInitialStdinFortran = typeof stdin === 'string';
-		initialStdinFortran = hasInitialStdinFortran ? stdin : null;
-		initialStdinConsumedFortran = false;
 
 		try {
 			const translated = await translateFortranToC(code, activePath, workspaceFiles || []);
@@ -403,7 +388,7 @@ self.onmessage = async (event: { data: any }) => {
 			if (!prepare) {
 				const result = await executeBrowserClangArtifact(artifact, {
 					args: programArgs || [],
-					stdin: readProgramStdin,
+					stdin: programInput.forRun(stdin, buffer, event.data.runId),
 					stdout: (output) => postMessage({ output }),
 					stderr: (output) => postMessage({ output })
 				});
