@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { cp, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import pthreadReceipts from '../runtimes/wasm-elixir/pthread-runtime.json' with { type: 'json' };
 
 import { STATIC_RUNTIME_MIN_COMPRESS_BYTES } from './compress-static-runtime-assets.mjs';
 
@@ -10,6 +11,7 @@ const THIS_FILE = fileURLToPath(import.meta.url);
 const THIS_DIR = path.dirname(THIS_FILE);
 const REPO_ROOT = path.resolve(THIS_DIR, '..');
 const DEFAULT_SOURCE_DIR = path.resolve(REPO_ROOT, 'runtimes', 'wasm-elixir', 'dist', 'wasm');
+const DEFAULT_JSPI_DIR = path.resolve(REPO_ROOT, 'runtimes', 'wasm-elixir', 'dist', 'atomvm');
 const DEFAULT_TARGET_DIR = path.resolve(REPO_ROOT, 'static', 'wasm-elixir');
 const DEFAULT_POPCORN_DIST_DIR = path.resolve(
 	REPO_ROOT,
@@ -43,6 +45,7 @@ const RUNTIME_BUILD_FILE = 'runtime-build.json';
  * @property {string} [sourceDir]
  * @property {string} [targetDir]
  * @property {string} [popcornDistDir]
+ * @property {string | null} [jspiDistDir]
  * @property {string} [versionModulePath]
  * @property {string} [lspIntegrityModulePath]
  * @property {typeof cp} [copyAsset]
@@ -60,6 +63,7 @@ export async function syncWasmElixirDist({
 	sourceDir = DEFAULT_SOURCE_DIR,
 	targetDir = DEFAULT_TARGET_DIR,
 	popcornDistDir = DEFAULT_POPCORN_DIST_DIR,
+	jspiDistDir = popcornDistDir === DEFAULT_POPCORN_DIST_DIR ? DEFAULT_JSPI_DIR : null,
 	versionModulePath = DEFAULT_VERSION_MODULE_PATH,
 	lspIntegrityModulePath = DEFAULT_LSP_INTEGRITY_MODULE_PATH,
 	copyAsset = cp,
@@ -118,14 +122,45 @@ export async function syncWasmElixirDist({
 	let receipts = Object.freeze({});
 	try {
 		await copyAsset(bundlePath, path.join(nextTargetDir, 'bundle.avm'));
-		await copyAsset(
-			path.join(resolvedPopcornDistDir, 'AtomVM.mjs'),
-			path.join(nextTargetDir, 'AtomVM.mjs')
-		);
-		await copyAsset(
-			path.join(resolvedPopcornDistDir, 'AtomVM.wasm'),
-			path.join(nextTargetDir, 'AtomVM.wasm')
-		);
+		if (jspiDistDir) await mkdir(path.join(nextTargetDir, 'pthread'));
+		const builtPrivateVm = jspiDistDir && (await stat(jspiDistDir).catch(() => null));
+		for (const fileName of /** @type {const} */ (['AtomVM.mjs', 'AtomVM.wasm'])) {
+			const original = path.join(resolvedPopcornDistDir, fileName);
+			const destination = path.join(nextTargetDir, fileName);
+			if (!jspiDistDir) {
+				await copyAsset(original, destination);
+				continue;
+			}
+			const legacyDestination = path.join(nextTargetDir, 'pthread', fileName);
+			await copyAsset(original, legacyDestination);
+			const legacy = await readFile(legacyDestination);
+			if (
+				createHash('sha256').update(legacy).digest('hex') !==
+				pthreadReceipts[fileName].uncompressedSha256
+			) {
+				throw new Error(`Unexpected Popcorn pthread runtime for ${fileName}`);
+			}
+			await writeFile(legacyDestination + '.gz', gzipSync(legacy, { level: 9 }));
+			if (builtPrivateVm) {
+				await copyAsset(path.join(jspiDistDir, fileName), destination);
+			} else {
+				// A BEAM-only refresh reuses the verified VM already in the checkout.
+				const pinned = JSON.parse(
+					await readFile(path.join(resolvedTargetDir, RUNTIME_BUILD_FILE), 'utf8')
+				);
+				const published = path.join(resolvedTargetDir, fileName);
+				const logical = (await stat(published).catch(() => null))
+					? await readFile(published)
+					: gunzipSync(await readFile(published + '.gz'));
+				if (
+					createHash('sha256').update(logical).digest('hex') !==
+					pinned.assets[fileName].uncompressedSha256
+				) {
+					throw new Error(`Published JSPI runtime integrity mismatch for ${fileName}`);
+				}
+				await writeFile(destination, logical);
+			}
+		}
 		for (const fileName of WASM_ELIXIR_ASSET_FILES) {
 			await assertFile(
 				path.join(nextTargetDir, fileName),
@@ -140,12 +175,15 @@ export async function syncWasmElixirDist({
 			if (logicalBytes.byteLength <= 0) {
 				throw new Error(`wasm-elixir runtime asset must be non-empty: ${fileName}`);
 			}
-			if (logicalBytes.byteLength < STATIC_RUNTIME_MIN_COMPRESS_BYTES) {
-				throw new Error(
-					`wasm-elixir runtime asset ${fileName} must be at least ${STATIC_RUNTIME_MIN_COMPRESS_BYTES} bytes so its gzip receipt matches the static delivery pipeline`
-				);
+			const deliveryBytes =
+				logicalBytes.byteLength >= STATIC_RUNTIME_MIN_COMPRESS_BYTES
+					? gzipSync(logicalBytes, { level: 9 })
+					: logicalBytes;
+			// The default browser profile can fetch the physical representation immediately
+			// after sync, before an application runs its full static compression step.
+			if (jspiDistDir && deliveryBytes !== logicalBytes) {
+				await writeFile(path.join(nextTargetDir, fileName + '.gz'), deliveryBytes);
 			}
-			const deliveryBytes = gzipSync(logicalBytes, { level: 9 });
 			computedReceipts[fileName] = Object.freeze({
 				bytes: deliveryBytes.byteLength,
 				sha256: createHash('sha256').update(deliveryBytes).digest('hex'),

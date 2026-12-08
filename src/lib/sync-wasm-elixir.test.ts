@@ -182,17 +182,16 @@ describe('syncWasmElixirDist', () => {
 		}
 	});
 
-	it('rejects assets below the compression boundary before replacing the installation', async () => {
+	it('pins the raw delivery bytes for loaders below the compression boundary', async () => {
 		const fixture = await createFixture();
-		await mkdir(fixture.targetDir, { recursive: true });
-		await writeFile(path.join(fixture.targetDir, 'existing.txt'), 'existing runtime');
-		await writeFile(path.join(fixture.popcornDistDir, 'AtomVM.mjs'), Buffer.alloc(8, 0x44));
-
-		await expect(syncWasmElixirDist(fixture)).rejects.toThrow(
-			`AtomVM.mjs must be at least ${STATIC_RUNTIME_MIN_COMPRESS_BYTES} bytes`
-		);
-		await expect(readFile(path.join(fixture.targetDir, 'existing.txt'), 'utf8')).resolves.toBe(
-			'existing runtime'
-		);
+		const loader = Buffer.alloc(8, 0x44);
+		await writeFile(path.join(fixture.popcornDistDir, 'AtomVM.mjs'), loader);
+		const result = await syncWasmElixirDist(fixture);
+		expect(result.receipts['AtomVM.mjs']).toEqual({
+			bytes: loader.length,
+			uncompressedBytes: loader.length,
+			sha256: sha256(loader),
+			uncompressedSha256: sha256(loader)
+		});
 	});
 });

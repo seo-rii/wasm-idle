@@ -9,12 +9,20 @@ browser Elixir `bundle.avm` used by `wasm-idle`.
 - Vendored source: `examples/eval-in-wasm`
 - Vendored build dependency: `popcorn/elixir`
 
-The `AtomVM.mjs` and `AtomVM.wasm` files in `static/wasm-elixir/` are copied from
-the locked npm package `@swmansion/popcorn@0.2.2`.
+The default VM uses FissionVM revision `6c3208c7b3dbc7dacc35a19f8de1fa80b358ac73`
+and Mbed TLS 3.6.3.1. The producer verifies both source archives and applies
+`scripts/atomvm-jspi.patch` to the Emscripten port. The private VM uses one BEAM
+scheduler and Emscripten JSPI. It embeds `src/wasm_idle_stdio.erl` as a BEAM archive.
+
+The compatibility VM in `static/wasm-elixir/pthread/` is copied from
+`@swmansion/popcorn@0.3.3`. Its loader and Wasm module have their own pinned hashes in
+`pthread-runtime.json`. Both profiles execute the same application bundle.
 
 To rebuild and publish the static runtime assets:
 
 ```bash
+pnpm --dir runtimes/wasm-elixir run vm:jspi
 pnpm --dir runtimes/wasm-elixir run bundle
 pnpm sync:wasm-elixir
+pnpm compress:static-runtimes
 ```

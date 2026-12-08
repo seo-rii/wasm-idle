@@ -3,6 +3,7 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
+		"vm:jspi": "bash scripts/build-private-atomvm.sh",
 		"bundle": "bash scripts/build-bundle.sh",
 		"sync": "node ../../scripts/sync-wasm-elixir.mjs"
 	}
