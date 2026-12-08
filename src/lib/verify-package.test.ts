@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -13,12 +13,17 @@ import {
 const MiB = 1024 * 1024;
 
 describe('published SDK test fixtures', () => {
-	it('omits shared Python cases and historical fixtures from the actual npm archive', async () => {
+	it('ships license notices and excludes runtime assets and test fixtures from the npm archive', async () => {
 		const packagePath = await mkdtemp(path.join(os.tmpdir(), 'wasm-idle-test-fixture-pack-'));
 		try {
 			const root = JSON.parse(await readFile('package.json', 'utf8')) as { files: string[] };
 			const directory = path.join(packagePath, 'dist/playground/worker');
 			await mkdir(directory, { recursive: true });
+			await copyFile('LICENSE', path.join(packagePath, 'LICENSE'));
+			await mkdir(path.join(packagePath, 'static'));
+			const notice = 'static/THIRD_PARTY_NOTICES.md';
+			await copyFile(notice, path.join(packagePath, notice));
+			await writeFile(path.join(packagePath, 'static', 'unused.wasm'), 'unused');
 			await writeFile(
 				path.join(packagePath, 'package.json'),
 				JSON.stringify({
@@ -45,8 +50,10 @@ describe('published SDK test fixtures', () => {
 			);
 			const archives = JSON.parse(output) as { files: { path: string }[] }[];
 			expect(archives[0].files.map((file) => file.path).sort()).toEqual([
+				'LICENSE',
 				'dist/playground/worker/python.js',
-				'package.json'
+				'package.json',
+				'static/THIRD_PARTY_NOTICES.md'
 			]);
 		} finally {
 			await rm(packagePath, { recursive: true, force: true });
@@ -186,38 +193,38 @@ describe('package install budgets', () => {
 			Object.fromEntries(scenarios.map((scenario) => [scenario.name, scenario.budget]))
 		).toEqual({
 			'wasm-idle root install': {
-				maxBytes: 8042496,
-				maxFiles: 938,
+				maxBytes: 8050688,
+				maxFiles: 942,
 				maxPackages: 6
 			},
 			'@wasm-idle/gcc install': {
-				maxBytes: 2958336,
-				maxFiles: 206,
+				maxBytes: 2959360,
+				maxFiles: 208,
 				maxPackages: 4
 			},
 			'wasm-idle/container install': {
-				maxBytes: 8609792,
+				maxBytes: 8617984,
 				maxFiles: 1100,
 				maxPackages: 7
 			},
 			'@wasm-idle/terminal install': {
-				maxBytes: 17757184,
+				maxBytes: 17759232,
 				maxFiles: 1370,
 				maxPackages: 32
 			},
 			'@wasm-idle/debug install': {
-				maxBytes: 8287232,
-				maxFiles: 1201,
+				maxBytes: 8288256,
+				maxFiles: 1203,
 				maxPackages: 25
 			},
 			'@wasm-idle/lsp install': {
-				maxBytes: 6068224,
+				maxBytes: 6071296,
 				maxFiles: 1050,
 				maxPackages: 10
 			},
 			'all public packages/adapters aggregate': {
-				maxBytes: 43933696,
-				maxFiles: 3581,
+				maxBytes: 43950080,
+				maxFiles: 3593,
 				maxPackages: 70
 			}
 		});

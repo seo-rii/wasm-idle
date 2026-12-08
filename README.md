@@ -30,6 +30,13 @@ Verified downloads can be retained across reloads using a version-pinned, capaci
 CacheStorage/IndexedDB cache. See [persistent asset cache configuration and coverage](docs/runtime-asset-cache.md)
 for global/per-call opt-out, cleanup and prefetch APIs.
 
+## License
+
+The [MIT license](./LICENSE) covers the original wasm-idle application and SDK code.
+Bundled compilers, interpreters, libraries, fonts, and vendored source retain their upstream
+licenses. See the [third-party notices](./static/THIRD_PARTY_NOTICES.md) before redistributing
+runtime assets or hosting your own playground.
+
 ## Getting started
 
 You need Node.js `^22.22.2`, `^24.15.0`, or `>=26.0.0`, and pnpm 12.9.1. These come from the root

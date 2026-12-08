@@ -353,6 +353,7 @@
 	},
 	"files": [
 		"dist",
+		"static/THIRD_PARTY_NOTICES.md",
 		"!dist/playground/container/**",
 		"!dist/test-fixtures/**",
 		"!dist/**/*.test.*",

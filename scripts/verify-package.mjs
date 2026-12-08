@@ -26,6 +26,9 @@ const MiB = 1024 * 1024;
 // Advance this registry date when qualifying a new dependency baseline for the size budgets.
 // The JSPI release caps cover measured pinned clean installs, rounded to KiB with 1 KiB of headroom.
 const INSTALL_BUDGET_REGISTRY_DATE = '2026-11-19T00:30:25Z';
+// The license updates add 1,074 bytes per scoped package except container, which already shipped MIT.
+// Root package notices, README, manifest and LICENSE add 5,199 bytes. The install caps include
+// these packed deltas relative to the pinned measurements from CI job 147592035273.
 
 /**
  * @typedef {{ maxBytes: number; maxFiles: number; maxPackages: number }} InstallBudget
@@ -90,7 +93,7 @@ export const scenarios = [
 		// The worker and WASI fixes measure 7,673,354 bytes in the pinned root install.
 		// SDK 1.6.0 measures 7,730,053 bytes and 887 files in the pinned root install.
 		// The private debugger flow-control update measures 8,041,780 pinned root bytes.
-		budget: { maxBytes: 8042496, maxFiles: 938, maxPackages: 6 },
+		budget: { maxBytes: 8050688, maxFiles: 942, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',
 			'java-parser',
@@ -173,7 +176,7 @@ export const scenarios = [
 		// Refreshed core receipts project a 2,895,848-byte GCC install; round to the next KiB.
 		// The shared asset cancellation helper adds one JS/declaration pair.
 		// The shared x86 ELF check adds one JavaScript/declaration pair.
-		budget: { maxBytes: 2958336, maxFiles: 206, maxPackages: 4 },
+		budget: { maxBytes: 2959360, maxFiles: 208, maxPackages: 4 },
 		absentPackageNames: [
 			'wasm-idle',
 			'@wasm-idle/llvm-core',
@@ -336,7 +339,7 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 		// The pinned container install with managed output batching is 8,605,732 bytes.
 		// The private debugger flow-control update measures 8,608,585 pinned container bytes.
 		// Reporting interactive Bash stdin readiness adds 535 bytes to the pinned install.
-		budget: { maxBytes: 8609792, maxFiles: 1100, maxPackages: 7 },
+		budget: { maxBytes: 8617984, maxFiles: 1100, maxPackages: 7 },
 		absentPackageNames: [
 			'@wasm-idle/terminal',
 			'@wasm-idle/debug',
@@ -394,7 +397,7 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Early stdin, tab-stop editing and Readline redraws with Svelte 5.58.0 measure 17,714,131 bytes (1,340 files).
 		// Preserving a foreground input draft through output and resize measures 17,724,322 bytes.
 		// Per-key input, EOF handling and documentation bring the pinned install to 17,756,500 bytes.
-		budget: { maxBytes: 17757184, maxFiles: 1370, maxPackages: 32 },
+		budget: { maxBytes: 17759232, maxFiles: 1370, maxPackages: 32 },
 		absentPackageNames: [
 			'@wasm-idle/debug',
 			'@wasm-idle/lsp',
@@ -412,7 +415,7 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Shared loader/fflate costs 832 KiB; the existing file/package caps still fit.
 		// Current install verification measures 8,208,067 bytes; round to the next KiB.
 		// Installing the supported Svelte 5.58.0 peer measures 8,218,040 bytes.
-		budget: { maxBytes: 8287232, maxFiles: 1201, maxPackages: 25 },
+		budget: { maxBytes: 8288256, maxFiles: 1203, maxPackages: 25 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/lsp',
@@ -437,7 +440,7 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The x86 working file and ELF changes bring this install to 5,905,321 bytes.
 		// The Ruby outline and language-service fixes measure 5,909,865 bytes in the pinned LSP install.
 		// The LSP install includes llvm-core and measures 6,067,289 pinned bytes.
-		budget: { maxBytes: 6068224, maxFiles: 1050, maxPackages: 10 },
+		budget: { maxBytes: 6071296, maxFiles: 1050, maxPackages: 10 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/debug',
@@ -538,7 +541,7 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Managed output batching brings the pinned aggregate to 43,927,792 bytes.
 		// Private debugger flow control brings the pinned aggregate to 43,930,645 bytes.
 		// Per-key terminal input, EOF handling and Bash readiness measure 43,932,887 bytes.
-		budget: { maxBytes: 43933696, maxFiles: 3581, maxPackages: 70 },
+		budget: { maxBytes: 43950080, maxFiles: 3593, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
@@ -998,6 +1001,7 @@ async function main() {
 
 		const tarballs = new Map();
 		const packedPackages = [];
+		const projectLicense = await readFile(path.join(REPO_ROOT, 'LICENSE'));
 		for (const [fileName, packageDir] of packages) {
 			const packagePath = path.join(REPO_ROOT, packageDir);
 			const manifest = JSON.parse(
@@ -1015,24 +1019,35 @@ async function main() {
 			);
 			const packedPaths = dryRun.files.map(({ path: packedPath }) => packedPath);
 			await assertFrameworkIndependentPackage(packagePath, manifest, packedPaths);
-			// These small Wasm call adapters are part of the Ruby and R worker code.
-			const adapterPaths = new Set();
+			const licensePath = packageDir === '.' ? 'LICENSE' : 'LICENSE.txt';
+			if (
+				!packedPaths.includes(licensePath) ||
+				!(await readFile(path.join(packagePath, licensePath))).equals(projectLicense)
+			) {
+				throw new Error(`${manifest.name} must ship the full project MIT license at ${licensePath}`);
+			}
+			const allowedAssetPaths = new Set();
 			if (manifest.name === 'wasm-idle') {
+				const noticePath = 'static/THIRD_PARTY_NOTICES.md';
+				if (!packedPaths.includes(noticePath))
+					throw new Error(`Missing packaged third-party notices: ${noticePath}`);
+				allowedAssetPaths.add(noticePath);
+				// These small Wasm call adapters are part of the Ruby and R worker code.
 				for (const file of ['conditional-fd-read.wasm', 'r-console.wasm']) {
 					const bridge = `dist/playground/worker/${file}`;
 					const actual = await readFile(path.join(packagePath, bridge));
 					const source = await readFile(path.join(packagePath, 'src/lib/playground/worker', file));
 					if (!packedPaths.includes(bridge) || !actual.equals(source))
 						throw new Error(`Missing or changed packaged worker adapter: ${file}`);
-					adapterPaths.add(bridge);
-					}
+					allowedAssetPaths.add(bridge);
+				}
 			}
 			const forbiddenAssets = packedPaths.filter(
 				(packedPath) =>
-					!adapterPaths.has(packedPath) &&
+					!allowedAssetPaths.has(packedPath) &&
 					/(^|\/)(?:assets?|artifacts?|static)(\/|$)|\.(?:a|bc|br|data|gz|o|pack|so|tar|tgz|wasm|zip|zst)$/iu.test(
 						packedPath
-						)
+					)
 			);
 			if (forbiddenAssets.length > 0) {
 				throw new Error(
