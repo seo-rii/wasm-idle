@@ -44,6 +44,16 @@ if IO.gets("") == :eof, do: IO.puts("done")`
 io:format("echo[~ts]~n", [lists:delete(10, Line)]),
 case io:get_line("") of eof -> io:format("done~n"); _ -> ok end.`
 		},
+		{ language: 'R', filename: 'main.R', content: "cat(paste0(rep(readLines(stdin()), 2), collapse = ''))" },
+		{ language: 'GOLFSCRIPT', filename: 'main.gs', content: String.raw`'guest:'\+` },
+		{
+			language: 'RUBY',
+			filename: 'main.rb',
+			content: `puts "wasm-idle-guest-ready"
+line = STDIN.gets
+puts "echo[#{line.chomp}]"
+puts "done" if STDIN.gets.nil?`
+		},
 		{
 			language: 'RUST',
 			filename: 'main.rs',
@@ -139,9 +149,17 @@ pub fn main(init: std.process.Init) !void {
 	])(
 		'runs real $language, reads delayed UTF-8 and exits on EOF',
 		async ({ language, filename, content }) => {
-			const messageOnly = ['V', 'ZIG', 'COBOL', 'D', 'ELIXIR', 'ERLANG', 'RUST'].includes(
-				language
-			);
+			const messageOnly = [
+				'V',
+				'ZIG',
+				'COBOL',
+				'D',
+				'ELIXIR',
+				'ERLANG',
+				'RUST',
+				'RUBY',
+				'GOLFSCRIPT'
+			].includes(language);
 			const context = await browser.newContext({
 				serviceWorkers: messageOnly ? 'block' : 'allow'
 			});
@@ -190,19 +208,38 @@ pub fn main(init: std.process.Init) !void {
 						text,
 						{ timeout }
 					);
-					expect(await transcript.textContent()).toContain(text);
+					const output = await transcript.textContent();
+					if (!output?.includes(text)) {
+						const failure = await page.evaluate(() => {
+							const { status, stage, error } = (window as any).__wasmIdleDebug.getExecutionState();
+							return [status, stage, error].filter(Boolean).join(' • ');
+						});
+						throw new Error(`Missing ${JSON.stringify(text)} (${failure})\n${output}`);
+					}
 				};
-				await waitOutput('wasm-idle-guest-ready', messageOnly ? 210_000 : 90_000);
-				await page.evaluate(async () => {
-					const api = (window as any).__wasmIdleDebug;
-					await api.writeTerminalInput('한글🙂\n', false);
-				});
-				if (language !== 'JAVASCRIPT') await waitOutput('echo[한글🙂]');
-				await page.evaluate(() =>
-					(window as any).__wasmIdleDebug.writeTerminalInput('', true)
-				);
-				await waitOutput('done');
-				expect(await transcript.textContent()).toContain('echo[한글🙂]');
+				// GolfScript initializes its stack at EOF. WebR mounts the collected bytes as a file.
+				if (language === 'GOLFSCRIPT' || language === 'R') {
+					await page.waitForFunction(
+						() => {
+							const state = (window as any).__wasmIdleDebug.getExecutionState();
+							return ['running', 'waiting-input'].includes(state.status) || state.endedAt !== null;
+						},
+						undefined,
+						{ timeout: 210_000 }
+					);
+					await page.evaluate(() => (window as any).__wasmIdleDebug.writeTerminalInput('한글🙂', false));
+				} else {
+					await waitOutput('wasm-idle-guest-ready', messageOnly ? 210_000 : 90_000);
+					await page.evaluate(() => (window as any).__wasmIdleDebug.writeTerminalInput('한글🙂\n', false));
+					if (language !== 'JAVASCRIPT') await waitOutput('echo[한글🙂]');
+				}
+				await page.evaluate(() => (window as any).__wasmIdleDebug.writeTerminalInput('', true));
+				if (language === 'GOLFSCRIPT' || language === 'R') {
+					await waitOutput(language === 'GOLFSCRIPT' ? 'guest:한글🙂' : '한글🙂한글🙂');
+				} else {
+					await waitOutput('done');
+					expect(await transcript.textContent()).toContain('echo[한글🙂]');
+				}
 				await page.waitForFunction(
 					() => (window as any).__wasmIdleDebug.getExecutionState().status === 'completed'
 				);
