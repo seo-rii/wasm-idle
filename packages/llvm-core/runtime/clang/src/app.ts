@@ -185,13 +185,25 @@ export default class App {
 			)
 		};
 
+		// The bundled MemFS does not export fd_renumber. Honor it when supplied by another host.
+		if (typeof this.memfs.exports.fd_renumber === 'function') {
+			wasi.fd_renumber = (from: number, to: number) => {
+				const result = this.memfs.exports.fd_renumber(from, to);
+				if (result === ESUCCESS) {
+					if (this.memfs.stdinDescriptor === from) this.memfs.stdinDescriptor = to;
+					else if (this.memfs.stdinDescriptor === to) this.memfs.stdinDescriptor = null;
+				}
+				return result;
+			};
+		}
 		if (options.stdinAsync || options.suspendDebug) {
 			this.jspi = getJspi();
-			if (!this.jspi) throw new Error('Asynchronous Clang execution requires WebAssembly JSPI.');
+			if (!this.jspi)
+				throw new Error('Asynchronous Clang execution requires WebAssembly JSPI.');
 			if (options.stdinAsync) {
 				const input = new BufferedExecutionInput(options.stdinAsync);
 				wasi.fd_read = new this.jspi.Suspending((fd, iovs, count, nread) =>
-					fd === 0
+					fd === this.memfs.stdinDescriptor
 						? input.readIovecs(this.exports.memory, iovs, count, nread)
 						: this.fd_read(fd, iovs, count, nread)
 				);
@@ -716,9 +728,11 @@ export default class App {
 
 	fd_close(fd: number) {
 		const synthetic = this.syntheticFileHandles.delete(fd);
+		const closeResult = synthetic ? ESUCCESS : this.memfs.exports.fd_close(fd);
+		if (!synthetic && closeResult === ESUCCESS && fd === this.memfs.stdinDescriptor)
+			this.memfs.stdinDescriptor = null;
 		if (this.readFileHandles.has(fd)) {
 			this.readFileHandles.delete(fd);
-			const closeResult = synthetic ? ESUCCESS : this.memfs.exports.fd_close(fd);
 			if (this.isTraceEnabled?.() !== false)
 				this.trace(`fd_close_read(fd=${fd}, close=${closeResult})`);
 			return closeResult;
@@ -726,7 +740,6 @@ export default class App {
 		const writeHandle = this.writeFileHandles.get(fd);
 		if (writeHandle) {
 			this.writeFileHandles.delete(fd);
-			const closeResult = synthetic ? ESUCCESS : this.memfs.exports.fd_close(fd);
 			const contents = writeHandle.contents.subarray(0, writeHandle.size);
 			this.storeFileContents(writeHandle.path, contents);
 			const target = this.atomicOutputTarget(writeHandle.path);
@@ -742,10 +755,9 @@ export default class App {
 				);
 			return ESUCCESS;
 		}
-		if (synthetic) return ESUCCESS;
-		const result = this.memfs.exports.fd_close(fd);
-		if (result === ESUCCESS && (fd === 1 || fd === 2)) this.memfs.flushOutput?.(fd);
-		return result;
+		if (!synthetic && closeResult === ESUCCESS && (fd === 1 || fd === 2))
+			this.memfs.flushOutput?.(fd);
+		return closeResult;
 	}
 
 	debugEvaluate(expression: string) {

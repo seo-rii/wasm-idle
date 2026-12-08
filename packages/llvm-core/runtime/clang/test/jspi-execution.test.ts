@@ -1,10 +1,13 @@
+import { readFile } from 'node:fs/promises';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import wabt from 'wabt';
 import {
 	executeBrowserClangArtifact,
 	type BrowserExecutionImportContext
 } from '../src/browser-execution.js';
-import { supportsJspi } from '../src/jspi.js';
+import App from '../src/app.js';
+import MemFS from '../../core/src/memfs.js';
+import { getJspi, supportsJspi } from '../src/jspi.js';
 import type { BrowserClangArtifact } from '../src/types.js';
 
 // Read into two disjoint buffers, read the remainder, then poll EOF twice.
@@ -83,6 +86,105 @@ describe.skipIf(!supportsJspi())('JSPI WASI execution', () => {
 		expect([bytes[96], ...bytes.slice(128, 130), ...bytes.slice(160, 162)]).toEqual([
 			...new TextEncoder().encode('한ab')
 		]);
+	});
+
+	it('respects closed and reassigned MemFS descriptors across guest instances', async () => {
+		const memfs = new MemFS({
+			moduleUrl: 'http://local.test/memfs.wasm.gz',
+			fetchImpl: async () =>
+				new Response(
+					await readFile(
+						new URL('../../../../../static/clang/bin/memfs.wasm.gz', import.meta.url)
+					)
+				),
+			stdin: () => {
+				throw new Error('unexpected synchronous input');
+			},
+			stdout: () => {}
+		});
+		await memfs.ready;
+		const assembler = await wabt();
+		const wat = assembler.parseWat(
+			'descriptor.wat',
+			`(module
+			(import "wasi_snapshot_preview1" "fd_read" (func $read (param i32 i32 i32 i32) (result i32)))
+			(import "wasi_snapshot_preview1" "fd_close" (func $close (param i32) (result i32)))
+			(memory (export "memory") 1)
+			(func (export "read0") (result i32)
+				(i32.store (i32.const 4) (i32.const 1))
+				(call $read (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 8)))
+			(func (export "close0") (result i32) (call $close (i32.const 0))))`
+		);
+		let module: WebAssembly.Module;
+		try {
+			module = await WebAssembly.compile(wat.toBinary({}).buffer);
+		} finally {
+			wat.destroy();
+		}
+		const stdinAsync = vi.fn(async () => 'A');
+		const app = new App(module, memfs, 'guest', { stdinAsync });
+		await app.ready;
+		expect(await getJspi()!.promising(app.exports.read0)()).toBe(0);
+		expect(app.exports.close0()).toBe(0);
+		expect(await getJspi()!.promising(app.exports.read0)()).toBe(8);
+		const nextGuest = new App(module, memfs, 'other-guest', { stdinAsync });
+		await nextGuest.ready;
+		expect(await getJspi()!.promising(nextGuest.exports.read0)()).toBe(8);
+		expect(stdinAsync).toHaveBeenCalledTimes(1);
+
+		// A host may reuse a closed fd for a regular file. Pass its read to the native table.
+		const fileRead = vi.fn(() => 0);
+		memfs.exports = { ...memfs.exports, fd_read: fileRead };
+		expect(await getJspi()!.promising(nextGuest.exports.read0)()).toBe(0);
+		expect(fileRead).toHaveBeenCalledWith(0, 0, 1, 8);
+		expect(stdinAsync).toHaveBeenCalledTimes(1);
+	});
+
+	it('retains stdin identity across successful and failed renumber operations on hosts exposing them', async () => {
+		const assembler = await wabt();
+		const wat = assembler.parseWat(
+			'renumber.wat',
+			`(module
+			(import "wasi_snapshot_preview1" "fd_renumber" (func $move (param i32 i32) (result i32)))
+			(import "wasi_snapshot_preview1" "fd_read" (func $read (param i32 i32 i32 i32) (result i32)))
+			(memory (export "memory") 1)
+			(func (export "promote") (result i32) (call $move (i32.const 0) (i32.const 4)))
+			(func (export "replace") (result i32) (call $move (i32.const 3) (i32.const 4)))
+			(func (export "read4") (result i32)
+				(i32.store (i32.const 4) (i32.const 1))
+				(call $read (i32.const 4) (i32.const 0) (i32.const 1) (i32.const 8))))`
+		);
+		const renumber = vi
+			.fn()
+			.mockReturnValueOnce(0)
+			.mockReturnValueOnce(8)
+			.mockReturnValueOnce(0);
+		const nativeRead = vi.fn(() => 0);
+		const memfs = {
+			stdinDescriptor: 0,
+			exports: { fd_renumber: renumber, fd_read: nativeRead }
+		} as unknown as MemFS;
+		const stdinAsync = vi.fn(async () => 'A');
+		try {
+			const app = new App(
+				await WebAssembly.compile(wat.toBinary({}).buffer),
+				memfs,
+				'guest',
+				{ stdinAsync }
+			);
+			await app.ready;
+			expect(app.exports.promote()).toBe(0);
+			const read = getJspi()!.promising(app.exports.read4);
+			expect(await read()).toBe(0);
+			expect(app.exports.replace()).toBe(8);
+			expect(await read()).toBe(0);
+			expect(app.exports.replace()).toBe(0);
+			expect(await read()).toBe(0);
+			expect(stdinAsync).toHaveBeenCalledTimes(2);
+			expect(nativeRead).toHaveBeenCalledOnce();
+		} finally {
+			wat.destroy();
+		}
 	});
 
 	it('propagates a rejected stdin Promise as an execution failure', async () => {

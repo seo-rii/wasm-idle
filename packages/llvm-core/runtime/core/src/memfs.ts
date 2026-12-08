@@ -31,6 +31,8 @@ export default class MemFS {
 	mem: Memory = <any>null;
 	hostMem_: Memory = <any>null;
 	stdinStr: string;
+	/** Native descriptor table is shared by all Apps using this MemFS instance. */
+	stdinDescriptor: number | null = 0;
 	private stdinBytes = emptyBytes;
 	private stdinOffset = 0;
 	stdin: () => string;
