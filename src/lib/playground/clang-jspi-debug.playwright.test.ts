@@ -10,11 +10,12 @@ import { isStdinEditorReady } from '../../../scripts/stdin-browser-probe-lib.mjs
 
 const enabled = process.env.WASM_IDLE_RUN_JSPI_BROWSER === '1';
 it.each([
+	['RUST', 'main.rs', '4'],
 	['C', 'main.c', '4'],
 	['OBJC', 'main.m', "(@encode(int)[0] == 'i' ? 4 : 0)"],
 	['OBJECTIVECXX', 'main.mm', "static_cast<int>(@encode(int)[0] == 'i' ? 4 : 0)"]
 ])(
-	'debugs %s at a breakpoint, evaluates a watch, steps, and reads stdin without isolation',
+	'debugs %s at a breakpoint, steps, and reads stdin without isolation',
 	{
 		skip: !enabled,
 		timeout: 240_000,
@@ -33,19 +34,35 @@ it.each([
 			)
 		});
 		try {
-			const context = await browser.newContext();
+			const context = await browser.newContext({ serviceWorkers: 'block' });
 			await addBrowserTestCookies(context, server.browserUrl);
 			await disableBrowserPrewarm(context);
-			const code = [
-				'#include <stdio.h>',
-				'int main(void) {',
-				`    int value = ${initializer};`,
-				'    value += 2;',
-				'    scanf("%d", &value);',
-				'    printf("result=%d\\n", value);',
-				'    return 0;',
-				'}'
-			].join('\n');
+			// Exercise the trace fallback when the optional native debugger is unavailable.
+			await context.route('**/wasm-debug-private/runtime-manifest.v2.json', (route) =>
+				route.fulfill({ status: 404, body: '' })
+			);
+			const code = (
+				language === 'RUST'
+					? [
+							'use std::io;',
+							'fn main() {',
+							'    let mut line = String::new();',
+							'    println!("ready");',
+							'    io::stdin().read_line(&mut line).unwrap();',
+							'    println!("result={}", line.trim());',
+							'}'
+						]
+					: [
+							'#include <stdio.h>',
+							'int main(void) {',
+							`    int value = ${initializer};`,
+							'    value += 2;',
+							'    scanf("%d", &value);',
+							'    printf("result=%d\\n", value);',
+							'    return 0;',
+							'}'
+						]
+			).join('\n');
 			await context.addInitScript(
 				({ content, language, fileName }) => {
 					localStorage.setItem(
@@ -108,13 +125,23 @@ it.each([
 			await stopped();
 			await page.getByRole('button', { name: 'Continue', exact: true }).click();
 			await stopped(4);
-			const watch = page.locator('.watch-row input');
-			await watch.fill('value + 1');
-			await watch.press('Enter');
-			await page.waitForFunction(
-				() =>
-					document.querySelector('.debug-entry--watch .debug-value')?.textContent === '5'
-			);
+			if (language === 'RUST') {
+				const stack = await page.evaluate(
+					() => (window as any).__wasmIdleDebug.getDebugState().callStack
+				);
+				expect(stack).toContainEqual(
+					expect.objectContaining({ functionName: 'main', line: 4 })
+				);
+			} else {
+				const watch = page.locator('.watch-row input');
+				await watch.fill('value + 1');
+				await watch.press('Enter');
+				await page.waitForFunction(
+					() =>
+						document.querySelector('.debug-entry--watch .debug-value')?.textContent ===
+						'5'
+				);
+			}
 			await page.getByRole('button', { name: 'Next Line', exact: true }).click();
 			await stopped(5);
 			await page.getByRole('button', { name: 'Continue', exact: true }).click();

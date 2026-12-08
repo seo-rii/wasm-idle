@@ -291,6 +291,18 @@ const lspBrowserCases: LspBrowserCase[] = [
 		timeoutMs: 240_000
 	},
 	{
+		language: 'OBJECTIVECXX',
+		label: 'Objective-C++',
+		fileName: 'main.mm',
+		source: '#import <Foundation/Foundation.h>\nint main() {\n    NSString *value = 42;\n    return [value length];\n}\n',
+		validSource:
+			'#import <Foundation/Foundation.h>\n#include <array>\nint main() {\n    std::array<NSString *, 1> values = {@"hello"};\n    return [values[0] length] == 5 ? 0 : 1;\n}\n',
+		errorLine: 3,
+		aliases: ['objective-c++', 'objc++'],
+		statusKey: 'clangd',
+		timeoutMs: 240_000
+	},
+	{
 		language: 'GRAPHQL',
 		label: 'GraphQL',
 		fileName: 'main.graphql',
@@ -408,6 +420,9 @@ const lspBrowserCases: LspBrowserCase[] = [
 		label: 'Rust',
 		fileName: 'main.rs',
 		source: 'fn main() {\n    let n: i32 = "nope";\n    println!("{n}");\n}\n',
+		validSource: 'fn main() {\n    let n: i32 = 3;\n    println!("{n}");\n}\n',
+		errorLine: 2,
+		timeoutMs: 240_000,
 		aliases: ['rs'],
 		expectedRequestPathnames: rustExecutableStoragePathnames,
 		forbiddenRequestPathnames: rustExecutableForbiddenPathnames,
@@ -781,6 +796,7 @@ const lspBrowserMatrixGroups = {
 	'runtime-extra': [
 		'V',
 		'OBJC',
+		'OBJECTIVECXX',
 		'D',
 		'ELIXIR',
 		'ERLANG',
@@ -1511,7 +1527,7 @@ async function checkCppEditorFeatures(page: Page) {
 }
 
 async function checkClangLanguageSwitches(page: Page) {
-	for (const language of ['C', 'CPP', 'OBJC']) {
+	for (const language of ['C', 'CPP', 'OBJC', 'OBJECTIVECXX']) {
 		const testCase = lspBrowserCases.find((entry) => entry.language === language)!;
 		await selectLanguage(page, testCase);
 		await enableLsp(page);
@@ -2243,18 +2259,18 @@ describe('Monaco LSP browser integration', () => {
 	});
 
 	it('binds the Rust case to all inert executable graph deliveries', () => {
-		expect(rustExecutableGraphModules).toHaveLength(47);
-		for (const modulePath of ['runtime-asset-cache.js', 'runtime-asset-cache-service.js']) {
+		expect(rustExecutableGraphModules).toHaveLength(48);
+		for (const modulePath of ['runtime-asset-cache.js', 'runtime-asset-cache-service.js', 'cooperative-rustc.js']) {
 			expect(WASM_RUST_EXECUTABLE_GRAPH_PROFILE.modules).toHaveProperty([modulePath]);
 			expect(rustExecutableStoragePathnames).toContain(`/wasm-rust/${modulePath}.bin`);
 		}
-		expect(rustExecutableStoragePathnames).toHaveLength(47);
-		expect(new Set(rustExecutableStoragePathnames).size).toBe(47);
+		expect(rustExecutableStoragePathnames).toHaveLength(48);
+		expect(new Set(rustExecutableStoragePathnames).size).toBe(48);
 		expect(rustExecutableStoragePathnames.every((pathname) => pathname.endsWith('.bin'))).toBe(
 			true
 		);
-		expect(rustExecutableForbiddenPathnames).toHaveLength(94);
-		expect(Object.keys(rustExecutableStoragePins)).toHaveLength(47);
+		expect(rustExecutableForbiddenPathnames).toHaveLength(96);
+		expect(Object.keys(rustExecutableStoragePins)).toHaveLength(48);
 	});
 
 	it('pins Java language-server deliveries separately from Java execution', () => {
@@ -2318,6 +2334,7 @@ describe('Monaco LSP browser integration', () => {
 			expect(selectedCases().map((testCase) => testCase.language)).toEqual([
 				'V',
 				'OBJC',
+				'OBJECTIVECXX',
 				'D',
 				'ELIXIR',
 				'ERLANG',
@@ -2475,7 +2492,10 @@ describe('Monaco LSP browser integration', () => {
 						process.env.WASM_IDLE_CHROMIUM_EXECUTABLE || ''
 					)
 				});
-				const context = await browser.newContext();
+				const directWorkers = !isolated && cases.every(
+					(entry) => lspStatusKeyFor(entry) === 'clangd' || ['ELIXIR', 'ERLANG', 'RUST'].includes(entry.language)
+				);
+				const context = await browser.newContext({ serviceWorkers: directWorkers ? 'block' : 'allow' });
 				await prepareBrowserContext(context, previewServer.browserUrl);
 
 				try {

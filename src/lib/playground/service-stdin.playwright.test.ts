@@ -8,7 +8,7 @@ import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-l
 import { isStdinEditorReady } from '../../../scripts/stdin-browser-probe-lib.mjs';
 
 const enabled = process.env.WASM_IDLE_RUN_JSPI_BROWSER === '1';
-describe.skipIf(!enabled)('live service-worker stdin without shared memory', () => {
+describe.skipIf(!enabled)('interactive stdin on ordinary pages', () => {
 	let server: { browserUrl: string; close: () => Promise<void> };
 	let browser: Browser;
 	beforeAll(async () => {
@@ -31,27 +31,120 @@ describe.skipIf(!enabled)('live service-worker stdin without shared memory', () 
 
 	it.each([
 		{
+			language: 'ELIXIR',
+			filename: 'main.exs',
+			content: String.raw`line = IO.gets("wasm-idle-guest-ready\n")
+IO.puts("echo[#{String.trim(line)}]")
+if IO.gets("") == :eof, do: IO.puts("done")`
+		},
+		{
+			language: 'ERLANG',
+			filename: 'main.erl',
+			content: String.raw`Line = io:get_line("wasm-idle-guest-ready\n"),
+io:format("echo[~ts]~n", [lists:delete(10, Line)]),
+case io:get_line("") of eof -> io:format("done~n"); _ -> ok end.`
+		},
+		{
+			language: 'RUST',
+			filename: 'main.rs',
+			content: `use std::io::{self, BufRead, Write};
+fn main() {
+    println!("wasm-idle-guest-ready");
+    io::stdout().flush().unwrap();
+    let mut input = io::stdin().lock().lines();
+    println!("echo[{}]", input.next().unwrap().unwrap());
+    if input.next().is_none() { println!("done"); }
+}`
+		},
+		{
+			language: 'D',
+			filename: 'main.d',
+			content: `import std.stdio;
+import std.string;
+void main() {
+    writeln("wasm-idle-guest-ready");
+    stdout.flush();
+    auto line = stdin.readln();
+    writeln("echo[", line.chomp(), "]");
+    stdout.flush();
+    if (stdin.readln().length == 0) writeln("done");
+}`
+		},
+		{
+			language: 'COBOL',
+			filename: 'main.cob',
+			content: `identification division.
+program-id. terminal-input.
+data division.
+working-storage section.
+01 reply pic x(80).
+procedure division.
+    display "wasm-idle-guest-ready"
+    accept reply
+    display "echo[" function trim(reply trailing) "]"
+    accept reply
+    if reply = spaces display "done" end-if
+    stop run.
+`
+		},
+		{
+			language: 'V',
+			filename: 'main.v',
+			content: `import os
+fn main() {
+	println('wasm-idle-guest-ready')
+	line := os.get_line().trim_space()
+	println('echo[' + line + ']')
+	if os.get_line() == '' { println('done') }
+}`
+		},
+		{
+			language: 'ZIG',
+			filename: 'main.zig',
+			content: String.raw`const std = @import("std");
+pub fn main(init: std.process.Init) !void {
+    var in_buf: [256]u8 = undefined;
+    var out_buf: [256]u8 = undefined;
+    var input = std.Io.File.stdin().readerStreaming(init.io, &in_buf);
+    var output = std.Io.File.stdout().writerStreaming(init.io, &out_buf);
+    try output.interface.writeAll("wasm-idle-guest-ready\n");
+    try output.interface.flush();
+    const line = (try input.interface.takeDelimiter('\n')) orelse return;
+    try output.interface.print("echo[{s}]\n", .{line});
+    try output.interface.flush();
+    if (try input.interface.takeDelimiter('\n') == null) {
+        try output.interface.writeAll("done\n");
+        try output.interface.flush();
+    }
+}`
+		},
+		{
 			language: 'DART',
 			filename: 'main.dart',
 			content:
-				"import 'dart:io'; void main() { print('ready'); print('echo[${stdin.readLineSync()}]'); if (stdin.readLineSync() == null) print('done'); }"
+				"import 'dart:io'; void main() { print('wasm-idle-guest-ready'); print('echo[${stdin.readLineSync()}]'); if (stdin.readLineSync() == null) print('done'); }"
 		},
 		{
 			language: 'AWK',
 			filename: 'main.awk',
 			content:
-				'BEGIN { print "ready"; fflush() } { print "echo[" $0 "]"; fflush() } END { print "done" }'
+				'BEGIN { print "wasm-idle-guest-ready"; fflush() } { print "echo[" $0 "]"; fflush() } END { print "done" }'
 		},
 		{
 			language: 'JAVASCRIPT',
 			filename: 'main.js',
 			content:
-				"console.log('ready'); const input = require('fs').readFileSync(0, 'utf8'); console.log('echo[' + input.trim() + ']'); console.log('done');"
+				"console.log('wasm-idle-guest-ready'); const input = require('fs').readFileSync(0, 'utf8'); console.log('echo[' + input.trim() + ']'); console.log('done');"
 		}
 	])(
 		'runs real $language, reads delayed UTF-8 and exits on EOF',
 		async ({ language, filename, content }) => {
-			const context = await browser.newContext();
+			const messageOnly = ['V', 'ZIG', 'COBOL', 'D', 'ELIXIR', 'ERLANG', 'RUST'].includes(
+				language
+			);
+			const context = await browser.newContext({
+				serviceWorkers: messageOnly ? 'block' : 'allow'
+			});
 			try {
 				await addBrowserTestCookies(context, server.browserUrl);
 				await disableBrowserPrewarm(context);
@@ -74,16 +167,17 @@ describe.skipIf(!enabled)('live service-worker stdin without shared memory', () 
 				await page.goto(server.browserUrl, { waitUntil: 'domcontentloaded' });
 				await page.waitForFunction(isStdinEditorReady, language, { timeout: 90_000 });
 				await page.waitForFunction(
-					() =>
-						navigator.serviceWorker.controller !== null &&
-						!document.querySelector('[aria-label="Preloaded stdin"]')
+					(blocked) =>
+						(navigator.serviceWorker.controller === null) === blocked &&
+						!document.querySelector('[aria-label="Preloaded stdin"]'),
+					messageOnly
 				);
 				expect(
 					await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
 				).toEqual([false, 'undefined']);
 				await page.locator('button.action-button--run').click();
 				const transcript = page.getByTestId('terminal-debug-output');
-				const waitOutput = async (text: string) => {
+				const waitOutput = async (text: string, timeout = 90_000) => {
 					await page.waitForFunction(
 						(expected) => {
 							const state = (window as any).__wasmIdleDebug.getExecutionState();
@@ -94,11 +188,11 @@ describe.skipIf(!enabled)('live service-worker stdin without shared memory', () 
 							);
 						},
 						text,
-						{ timeout: 90_000 }
+						{ timeout }
 					);
 					expect(await transcript.textContent()).toContain(text);
 				};
-				await waitOutput('ready');
+				await waitOutput('wasm-idle-guest-ready', messageOnly ? 210_000 : 90_000);
 				await page.evaluate(async () => {
 					const api = (window as any).__wasmIdleDebug;
 					await api.writeTerminalInput('한글🙂\n', false);
@@ -116,6 +210,6 @@ describe.skipIf(!enabled)('live service-worker stdin without shared memory', () 
 				await context.close();
 			}
 		},
-		240_000
+		360_000
 	);
 });
