@@ -90,6 +90,12 @@ describe('Elixir worker', () => {
 			let trackedObjectKey = 0;
 			const rawCall = vi.fn(async (_process, payload) => {
 				const [action, source] = JSON.parse(payload);
+				if (
+					source.startsWith('case Code.string_to_quoted(') ||
+					source.startsWith('Format = fun(')
+				) {
+					return JSON.stringify(':ok');
+				}
 				if (action === 'eval_erlang_module') {
 					return JSON.stringify('main');
 				}
@@ -809,10 +815,14 @@ describe('Elixir worker', () => {
 		});
 		await Promise.resolve();
 
-		expect(lastModule.current.rawCall).toHaveBeenLastCalledWith(
-			'main',
-			JSON.stringify(['eval_elixir', 'Code.string_to_quoted!("IO.puts(\\"hello\\")")'])
+		const [elixirAction, elixirSource] = JSON.parse(
+			lastModule.current.rawCall.mock.lastCall[1]
 		);
+		expect(elixirAction).toBe('eval_elixir');
+		expect(elixirSource).toContain(
+			'Code.string_to_quoted("IO.puts(\\"hello\\")", columns: true)'
+		);
+
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ results: true });
 
 		await (globalThis as any).self.onmessage({
@@ -827,15 +837,38 @@ describe('Elixir worker', () => {
 		});
 		await Promise.resolve();
 
-		expect(lastModule.current.rawCall).toHaveBeenLastCalledWith(
-			'main',
-			JSON.stringify([
-				'eval_erlang',
-				'{ok, WasmIdleTokens, _} = erl_scan:string("main() -> ok."), erl_parse:parse_exprs(WasmIdleTokens).'
-			])
+		const [erlangAction, erlangSource] = JSON.parse(
+			lastModule.current.rawCall.mock.lastCall[1]
+		);
+		expect(erlangAction).toBe('eval_erlang');
+		expect(erlangSource).toContain('erl_parse:parse_exprs(Ts)');
+		expect(erlangSource).toContain(
+			'erl_scan:string([109,97,105,110,40,41,32,45,62,32,111,107,46])'
 		);
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ results: true });
 	});
+
+	it.each(['ELIXIR', 'ERLANG'])(
+		'reports the message returned by the %s parser',
+		async (language) => {
+			await import('./elixir');
+			const receive = (globalThis as any).self.onmessage;
+			await receive({
+				data: {
+					load: true,
+					bundleUrl: '/custom/bundle.avm',
+					assetReceipts: TEST_ASSET_RECEIPTS
+				}
+			});
+			lastModule.current.rawCall.mockResolvedValueOnce(
+				JSON.stringify('"nofile:2:3: syntax error"')
+			);
+			await receive({ data: { language, diagnose: true, code: 'bad', log: false } });
+			expect((globalThis as any).postMessage).toHaveBeenLastCalledWith({
+				error: 'nofile:2:3: syntax error'
+			});
+		}
+	);
 
 	it('compiles Erlang modules and invokes main/0 after loading the module', async () => {
 		const buffer = new SharedArrayBuffer(1024);
