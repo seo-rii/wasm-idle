@@ -41,7 +41,7 @@ pnpm install
 pnpm dev
 ```
 
-The demo at `http://localhost:5173/wasm-idle/` runs without COOP or COEP by default.
+The default demo document at `http://localhost:5173/wasm-idle/` is served without COOP or COEP.
 On JSPI-capable browsers, C/C++, Python, Hy, Fortran (f2c), raw Wasm and the bundled WASI
 interpreters (including Wren) accept terminal input and EOF. C/C++ trace and Python debugging
 can pause, evaluate watches, step and resume. Each input request suspends the Wasm guest until
@@ -49,7 +49,8 @@ its Worker receives a reply. Stop terminates the execution Worker, including a c
 
 Choose **Open isolated mode** (or visit `/wasm-idle/?isolated=1`) for the pthread-based Bash
 shell, clangd and native LLDB/WAMR. On static hosting the asset service worker handles this
-navigation. For local development or preview, `WASM_IDLE_CROSS_ORIGIN_ISOLATED=1` also enables
+navigation and adds COEP to worker entry scripts so nested pthread workers can start.
+For local development or preview, `WASM_IDLE_CROSS_ORIGIN_ISOLATED=1` also enables
 the headers server-wide. Other languages retain their runtime-specific input and debug modes.
 After preparing the Clang assets, run `pnpm test:browser:jspi` to exercise terminal input, trace
 controls and the isolated-mode link in Chromium.
