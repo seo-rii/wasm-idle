@@ -58,6 +58,9 @@ function compilerRuntimeLimitsKey(limits: ReturnType<typeof resolveExecutionLimi
 class Go implements Sandbox {
 	output: any = null;
 	ondebug?: (event: DebugSessionEvent) => void;
+	private runtimeHasMessageInput = false;
+	private runtimeHasJspi = false;
+	private messageRunId?: number;
 	private debugMailbox?: DebugCommandMailbox;
 	worker?: Worker = <any>null;
 	buffer = createWasmIdleSharedBuffer(1024);
@@ -87,6 +90,7 @@ class Go implements Sandbox {
 			this.activeExplicitStdinCleanup?.();
 			if (this.worker === worker) delete this.worker;
 			this.exit = true;
+			this.messageRunId = undefined;
 			this.waitingForInput = false;
 			this.pendingEof = false;
 			this.ondebug?.({ type: 'stop' });
@@ -209,6 +213,8 @@ class Go implements Sandbox {
 							return;
 						}
 						if (event.data?.load) {
+							this.runtimeHasMessageInput = event.data.messageInput === true;
+							this.runtimeHasJspi = event.data.jspi === true;
 							progress?.set?.(1);
 							resolveLoad();
 						}
@@ -261,6 +267,14 @@ class Go implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageRunId !== undefined) {
+			if (!this.pendingInput.length && !this.pendingEof) return;
+			const chunk = this.pendingInput.shift() ?? null;
+			this.worker?.postMessage({ control: 'stdin', runId: this.messageRunId, chunk });
+			this.waitingForInput = false;
+			if (chunk === null) this.pendingEof = false;
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -296,7 +310,7 @@ class Go implements Sandbox {
 			);
 		}
 		const debugEnabled = debugMode === 'trace';
-		if (debugEnabled) requireDebugCommandTransport('Go');
+		if (debugEnabled && !this.runtimeHasMessageInput) requireDebugCommandTransport('Go');
 		if (!this.exit) {
 			const error = new BusyError('Go runtime already has an active execution', {
 				runtimeId: 'GO',
@@ -324,12 +338,17 @@ class Go implements Sandbox {
 			const { programArgs } = resolveSandboxExecutionArgs('GO', args, options);
 			const target = options.goTarget || 'wasip1/wasm';
 			const _uid = ++this.uid;
+			const direct =
+				this.runtimeHasMessageInput &&
+				(this.runtimeHasJspi || debugEnabled || target === 'js/wasm');
+			this.messageRunId = direct ? _uid : undefined;
 			const mailbox =
-				debugEnabled && !isSharedArrayBufferAvailable()
+				debugEnabled && !direct && !isSharedArrayBufferAvailable()
 					? new DebugCommandMailbox('Go')
 					: undefined;
 			this.debugMailbox = mailbox;
-			if (!mailbox) this.setBreakpoints(debugEnabled ? [...(options.breakpoints || [])] : []);
+			if (!direct && !mailbox)
+				this.setBreakpoints(debugEnabled ? [...(options.breakpoints || [])] : []);
 			const hasExplicitStdin = !debugEnabled && options.stdin !== undefined;
 			this.activeExplicitStdinCleanup?.();
 			let explicitStdinCleaned = false;
@@ -388,6 +407,7 @@ class Go implements Sandbox {
 			};
 			const cleanup = () => {
 				mailbox?.close();
+				if (this.messageRunId === _uid) this.messageRunId = undefined;
 				if (this.debugMailbox === mailbox) this.debugMailbox = undefined;
 				cleanupSignal();
 				cleanupExplicitStdin();
@@ -420,7 +440,7 @@ class Go implements Sandbox {
 				if (phase === 'compile' || phase === 'execute') {
 					if (phase !== activePhase) armTimeout(phase);
 				}
-				if (buffer && !hasExplicitStdin) {
+				if (buffer && !hasExplicitStdin && (!direct || event.data.runId === _uid)) {
 					this.waitingForInput = true;
 					if (!prepare) reportWorkerInputReady(_prog, 'Go runtime ready for input');
 					this.flushPendingInput();
@@ -494,8 +514,12 @@ class Go implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: prepareStdinBuffer(this.buffer),
-					debugBuffer: mailbox?.buffer ?? this.debugBuffer,
+					...(direct
+						? { runId: _uid }
+						: {
+								buffer: prepareStdinBuffer(this.buffer),
+								debugBuffer: mailbox?.buffer ?? this.debugBuffer
+							}),
 					stdin: options.stdin,
 					args: programArgs,
 					target,
@@ -518,7 +542,13 @@ class Go implements Sandbox {
 	debugCommand(command: DebugCommand) {
 		const value =
 			command === 'stepInto' ? 2 : command === 'nextLine' ? 3 : command === 'stepOut' ? 4 : 1;
-		if (this.debugMailbox) this.debugMailbox.send(JSON.stringify(value));
+		if (this.messageRunId !== undefined)
+			this.worker?.postMessage({
+				control: 'go-debug',
+				runId: this.messageRunId,
+				command: value
+			});
+		else if (this.debugMailbox) this.debugMailbox.send(JSON.stringify(value));
 		else {
 			const control = new Int32Array(this.debugBuffer);
 			Atomics.store(control, 1, value);
@@ -529,6 +559,14 @@ class Go implements Sandbox {
 	}
 
 	setBreakpoints(lines: number[]) {
+		if (this.messageRunId !== undefined) {
+			this.worker?.postMessage({
+				control: 'go-debug',
+				runId: this.messageRunId,
+				command: lines
+			});
+			return;
+		}
 		const control = new Int32Array(this.debugBuffer);
 		const next = [...new Set(lines.filter((line) => Number.isInteger(line) && line > 0))]
 			.sort((left, right) => left - right)

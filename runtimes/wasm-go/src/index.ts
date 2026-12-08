@@ -1,3 +1,4 @@
+export { supportsGoMessageStdin } from './browser-execution.js';
 import {
 	compileGo,
 	createGoCompiler,

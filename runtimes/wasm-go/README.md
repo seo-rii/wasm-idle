@@ -132,6 +132,12 @@ runtime assets are reachable under `runtimeBaseUrl` (or under paths relative to 
 runtime root). Injecting `dependencies.runTool` is only necessary when you want to override the
 default in-process executor.
 
+For interactive execution, `executeBrowserGoArtifact` accepts a `stdin` callback that
+returns a UTF-8 string, bytes, or `null` for EOF. The callback can return a Promise
+on JSPI-capable hosts for the WASI targets, and on callback-based `js/wasm` hosts.
+The playground's Go trace debugger also uses the Go event loop to wait for step,
+breakpoint and resume commands on ordinary pages.
+
 ## Playground Worker acceptance
 
 After syncing a new bundle, run `node scripts/probe-go-worker.mjs` from the repository root.
