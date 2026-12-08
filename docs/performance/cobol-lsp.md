@@ -8,9 +8,10 @@ and pinned receipts; the generated server, data and licenses are deployed extern
 
 ## Browser platform
 
-The original stdio protocol runs over `SharedByteQueue` and VS Code JSON-RPC stream framing.
-A worker announces readiness when the original CLI first reads stdin. Cancellation, language
-switches and explicit `dispose()` close the queue and terminate the worker. The existing
+VS Code JSON-RPC frames the original stdio protocol. A controlling wasm-idle service worker
+delivers input on the default page. Isolated pages use `SharedByteQueue`. A worker announces
+readiness when the original CLI first reads stdin. Cancellation, language switches and
+explicit `dispose()` close the input channel and terminate the worker. The existing
 js_of_ocaml Node filesystem host supplies workspace text snapshots and bundled dialect data.
 No COBOL parsing, completion or diagnostic rules are implemented in the adapter.
 
@@ -21,9 +22,7 @@ this adaptation. All COBOL parser and handler bytes remain unchanged; the raw or
 also preserved as an external asset for the native reference test. The runtime primitive comes
 from [js_of_ocaml 5.3.0](https://github.com/ocsigen/js_of_ocaml/blob/5.3.0/runtime/jslib.js).
 
-Hosts need cross-origin isolation (`Cross-Origin-Opener-Policy: same-origin` and
-`Cross-Origin-Embedder-Policy: require-corp`) for shared memory. CSP must permit the verified
-script blobs. No JavaScript eval permission is used by the tested feature path.
+CSP must permit the verified script blobs. No JavaScript eval permission is used by the tested feature path.
 
 ## Dialects and project files
 

@@ -40,10 +40,11 @@ invoked as `ecl --norc --eval <form>`, where the form `LOAD`s the active file in
 `;;; Unhandled <type>: <condition>` to stderr and fails the run with a runtime error, so ECL never
 enters its interactive debugger and never consumes program input.
 
-Terminal input streams through the shared stdin ring when the page is cross-origin isolated
-(`READ-LINE`, `READ`, `READ-CHAR`, EOF via Ctrl+D or the EOF button). Partial reads return
-available bytes immediately so prompts flushed with `FINISH-OUTPUT` appear before input. Without
-`SharedArrayBuffer`, prebuffered `stdin` is used and followed by EOF.
+On the default page the playground service worker delivers live terminal bytes to
+`READ-LINE`, `READ` and `READ-CHAR`. Ctrl+D or the EOF button ends the stream.
+Isolated pages can use the shared stdin ring. Both transports return available bytes
+immediately so prompts flushed with `FINISH-OUTPUT` appear before the next read.
+Passing an explicit `stdin` string supplies those bytes followed by EOF.
 
 ## Limitations
 

@@ -29,9 +29,9 @@ stdout. In particular, each `show:` invokes the original console logger and adds
 a newline; use `Stdout` for exact stream formatting.
 
 `stdin` supplies buffered input and EOF; omitting it enables delayed interactive
-input through the normal terminal/shared ring. A final partial line is returned
-before EOF. Workspace paths are relative to the workspace root, never the host
-filesystem. `activePath` defaults to `main.st`. Compiler flags are fixed; use
+input. The playground service worker delivers terminal bytes on the default page.
+Isolated pages can use the shared ring. A final partial line is returned before EOF.
+Workspace paths are relative to the workspace root, never the host filesystem. `activePath` defaults to `main.st`. Compiler flags are fixed; use
 `programArgs` for `Arguments`. Each run gets a fresh VM and class namespace.
 
 The host verifies source/worker sizes and SHA-256 receipts, bounds asset delivery,

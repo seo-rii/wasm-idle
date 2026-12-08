@@ -57,9 +57,10 @@ Run `pnpm verify:page-lfortran` to check local input or
 
 ## Supported execution contract
 
-- Real list-directed `READ`, delayed terminal input, and EOF use the existing
-  shared stdin ring. Explicit `options.stdin` closes after those bytes; interactive
-  callers use `write()` and `eof()`. The stdin device returns available bytes as
+- List-directed `READ` receives delayed terminal input and EOF through the playground
+  service worker on the default page or a shared stdin ring on isolated pages.
+  Explicit `options.stdin` closes after those bytes. Interactive callers use
+  `write()` and `eof()`. The stdin device returns available bytes as
   short reads, allowing a later prompt before the next input line or EOF.
 - Standard output and error are streamed, with UTF-8 decoding and partial prompt
   flushing before `READ`. Upstream source locations become editor diagnostics.

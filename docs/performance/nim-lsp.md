@@ -29,9 +29,9 @@ LSP handler code is rewritten.
 
 ## Browser host and behavior
 
-A dedicated worker uses SharedByteQueue and vscode-jsonrpc stdio framing. It needs
-cross-origin isolation and SharedArrayBuffer. The verified module is imported as a
-blob, without JavaScript eval. Wasm compilation requires the usual `wasm-unsafe-eval`
+A dedicated worker reads vscode-jsonrpc stdio frames. A controlling wasm-idle service
+worker carries those bytes on the default page. Isolated pages use SharedByteQueue.
+The verified module is imported as a blob, without JavaScript eval. Wasm compilation requires the usual `wasm-unsafe-eval`
 CSP permission. Startup is ready when the actual CLI first reads stdin.
 
 The original `lib/` and `config/` files are mounted at `/nim`; `/proc/self/exe` points
