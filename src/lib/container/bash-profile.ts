@@ -226,7 +226,13 @@ export async function createBashProfile({
 		| (NonNullable<ContainerOptions['adapters']>[number] & { clearModuleCache?: () => void })
 		| undefined;
 	try {
-		workers = workerGroup ?? installWasixWorkerGroup({ maxWorkers: config.maxWorkers ?? 32 });
+		workers =
+			workerGroup ??
+			installWasixWorkerGroup({
+				maxWorkers: config.maxWorkers ?? 32,
+				// A compiler-only consumer leaves its realm's Worker constructor available on retry.
+				...(sdk ? {} : { scope: { Worker } })
+			});
 		compiler = (filesystem === 'live' ? createLiveClangAdapter : createClangAdapter)({
 			clangSha256: config.clangSha256,
 			linkerSha256: config.linkerSha256,

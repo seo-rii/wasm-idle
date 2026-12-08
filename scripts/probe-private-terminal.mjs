@@ -77,13 +77,15 @@ try {
 		fs.mkdir('/workspace/C', { recursive: true });
 		fs.writeFile('/workspace/C/edit.txt', encoder.encode('from-editor\n'));
 		let output = '';
-		const shell = new PrivateContainerShell({
-			root: location.href,
-			fs,
-			commands,
-			languages: ['C', 'RUST'],
-			output: (_s, b) => (output += decoder.decode(b, { stream: true }))
-		});
+		const createShell = () =>
+			new PrivateContainerShell({
+				root: location.href,
+				fs,
+				commands,
+				languages: ['C', 'RUST'],
+				output: (_s, b) => (output += decoder.decode(b, { stream: true }))
+			});
+		let shell = createShell();
 		const wait = async (regex, timeout = 15000) => {
 			const until = Date.now() + timeout;
 			while (!regex.test(output)) {
@@ -153,6 +155,14 @@ try {
 				fs.readdir('/workspace/RUST').includes('should-not-execute')
 			)
 				throw new Error('Readline EOF accepted an unfinished command');
+			shell.dispose();
+			shell = createShell();
+			await call('shellStart', [{ cwd: '/workspace/C' }]);
+			await call('shellWrite', ['echo compute-only; while :; do :; done\n']);
+			await wait(/\ncompute-only\r?\n/);
+			await call('shellInterrupt');
+			await wait(/Shell interrupted; reload/);
+
 			return {
 				workspace: decoder.decode(fs.readFile('/workspace/C/from-shell')),
 				closed: shell.inspect().closed

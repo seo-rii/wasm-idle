@@ -1,4 +1,4 @@
-import { loadPrivateShellClang } from './private-shell-clang';
+import type { loadPrivateShellClang } from './private-shell-clang';
 import { MemoryFileSystem } from '@wasm-idle/container';
 import { createWasiHost } from '@wasm-idle/container/adapters/wasi';
 import { fetchPinnedRuntimeAsset } from '@wasm-idle/core';
@@ -229,10 +229,12 @@ function shellKernel(root: string, commands: readonly string[]) {
 				interruptReader = false;
 				const clang =
 					name === 'clang' && registered
-						? await (compiler ??= loadPrivateShellClang(root).catch((e) => {
-								compiler = undefined;
-								throw e;
-							}))
+						? await (compiler ??= import('./private-shell-clang')
+								.then((m) => m.loadPrivateShellClang(root))
+								.catch((e) => {
+									compiler = undefined;
+									throw e;
+								}))
 						: undefined;
 				const disk =
 					clang?.fs ??
@@ -325,6 +327,7 @@ function shellKernel(root: string, commands: readonly string[]) {
 					if (interruptReader) status = 130;
 					else write(2, encoder.encode(name + ': ' + String(e) + '\n'));
 				} finally {
+					if (interruptReader) send({ type: 'interrupted' });
 					toolRunning = false;
 				}
 				const changed = shellChanges(before, readShellTree(files, toolRoots));
@@ -472,6 +475,7 @@ self.onmessage = ({ data: m }: MessageEvent<PrivateShellRequest>) => {
 			if (toolRunning) {
 				interruptReader = true;
 				wake?.();
+				return;
 			} else if (shell) {
 				shell._slicc_raise(2);
 				queue(Uint8Array.of(10));
