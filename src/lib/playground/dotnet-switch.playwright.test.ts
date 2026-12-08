@@ -114,7 +114,10 @@ describe('dotnet language switching', () => {
 			expect.hasAssertions();
 
 			await runWithBrowserProbeSessionLock(async () => {
-				const configuredBrowserUrl = process.env.WASM_IDLE_BROWSER_URL || '';
+				const configuredBrowserUrl =
+					process.env.WASM_IDLE_ORDINARY_BROWSER_URL ||
+					process.env.WASM_IDLE_BROWSER_URL ||
+					'';
 				const reuseProvidedBrowserUrl = shouldReuseProvidedBrowserUrl(configuredBrowserUrl);
 				if (!reuseProvidedBrowserUrl) {
 					await runBrowserPreparationScripts([
@@ -143,39 +146,17 @@ describe('dotnet language switching', () => {
 				page.setDefaultTimeout(runTimeoutMs);
 				const runtimeRequests: string[] = [];
 				const pageErrors: string[] = [];
-				page.on('request', (request) => {
+				context.on('request', (request) => {
 					const pathname = new URL(request.url()).pathname;
 					if (pathname.includes('/wasm-dotnet/runtime/')) runtimeRequests.push(pathname);
 				});
 				page.on('pageerror', (error) => pageErrors.push(error.stack || error.message));
 
 				try {
-					for (let attempt = 0; attempt < 4; attempt += 1) {
-						await page.goto(previewServer.browserUrl, {
-							waitUntil: 'domcontentloaded'
-						});
-						await page.waitForTimeout(1_500);
-						const ready = await page.evaluate(
-							() =>
-								crossOriginIsolated &&
-								typeof SharedArrayBuffer !== 'undefined' &&
-								!!navigator.serviceWorker?.controller
-						);
-						if (ready) break;
-						await page.evaluate(async () => {
-							if (navigator.serviceWorker) await navigator.serviceWorker.ready;
-						});
-					}
-					await page.evaluate(() => localStorage.clear());
 					await page.goto(previewServer.browserUrl, { waitUntil: 'domcontentloaded' });
-					await page.waitForFunction(
-						() =>
-							crossOriginIsolated &&
-							typeof SharedArrayBuffer !== 'undefined' &&
-							!!navigator.serviceWorker?.controller,
-						undefined,
-						{ timeout: runTimeoutMs }
-					);
+					await page.waitForFunction(() => !!navigator.serviceWorker?.controller);
+					await page.reload({ waitUntil: 'domcontentloaded' });
+					expect(await page.evaluate(() => crossOriginIsolated)).toBe(false);
 					await page.waitForFunction(isStdinEditorReady, undefined, {
 						timeout: runTimeoutMs
 					});
@@ -197,8 +178,12 @@ describe('dotnet language switching', () => {
 
 					for (const language of ['csharp', 'fsharp', 'vbnet']) {
 						expect(
-							runtimeRequests.some((request) =>
-								request.includes(`/wasm-dotnet/runtime/${language}/`)
+							runtimeRequests.some(
+								(request) =>
+									request.includes(`/wasm-dotnet/runtime/${language}-single/`) ||
+									request.includes(
+										`/wasm-dotnet/runtime/layers/${language}-single-`
+									)
 							)
 						).toBe(true);
 					}

@@ -18,7 +18,8 @@ const operationTimeout = 180_000;
 
 async function withPage(run: (page: Page, compilerLogs: string[]) => Promise<void>) {
 	await runWithBrowserProbeSessionLock(async () => {
-		const configuredUrl = process.env.WASM_IDLE_BROWSER_URL || '';
+		const configuredUrl =
+			process.env.WASM_IDLE_ORDINARY_BROWSER_URL || process.env.WASM_IDLE_BROWSER_URL || '';
 		const reuse = shouldReuseProvidedBrowserUrl(configuredUrl);
 		if (!reuse)
 			await runBrowserPreparationScripts(['build:preview', 'compress:build-runtimes']);
@@ -49,28 +50,12 @@ async function withPage(run: (page: Page, compilerLogs: string[]) => Promise<voi
 		page.on('pageerror', (error) => errors.push(error.message));
 		try {
 			await page.goto(pageUrl.href, { waitUntil: 'domcontentloaded' });
-			await page.evaluate(() => localStorage.clear());
-			for (let attempt = 0; attempt < 4; attempt += 1) {
-				await page.goto(pageUrl.href, { waitUntil: 'domcontentloaded' });
-				await page.waitForTimeout(1500);
-				if (
-					await page.evaluate(
-						() => crossOriginIsolated && !!navigator.serviceWorker?.controller
-					)
-				)
-					break;
-				await page.evaluate(async () => {
-					await navigator.serviceWorker.ready;
-				});
-			}
-			// Load gzip-only owner Workers from a document already controlled by the service worker.
-			errors.length = 0;
+			await page.waitForFunction(() => !!navigator.serviceWorker?.controller);
+			// Load gzip-only runtime assets from a document controlled by the service worker.
 			await page.reload({ waitUntil: 'domcontentloaded' });
-			await page.waitForTimeout(1500);
+			expect(await page.evaluate(() => crossOriginIsolated)).toBe(false);
 			await page.waitForFunction(
-				() =>
-					crossOriginIsolated &&
-					typeof (globalThis as any).__wasmIdleDebug?.getExecutionState === 'function'
+				() => typeof (globalThis as any).__wasmIdleDebug?.getExecutionState === 'function'
 			);
 			await page.evaluate(() => {
 				const probe = { ticks: 0, maxGap: 0, previous: performance.now() };
@@ -266,10 +251,17 @@ describe('runtime failure and Stop recovery', () => {
 				);
 				const overflow = await settle(page, 'failed');
 				expect(overflow.error).toContain('output exceeded');
-				await page.getByRole('textbox', { name: 'Preloaded stdin', exact: true }).fill('');
 				await beginRun(
 					page,
-					'using System; class Program { static void Main() { Console.WriteLine(Console.ReadLine() ?? "eof-recovered"); } }'
+					'using System; class Program { static void Main() { Console.WriteLine("recovery-input-ready"); Console.WriteLine(Console.ReadLine() ?? "eof-recovered"); } }'
+				);
+				await expect
+					.poll(() => page.getByTestId('terminal-debug-output').textContent(), {
+						timeout: operationTimeout
+					})
+					.toContain('recovery-input-ready');
+				await page.evaluate(() =>
+					(globalThis as any).__wasmIdleDebug.writeTerminalInput('', true)
 				);
 				await settle(page, 'completed', 'eof-recovered');
 			});
