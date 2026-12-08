@@ -1,5 +1,11 @@
 # Actual live LLVM qualification
 
+Run `pnpm test:clang:live --browser-unisolated --config /path/to/config.json --output /path/to/new-directory`
+from `packages/container` to exercise the pinned compiler, linker and generated Wasm on a page
+without cross-origin isolation. The fixture registers the demo service worker for live filesystem
+and pipe access, checks that `SharedArrayBuffer` is unavailable, and checks guest worker retirement.
+The `--browser` and `--node` modes exercise the same cases using shared memory.
+
 The [closed-input follow-up](null-device/README.md) qualifies the null device and
 fd reuse fix at `29435e8a`: 14 real checks in each environment, nine retired Workers
 each, and 235 unit/contract tests. The original evidence below remains unchanged.
