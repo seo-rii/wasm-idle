@@ -517,6 +517,7 @@ async function grainGunzip(bytes, receipt, label) {
 }
 
 function grainStdin(source, channel) {
+	if (channel?.reader) return channel.reader.read;
 	if (!channel) {
 		const input = new TextEncoder().encode(source || '');
 		let offset = 0;

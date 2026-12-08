@@ -567,6 +567,14 @@ function restoreModuleGlobal(snapshot) {
 }
 
 function createStdinReader(stdin, channel) {
+	if (channel?.reader) {
+		let blocking = true;
+		return () => {
+			const result = channel.reader.readByte(blocking);
+			blocking = result === undefined;
+			return result;
+		};
+	}
 	if (channel === undefined) {
 		const bytes = textEncoder.encode(typeof stdin === 'string' ? stdin : '');
 		let offset = 0;

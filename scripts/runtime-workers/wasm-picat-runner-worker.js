@@ -1,6 +1,10 @@
 // Official Picat playground runtime, byte-pinned by the sync script.
 const PICAT_LOCK = __WASM_IDLE_PICAT_ASSET_LOCK__;
 function createSharedStdinReader(channel, flush = () => {}) {
+	if (channel?.reader) return withPartialReads((blocking) => {
+		flush();
+		return channel.reader.readByte(blocking);
+	});
 	if (
 		!channel ||
 		channel.protocol !== 'wasm-idle-static-stdin-ring' ||

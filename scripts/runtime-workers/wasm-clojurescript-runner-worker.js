@@ -354,6 +354,7 @@ function splitStdinLines(stdin) {
 }
 
 function createSharedByteReader(channel) {
+	if (channel?.reader) return channel.reader.readByte;
 	if (channel === undefined) return null;
 	if (
 		channel?.protocol !== 'wasm-idle-static-stdin-ring' ||

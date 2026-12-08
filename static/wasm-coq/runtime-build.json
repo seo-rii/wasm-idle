@@ -122,8 +122,8 @@
     "COPYING.GPL3": "https://www.gnu.org/licenses/gpl-3.0.txt"
   },
   "worker": {
-    "bytes": 26347,
-    "sha256": "4c957a36275e941c00e8bbef59f79be03b35ae2709f9c563c45c138df2d914eb"
+    "bytes": 26738,
+    "sha256": "3db47fc3803b7c1a2fb849d4325b8b99f3099f87cca6f3a92363b7ca97f5267b"
   },
   "inputs": {
     "upstream.json": {

@@ -105,7 +105,7 @@ export const WASM_LEAN4_PROFILE = {
 		}
 	},
 	workerReceipt: {
-		bytes: 17814,
-		sha256: '8d7f87d79eb1648e6a3c58e6f404a5d28505d3f61bd184b7e60651b1d922b1ea'
+		bytes: 18159,
+		sha256: 'cdce922c90620979e0e2a88c1b92c4b03b95202e7651b4457931e5fe5e54c9c1'
 	}
 } as const;

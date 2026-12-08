@@ -1017,6 +1017,7 @@ class ProcExit extends Error {
 }
 
 function createStdinReader(stdin, channel) {
+	if (channel?.reader) return channel.reader;
 	if (channel === undefined) {
 		const bytes = textEncoder.encode(stdin);
 		let offset = 0;

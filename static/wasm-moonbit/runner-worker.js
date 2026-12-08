@@ -464,7 +464,8 @@ function virtualCompiler(files, assets, emit) {
 }
 
 function stdinReader(data, flush) {
-	const channel = data.stdinChannel;
+	const serviceReader = data.stdinChannel?.reader;
+	const channel = serviceReader ? undefined : data.stdinChannel;
 	if (
 		channel &&
 		(channel.protocolVersion !== 2 ||
@@ -483,6 +484,7 @@ function stdinReader(data, flush) {
 	let offset = 0;
 	const readByte = () => {
 		flush();
+		if (serviceReader) return serviceReader.readByte() ?? -1;
 		if (!channel) return offset < buffer.length ? buffer[offset++] : -1;
 		while (true) {
 			if (Atomics.load(control, 3) === 1) throw new Error('MoonBit stdin cancelled');

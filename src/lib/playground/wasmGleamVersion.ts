@@ -1,6 +1,6 @@
 export const WASM_GLEAM_ASSET_VERSION =
 	'4cdb70d711e433b4b077680beb4d16cdc5503344b30fcf889bd410982f337506';
 export const WASM_GLEAM_RUNNER_RECEIPT = {
-	bytes: 22223,
-	sha256: 'ac239a59fbcc08a4f31b13e21ad535fb8f70dc22fc7eb02ed955699d313bdfbf'
+	bytes: 22277,
+	sha256: '518f5714262c1b9b9219a97128e28ca7eed22b2a631732074773df0cffa79545'
 } as const;

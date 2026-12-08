@@ -7,6 +7,17 @@ const LIBRARY_ROOT = '/lean/lib/lean';
 const WORKSPACE = '/workspace';
 
 function createSharedStdinReader(channel, flush = () => {}) {
+	if (channel?.reader) {
+		const readByte = () => { flush(); return channel.reader.readByte(); };
+		readByte.read = (stream, buffer, offset, length) => {
+			flush();
+			const bytes = channel.reader.read(length);
+			buffer.set(bytes, offset);
+			if (bytes.length) stream.node.atime = Date.now();
+			return bytes.length;
+		};
+		return readByte;
+	}
 	if (
 		!channel ||
 		channel.protocol !== 'wasm-idle-static-stdin-ring' ||

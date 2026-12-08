@@ -72,7 +72,7 @@ export const WASM_PICAT_PROFILE = {
 		}
 	},
 	workerReceipt: {
-		bytes: 9617,
-		sha256: '9bf9f35918c6297d1c44f63485b280559cd254a4766c098ddbb732c064caa42a'
+		bytes: 9739,
+		sha256: '281e1ed0db5215d112c931d091bc4eeda975b0305a58b9c9ca3f2a3205808b0f'
 	}
 } as const;

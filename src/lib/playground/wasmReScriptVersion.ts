@@ -15,6 +15,6 @@ export const WASM_RESCRIPT_RUNTIME_PROFILE = {
 } as const;
 export const WASM_RESCRIPT_ASSET_VERSION = WASM_RESCRIPT_RUNTIME_PROFILE.manifestFingerprint;
 export const WASM_RESCRIPT_RUNNER_RECEIPT = {
-	bytes: 22787,
-	sha256: 'ded8c80461b48ae01b1e584627d9951cd7847817a733b49e404fdf689ef7a490'
+	bytes: 22841,
+	sha256: 'fc864ee306aceb7cc14bec3128dbf6dd692015a031547177314ac7fe98d34fd4'
 } as const;

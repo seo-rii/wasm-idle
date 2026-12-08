@@ -15,8 +15,8 @@ export const SMALLTALK_PROFILE = {
 	}
 } as const;
 export const SMALLTALK_WORKER_RECEIPT = {
-	bytes: 8688,
-	sha256: 'f2d8829062a4afc4bce2e58c6650f314e9f14686c49d1536dc30d2ecad48cbd3'
+	bytes: 8742,
+	sha256: 'd3e2ef109fde3902ce3a42c753d5eee56df7d620e956f112c37cf84e65d0d075'
 } as const;
 export const SMALLTALK_MANIFEST_RECEIPT = {
 	bytes: 2028,

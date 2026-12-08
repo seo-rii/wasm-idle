@@ -40,6 +40,31 @@ export function coqPpText(message, state = { vertical: false }) {
 
 /** Read bytes unchanged until EOF: only the real Coq Load command parses the input. */
 export function readCoqCommandInput(channel, maxBytes, notify) {
+	const reader = channel?.reader ?? createCoqRingReader(channel, notify);
+	const chunks = [];
+	let length = 0;
+	for (;;) {
+		const chunk = reader.read(65536);
+		if (!chunk.length) break;
+		length += chunk.length;
+		if (length > maxBytes)
+			throw Object.assign(new Error('Coq stdin exceeds the remaining workspace limit'), {
+				code: 'resource-limit',
+				actual: length,
+				limit: maxBytes
+			});
+		chunks.push(chunk);
+	}
+	const input = new Uint8Array(length);
+	let offset = 0;
+	for (const chunk of chunks) {
+		input.set(chunk, offset);
+		offset += chunk.length;
+	}
+	return input;
+}
+
+function createCoqRingReader(channel, notify) {
 	if (
 		!channel ||
 		channel.protocol !== 'wasm-idle-static-stdin-ring' ||
@@ -56,40 +81,29 @@ export function readCoqCommandInput(channel, maxBytes, notify) {
 	const control = new Int32Array(channel.buffer, 0, 4);
 	const range = Math.floor(2 ** 32 / channel.capacity) * channel.capacity;
 	const bytes = new Uint8Array(channel.buffer, 16, channel.capacity);
-	const chunks = [];
-	let length = 0;
-	for (;;) {
-		if (Atomics.load(control, 3)) throw new Error('Coq stdin cancelled');
-		const write = Atomics.load(control, 0) >>> 0;
-		const read = Atomics.load(control, 1) >>> 0;
-		const available = (write - read + range) % range;
-		if (write >= range || read >= range || available > bytes.length)
-			throw new Error('Invalid Coq stdin counters');
-		if (available) {
-			const count = Math.min(available, bytes.length - (read % bytes.length));
-			if (length + count > maxBytes)
-				throw Object.assign(new Error('Coq stdin exceeds the remaining workspace limit'), {
-					code: 'resource-limit',
-					actual: length + count,
-					limit: maxBytes
-				});
-			chunks.push(bytes.slice(read % bytes.length, (read % bytes.length) + count));
-			length += count;
-			Atomics.store(control, 1, (read + count) % range);
-			notify();
-			continue;
+	return {
+		read(maxLength) {
+			for (;;) {
+				if (Atomics.load(control, 3)) throw new Error('Coq stdin cancelled');
+				const write = Atomics.load(control, 0) >>> 0;
+				const read = Atomics.load(control, 1) >>> 0;
+				const available = (write - read + range) % range;
+				if (write >= range || read >= range || available > bytes.length)
+					throw new Error('Invalid Coq stdin counters');
+				if (available) {
+					const start = read % bytes.length;
+					const count = Math.min(maxLength, available, bytes.length - start);
+					const chunk = bytes.slice(start, start + count);
+					Atomics.store(control, 1, (read + count) % range);
+					notify();
+					return chunk;
+				}
+				if (Atomics.load(control, 2)) return new Uint8Array();
+				notify();
+				Atomics.wait(control, 0, write, 100);
+			}
 		}
-		if (Atomics.load(control, 2)) break;
-		notify();
-		Atomics.wait(control, 0, write, 100);
-	}
-	const input = new Uint8Array(length);
-	let offset = 0;
-	for (const chunk of chunks) {
-		input.set(chunk, offset);
-		offset += chunk.length;
-	}
-	return input;
+	};
 }
 
 /** Bound virtual-file growth independently of the JavaScript heap and trusted stdlib. */

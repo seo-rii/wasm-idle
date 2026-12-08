@@ -17,6 +17,7 @@ function c3CompilerDiagnostic(line) {
 }
 
 function c3Stdin(source, channel) {
+	if (channel?.reader) return () => channel.reader.readByte() ?? -1;
 	const input = new TextEncoder().encode(source || '');
 	let offset = 0;
 	if (!channel) return () => (offset < input.length ? input[offset++] : -1);

@@ -59,6 +59,7 @@ function postOutput(text) {
 }
 
 function createStdinReader(stdin, channel) {
+	if (channel?.reader) return channel.reader;
 	if (channel === undefined) {
 		const bytes = textEncoder.encode(typeof stdin === 'string' ? stdin : '');
 		let offset = 0;

@@ -7,8 +7,8 @@
   "assets": {
     "worker": {
       "path": "runner-worker.v2.js",
-      "bytes": 14511,
-      "sha256": "20348feaa45809cacd835418296d693e3ed28a32159253d0db8d64a2b735f7a0"
+      "bytes": 14556,
+      "sha256": "da45c719e6e92a7ceadf79906b2ab4038b0a887532d8145cda41f4d28dcd9055"
     },
     "goShim": {
       "path": "wasm_exec.js",
@@ -23,5 +23,5 @@
       "uncompressedSha256": "04ea6a3b3024ce6c4fd779a620eb5569a23879fb8fe2afaac87103ea7dd4b7a6"
     }
   },
-  "fingerprint": "06d46ec8504550dd7ca181287362e8fecaef834bbbc8b4170a1ca8e71be9c825"
+  "fingerprint": "71633d565cd9f098cf20ec87e602b9db9910faddd0a334b32383037c0f84c27e"
 }

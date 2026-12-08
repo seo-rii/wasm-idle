@@ -3,14 +3,14 @@ export const BUNDLED_AWK_RUNTIME_PROFILE = Object.freeze({
 	profileId: 'goawk-v1.31.0-go1.25.3',
 	goVersion: 'go1.25.3',
 	goawkVersion: 'v1.31.0',
-	manifestFingerprint: '06d46ec8504550dd7ca181287362e8fecaef834bbbc8b4170a1ca8e71be9c825',
+	manifestFingerprint: '71633d565cd9f098cf20ec87e602b9db9910faddd0a334b32383037c0f84c27e',
 	manifestReceipt: Object.freeze({
 		bytes: 887,
-		sha256: '3f1a76c79df9d89435cf618bb2b6ae917832c34ae82d64af4dc316a9e97be2b6'
+		sha256: '212924147c21cc519d561358dfbb12972dd3865444b078c8a7f9958777438cf0'
 	}),
 	workerReceipt: Object.freeze({
-		bytes: 14511,
-		sha256: '20348feaa45809cacd835418296d693e3ed28a32159253d0db8d64a2b735f7a0'
+		bytes: 14556,
+		sha256: 'da45c719e6e92a7ceadf79906b2ab4038b0a887532d8145cda41f4d28dcd9055'
 	}),
 	goShimReceipt: Object.freeze({
 		bytes: 16992,

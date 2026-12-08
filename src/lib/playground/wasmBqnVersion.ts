@@ -19,6 +19,6 @@ export const WASM_BQN_RUNTIME_PROFILE = {
 } as const;
 export const WASM_BQN_ASSET_VERSION = WASM_BQN_RUNTIME_PROFILE.manifestFingerprint;
 export const WASM_BQN_RUNNER_RECEIPT = {
-	bytes: 15218,
-	sha256: '258120f6abb8c42a0e244931141e3fb9fb766ebee2c7188ffb6d9db3589ea74d'
+	bytes: 15272,
+	sha256: 'd3a1c0567193b55a3b3b8de4d6ed93095c72c5bf75c2923b564e51cb732a1ca4'
 } as const;

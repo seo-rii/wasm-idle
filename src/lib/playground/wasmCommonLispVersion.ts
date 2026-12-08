@@ -27,7 +27,7 @@ export const WASM_COMMONLISP_PROFILE = {
 		}
 	},
 	workerReceipt: {
-		bytes: 12104,
-		sha256: 'd179242c40cdce862ff45bb35f736eaf8e79b97bdc06754576406ad4de698b7d'
+		bytes: 12226,
+		sha256: '1b9e1627a4941350c2065f79255fe9db2dcec597d81dfdd43e38ec89c6dc9654'
 	}
 } as const;

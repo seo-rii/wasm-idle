@@ -61,10 +61,10 @@ export const VERILOG_DELIVERY = {
 	}
 } as const;
 export const VERILOG_WORKER_RECEIPT = {
-	bytes: 14491,
-	sha256: '3f7d823f73d2ebb96b1a7a99d2499e5973a07e311cf535304527751b174b4677'
+	bytes: 14545,
+	sha256: '9cd753bb305b2710e40c3dc7f8619956d4d4be9e374f89d7f3b314db70a18e51'
 } as const;
 export const VERILOG_MANIFEST_RECEIPT = {
 	bytes: 2813,
-	sha256: '9003cb7a8073c8f204bd1c225ed2ccbaa60428f0154b099378e9531447bed047'
+	sha256: '7e7323a35d5bc8cb1b530b17109329269d9f9825fc77ced5c770353945cace3e'
 } as const;

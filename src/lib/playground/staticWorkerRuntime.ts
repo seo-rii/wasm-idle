@@ -38,6 +38,10 @@ import {
 	type SandboxExecutionOptions
 } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
+import { createSyncChannel, syncChannelAvailable } from '$lib/playground/syncWorkerChannel';
+import { StaticServiceStdinHost } from './staticServiceStdin';
+import staticServiceStdinSource from './staticServiceStdin.worker.js?raw';
+import { isSharedArrayBufferAvailable } from './sharedBuffer';
 import { StaticStdinRingHost } from '$lib/playground/staticStdinRing';
 import {
 	deserializeStaticRuntimePreflightError,
@@ -181,7 +185,7 @@ type ActiveRun = {
 	resolve: (result: boolean | string) => void;
 	reject: (reason: unknown) => void;
 	settledReported: boolean;
-	stdinRing?: StaticStdinRingHost;
+	stdinRing?: StaticStdinRingHost | StaticServiceStdinHost;
 	stdinRingClosed?: boolean;
 	startExecutionDeadline?: () => void;
 	compilerModuleWorker?: Worker;
@@ -206,6 +210,14 @@ type StdinWaiter = {
 
 const WORKER_READY_MESSAGE = '__wasmIdleStaticWorkerReady';
 const outputEncoder = new TextEncoder();
+
+function supportsStdinRing() {
+	return (
+		isSharedArrayBufferAvailable() &&
+		typeof Atomics === 'object' &&
+		typeof Atomics.notify === 'function'
+	);
+}
 
 function cancelWorkerScriptResponse(response: Response, reason?: unknown) {
 	try {
@@ -449,13 +461,7 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 
 	get stdinMode(): RuntimeStdinMode {
 		if (this.config.stdin.mode !== 'streaming') return this.config.stdin.mode;
-		const isolated = globalThis.crossOriginIsolated;
-		return typeof SharedArrayBuffer === 'function' &&
-			typeof Atomics === 'object' &&
-			typeof Atomics.notify === 'function' &&
-			(typeof isolated !== 'boolean' || isolated)
-			? 'streaming'
-			: 'prebuffered';
+		return syncChannelAvailable() || supportsStdinRing() ? 'streaming' : 'prebuffered';
 	}
 
 	async load(
@@ -1218,9 +1224,11 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 			}
 			verifiedWorkerSource = verifiedWorkerBytes;
 		}
-		const prefix = `const __wasmIdleNativePostMessage = self.postMessage.bind(self);
+		const prefix = `${staticServiceStdinSource}
+const __wasmIdleNativePostMessage = self.postMessage.bind(self);
 let __wasmIdleRunId = null;
 const __wasmIdleExecutionKeys = ['output', 'results', 'error', 'diagnostic', 'progress', 'evidence'];
+((NativeXHR) => {
 self.addEventListener('message', (event) => {
   const message = event.data;
   const runId = message?.runId;
@@ -1230,7 +1238,11 @@ self.addEventListener('message', (event) => {
     return;
   }
   __wasmIdleRunId = runId;
+  const channel = message.stdinChannel;
+  const reader = event.isTrusted && createStaticServiceStdin(channel, () => self.postMessage({ type: 'stdin-request' }), NativeXHR);
+  if (reader) Object.defineProperty(channel, 'reader', { value: reader });
 }, { capture: true });
+})(self.XMLHttpRequest);
 self.postMessage = (message, transferOrOptions) => {
   const executionMessage = __wasmIdleRunId !== null &&
     message !== null && typeof message === 'object' &&
@@ -2395,7 +2407,7 @@ self.postMessage = (message, transferOrOptions) => {
 
 		this.exit = false;
 		return new Promise<boolean | string>((resolve, reject) => {
-			let stdinRing: StaticStdinRingHost | undefined;
+			let stdinRing: StaticStdinRingHost | StaticServiceStdinHost | undefined;
 			let stdinRingClosed = false;
 			if (this.stdinMode === 'streaming') {
 				try {
@@ -2403,10 +2415,13 @@ self.postMessage = (message, transferOrOptions) => {
 						128 * 1024,
 						controls.limits.maxWorkspaceBytes
 					);
-					stdinRing = new StaticStdinRingHost({
-						capacity: Math.min(64 * 1024, maxBufferedBytes),
-						maxBufferedBytes
-					});
+					const serviceUrl = supportsStdinRing() ? undefined : createSyncChannel();
+					stdinRing = serviceUrl
+						? new StaticServiceStdinHost(serviceUrl, maxBufferedBytes)
+						: new StaticStdinRingHost({
+								capacity: Math.min(64 * 1024, maxBufferedBytes),
+								maxBufferedBytes
+							});
 					const explicitStdin = typeof options.stdin === 'string';
 					const initialInput = explicitStdin
 						? (options.stdin ?? '')
