@@ -3,8 +3,10 @@ import {
 	File,
 	OpenFile,
 	WASI,
+	WASIProcExit,
 	wasi as wasiConstants
 } from '@bjorn3/browser_wasi_shim';
+import { GccWasiStreamInput, defaultStreamInputLimit } from './wasi-stdin.js';
 import { compileGccWasm } from './wasm-output.js';
 import { parseWasiGccManifest } from './manifest.js';
 import { createGccWasiFilesystem } from './wasi-filesystem.js';
@@ -17,7 +19,7 @@ import type {
 
 const encoder = new TextEncoder();
 
-/** Buffered Preview 1 stdin/stdout host; program instructions are executed by WebAssembly. */
+/** Run a single-threaded WASI Preview 1 command with fixed or streaming terminal input. */
 export async function runGccWasiArtifact(
 	artifact: WasiGccArtifact,
 	options: WasiGccRunOptions = {},
@@ -69,6 +71,8 @@ export async function runGccWasiArtifact(
 					'args',
 					'env',
 					'maxOutputBytes',
+					'maxStdinBytes',
+					'onOutput',
 					'preopens',
 					'filesystemLimits'
 				].includes(key)
@@ -77,11 +81,16 @@ export async function runGccWasiArtifact(
 		throw new Error('Unsupported GCC WASI run option');
 	const limit = options.maxOutputBytes ?? 4 * 1024 * 1024;
 	if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid GCC WASI output limit');
-	if (
-		options.stdin !== undefined &&
-		typeof options.stdin !== 'string' &&
-		!(options.stdin instanceof Uint8Array)
-	)
+	const stdin = options.stdin;
+	const live = typeof ReadableStream !== 'undefined' && stdin instanceof ReadableStream;
+	const stdinLimit =
+		options.maxStdinBytes ?? (live ? defaultStreamInputLimit : Number.MAX_SAFE_INTEGER);
+	if (!Number.isSafeInteger(stdinLimit) || stdinLimit < 0)
+		throw new RangeError('Invalid GCC WASI stdin limit');
+	if (options.onOutput !== undefined && typeof options.onOutput !== 'function')
+		throw new TypeError('Invalid GCC WASI output callback');
+	if (live && stdin.locked) throw new TypeError('GCC WASI stdin stream is locked');
+	if (!live && stdin !== undefined && typeof stdin !== 'string' && !(stdin instanceof Uint8Array))
 		throw new Error('Invalid GCC WASI stdin');
 	if (options.args !== undefined && (!Array.isArray(options.args) || options.args.length > 1024))
 		throw new Error('Invalid GCC WASI arguments');
@@ -122,21 +131,43 @@ export async function runGccWasiArtifact(
 				throw new Error(`GCC WASI coverage does not support ${name} profile redirection`);
 	}
 	let outputBytes = 0;
-	const streams = [[], []] as Uint8Array[][];
+	const streams = [
+		{
+			decoder: new TextDecoder('utf-8', { ignoreBOM: true }),
+			text: [] as string[],
+			name: 'stdout' as const
+		},
+		{
+			decoder: new TextDecoder('utf-8', { ignoreBOM: true }),
+			text: [] as string[],
+			name: 'stderr' as const
+		}
+	];
+	const record = (stream: (typeof streams)[number], text: string) => {
+		if (!text) return;
+		stream.text.push(text);
+		options.onOutput?.(stream.name, text);
+	};
 	const output = (stream: number) =>
 		new ConsoleStdout((bytes) => {
 			outputBytes += bytes.length;
 			if (outputBytes > limit) throw new Error('GCC WASI program exceeded its output limit');
-			streams[stream].push(Uint8Array.from(bytes));
+			record(streams[stream], streams[stream].decoder.decode(bytes, { stream: true }));
 		});
-	const stdin =
-		typeof options.stdin === 'string'
-			? encoder.encode(options.stdin)
-			: Uint8Array.from(options.stdin ?? []);
 	const filesystem = createGccWasiFilesystem(options.preopens, options.filesystemLimits);
-	const input = new OpenFile(new File(stdin, { readonly: true }));
-	// Shim 0.4.2 does not check readonly in these two allocation paths. Stdin is
-	// an input snapshot, never a way for the guest to allocate unbounded host data.
+	const streamInput = live ? new GccWasiStreamInput(stdin, stdinLimit) : undefined;
+	if (typeof stdin === 'string' && stdin.length > stdinLimit)
+		throw new RangeError('GCC WASI program exceeded its stdin limit');
+	const fixed =
+		typeof stdin === 'string'
+			? encoder.encode(stdin)
+			: stdin instanceof Uint8Array
+				? stdin
+				: new Uint8Array();
+	if (fixed.byteLength > stdinLimit)
+		throw new RangeError('GCC WASI program exceeded its stdin limit');
+	const input = streamInput ?? new OpenFile(new File(Uint8Array.from(fixed), { readonly: true }));
+	// The shim does not enforce readonly for these allocation paths.
 	input.fd_allocate = input.fd_filestat_set_size = () => wasiConstants.ERRNO_BADF;
 	const wasi = new WASI(args, env, [input, output(0), output(1), ...filesystem.fds], {
 		debug: false
@@ -180,23 +211,44 @@ export async function runGccWasiArtifact(
 		);
 		return 0;
 	};
-	const instance = await WebAssembly.instantiate(module, {
-		wasi_snapshot_preview1: wasi.wasiImport
-	});
-	memory = instance.exports.memory as WebAssembly.Memory;
-	const start = performance.now();
-	const exitCode = wasi.start(instance as unknown as Parameters<WASI['start']>[0]);
-	function decode(chunks: Uint8Array[]) {
-		const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
-		return (
-			chunks.map((chunk) => decoder.decode(chunk, { stream: true })).join('') +
-			decoder.decode()
+	const jspi = WebAssembly as typeof WebAssembly & {
+		Suspending?: new (
+			fn: (fd: number, iovs: number, count: number, nread: number) => number | Promise<number>
+		) => WebAssembly.ImportValue;
+		promising?: (fn: Function) => () => Promise<unknown>;
+	};
+	const imports: WebAssembly.ModuleImports = { ...wasi.wasiImport };
+	if (streamInput) {
+		if (!jspi.Suspending || !jspi.promising)
+			throw new Error('Live GCC WASI stdin requires WebAssembly JSPI');
+		imports.fd_read = new jspi.Suspending((fd, iovs, count, nread) =>
+			streamInput.read(wasi, fd, iovs, count, nread)
 		);
 	}
+	const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: imports });
+	memory = instance.exports.memory as WebAssembly.Memory;
+	const start = performance.now();
+	let exitCode = 0;
+	const guest = instance as unknown as Parameters<WASI['start']>[0];
+	if (streamInput) {
+		wasi.inst = guest;
+		try {
+			await jspi.promising!(guest.exports._start)();
+		} catch (error) {
+			if (!(error instanceof WASIProcExit)) throw error;
+			exitCode = error.code;
+		} finally {
+			streamInput.close();
+		}
+	} else {
+		exitCode = wasi.start(guest);
+	}
+	for (const stream of streams) record(stream, stream.decoder.decode());
+
 	return {
 		exitCode,
-		stdout: decode(streams[0]),
-		stderr: decode(streams[1]),
+		stdout: streams[0].text.join(''),
+		stderr: streams[1].text.join(''),
 		milliseconds: performance.now() - start,
 		peakMemoryBytes: memory.buffer.byteLength,
 		files: filesystem.files()

@@ -492,8 +492,12 @@ export interface WasiGccResultFile {
 }
 
 export interface WasiGccRunOptions {
-	/** Complete input; EOF follows these bytes. */
-	readonly stdin?: string | Uint8Array;
+	/** A complete input snapshot, or a stream of byte chunks for live JSPI execution. */
+	readonly stdin?: string | Uint8Array | ReadableStream<Uint8Array>;
+	/** Cumulative stdin byte limit. Live streams default to four MiB. */
+	readonly maxStdinBytes?: number;
+	/** Receives decoded output during execution in addition to the final result. */
+	readonly onOutput?: (stream: 'stdout' | 'stderr', text: string) => void;
 	readonly args?: readonly string[];
 	readonly env?: Readonly<Record<string, string>>;
 	/** Combined stdout and stderr limit. Default: four MiB. */

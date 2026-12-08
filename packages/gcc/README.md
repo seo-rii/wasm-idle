@@ -57,7 +57,7 @@ The Wasm pipeline is:
    object. Stock WABT cannot replace it.
 3. WASI-hosted LLVM `wasm-ld` links the objects, `crt1-command.o`, wasi-libc/libm and
    manifest-listed runtime archives. LLVM never receives the user's C/C++ source.
-4. WASI Preview 1 executes with buffered stdin/stdout/stderr and EOF after `stdin`.
+4. WASI Preview 1 accepts fixed input or a live byte stream. The result collects stdout and stderr.
    The runner provides no filesystem preopens or network access.
 
 Each unit gets fresh GCC/assembler instances and real `-DNAME`/`-DNAME=value`
@@ -523,7 +523,14 @@ keys. Invalid inputs fail before any front end runs; failed tools return no old
 artifact. The x86 API continues to reject `linkInputs`, and ordinary `files` never
 become linker inputs implicitly.
 
-`run()` accepts `stdin`, `args`, `env` and `maxOutputBytes` (default: four MiB combined
+`compiler.run()` and `runGccWasiArtifact()` accept a `ReadableStream<Uint8Array>` as
+`stdin` on JSPI-capable engines. Write chunks after the guest starts and close the stream
+to send EOF. Each run limits live input to four MiB by default. Set `maxStdinBytes` to
+change the limit or to bound fixed input as well. The optional
+`onOutput(stream, text)` callback receives incrementally decoded stdout and stderr while
+the command runs. The caller retains the complete decoded strings in the final result.
+
+`run()` also accepts `args`, `env` and `maxOutputBytes` (default: four MiB combined
 stdout/stderr), returning exit code, output, runtime and final linear-memory
 capacity. Optional `preopens` provide a fresh in-memory filesystem for each run:
 

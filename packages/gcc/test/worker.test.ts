@@ -719,6 +719,27 @@ describe('GCC Worker ownership and cancellation', () => {
 		expect(transport.terminate).toHaveBeenCalledOnce();
 	});
 
+	it('forwards streamed output and cancels an open input source when the Worker is disposed', async () => {
+		const compiler = await createGccWorker({ ...options, target: 'wasm32-wasi' });
+		const transport = FixtureWorker.instances[0];
+		const cancel = vi.fn();
+		const stdin = new ReadableStream<Uint8Array>({ cancel });
+		const onOutput = vi.fn();
+		const run = compiler.run(
+			{ ...sharedArtifact(), sharedMemory: undefined },
+			{ stdin, onOutput }
+		);
+		const message = transport.messages.at(-1)!;
+		expect(message.reportOutput).toBe(true);
+		transport.onmessage?.({
+			data: { id: message.id, type: 'output', stream: 'stdout', text: 'prompt' }
+		});
+		expect(onOutput).toHaveBeenCalledWith('stdout', 'prompt');
+		compiler.dispose();
+		await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+		await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+		expect(stdin.locked).toBe(false);
+	});
 	it('transports preopens and limits with cloned binary input and result files', async () => {
 		const compiler = await createGccWorker({ ...options, target: 'wasm32-wasi' });
 		const transport = FixtureWorker.instances[0];
