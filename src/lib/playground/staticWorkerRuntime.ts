@@ -246,6 +246,7 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 	pendingEof = false;
 	stdinWaiters: StdinWaiter[] = [];
 
+	private readonly workersCreatedBeforeControl = new WeakSet<Worker>();
 	private activeRun: ActiveRun | null = null;
 	private bootstrapUrl = '';
 	private disposed = false;
@@ -1764,6 +1765,12 @@ self.postMessage = (message, transferOrOptions) => {
 					? new Worker(this.bootstrapUrl, { type: 'module' })
 					: new Worker(this.bootstrapUrl);
 				workerCreated = true;
+				if (
+					globalThis.navigator?.serviceWorker &&
+					!globalThis.navigator.serviceWorker.controller
+				) {
+					this.workersCreatedBeforeControl.add(worker);
+				}
 			} catch (error) {
 				this.revokeBootstrapUrl();
 				if (this.disposed) throw this.getDisposeReason();
@@ -2487,9 +2494,20 @@ self.postMessage = (message, transferOrOptions) => {
 
 			void (async () => {
 				try {
-					const worker = await this.ensureWorkerStarted(progress, controls);
+					let worker = await this.ensureWorkerStarted(progress, controls);
 					const activeRun = this.activeRun;
 					if (!activeRun || activeRun.id !== id) return;
+					// A blob worker created before first-page activation keeps its original
+					// controller, including when it launches a nested execution worker.
+					if (
+						activeRun.stdinRing instanceof StaticServiceStdinHost &&
+						this.workersCreatedBeforeControl.has(worker) &&
+						globalThis.navigator?.serviceWorker?.controller
+					) {
+						this.releaseWorkerLease(false);
+						worker = await this.ensureWorkerStarted(progress, controls);
+						if (this.activeRun !== activeRun) return;
+					}
 					const { stdin, stdinEof } = activeRun.stdinRing
 						? { stdin: undefined, stdinEof: false }
 						: await this.collectStdinForRun(code, options, activeRun);
