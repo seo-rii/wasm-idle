@@ -3,7 +3,7 @@ import { runInNewContext } from 'node:vm';
 
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { DapMessageParser, encodeDapMessage } from '../src/dap-client.js';
+import { DapMessageParser, DebugPortStream, encodeDapMessage } from '../src/dap-client.js';
 import { BrowserLldbSession, DapProtocolError } from '../src/session.js';
 import { SharedByteQueue } from '../src/shared-byte-queue.js';
 import type {
@@ -99,7 +99,7 @@ class FakeWorker implements WorkerLike {
 	private readonly errorListeners = new Set<(event: ErrorEvent) => void>();
 	private readonly messageErrorListeners = new Set<(event: MessageEvent<unknown>) => void>();
 	private terminated = false;
-	private dapOutput?: SharedByteQueue;
+	private dapOutput?: SharedByteQueue | DebugPortStream;
 
 	constructor(
 		readonly kind: 'lldb' | 'target',
@@ -117,6 +117,14 @@ class FakeWorker implements WorkerLike {
 	postMessage(message: DebugWorkerInboundMessage, transfer: Transferable[] = []) {
 		this.received.push(message);
 		this.transferLists.push(transfer);
+		if (message.type === 'initialize-target-private') {
+			this.emit({ type: 'ready', worker: 'target', generation: message.generation });
+		}
+		if (message.type === 'initialize-lldb-private') {
+			this.dapOutput = new DebugPortStream(message.dapPort);
+			void this.runAdapter(this.dapOutput, this.dapOutput).catch(() => undefined);
+			this.emit({ type: 'ready', worker: 'lldb', generation: message.generation });
+		}
 		if (message.type === 'initialize-target') {
 			const stdout = new SharedByteQueue(message.stdout);
 			stdout.tryWrite(new TextEncoder().encode('target output\n'));
@@ -275,7 +283,10 @@ class FakeWorker implements WorkerLike {
 		}
 	}
 
-	private async runAdapter(input: SharedByteQueue, output: SharedByteQueue) {
+	private async runAdapter(
+		input: Pick<SharedByteQueue, 'read'>,
+		output: Pick<SharedByteQueue, 'write'>
+	) {
 		const parser = new DapMessageParser();
 		const chunk = new Uint8Array(31);
 		let pendingAttach: DapRequest | undefined;
@@ -2777,4 +2788,64 @@ describe('BrowserLldbSession', () => {
 		expect(workers).toBe(0);
 		await session.dispose();
 	});
+});
+
+it('transfers separate private DAP, RSP and stdin ports without allocating shared memory', async () => {
+	const runtimeManifest = structuredClone(manifest);
+	runtimeManifest.debugger.transport = 'message-port-jspi-v1';
+	for (const asset of [runtimeManifest.debugger.lldb, runtimeManifest.debugger.targetRuntime]) {
+		asset.worker = asset.js;
+		asset.workerSha256 = asset.jsSha256;
+	}
+	const workers = { lldb: new FakeWorker('lldb', []), target: new FakeWorker('target', []) };
+	const session = new BrowserLldbSession({
+		manifest: runtimeManifest,
+		module: validWasmModule,
+		sources: [],
+		runtimeBaseUrl: 'https://cdn.example/debug/',
+		fetchImpl: async () => new Response('debug-asset'),
+		workerFactory: (kind) => workers[kind]
+	});
+	vi.stubGlobal('SharedArrayBuffer', undefined);
+	try {
+		await session.initialize();
+		expect(workers.lldb.commands).toContain('initialize');
+		const lldb = workers.lldb.received[0];
+		const target = workers.target.received[0];
+		if (
+			lldb.type !== 'initialize-lldb-private' ||
+			target.type !== 'initialize-target-private' ||
+			!target.stdinPort
+		)
+			throw new Error('expected private worker transports');
+		expect(workers.lldb.transferLists[0]).toEqual([
+			lldb.dapPort,
+			lldb.rspPort,
+			lldb.assets.js,
+			lldb.assets.wasm
+		]);
+		expect(workers.target.transferLists[0]).toEqual([
+			target.rspPort,
+			target.stdinPort,
+			target.assets.js,
+			target.assets.wasm
+		]);
+		expect(Object.keys(lldb.assets).sort()).toEqual(['js', 'wasm']);
+		const input = new DebugPortStream(target.stdinPort);
+		await session.writeStdin('한글');
+		await session.closeStdin();
+		const buffer = new Uint8Array(32);
+		const count = await input.read(buffer);
+		expect(new TextDecoder().decode(buffer.subarray(0, count))).toBe('한글');
+		expect(await input.read(buffer)).toBe(0);
+		input.close();
+		const received = new Promise<unknown>((resolve) => {
+			target.rspPort.onmessage = (event) => resolve(event.data);
+		});
+		lldb.rspPort.postMessage('RSP packet');
+		await expect(received).resolves.toBe('RSP packet');
+	} finally {
+		await session.dispose();
+		vi.unstubAllGlobals();
+	}
 });

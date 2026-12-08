@@ -1,3 +1,4 @@
+import { PrivateDebugPipe } from './worker/private-transport.js';
 import { assertDistinctSharedByteQueueBuffers, SharedByteQueue } from './shared-byte-queue.js';
 import type {
 	DapEvent,
@@ -178,18 +179,57 @@ interface PendingRequest {
 	responseTimeout?: ReturnType<typeof setTimeout>;
 }
 
-export interface DapClientOptions {
-	input: SharedByteQueueDescriptor;
-	output: SharedByteQueueDescriptor;
+type HostByteStream = Pick<SharedByteQueue, 'closed' | 'close' | 'read' | 'write'>;
+
+/** Byte stream used by the session's DAP and target-stdin message ports. */
+export class DebugPortStream implements HostByteStream {
+	private readonly pipe: PrivateDebugPipe;
+	closed = false;
+
+	constructor(port: MessagePort) {
+		this.pipe = new PrivateDebugPipe(port);
+	}
+
+	close() {
+		if (this.closed) return;
+		this.closed = true;
+		this.pipe.close();
+	}
+
+	async read(into: Uint8Array, signal?: AbortSignal) {
+		signal?.throwIfAborted();
+		const abort = () => this.close();
+		signal?.addEventListener('abort', abort, { once: true });
+		try {
+			const bytes = await this.pipe.read(into.length);
+			signal?.throwIfAborted();
+			if (typeof bytes === 'number') return 0;
+			into.set(bytes);
+			return bytes.length;
+		} finally {
+			signal?.removeEventListener('abort', abort);
+		}
+	}
+
+	async write(bytes: Uint8Array, signal?: AbortSignal) {
+		signal?.throwIfAborted();
+		if (this.pipe.write(bytes) !== bytes.length)
+			throw new Error('debug message port is closed');
+	}
+}
+
+export type DapClientOptions = (
+	{ input: SharedByteQueueDescriptor; output: SharedByteQueueDescriptor } | { port: MessagePort }
+) & {
 	requestTimeoutMs?: number;
 	transportWriteTimeoutMs?: number;
 	/** Receives event-listener exceptions without closing the DAP transport. */
 	onEventError?: (error: unknown, event: DapEvent) => void;
-}
+};
 
 export class DapClient implements DapRequestSession {
-	private readonly input: SharedByteQueue;
-	private readonly output: SharedByteQueue;
+	private readonly input: HostByteStream;
+	private readonly output: HostByteStream;
 	private readonly parser = new DapMessageParser();
 	private readonly pending = new Map<number, PendingRequest>();
 	private readonly eventListeners = new Set<(event: DapEvent) => void>();
@@ -202,12 +242,18 @@ export class DapClient implements DapRequestSession {
 	private sequence = 1;
 
 	constructor(options: DapClientOptions) {
-		this.input = new SharedByteQueue(options.input);
-		this.output = new SharedByteQueue(options.output);
-		assertDistinctSharedByteQueueBuffers(
-			[this.input, this.output],
-			'DAP input and output must not reuse shared buffers'
-		);
+		if ('port' in options) {
+			this.input = this.output = new DebugPortStream(options.port);
+		} else {
+			const input = new SharedByteQueue(options.input);
+			const output = new SharedByteQueue(options.output);
+			assertDistinctSharedByteQueueBuffers(
+				[input, output],
+				'DAP input and output must not reuse shared buffers'
+			);
+			this.input = input;
+			this.output = output;
+		}
 		this.requestTimeoutMs = resolveDapTimeout(
 			options.requestTimeoutMs,
 			15_000,
