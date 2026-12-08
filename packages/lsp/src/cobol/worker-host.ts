@@ -1,4 +1,4 @@
-import { SharedByteQueue, type SharedByteQueueDescriptor } from '@wasm-idle/llvm-core/debug';
+import { openLspInput, type LspInputDescriptor } from '../stdio-input.js';
 import { fetchBoundedExternalAsset } from '../external-asset.js';
 import { configureWorkerLanguageToolPersistentAssets } from '../persistent-assets.js';
 import { COBOL_LSP_PROFILE } from './profile.js';
@@ -28,10 +28,10 @@ export async function startCobolLanguageServerWorker(data: any, scope: WorkerSco
 		configureWorkerLanguageToolPersistentAssets(data.persistentAssets);
 		const options = data.options as {
 			baseUrl: string;
-			stdin: SharedByteQueueDescriptor;
+			stdin: LspInputDescriptor;
 			workspaceFiles?: Array<{ path: string; content: string }>;
 		};
-		const stdin = new SharedByteQueue(options.stdin);
+		const stdin = openLspInput(options.stdin);
 		const load = (
 			name: 'host.mjs' | 'superbol-browser.mjs.gz.bin' | 'gnucobol-config.json.gz.bin'
 		) =>
