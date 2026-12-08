@@ -10,6 +10,7 @@ import {
 	startBrowserPreviewServer
 } from '../../../scripts/browser-preview-server.mjs';
 import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-lib.mjs';
+import { isStdinEditorReady } from '../../../scripts/stdin-browser-probe-lib.mjs';
 import type { ExecutionObservation } from './executionObservation';
 
 const dotnetEnabled = process.env.WASM_IDLE_RUN_REAL_BROWSER_DOTNET_RECOVERY === '1';
@@ -81,13 +82,7 @@ async function withPage(run: (page: Page, compilerLogs: string[]) => Promise<voi
 
 async function selectLanguage(page: Page, language: string) {
 	await page.locator('#language-select').selectOption(language);
-	await page.waitForFunction(
-		(expected) =>
-			(document.querySelector('#language-select') as HTMLSelectElement)?.value === expected &&
-			!!(globalThis as any).__wasmIdleDebug?.setEditorValue,
-		language
-	);
-	await page.waitForTimeout(750);
+	await page.waitForFunction(isStdinEditorReady, language);
 }
 
 async function beginRun(page: Page, source: string, keyboard = false) {
@@ -103,10 +98,16 @@ async function beginRun(page: Page, source: string, keyboard = false) {
 		await page.keyboard.press('ControlOrMeta+A');
 		await page.keyboard.insertText(source);
 	} else {
-		await page.evaluate(async (code) => {
-			if (!(await (globalThis as any).__wasmIdleDebug.setEditorValue(code)))
-				throw new Error('Editor did not accept recovery test source');
-		}, source);
+		await expect
+			.poll(
+				() =>
+					page.evaluate(
+						(code) => (globalThis as any).__wasmIdleDebug.setEditorValue(code),
+						source
+					),
+				{ timeout: 10_000 }
+			)
+			.toBe(true);
 	}
 	expect(await page.evaluate(() => (globalThis as any).__wasmIdleDebug.getEditorValue())).toBe(
 		source
