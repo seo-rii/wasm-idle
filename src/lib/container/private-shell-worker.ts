@@ -1,9 +1,10 @@
-import type { loadPrivateShellClang } from './private-shell-clang';
+import type { BashProfileConfiguration } from './bash-profile.js';
+import type { loadPrivateShellClang } from './private-shell-clang.js';
 import { MemoryFileSystem } from '@wasm-idle/container';
 import { createWasiHost } from '@wasm-idle/container/adapters/wasi';
 import { fetchPinnedRuntimeAsset } from '@wasm-idle/core';
-import { bashPrivateProfile } from '../playground/bashPrivateProfile';
-import { openPrivateBashImage } from '../playground/privateBashImage';
+import { bashPrivateProfile } from '../playground/bashPrivateProfile.js';
+import { openPrivateBashImage } from '../playground/privateBashImage.js';
 import { limitWasmMemory } from '../playground/wasmMemory.js';
 import {
 	applyShellChanges,
@@ -12,8 +13,8 @@ import {
 	shellChanges,
 	type ShellFilesystem,
 	type ShellEntry
-} from './private-shell-files';
-import type { PrivateShellRequest, PrivateShellEvent } from './private-shell-protocol';
+} from './private-shell-files.js';
+import type { PrivateShellRequest, PrivateShellEvent } from './private-shell-protocol.js';
 
 interface Stream {
 	node: { mode: number };
@@ -185,6 +186,14 @@ async function loadBusybox(root: string) {
 	});
 	return await WebAssembly.compile(bytes as Uint8Array<ArrayBuffer>);
 }
+let pendingToolchain: PromiseWithResolvers<BashProfileConfiguration> | undefined;
+function requestToolchain() {
+	if (!pendingToolchain) {
+		pendingToolchain = Promise.withResolvers<BashProfileConfiguration>();
+		send({ type: 'toolchain' });
+	}
+	return pendingToolchain.promise;
+}
 function shellKernel(root: string, commands: readonly string[]) {
 	let program: Promise<WebAssembly.Module> | undefined;
 	let compiler: ReturnType<typeof loadPrivateShellClang> | undefined;
@@ -229,8 +238,10 @@ function shellKernel(root: string, commands: readonly string[]) {
 				interruptReader = false;
 				const clang =
 					name === 'clang' && registered
-						? await (compiler ??= import('./private-shell-clang')
-								.then((m) => m.loadPrivateShellClang(root))
+						? await (compiler ??= import('./private-shell-clang.js')
+								.then(async (m) =>
+									m.loadPrivateShellClang(await requestToolchain())
+								)
 								.catch((e) => {
 									compiler = undefined;
 									throw e;
@@ -455,7 +466,11 @@ async function start(m: Extract<PrivateShellRequest, { type: 'start' }>) {
 }
 self.onmessage = ({ data: m }: MessageEvent<PrivateShellRequest>) => {
 	try {
-		if (m.type === 'start')
+		if (m.type === 'toolchain') {
+			if ('error' in m) pendingToolchain?.reject(new Error(m.error));
+			else pendingToolchain?.resolve(m.config);
+			pendingToolchain = undefined;
+		} else if (m.type === 'start')
 			void start(m).catch((e) => send({ type: 'error', message: String(e) }));
 		else if (m.type === 'sync') {
 			const reply = syncReply;

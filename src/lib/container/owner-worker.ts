@@ -188,6 +188,8 @@ export function serveContainerWorker(options: ContainerWorkerOptions): {
 		) {
 			privateShell = new PrivateContainerShell({
 				root: root.href,
+				loadToolchain: async () =>
+					(await options.createBashConfiguration(root.href)).config,
 				fs: container.fs,
 				commands: options.shellCommands ?? [],
 				languages: options.languages,

@@ -1,7 +1,7 @@
 import { verifyRuntimeAssetIntegrity } from '@wasm-idle/core';
 import { gunzipSync } from 'fflate';
-import { bashPrivateProfile } from './bashPrivateProfile';
-import type { PrivateBashImage } from './bashWorkerProtocol';
+import { bashPrivateProfile } from './bashPrivateProfile.js';
+import type { PrivateBashImage } from './bashWorkerProtocol.js';
 
 /** Verify both representations before executing the pinned inert JavaScript. */
 export async function openPrivateBashImage(image: PrivateBashImage, maxAssetBytes: number) {

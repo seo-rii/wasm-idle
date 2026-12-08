@@ -24,7 +24,7 @@ const bundle = async (options) =>
 const [host, worker] = await Promise.all([
 	bundle({
 		stdin: {
-			contents: `import {MemoryFileSystem} from '@wasm-idle/container'; import {PrivateContainerShell} from './src/lib/container/private-shell.ts'; export {MemoryFileSystem, PrivateContainerShell};`,
+			contents: `import {MemoryFileSystem} from '@wasm-idle/container'; import {PrivateContainerShell} from './src/lib/container/private-shell.ts'; export {MemoryFileSystem, PrivateContainerShell}; export { createWebsiteToolchainConfiguration } from './src/lib/playground/container/release.ts';`,
 			resolveDir: dir
 		}
 	}),
@@ -36,7 +36,7 @@ const server = createServer(async (req, res) => {
 		if (path === '/') {
 			res.setHeader('Content-Type', 'text/html');
 			res.end('<!doctype html><title>GNU Bash terminal</title>');
-		} else if (path === '/start.js' || path === '/private-shell-worker.ts') {
+		} else if (path === '/start.js' || path === '/private-shell-worker.js') {
 			res.setHeader('Content-Type', 'text/javascript');
 			res.end(path === '/start.js' ? host : worker);
 		} else if (
@@ -70,7 +70,8 @@ try {
 	const result = await page.evaluate(async (commands) => {
 		if (crossOriginIsolated || typeof SharedArrayBuffer !== 'undefined')
 			throw new Error('Probe needs ordinary memory');
-		const { PrivateContainerShell, MemoryFileSystem } = await import('/start.js');
+		const { PrivateContainerShell, MemoryFileSystem, createWebsiteToolchainConfiguration } =
+			await import('/start.js');
 		const fs = new MemoryFileSystem(),
 			encoder = new TextEncoder(),
 			decoder = new TextDecoder();
@@ -80,6 +81,7 @@ try {
 		const createShell = () =>
 			new PrivateContainerShell({
 				root: location.href,
+				loadToolchain: () => createWebsiteToolchainConfiguration(location.href),
 				fs,
 				commands,
 				languages: ['C', 'RUST'],

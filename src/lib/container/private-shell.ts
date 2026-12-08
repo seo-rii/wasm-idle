@@ -1,3 +1,4 @@
+import type { BashProfileConfiguration } from './bash-profile.js';
 import type { MemoryFileSystem } from '@wasm-idle/container';
 import {
 	applyShellChanges,
@@ -5,8 +6,8 @@ import {
 	readShellTree,
 	shellChanges,
 	type ShellEntry
-} from './private-shell-files';
-import type { PrivateShellEvent, PrivateShellRequest } from './private-shell-protocol';
+} from './private-shell-files.js';
+import type { PrivateShellEvent, PrivateShellRequest } from './private-shell-protocol.js';
 
 const encoder = new TextEncoder();
 const roots = ['/workspace'];
@@ -35,6 +36,7 @@ export class PrivateContainerShell {
 			fs: MemoryFileSystem;
 			languages: readonly string[];
 			commands: readonly string[];
+			loadToolchain: () => Promise<BashProfileConfiguration>;
 			output: (stream: 'stdout' | 'stderr', bytes: Uint8Array) => void;
 		}
 	) {
@@ -65,6 +67,12 @@ export class PrivateContainerShell {
 	}
 	private onEvent(m: PrivateShellEvent) {
 		switch (m.type) {
+			case 'toolchain':
+				void this.settings.loadToolchain().then(
+					(config) => this.send({ type: 'toolchain', config }),
+					(error) => this.send({ type: 'toolchain', error: String(error) })
+				);
+				break;
 			case 'output':
 				this.settings.output(m.stream, m.bytes);
 				break;
@@ -163,7 +171,7 @@ export class PrivateContainerShell {
 				this.settings.fs.mkdir(cwd, { recursive: true });
 				this.previous = readShellTree(containerFiles(this.settings.fs), roots);
 				this.fsGeneration = this.settings.fs.generation;
-				const worker = new Worker(new URL('./private-shell-worker.ts', import.meta.url), {
+				const worker = new Worker(new URL('./private-shell-worker.js', import.meta.url), {
 					type: 'module',
 					name: 'GNU Bash terminal'
 				});

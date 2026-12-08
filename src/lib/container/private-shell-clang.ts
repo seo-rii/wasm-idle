@@ -1,11 +1,9 @@
 import { createWasiHost } from '@wasm-idle/container/adapters/wasi';
 import { createLlvmToolHost } from '@wasm-idle/llvm-core/tool-host';
-import { createBashProfile } from './bash-profile';
-import { createWebsiteToolchainConfiguration } from '../playground/container/release';
+import { createBashProfile, type BashProfileConfiguration } from './bash-profile.js';
 
 /** Lazily share the page container's verified compiler, linker and mounted libc/C++ sysroot. */
-export async function loadPrivateShellClang(root: string) {
-	const config = await createWebsiteToolchainConfiguration(root);
+export async function loadPrivateShellClang(config: BashProfileConfiguration) {
 	const profile = await createBashProfile({ config });
 	try {
 		const signal = new AbortController().signal;

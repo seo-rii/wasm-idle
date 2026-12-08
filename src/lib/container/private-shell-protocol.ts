@@ -1,4 +1,5 @@
-import type { ShellChange, ShellEntry } from './private-shell-files';
+import type { BashProfileConfiguration } from './bash-profile.js';
+import type { ShellChange, ShellEntry } from './private-shell-files.js';
 
 export type PrivateShellRequest =
 	| {
@@ -11,6 +12,8 @@ export type PrivateShellRequest =
 			columns: number;
 			rows: number;
 	  }
+	| { type: 'toolchain'; config: BashProfileConfiguration }
+	| { type: 'toolchain'; error: string }
 	| { type: 'input'; bytes: Uint8Array }
 	| { type: 'eof' | 'interrupt' }
 	| {
@@ -24,7 +27,7 @@ export type PrivateShellRequest =
 	| { type: 'cancel'; id: number }
 	| { type: 'sync'; changes: ShellChange[] };
 export type PrivateShellEvent =
-	| { type: 'ready' | 'interrupted' }
+	| { type: 'ready' | 'interrupted' | 'toolchain' }
 	| { type: 'control'; id: number; cwd: string }
 	| { type: 'sync'; changes: ShellChange[] }
 	| { type: 'output'; stream: 'stdout' | 'stderr'; bytes: Uint8Array }
