@@ -240,6 +240,16 @@ async function writeAtomic(filePath, contents) {
 	}
 }
 
+/** @param {string} assetPath */
+function needsDirectUrl(assetPath) {
+	// Lean verifies this index directly. Browsers also fetch the bundled Worker
+	// entry modules and their imports before a service worker controls the page.
+	return (
+		assetPath === 'wasm-lean4/lean-init.index.json' ||
+		/^_app\/immutable\/workers\/.+\.m?js$/u.test(assetPath)
+	);
+}
+
 /** @param {{ rootDir?: string }} [options] */
 export async function compressStaticRuntimeAssets({ rootDir = STATIC_DIR } = {}) {
 	const rootStats = await stat(rootDir).catch(() => null);
@@ -250,20 +260,26 @@ export async function compressStaticRuntimeAssets({ rootDir = STATIC_DIR } = {})
 	/** @type {CompressedAsset[]} */
 	const compressed = [];
 	const files = await collectFiles(rootDir);
-	// Lean verifies this index at its original URL even when service workers are blocked.
-	// A release build can also receive a gzip-only tree from an earlier compression pass.
-	const leanIndex = path.join(rootDir, 'wasm-lean4', 'lean-init.index.json');
-	if (!files.includes(leanIndex) && files.includes(leanIndex + '.gz')) {
-		await writeAtomic(leanIndex, gunzipSync(await readFile(leanIndex + '.gz')));
-	}
+	const existing = new Set(files);
 	for (const filePath of files) {
+		// A previous release or build cache may contain just the gzip delivery.
+		if (filePath.endsWith('.gz')) {
+			const identityPath = filePath.slice(0, -3);
+			if (
+				!existing.has(identityPath) &&
+				needsDirectUrl(relativeToRoot(rootDir, identityPath))
+			) {
+				await writeAtomic(identityPath, gunzipSync(await readFile(filePath)));
+			}
+		}
 		const fileStats = await stat(filePath);
 		if (!isCompressibleFile(rootDir, filePath, fileStats)) continue;
 		compressed.push(await compressFile(filePath));
 	}
 	const manifestAssets = await writeCompressedAssetManifest(rootDir, compressed, files);
 	for (const entry of compressed) {
-		if (entry.originalPath !== leanIndex) await rm(entry.originalPath);
+		if (!needsDirectUrl(relativeToRoot(rootDir, entry.originalPath)))
+			await rm(entry.originalPath);
 	}
 	return { compressed, manifestAssets, rootDir };
 }

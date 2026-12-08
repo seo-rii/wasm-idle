@@ -139,7 +139,9 @@ describe('compressStaticRuntimeAssets', () => {
 	it('serves the verified Lean library index directly and through its gzip alias', async () => {
 		const rootDir = await makeTempDir();
 		const index = 'wasm-lean4/lean-init.index.json';
-		const source = Buffer.from(JSON.stringify({ path: 'a'.repeat(STATIC_RUNTIME_MIN_COMPRESS_BYTES) }));
+		const source = Buffer.from(
+			JSON.stringify({ path: 'a'.repeat(STATIC_RUNTIME_MIN_COMPRESS_BYTES) })
+		);
 		const indexPath = await writeAsset(rootDir, index, source);
 		const gzip = gzipSync(source, { level: 9 });
 
@@ -153,28 +155,37 @@ describe('compressStaticRuntimeAssets', () => {
 		}
 	});
 
-	it('preserves the initial workspace Worker URL before service worker control', async () => {
+	it('serves the workspace Worker, generated Worker entries and their imported chunks directly', async () => {
 		const rootDir = await makeTempDir();
 		const ownerPath = '_app/immutable/workers/owner.worker-coldStart.js';
-		const runtimePath = '_app/immutable/workers/compiler.1234.js';
+		const entries = [
+			'_app/immutable/workers/clang-hash.js',
+			'_app/immutable/workers/editor.worker-hash.js',
+			'_app/immutable/workers/chunks/hash.mjs'
+		];
 		const bytes = repeatedBytes(STATIC_RUNTIME_MIN_COMPRESS_BYTES + 1, 7);
 		await writeAsset(rootDir, ownerPath, bytes);
 		await writeAsset(rootDir, `${ownerPath}.gz`, gzipSync(bytes));
-		await writeAsset(rootDir, runtimePath, bytes);
+		for (const entry of entries) await writeAsset(rootDir, entry, bytes);
 		await writeAsset(
 			rootDir,
 			'compressed-runtime-assets.v1.json',
 			new TextEncoder().encode(JSON.stringify({ assets: [ownerPath] }))
 		);
 
-		const result = await compressStaticRuntimeAssets({ rootDir });
-
-		await expect(readFile(path.join(rootDir, ownerPath))).resolves.toEqual(Buffer.from(bytes));
-		await expect(stat(path.join(rootDir, runtimePath))).rejects.toThrow();
-		await expect(readFile(path.join(rootDir, `${runtimePath}.gz`))).resolves.toEqual(
-			gzipSync(bytes, { level: 9 })
-		);
-		expect(result.manifestAssets).toEqual([runtimePath]);
+		for (const gzipOnly of [false, true]) {
+			if (gzipOnly) {
+				for (const entry of entries) await rm(path.join(rootDir, entry));
+			}
+			const result = await compressStaticRuntimeAssets({ rootDir });
+			expect(result.manifestAssets).toEqual([...entries].sort());
+			expect((await readFile(path.join(rootDir, ownerPath))).equals(bytes)).toBe(true);
+			for (const entry of entries) {
+				expect((await readFile(path.join(rootDir, entry))).equals(bytes)).toBe(true);
+				const encoded = await readFile(path.join(rootDir, entry + '.gz'));
+				expect(gunzipSync(encoded).equals(bytes)).toBe(true);
+			}
+		}
 	});
 
 	it('leaves inert Rust executable graph storage untouched and unregistered', async () => {
@@ -228,7 +239,7 @@ describe('compressStaticRuntimeAssets', () => {
 			'_app/immutable/assets/ruby-runtime.1234.wasm',
 			'_app/immutable/assets/duckdb-mvp.1234.wasm',
 			'_app/immutable/assets/wasmer.1234.wasm',
-			'_app/immutable/workers/compiler.1234.js'
+			'_app/immutable/workers/assets/compiler.1234.wasm'
 		];
 		for (const [index, relativePath] of compressiblePaths.entries()) {
 			await writeAsset(rootDir, relativePath, repeatedBytes(1_000_001, index));
