@@ -1,4 +1,5 @@
 export const DEFAULT_GO_BROWSER_EXPECTED_OUTPUT: "fibonacci=11";
+export function initializeGoBrowserWorkspace(context: import("playwright-core").BrowserContext, language: "GO" | "TINYGO"): Promise<void>;
 /**
  * @param {{ editorApiReady: boolean; language: string; source: string }} state
  */
