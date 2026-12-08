@@ -19,7 +19,7 @@ it(
 	async () => {
 		const server = process.env.WASM_IDLE_BROWSER_URL
 			? { browserUrl: process.env.WASM_IDLE_BROWSER_URL, close: async () => {} }
-			: await startBrowserPreviewServer({ isolated: false });
+			: await startBrowserPreviewServer({ origin: 'http://127.0.0.1:48673', isolated: false });
 		const browser = await chromium.launch({
 			executablePath: await resolveChromiumExecutable(
 				process.env.WASM_IDLE_CHROMIUM_EXECUTABLE || ''
