@@ -11,6 +11,7 @@ import {
 	type HostCommandRecord,
 	type HostCommandRoute
 } from '@wasm-idle/container';
+import { waitForRuntimeAssetOperation } from '@wasm-idle/core';
 import { createClangAdapter } from '@wasm-idle/container/adapters/clang';
 import { createLiveClangAdapter } from '@wasm-idle/container/adapters/clang-live';
 import { createLiveWasiAdapter } from '@wasm-idle/container/adapters/wasi-live';
@@ -101,7 +102,8 @@ export interface BashProfileConfiguration {
 
 export interface BashProfileOptions {
 	config: BashProfileConfiguration;
-	sdk?: WasixSdk;
+	/** The page resolves the optional SDK only when an interactive WASIX shell starts. */
+	sdk?: WasixSdk | (() => Promise<WasixSdk>);
 	/** The injecting host retains the lifetime of this persistence workspace. */
 	workspace?: ContainerOptions['workspace'];
 	fetch?: typeof globalThis.fetch;
@@ -437,38 +439,44 @@ export async function createBashProfile({
 					new Error('The dedicated Bash owner has already started or retired')
 				);
 			if (!sdk) throw new Error('WASIX shell SDK was not configured');
-			starting = createWasixShellSession({
-				container,
-				sdk,
-				workers,
-				assets: shellAssets,
-				sdkAsset: config.sdkAsset ?? { packageId: 'shell', assetId: 'sdk' },
-				shellAsset: config.shellAsset ?? { packageId: 'shell', assetId: 'bash' },
-				shellWasmSha256: config.bashWasmSha256,
-				sdkUrl: config.sdkUrl,
-				workerUrl: config.sdkWorkerUrl,
-				memory: config.memory,
-				routes,
-				mounts: options.mounts,
-				moduleDirectories: ['/workspace'],
-				timeoutMs: config.commandTimeoutMs,
-				args: options.args ?? ['--noprofile', '--norc'],
-				cwd: options.cwd ?? '/workspace',
-				columns: options.columns,
-				rows: options.rows,
-				env: {
-					PATH: `${BASH_BIN}:/usr/bin:/bin`,
-					HOME: '/workspace',
-					LANG: 'C.UTF-8',
-					...options.env
-				},
-				signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
-				prepareCommand,
-				onRecord
-			}).then((value) => {
-				session = value;
-				return value;
-			});
+			starting = (async () => {
+				const startupSignal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+				startupSignal.throwIfAborted();
+				const loaded =
+					typeof sdk === 'function'
+						? await waitForRuntimeAssetOperation(sdk(), startupSignal)
+						: sdk;
+				session = await createWasixShellSession({
+					container,
+					sdk: loaded,
+					workers,
+					assets: shellAssets,
+					sdkAsset: config.sdkAsset ?? { packageId: 'shell', assetId: 'sdk' },
+					shellAsset: config.shellAsset ?? { packageId: 'shell', assetId: 'bash' },
+					shellWasmSha256: config.bashWasmSha256,
+					sdkUrl: config.sdkUrl,
+					workerUrl: config.sdkWorkerUrl,
+					memory: config.memory,
+					routes,
+					mounts: options.mounts,
+					moduleDirectories: ['/workspace'],
+					timeoutMs: config.commandTimeoutMs,
+					args: options.args ?? ['--noprofile', '--norc'],
+					cwd: options.cwd ?? '/workspace',
+					columns: options.columns,
+					rows: options.rows,
+					env: {
+						PATH: `${BASH_BIN}:/usr/bin:/bin`,
+						HOME: '/workspace',
+						LANG: 'C.UTF-8',
+						...options.env
+					},
+					signal: startupSignal,
+					prepareCommand,
+					onRecord
+				});
+				return session;
+			})();
 			return starting;
 		},
 		dispose() {

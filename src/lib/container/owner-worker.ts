@@ -2,7 +2,11 @@ import { acceptSyncWorkerRelay } from '../playground/syncWorkerChannel.js';
 import { ContainerError, createContainer, type Container } from '@wasm-idle/container';
 import { installWasixWorkerGroup } from '@wasm-idle/container/adapters/wasix';
 import type { ProgressLike, WorkspaceFile } from '@wasm-idle/core';
-import { createBashProfile, type BashProfileConfiguration } from './bash-profile.js';
+import {
+	createBashProfile,
+	type BashProfileConfiguration,
+	type BashProfileOptions
+} from './bash-profile.js';
 import { PrivateContainerShell } from './private-shell.js';
 import { createShellControl } from './shell-control.js';
 import { ContainerRuntimeAdapter, type ContainerRuntimeBindingFactory } from './runtime-adapter.js';
@@ -19,16 +23,15 @@ import {
 import type { SandboxExecutionOptions } from '../playground/options.js';
 import type { SandboxRuntimeAssets } from '../playground/sandbox.js';
 import { readWorkspaceDirectories } from './workspace.js';
-import type { WasixSdk } from '@wasm-idle/container/adapters/wasix';
 
 export interface ContainerWorkerOptions {
 	languages: readonly string[];
 	/** Application-owned real language registry, initialized lazily per language. */
 	createBinding: ContainerRuntimeBindingFactory;
-	/** Select and load the application's pinned SDK; only called for an isolated shell. */
+	/** Select the isolated profile and supply its pinned shell SDK or lazy loader. */
 	createBashConfiguration(applicationRootURL: string): Promise<{
 		config: BashProfileConfiguration;
-		sdk: WasixSdk;
+		sdk: NonNullable<BashProfileOptions['sdk']>;
 	}>;
 	/** The app's pinned distribution supplies its BusyBox command list. */
 	shellCommands?: readonly string[];
