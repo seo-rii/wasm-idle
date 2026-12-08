@@ -2,7 +2,11 @@ import type {
 	BrowserClangPrecompiledHeader,
 	BrowserClangRuntime as Clang
 } from '@wasm-idle/llvm-core/clang';
-import { normalizeDwarfWorkspacePath } from '@wasm-idle/llvm-core/clang';
+import {
+	BrowserClangTraceCommands,
+	normalizeDwarfWorkspacePath,
+	supportsJspi
+} from '@wasm-idle/llvm-core/clang';
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
 import { isSharedBufferBackedView } from '$lib/playground/sharedBuffer';
 import {
@@ -24,6 +28,21 @@ let stdinBufferClang: Int32Array,
 	clang: Clang;
 let hasInitialStdinClang = false;
 let initialStdinClang: string | null = null;
+let runId: number | undefined;
+let traceCommands: BrowserClangTraceCommands | undefined;
+let receiveStdin: ((chunk: string | null) => void) | undefined;
+
+function readMessageStdin(): string | null | Promise<string | null> {
+	if (hasInitialStdinClang) {
+		const chunk = initialStdinClang;
+		initialStdinClang = null;
+		return chunk;
+	}
+	return new Promise((resolve) => {
+		receiveStdin = resolve;
+		postMessage({ buffer: true, runId });
+	});
+}
 // Sent once per worker by the host; the runtime mounts it only for matching compiles.
 let precompiledHeaderClang: BrowserClangPrecompiledHeader | undefined;
 
@@ -98,6 +117,7 @@ async function loadClang(
 	);
 	clang = new Runtime({
 		stdout: (output) => postMessage({ output }),
+		...(supportsJspi() ? { stdinAsync: readMessageStdin } : {}),
 		onDebugEvent: (debugEvent) => postMessage({ debugEvent }),
 		stdin: () => {
 			if (hasInitialStdinClang) {
@@ -124,6 +144,33 @@ async function loadClang(
 
 self.onmessage = async (event: { data: any }) => {
 	if (handleWorkerAssetMessage(event.data)) return;
+	const data = event.data;
+	if (data.control) {
+		if (data.runId !== runId) return;
+		switch (data.control) {
+			case 'stdin':
+				receiveStdin?.(data.chunk);
+				receiveStdin = undefined;
+				break;
+			case 'breakpoints':
+				traceCommands?.setBreakpoints(data.lines);
+				break;
+			case 'pause':
+				if (traceCommands) traceCommands.pauseRequested = true;
+				break;
+			case 'resume':
+				traceCommands?.dispatch(data.command);
+				break;
+			case 'evaluate':
+				postMessage({
+					evaluation: data.id,
+					result: traceCommands?.evaluate(data.expression) ?? '?',
+					runId
+				});
+				break;
+		}
+		return;
+	}
 	const {
 		code,
 		buffer,
@@ -166,7 +213,7 @@ self.onmessage = async (event: { data: any }) => {
 				persistentCache,
 				language
 			);
-			postMessage({ load: true });
+			postMessage({ load: true, jspi: supportsJspi() });
 		} catch (error: any) {
 			self.postMessage({ error: error.message || 'Unable to load the C/C++ runtime.' });
 		}
@@ -194,7 +241,11 @@ self.onmessage = async (event: { data: any }) => {
 		interruptBufferClang = new Uint8Array(interrupt);
 		hasInitialStdinClang = typeof stdin === 'string';
 		initialStdinClang = hasInitialStdinClang ? stdin : null;
-		if (resolvedDebugMode === 'trace' && !isSharedBufferBackedView(debugBufferClang)) {
+		if (
+			resolvedDebugMode === 'trace' &&
+			!supportsJspi() &&
+			!isSharedBufferBackedView(debugBufferClang)
+		) {
 			self.postMessage({ error: 'C/C++ debugging requires SharedArrayBuffer.' });
 			return;
 		}
@@ -230,6 +281,12 @@ self.onmessage = async (event: { data: any }) => {
 			self.postMessage({ error: error.message, ...missingPrecompiledHeader() });
 		}
 	} else if (typeof code === 'string') {
+		runId = data.runId;
+		traceCommands =
+			resolvedDebugMode === 'trace' && supportsJspi()
+				? new BrowserClangTraceCommands()
+				: undefined;
+		traceCommands?.setBreakpoints(breakpoints || []);
 		clang.log = log;
 		stdinBufferClang = new Int32Array(buffer);
 		debugBufferClang = new Int32Array(debugBuffer);
@@ -238,7 +295,11 @@ self.onmessage = async (event: { data: any }) => {
 		interruptBufferClang = new Uint8Array(interrupt);
 		hasInitialStdinClang = typeof stdin === 'string';
 		initialStdinClang = hasInitialStdinClang ? stdin : null;
-		if (resolvedDebugMode === 'trace' && !isSharedBufferBackedView(debugBufferClang)) {
+		if (
+			resolvedDebugMode === 'trace' &&
+			!supportsJspi() &&
+			!isSharedBufferBackedView(debugBufferClang)
+		) {
 			self.postMessage({ error: 'C/C++ debugging requires SharedArrayBuffer.' });
 			return;
 		}
@@ -297,7 +358,8 @@ self.onmessage = async (event: { data: any }) => {
 				debugMode: resolvedDebugMode,
 				breakpoints,
 				pauseOnEntry,
-				debugBuffer: debugBufferClang,
+				debugCommands: traceCommands,
+				debugBuffer: traceCommands ? undefined : debugBufferClang,
 				interruptBuffer: interruptBufferClang,
 				watchBuffer: watchBufferClang,
 				watchResultBuffer: watchResultBufferClang,
@@ -307,6 +369,10 @@ self.onmessage = async (event: { data: any }) => {
 			self.postMessage({ results: true, ...missingPrecompiledHeader() });
 		} catch (error: any) {
 			self.postMessage({ error: error.message, ...missingPrecompiledHeader() });
+		} finally {
+			runId = undefined;
+			receiveStdin = undefined;
+			traceCommands = undefined;
 		}
 	}
 };

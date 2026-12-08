@@ -37,7 +37,11 @@ import {
 	resetBufferedStdin,
 	waitForBufferedSequenceChange
 } from '$lib/playground/stdinBuffer';
-import { createWasmIdleSharedBuffer, requireSharedArrayBuffer } from '$lib/playground/sharedBuffer';
+import {
+	createWasmIdleSharedBuffer,
+	requireSharedArrayBuffer,
+	type WasmIdleSharedBuffer
+} from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import {
 	reportWorkerInputReady,
@@ -63,13 +67,13 @@ class Clang implements Sandbox {
 	output: any = null;
 	ondebug?: (event: DebugSessionEvent) => void;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(1024);
-	debugBuffer = createWasmIdleSharedBuffer(
+	buffer: WasmIdleSharedBuffer = new ArrayBuffer(1024);
+	debugBuffer: WasmIdleSharedBuffer = new ArrayBuffer(
 		Int32Array.BYTES_PER_ELEMENT * debugBreakpointBufferInts
 	);
-	watchBuffer = createWasmIdleSharedBuffer(1024);
-	watchResultBuffer = createWasmIdleSharedBuffer(1024);
-	interruptBuffer = createWasmIdleSharedBuffer(1);
+	watchBuffer: WasmIdleSharedBuffer = new ArrayBuffer(1024);
+	watchResultBuffer: WasmIdleSharedBuffer = new ArrayBuffer(1024);
+	interruptBuffer: WasmIdleSharedBuffer = new ArrayBuffer(1);
 	pendingInput: string[] = [];
 	begin = 0;
 	elapse = 0;
@@ -94,6 +98,18 @@ class Clang implements Sandbox {
 		`/workspace/${string}`,
 		DebugSourceBreakpoint[]
 	>();
+	private messageIo = false;
+	private traceBreakpoints: number[] = [];
+	private messageRunId?: number;
+	private nextEvaluation = 0;
+	private readonly evaluations = new Map<number, (result: string) => void>();
+
+	private finishMessageRun() {
+		this.messageRunId = undefined;
+		for (const resolve of this.evaluations.values()) resolve('?');
+		this.evaluations.clear();
+	}
+
 	private debugEvaluationQueue: Promise<void> = Promise.resolve();
 	// A helper worker builds the precompiled <bits/stdc++.h> so the warm worker stays free for
 	// runs. The header is sent once to each warm worker, which keeps it for later compiles.
@@ -110,6 +126,7 @@ class Clang implements Sandbox {
 		label: 'Clang',
 		onDispose: (worker) => {
 			this.disposeWorkerAssetBridge(worker);
+			this.finishMessageRun();
 			if (this.worker === worker) delete this.worker;
 			this.exit = true;
 			this.waitingForInput = false;
@@ -211,7 +228,19 @@ class Clang implements Sandbox {
 					if (!this.workerSession.isActive(operation)) return;
 					if (this.assetBridge?.handleMessage(event)) return;
 					reportWorkerProgress(progress, event.data?.progress);
-					if (event.data?.load) resolve();
+					if (event.data?.load) {
+						this.messageIo = event.data.jspi === true;
+						if (!this.messageIo) {
+							this.buffer = createWasmIdleSharedBuffer(1024);
+							this.debugBuffer = createWasmIdleSharedBuffer(
+								Int32Array.BYTES_PER_ELEMENT * debugBreakpointBufferInts
+							);
+							this.watchBuffer = createWasmIdleSharedBuffer(1024);
+							this.watchResultBuffer = createWasmIdleSharedBuffer(1024);
+							this.interruptBuffer = createWasmIdleSharedBuffer(1);
+						}
+						resolve();
+					}
 					if (event.data?.error) reject(event.data.error);
 				};
 				this.worker.postMessage({
@@ -266,6 +295,14 @@ class Clang implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageIo) {
+			if (this.pendingInput.length === 0 && !this.pendingEof) return;
+			const chunk = this.pendingInput.shift() ?? null;
+			this.worker?.postMessage({ control: 'stdin', chunk, runId: this.messageRunId });
+			if (chunk === null) this.pendingEof = false;
+			this.waitingForInput = false;
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -292,8 +329,12 @@ class Clang implements Sandbox {
 				new Error(`${this.language} does not support ${debugMode} debugging.`)
 			);
 		}
+		if (this.messageRunId !== undefined) {
+			return Promise.reject(new Error('A Clang execution is already active in this worker'));
+		}
 		this.debugMode = debugMode;
-		if (debugMode !== 'none') requireSharedArrayBuffer(`${this.language} debugging`);
+		if (debugMode === 'lldb' || (debugMode === 'trace' && !this.messageIo))
+			requireSharedArrayBuffer(`${this.language} debugging`);
 		this.exit = false;
 		return new Promise<boolean | string>((resolve, reject) => {
 			if (!this.worker) return reject('Worker not loaded');
@@ -376,6 +417,13 @@ class Clang implements Sandbox {
 					debugEvent,
 					lldbArtifact
 				} = event.data;
+				if (event.data.runId !== undefined && event.data.runId !== this.messageRunId)
+					return;
+				if (event.data.evaluation !== undefined) {
+					this.evaluations.get(event.data.evaluation)?.(event.data.result);
+					this.evaluations.delete(event.data.evaluation);
+					return;
+				}
 				if (buffer) {
 					this.waitingForInput = true;
 					if (!prepare) {
@@ -386,6 +434,7 @@ class Clang implements Sandbox {
 				if (output) this.output(output);
 				if (debugEvent) this.ondebug?.(debugEvent);
 				if (lldbArtifact) {
+					this.finishMessageRun();
 					const compilerWorker = this.worker;
 					const lldbSession = new LldbSandboxSession({
 						persistentCache: persistentCache ?? this.persistentCache,
@@ -459,6 +508,7 @@ class Clang implements Sandbox {
 						persistentCache: persistentCache ?? this.persistentCache
 					});
 				if (results) {
+					this.finishMessageRun();
 					this.elapse = Date.now() - this.begin;
 					this.exit = true;
 					this.waitingForInput = false;
@@ -469,6 +519,7 @@ class Clang implements Sandbox {
 				}
 				if (log) console.log(log);
 				if (error) {
+					this.finishMessageRun();
 					this.elapse = Date.now() - this.begin;
 					this.waitingForInput = false;
 					this.pendingEof = false;
@@ -490,16 +541,22 @@ class Clang implements Sandbox {
 					: undefined;
 			if (precompiledHeader)
 				this.precompiledHeaderSent = { worker: this.worker, header: precompiledHeader };
+			if (this.messageIo) this.messageRunId = _uid;
 			this.worker?.postMessage({
+				runId: this.messageRunId,
 				persistentCache: persistentCache ?? this.persistentCache,
 				...(precompiledHeader ? { precompiledHeader } : {}),
 				code,
 				prepare,
-				buffer: this.buffer,
-				debugBuffer: this.debugBuffer,
-				watchBuffer: this.watchBuffer,
-				watchResultBuffer: this.watchResultBuffer,
-				interrupt: this.interruptBuffer,
+				...(this.messageIo
+					? {}
+					: {
+							buffer: this.buffer,
+							debugBuffer: this.debugBuffer,
+							watchBuffer: this.watchBuffer,
+							watchResultBuffer: this.watchResultBuffer,
+							interrupt: this.interruptBuffer
+						}),
 				context: {},
 				stdin: options.stdin,
 				log,
@@ -512,7 +569,10 @@ class Clang implements Sandbox {
 				cVersion: options.cVersion,
 				debugMode,
 				debug: debugMode === 'trace',
-				breakpoints: [...(options.breakpoints || [])],
+				breakpoints:
+					debugMode === 'trace'
+						? this.traceBreakpoints
+						: [...(options.breakpoints || [])],
 				pauseOnEntry: !!options.pauseOnEntry
 			});
 		});
@@ -520,6 +580,11 @@ class Clang implements Sandbox {
 
 	debugCommand(command: DebugCommand) {
 		if (this.lldbSession) return this.lldbSession.debugCommand(command);
+		if (this.messageIo) {
+			this.worker?.postMessage({ control: 'resume', runId: this.messageRunId, command });
+			this.ondebug?.({ type: 'resume', command });
+			return;
+		}
 		const control = new Int32Array(this.debugBuffer);
 		Atomics.store(
 			control,
@@ -532,7 +597,9 @@ class Clang implements Sandbox {
 	}
 
 	debugPause() {
-		return this.lldbSession?.pause();
+		if (this.lldbSession) return this.lldbSession.pause();
+		if (this.messageIo)
+			this.worker?.postMessage({ control: 'pause', runId: this.messageRunId });
 	}
 
 	setBreakpoints(lines: number[], sourcePath?: string) {
@@ -559,6 +626,16 @@ class Clang implements Sandbox {
 		const next = [...new Set(lines.filter((line) => Number.isInteger(line) && line > 0))]
 			.sort((left, right) => left - right)
 			.slice(0, Math.max(0, control.length - 4));
+		this.traceBreakpoints = next;
+		if (this.messageIo) {
+			if (this.messageRunId !== undefined)
+				this.worker?.postMessage({
+					control: 'breakpoints',
+					runId: this.messageRunId,
+					lines: next
+				});
+			return;
+		}
 		for (let index = 4; index < control.length; index += 1) {
 			Atomics.store(control, index, next[index - 4] || 0);
 		}
@@ -602,6 +679,25 @@ class Clang implements Sandbox {
 
 	debugEvaluate(expression: string) {
 		if (this.lldbSession) return this.lldbSession.evaluate(expression);
+		if (this.messageIo) {
+			const worker = this.worker;
+			const runId = this.messageRunId;
+			if (runId === undefined || !worker) return Promise.resolve('?');
+			const id = ++this.nextEvaluation;
+			return new Promise<string>((resolve, reject) => {
+				worker.postMessage({ control: 'evaluate', runId, id, expression });
+				const timeout = setTimeout(() => {
+					this.evaluations.delete(id);
+					reject(
+						new Error('Timed out waiting for the debugger to evaluate the expression')
+					);
+				}, 5000);
+				this.evaluations.set(id, (value) => {
+					clearTimeout(timeout);
+					resolve(value);
+				});
+			});
+		}
 		const evaluation = this.debugEvaluationQueue.then(async () => {
 			if (!this.worker) throw new Error('Worker not loaded');
 			resetBufferedStdin(this.watchResultBuffer);
@@ -747,6 +843,7 @@ class Clang implements Sandbox {
 		const disconnecting = lldbSession?.disconnect();
 		this.waitingForInput = false;
 		this.pendingEof = false;
+		this.finishMessageRun();
 		this.uid += 1;
 		new Uint8Array(this.interruptBuffer)[0] = 2;
 		const control = new Int32Array(this.debugBuffer);

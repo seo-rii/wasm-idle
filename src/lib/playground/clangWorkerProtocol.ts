@@ -53,9 +53,12 @@ export type ClangExecuteWorkerRequest = {
 	workspaceFiles?: BrowserClangWorkspaceFile[];
 	activePath?: string;
 	code?: string;
-	inputBuffer: SharedArrayBuffer;
+	/** Legacy transport for workers without JSPI. */
+	inputBuffer?: SharedArrayBuffer;
 	stdin?: string;
 };
+
+export type ClangStdinReply = { type: 'stdin-response'; bytes: Uint8Array | null };
 
 export type ClangExecuteWorkerResponse =
 	| { type: 'stdin' }

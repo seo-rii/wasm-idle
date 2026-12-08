@@ -560,6 +560,39 @@ int main() {
 		expect(sandbox.assetBridge).toBeNull();
 	});
 
+	it('keeps a suspended run and its stdin intact when another JSPI run is requested', async () => {
+		const sandbox = new Clang('C');
+		MockWorker.respond = (worker, message) => {
+			if (message.load)
+				queueMicrotask(() =>
+					worker.onmessage?.({ data: { load: true, jspi: true } } as MessageEvent)
+				);
+			return true;
+		};
+		try {
+			await sandbox.load('/');
+			const running = sandbox.run('int main() {}', false);
+			const worker = workerInstances[0];
+			const request = worker.postMessage.mock.calls.at(-1)![0];
+			expect(request.buffer).toBeUndefined();
+			await expect(sandbox.run('int main() { return 1; }', false)).rejects.toThrow(
+				'already active'
+			);
+			worker.onmessage?.({ data: { buffer: true, runId: request.runId } } as MessageEvent);
+			sandbox.write('hello');
+			expect(worker.postMessage).toHaveBeenLastCalledWith({
+				control: 'stdin',
+				chunk: 'hello',
+				runId: request.runId
+			});
+			worker.onmessage?.({ data: { results: true } } as MessageEvent);
+			await expect(running).resolves.toBe(true);
+		} finally {
+			MockWorker.respond = undefined;
+			await sandbox.dispose();
+		}
+	});
+
 	it('evaluates C++ watch expressions through the worker debug buffers', async () => {
 		const sandbox = new Clang('CPP');
 		sandbox.worker = {} as Worker;
