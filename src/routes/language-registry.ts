@@ -73,6 +73,7 @@ export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 	'CPP',
 	'OBJC',
 	'OBJECTIVECXX',
+	'TINYGO',
 	'PYTHON',
 	'HY',
 	'FORTRAN',

@@ -1508,6 +1508,7 @@ describe('example route debug actions', () => {
 		'FORTRAN',
 		'WASM',
 		'WREN',
+		'TINYGO',
 		'DUCKDB',
 		'CSHARP',
 		'FSHARP',
