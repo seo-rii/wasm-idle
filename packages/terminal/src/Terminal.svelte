@@ -786,9 +786,9 @@
 		}
 	}
 
-	function sendProgramInput(text: string) {
-		if (sandbox && sandboxAcceptingInput) sandbox.write?.(text);
-		else pendingSandboxInput.push(text);
+	function sendProgramInput(submittedInput: string) {
+		if (sandbox && sandboxAcceptingInput) sandbox.write?.(submittedInput);
+		else pendingSandboxInput.push(submittedInput);
 	}
 
 	function writeKeyInput(data: string) {
