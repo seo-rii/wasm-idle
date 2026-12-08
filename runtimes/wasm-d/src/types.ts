@@ -28,7 +28,7 @@ export interface BrowserDCompileRequest {
 	compileArgs?: string[];
 	linkArgs?: string[];
 	log?: boolean;
-	stdin?: () => string | Uint8Array | ArrayBuffer | null;
+	stdin?: () => BrowserDStdinChunk | Promise<BrowserDStdinChunk>;
 	onProgress?: (progress: BrowserDCompileProgress) => void;
 }
 
@@ -52,11 +52,13 @@ export interface BrowserDCompiler {
 	compile: (request: BrowserDCompileRequest) => Promise<BrowserDCompilerResult>;
 }
 
+export type BrowserDStdinChunk = string | Uint8Array | ArrayBuffer | null;
+
 export interface BrowserDExecutionOptions {
 	args?: string[];
 	programName?: string;
 	env?: Record<string, string>;
-	stdin?: () => string | Uint8Array | ArrayBuffer | null;
+	stdin?: () => BrowserDStdinChunk | Promise<BrowserDStdinChunk>;
 	stdout?: (chunk: string) => void;
 	stderr?: (chunk: string) => void;
 }

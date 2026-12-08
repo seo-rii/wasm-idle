@@ -1,11 +1,11 @@
-export const WASM_D_INTEGRITY_VERSION = 'aebaa5b7c1ddf0cc';
+export const WASM_D_INTEGRITY_VERSION = 'af7881afab1f3549';
 
 export const WASM_D_OUTER_ASSET_RECEIPTS = Object.freeze({
 	'index.js': Object.freeze({
-		bytes: 50382,
-		sha256: '0671a0b3c7759a5a1bfd481c0a2a23ae22971bd80d8bb537581708f58937f218',
-		uncompressedBytes: 50382,
-		uncompressedSha256: '0671a0b3c7759a5a1bfd481c0a2a23ae22971bd80d8bb537581708f58937f218'
+		bytes: 51559,
+		sha256: '53d0c6f106ca19eaaa2828d93049e5b4b5103f59a931b3e69002438765dffe0c',
+		uncompressedBytes: 51559,
+		uncompressedSha256: '53d0c6f106ca19eaaa2828d93049e5b4b5103f59a931b3e69002438765dffe0c'
 	}),
 	'runtime/runtime-manifest.v1.json': Object.freeze({
 		bytes: 2303,

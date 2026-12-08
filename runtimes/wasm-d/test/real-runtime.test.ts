@@ -92,6 +92,12 @@ void main()
 
 		expect(run.exitCode).toBe(0);
 		expect(run.stdout).toBe('echo:hancomac\n');
+		if ('Suspending' in WebAssembly && 'promising' in WebAssembly) {
+			const interactive = await executeBrowserDArtifact(result.artifact!, {
+				stdin: () => new Promise((resolve) => setTimeout(() => resolve('한글\n'), 5))
+			});
+			expect(interactive).toEqual({ exitCode: 0, stdout: 'echo:한글\n', stderr: '' });
+		}
 		expect(progress.at(-1)).toBe(100);
 	}, 120_000);
 });
