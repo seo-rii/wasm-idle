@@ -17,14 +17,11 @@ async function runSmlConsumer(page: Page, browserUrl: string) {
 	await page.route(harness, (route) =>
 		route.fulfill({
 			contentType: 'text/html',
-			body: '<!doctype html><title>Sml runtime</title>',
-			headers: {
-				'Cross-Origin-Opener-Policy': 'same-origin',
-				'Cross-Origin-Embedder-Policy': 'require-corp'
-			}
+			body: '<!doctype html><title>Sml runtime</title>'
 		})
 	);
 	await page.goto(harness, { waitUntil: 'domcontentloaded' });
+	expect(await page.evaluate(() => typeof SharedArrayBuffer)).toBe('undefined');
 	await page.addScriptTag({
 		type: 'module',
 		content: `import Sml from ${JSON.stringify(base + 'src/lib/playground/sml.ts')}; globalThis.__Sml = Sml;`
@@ -179,7 +176,8 @@ describe.skipIf(!enabled)('real Sml interpreter in Chromium', () => {
 	beforeAll(async () => {
 		server = await startBrowserPreviewServer({
 			origin: 'http://127.0.0.1:4995',
-			serverMode: 'dev'
+			serverMode: 'dev',
+			isolated: false
 		});
 		browser = await chromium.launch({
 			headless: true,
@@ -258,7 +256,7 @@ describe.skipIf(!enabled)('real Sml interpreter in Chromium', () => {
 			try {
 				await page.goto(server.browserUrl, { waitUntil: 'domcontentloaded' });
 				await page.waitForFunction(isStdinEditorReady, '');
-				await page.waitForFunction(() => crossOriginIsolated);
+				expect(await page.evaluate(() => crossOriginIsolated)).toBe(false);
 				expect(requests).toEqual([]);
 				await page.locator('#language-select').selectOption('SML');
 				await page.waitForFunction(isStdinEditorReady, 'SML');

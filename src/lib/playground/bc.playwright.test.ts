@@ -17,14 +17,11 @@ async function runBcConsumer(page: Page, browserUrl: string) {
 	await page.route(harness, (route) =>
 		route.fulfill({
 			contentType: 'text/html',
-			body: '<!doctype html><title>Bc runtime</title>',
-			headers: {
-				'Cross-Origin-Opener-Policy': 'same-origin',
-				'Cross-Origin-Embedder-Policy': 'require-corp'
-			}
+			body: '<!doctype html><title>Bc runtime</title>'
 		})
 	);
 	await page.goto(harness, { waitUntil: 'domcontentloaded' });
+	expect(await page.evaluate(() => typeof SharedArrayBuffer)).toBe('undefined');
 	await page.addScriptTag({
 		type: 'module',
 		content: `import Bc from ${JSON.stringify(base + 'src/lib/playground/bc.ts')}; globalThis.__Bc = Bc;`
@@ -144,7 +141,8 @@ describe.skipIf(!enabled)('real Bc interpreter in Chromium', () => {
 	beforeAll(async () => {
 		server = await startBrowserPreviewServer({
 			origin: 'http://127.0.0.1:4996',
-			serverMode: 'dev'
+			serverMode: 'dev',
+			isolated: false
 		});
 		browser = await chromium.launch({
 			headless: true,
@@ -223,7 +221,7 @@ describe.skipIf(!enabled)('real Bc interpreter in Chromium', () => {
 			try {
 				await page.goto(server.browserUrl, { waitUntil: 'domcontentloaded' });
 				await page.waitForFunction(isStdinEditorReady, '');
-				await page.waitForFunction(() => crossOriginIsolated);
+				expect(await page.evaluate(() => crossOriginIsolated)).toBe(false);
 				expect(requests).toEqual([]);
 				await page.locator('#language-select').selectOption('BC');
 				await page.waitForFunction(isStdinEditorReady, 'BC');
