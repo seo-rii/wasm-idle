@@ -2495,9 +2495,13 @@ describe('Monaco LSP browser integration', () => {
 						process.env.WASM_IDLE_CHROMIUM_EXECUTABLE || ''
 					)
 				});
-				const directWorkers = !isolated && cases.every(
-					(entry) => lspStatusKeyFor(entry) === 'clangd' || ['ELIXIR', 'ERLANG', 'RUST'].includes(entry.language)
-				);
+				const directWorkers =
+					!isolated &&
+					cases.every(
+						(entry) =>
+							lspStatusKeyFor(entry) === 'clangd' ||
+							['ELIXIR', 'ERLANG', 'LEAN4', 'RUST'].includes(entry.language)
+					);
 				const context = await browser.newContext({ serviceWorkers: directWorkers ? 'block' : 'allow' });
 				await prepareBrowserContext(context, previewServer.browserUrl);
 
