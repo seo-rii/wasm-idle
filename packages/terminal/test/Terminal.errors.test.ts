@@ -1,7 +1,12 @@
 import type { ITerminalOptions, Terminal as XtermTerminal } from '@xterm/xterm';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { BoundSandbox, PlaygroundBinding, TerminalControl } from '../src/types.js';
+import type {
+	BoundSandbox,
+	PlaygroundBinding,
+	TerminalControl,
+	TerminalShellBinding
+} from '../src/types.js';
 import TerminalHarness from './TerminalHarness.svelte';
 
 const renderer = vi.hoisted(() => ({
@@ -56,20 +61,37 @@ afterEach(async () => {
 	document.body.replaceChildren();
 });
 
-async function mountTerminal(error: unknown) {
+async function mountTerminal({
+	error,
+	compilerOutput,
+	stdout,
+	shell
+}: {
+	error?: unknown;
+	compilerOutput?: string;
+	stdout?: string;
+	shell?: TerminalShellBinding;
+}) {
 	let ready!: (terminal: TerminalControl) => void;
 	const loaded = new Promise<TerminalControl>((resolve) => (ready = resolve));
 	const sandbox = {
 		clear: vi.fn(async () => {}),
 		load: vi.fn(async () => {}),
-		run: vi.fn(async () => {
-			throw error;
+		run: vi.fn(async (_code: string, prepare: boolean) => {
+			if (prepare) {
+				if (compilerOutput) sandbox.output?.(compilerOutput);
+				return true;
+			}
+			if (error !== undefined) throw error;
+			if (stdout) sandbox.output?.(stdout);
+			return true;
 		}),
 		elapse: 1
 	} as unknown as BoundSandbox;
 	const component = mount(TerminalHarness, {
 		target: document.body,
 		props: {
+			shell,
 			playground: {
 				runtimeAssets: {},
 				load: vi.fn(async () => sandbox)
@@ -87,57 +109,99 @@ async function renderedRows() {
 	await new Promise<void>((resolve) => term.write('', resolve));
 	const rows = [];
 	for (let row = 0; row < term.buffer.active.length; row += 1) {
-		const line = term.buffer.active.getLine(row)!;
-		const text = line.translateToString(true);
-		if (!text) continue;
-		let column = 0;
-		while (column < term.cols && !line.getCell(column)?.getChars().trim()) column += 1;
-		rows.push({ text, column });
+		rows.push(term.buffer.active.getLine(row)!.translateToString(true));
 	}
+	while (rows.at(-1) === '') rows.pop();
 	return rows;
 }
+
+const shell: TerminalShellBinding = {
+	async connect() {},
+	async dispose() {},
+	async eof() {},
+	async interrupt() {},
+	async write() {}
+};
+
+async function prepareAndRun(terminal: TerminalControl) {
+	await terminal.clear();
+	expect(await terminal.prepare('JAVA', '')).toBe(true);
+	return await terminal.run('JAVA', '');
+}
+
+describe('Terminal output after Run', () => {
+	it.each([
+		{ label: 'with a shell', shell },
+		{ label: 'without a shell', shell: undefined }
+	])('prints the first output on the top row $label', async ({ shell }) => {
+		const terminal = await mountTerminal({ shell, stdout: 'Hello\n' });
+		await prepareAndRun(terminal);
+		expect((await renderedRows())[0]).toBe('Hello');
+	});
+
+	it('preserves blank lines explicitly printed by the program', async () => {
+		const terminal = await mountTerminal({ shell, stdout: '\n\nHello\n' });
+		await prepareAndRun(terminal);
+		expect((await renderedRows()).slice(0, 3)).toEqual(['', '', 'Hello']);
+	});
+
+	it.each(['warning', 'warning\n'])(
+		'keeps compiler output %j above the program output',
+		async (compilerOutput) => {
+			const terminal = await mountTerminal({ shell, compilerOutput, stdout: 'Hello' });
+			await prepareAndRun(terminal);
+			expect(await renderedRows()).toEqual([
+				'warning',
+				'Hello',
+				'Process finished after 1ms'
+			]);
+		}
+	);
+
+	it('shows the completion message on the first row when the program prints nothing', async () => {
+		const terminal = await mountTerminal({ shell });
+		await prepareAndRun(terminal);
+		expect((await renderedRows())[0]).toBe('Process finished after 1ms');
+	});
+});
 
 describe('Terminal execution error rendering', () => {
 	it('aligns multiline compiler errors at column zero and preserves diagnostic indentation', async () => {
 		const error =
 			'Main.java:3: error: one\n  detail: missing semicolon\nMain.java:4: error: two';
-		const terminal = await mountTerminal(error);
+		const terminal = await mountTerminal({ error, shell });
 
-		await expect(terminal.run('JAVA', '')).resolves.toBe(false);
+		await expect(prepareAndRun(terminal)).resolves.toBe(false);
 
 		expect(await renderedRows()).toEqual([
-			{ text: 'Main.java:3: error: one', column: 0 },
-			{ text: '  detail: missing semicolon', column: 2 },
-			{ text: 'Main.java:4: error: two', column: 0 }
+			'Main.java:3: error: one',
+			'  detail: missing semicolon',
+			'Main.java:4: error: two'
 		]);
 		expect(terminal.getExecutionError?.()).toBe(error);
 	});
 
 	it('preserves existing CRLF and carriage-return control characters while normalizing bare LF', async () => {
 		const error = 'first\r\nsecond\nold\rnew';
-		const terminal = await mountTerminal(error);
+		const terminal = await mountTerminal({ error });
 
 		await expect(terminal.run('JAVA', '')).resolves.toBe(false);
 
-		expect(renderer.writes).toContain('\r\n\x1B[1;3;31mfirst\r\nsecond\r\nold\rnew\u001B[?25l');
-		expect(await renderedRows()).toEqual([
-			{ text: 'first', column: 0 },
-			{ text: 'second', column: 0 },
-			{ text: 'new', column: 0 }
-		]);
+		expect(renderer.writes.join('')).toContain('first\r\nsecond\r\nold\rnew');
+		expect(await renderedRows()).toEqual(['first', 'second', 'new']);
 	});
 
 	it('aligns multiline timeout errors while preserving their rejection', async () => {
 		const error = Object.assign(new Error('execution timed out\ntry a shorter input'), {
 			name: 'TimeoutError'
 		});
-		const terminal = await mountTerminal(error);
+		const terminal = await mountTerminal({ error });
 
 		await expect(terminal.run('JAVA', '')).rejects.toBe(error);
 
 		expect(await renderedRows()).toEqual([
-			{ text: 'TimeoutError: execution timed out', column: 0 },
-			{ text: 'try a shorter input', column: 0 }
+			'TimeoutError: execution timed out',
+			'try a shorter input'
 		]);
 		expect(terminal.getExecutionError?.()).toBe(error);
 	});

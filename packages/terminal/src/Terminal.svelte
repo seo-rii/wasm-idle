@@ -80,7 +80,7 @@
 		pendingSandboxEof = false,
 		sandbox: BoundSandbox,
 		sandboxAcceptingInput = false,
-		first = true,
+		atLineStart = true,
 		tc = 0,
 		plugin = $state<Awaited<ReturnType<typeof registerBasicPlugins>>>(),
 		ll: string | null = null,
@@ -174,6 +174,7 @@
 
 	function writeTerminalOutput(text: string, executionOutput = false) {
 		if (!text) return;
+		atLineStart = text.endsWith('\n');
 		if (
 			executionOutput &&
 			activeExecutionLanguage &&
@@ -208,6 +209,10 @@
 			},
 			executionOutput ? text : null
 		);
+	}
+
+	function startTerminalLine() {
+		if (!atLineStart || input) writeTerminalOutput('\r\n');
 	}
 
 	function reportShellError(error: unknown) {
@@ -394,6 +399,7 @@
 
 	function finishSandboxRun() {
 		sandboxAcceptingInput = false;
+		if (shell) startTerminalLine();
 		input = '';
 		inputCursor = 0;
 		stopRequested = false;
@@ -401,7 +407,7 @@
 		finish = true;
 		if (term) {
 			term.options.cursorBlink = Boolean(shell);
-			if (shell) writeTerminalOutput('\r\n\u001B[?25h');
+			if (shell) writeScreen('\u001B[?25h');
 		}
 	}
 
@@ -416,8 +422,9 @@
 		return pr
 			.then((x) => {
 				if (reportFinish) {
+					startTerminalLine();
 					writeTerminalOutput(
-						`\r\nProcess finished after ${sandbox.elapse}ms\u001B[?25l`
+						`Process finished after ${sandbox.elapse}ms\u001B[?25l`
 					);
 				}
 				return x;
@@ -426,7 +433,8 @@
 				lastExecutionError = msg;
 				if (stopRequested) return false;
 				const message = String(msg).replace(/\r\n|\n/g, '\r\n');
-				writeTerminalOutput(`\r\n\x1B[1;3;31m${message}\u001B[?25l`);
+				startTerminalLine();
+				writeTerminalOutput(`\x1B[1;3;31m${message}\u001B[?25l`);
 				if (isTimeoutError(msg)) throw msg;
 				return false;
 			})
@@ -458,11 +466,10 @@
 		await wait();
 		if (!term) return;
 		term.options.cursorBlink = blink;
+		startTerminalLine();
+		writeScreen('\x1b[0m');
 		writeScreen('\u001B[?25h');
 		term.focus();
-
-		if (!first) writeScreen(`\r\n\x1b[0m`);
-		first = false;
 	}
 
 	function updateScreen(apply: ScreenUpdate['apply'], output?: string | null) {
@@ -762,6 +769,7 @@
 		const characters = getInputCharacters(input);
 		moveInputCursor(characters, characters.length);
 		writeScreen('\r\n');
+		atLineStart = true;
 		const submittedInput = input + '\n';
 		if (sandbox && sandboxAcceptingInput) sandbox.write?.(submittedInput);
 		else pendingSandboxInput.push(submittedInput);
@@ -815,7 +823,7 @@
 			debugOutput = '';
 			input = '';
 			inputCursor = 0;
-			first = true;
+			atLineStart = true;
 			await new Promise((r) => setTimeout(r, 100));
 			discardPendingSandboxInput();
 		},
