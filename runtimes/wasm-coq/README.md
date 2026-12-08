@@ -34,3 +34,54 @@ adapted. Source and stdin are whole files submitted to native `Load` through the
 original `Put` / `Load` protocol. There is no source splitter, translator,
 proof emulator or replacement evaluator. The original build disables the native
 and bytecode execution engines; `Compute` uses Coq's documented `cbv` fallback.
+
+## Browser alternatives reviewed on 2026-12-09
+
+**rocq-web is a candidate for a separate browser runtime profile.** Its worker runs
+Rocq 9.2.0 and rocq-lsp, compiled to WebAssembly. Its host code is MIT. The
+adapted OCaml worker and rocq-lsp patches retain LGPL 2.1. The pinned Rocq core
+declares LGPL-2.1-only and the pinned rocq-lsp declares LGPL-2.1-or-later.
+The build includes packages from its OPAM switch, so a distributable profile
+needs an inventory for its own standard library, plugins and linked runtime
+components, their notices, matching source and applicable LGPL relinking materials.
+[rocq-web licensing](https://github.com/rboudrouss/rocq-web/blob/0ad9629f2187b56723942b415821af2938495783/README.md#license) ·
+[build inputs](https://github.com/rboudrouss/rocq-web/blob/0ad9629f2187b56723942b415821af2938495783/docs/building.md) ·
+[Rocq core license](https://github.com/rocq-prover/rocq/blob/adfbf1855c348766beb4b790dcc8ebc02f908f63/rocq-core.opam#L24) ·
+[rocq-lsp license](https://github.com/rocq-community/rocq-lsp/blob/f49d7b391c8dc6599a00d126d7bfedc9efbdc2e7/coq-lsp.opam#L17)
+
+In a fresh Chromium 158 session, the hosted full worker accepted an induction
+proof of `forall n : nat, n + 0 = n` and reported errors at `reflexivity` and
+`Qed` for a false lemma `1 = 2`. The existing
+`Require Import Coq.Logic.FunctionalExtensionality.` resolved with a deprecation
+warning for the old `Coq` namespace. This exercised the upstream site.
+[Live prover](https://rocq.rboud.com/) ·
+[upstream browser tests](https://github.com/rboudrouss/rocq-web/tree/0ad9629f2187b56723942b415821af2938495783/tests)
+
+To qualify it for wasm-idle, pin a minimal worker and library set, adapt the
+current jsCoq `Put`/`Load` interface to rocq-lsp, and run the existing browser
+suite for EOF-delimited stdin, terminal output, imports, extraction, quotas and
+cancellation. Include isolated and non-isolated origins. Upstream's wasm64 build
+requires JSPI, and its wasm32 compatibility build requires cross-origin isolation.
+The non-isolated full build also loses edit-based interrupts. The current Coq
+8.17.1 profile remains the tested implementation in this project.
+[Integration tests](../../src/lib/playground/coq.playwright.test.ts) ·
+[upstream browser constraints](https://github.com/rboudrouss/rocq-web/blob/0ad9629f2187b56723942b415821af2938495783/docs/status.md)
+
+For consumers that need Coq 8.17, the upstream **coq-lsp 8.17 branch** has
+a JavaScript worker build target and accepts Coq versions from 8.17 up to 8.18
+(exclusive). Its OCaml package declares LGPL-2.1-or-later. This is a source-build
+candidate. A compiled 8.17.1 worker with a matching library and wasm-idle test
+results would be needed before adoption.
+[8.17 worker target](https://github.com/rocq-community/rocq-lsp/blob/deac261544b5286cae239d537a4b00af62f7d45f/Makefile#L96-L100) ·
+[8.17 package manifest](https://github.com/rocq-community/rocq-lsp/blob/deac261544b5286cae239d537a4b00af62f7d45f/coq-lsp.opam#L17-L42)
+
+**waCoq** is a jsCoq backend.
+Its `wacoq-bin` npm manifest declares MIT while its OCaml package declares
+AGPL-3.0-or-later. Switching to its Wasm artifact would still require identifying
+the licenses of the included components. **Waterproof** is an editor and
+proof-language extension that requires coq-lsp and the Waterproof plugins. The
+browser prover to evaluate for that architecture is rocq-lsp itself.
+[waCoq npm manifest](https://github.com/jscoq/wacoq-bin/blob/a2bf763472de7c5e18886cd5b6e6560170092c28/package.json) ·
+[waCoq OCaml manifest](https://github.com/jscoq/wacoq-bin/blob/a2bf763472de7c5e18886cd5b6e6560170092c28/wacoq.opam) ·
+[Waterproof dependencies](https://github.com/impermeable/waterproof-vscode/blob/8ae5896ea8f1b3bc728d492281a100e667b6f0bc/README.md) ·
+[rocq-lsp browser worker](https://github.com/rocq-community/rocq-lsp/blob/f49d7b391c8dc6599a00d126d7bfedc9efbdc2e7/lsp-server/jsoo/coq_lsp_worker.ml)
