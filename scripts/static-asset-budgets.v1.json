@@ -75,7 +75,7 @@
 			"maxFiles": 3
 		},
 		"wasm-c3": {
-			"maxBytes": 40000000,
+			"maxBytes": 40200000,
 			"maxFiles": 4,
 			"optional": true
 		},

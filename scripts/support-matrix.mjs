@@ -458,7 +458,7 @@ export const supportMatrixRows = [
 		runtime: '@wasm-idle/llvm-core / Clang WASI',
 		stdin: 'Yes',
 		editorSupport: 'clangd',
-		debug: 'LLDB',
+		debug: 'Trace / LLDB',
 		browserTest: {
 			file: 'src/lib/playground/stdin.playwright.test.ts',
 			env: 'WASM_IDLE_RUN_REAL_BROWSER_CLANG_STDIN',
@@ -471,7 +471,7 @@ export const supportMatrixRows = [
 		runtime: '@wasm-idle/llvm-core / Clang WASI',
 		stdin: 'Yes',
 		editorSupport: 'clangd',
-		debug: 'LLDB',
+		debug: 'Trace / LLDB',
 		browserTest: {
 			file: 'src/lib/playground/stdin.playwright.test.ts',
 			env: 'WASM_IDLE_RUN_REAL_BROWSER_CLANG_STDIN',
@@ -484,7 +484,7 @@ export const supportMatrixRows = [
 		runtime: 'GNUstep libobjc2 + @wasm-idle/llvm-core',
 		stdin: 'Yes',
 		editorSupport: 'clangd',
-		debug: 'LLDB',
+		debug: 'Trace / LLDB',
 		browserTest: {
 			file: 'src/lib/playground/stdin.playwright.test.ts',
 			env: 'WASM_IDLE_RUN_REAL_BROWSER_OBJECTIVEC',
@@ -497,7 +497,7 @@ export const supportMatrixRows = [
 		runtime: 'GNUstep libobjc2 + @wasm-idle/llvm-core',
 		stdin: 'Yes',
 		editorSupport: 'clangd',
-		debug: 'LLDB',
+		debug: 'Trace / LLDB',
 		browserTest: {
 			file: 'src/lib/playground/objectivecxx.playwright.test.ts',
 			env: 'WASM_IDLE_RUN_REAL_BROWSER_OBJECTIVECXX',
@@ -575,7 +575,7 @@ export const supportMatrixRows = [
 		runtime: 'wasm-rust / browser rustc',
 		stdin: 'Yes',
 		editorSupport: 'rustc diagnostics',
-		debug: 'LLDB',
+		debug: 'Trace / LLDB',
 		browserTest: {
 			file: 'src/lib/playground/rust.playwright.test.ts',
 			env: 'WASM_IDLE_RUN_REAL_BROWSER_RUST',
@@ -690,7 +690,7 @@ export const supportMatrixRows = [
 		language: 'Scala 3 / Scala.js (experimental)',
 		ids: ['SCALA'],
 		runtime: 'Real Scala 3 browser compiler + Scala.js linker',
-		stdin: 'Buffered only; EOF after preloaded input',
+		stdin: 'Interactive or preloaded',
 		editorSupport: 'Scala syntax + compiler diagnostics',
 		debug: '-',
 		browserTest: {
@@ -858,7 +858,7 @@ export const supportMatrixRows = [
 	{
 		language: 'Bash',
 		ids: ['BASH'],
-		runtime: 'GNU Bash WASIX / Wasmer SDK',
+		runtime: 'GNU Bash / JSPI or Wasmer WASIX',
 		stdin: 'Yes',
 		editorSupport: 'Bash LSP',
 		debug: '-',
@@ -1285,7 +1285,7 @@ export const blockedCandidateRows = [
 		language: 'Swift',
 		candidateIds: ['SWIFT'],
 		currentEvidence:
-			'Native Swift 6.3.3 and the full Wasm SDK produce a target that passes Chromium stdin/UTF-8/EOF checks through the production WASM worker with explicit and shared-buffer input; browser-hosted swiftc/SwiftPM assets remain unavailable',
+			'Native Swift 6.3.3 and the full Wasm SDK produce a target that passes Chromium stdin/UTF-8/EOF checks through the production WASM worker with preloaded input, shared buffers or JSPI messages on a non-isolated page; browser-hosted swiftc/SwiftPM assets remain unavailable',
 		blocker:
 			'Target execution evidence does not supply a browser-hosted real Swift compiler or SwiftPM; SWIFT remains unregistered',
 		requiredFollowUp:
@@ -1616,7 +1616,7 @@ const runtimeDetailsByLanguage = new Map([
 				`${code('wasm32-wasi')} with libc++ headers; active file defaults to ${code('main.mm')}; ` +
 				`links ${code('libobjc.a')} (plus GNUstep Base and ${code('libffi.a')} when Foundation is ` +
 				`imported); auto-compiles ${code('.mm')}/${code('.m')}/${code('.c')} workspace files; ` +
-				`supports ${code('stdin')} and ${code('programArgs')}; trace debugging is not supported`,
+				`supports ${code('stdin')}, ${code('programArgs')} and active-source trace debugging`,
 			customization:
 				`Shares ${code('runtimeAssets.objectivec')} and ${code('runtimeAssets.clang')} with ` +
 				`Objective-C; ${code('activePath')}, ${code('workspaceFiles')}, ${code('compileArgs')}, ` +
@@ -1656,7 +1656,7 @@ const runtimeDetailsByLanguage = new Map([
 				`integrated LLVM/LLD 22.1.8 from the ${code('wasm-llvm')} producer; ` +
 				`exact rustc/LLVM provenance is recorded for LLDB compatibility`,
 			execution:
-				`browser host ${code('wasm32-wasip1-threads')}; ` +
+				`private rustc with cooperative JSPI helpers or the isolated ${code('wasm32-wasip1-threads')} build; ` +
 				`default target ${code('wasm32-wasip1')}, selectable ${codeList([
 					'wasm32-wasip1',
 					'wasm32-wasip2',
@@ -1711,7 +1711,7 @@ const runtimeDetailsByLanguage = new Map([
 			execution:
 				`${code('CSharpCompilationOptions(OutputKind.ConsoleApplication)')}; ` +
 				`${code('concurrentBuild=false')}; target ${code('browser-wasm')}; ` +
-				`language-specific AOT bundle ${code('runtime/csharp/')}; ` +
+				`single-threaded interpreter ${code('runtime/csharp-single/')} or isolated AOT bundle ${code('runtime/csharp/')}; ` +
 				`supports ${code('stdin')} and ${code('programArgs')}`,
 			customization:
 				`${code('runtimeAssets.dotnet.moduleUrl')} or ${code('PUBLIC_WASM_DOTNET_MODULE_URL')}; ` +
@@ -1726,7 +1726,7 @@ const runtimeDetailsByLanguage = new Map([
 				`FCS 43.12.204 / FSharp.Core 10.1.204`,
 			execution:
 				`${code('fsc.exe --target:exe --targetprofile:netcore --noframework --simpleresolution --nowin32manifest --debug- --optimize-')}; ` +
-				`language-specific AOT bundle ${code('runtime/fsharp/')}; ` +
+				`single-threaded interpreter ${code('runtime/fsharp-single/')} or isolated AOT bundle ${code('runtime/fsharp/')}; ` +
 				`supports ${code('stdin')} and ${code('programArgs')}`,
 			customization:
 				`${code('runtimeAssets.dotnet.moduleUrl')} or ${code('PUBLIC_WASM_DOTNET_MODULE_URL')}; ` +
@@ -1743,7 +1743,7 @@ const runtimeDetailsByLanguage = new Map([
 				`${code('VisualBasicCompilationOptions(OutputKind.ConsoleApplication)')}; ` +
 				`${code('concurrentBuild=false')}, ${code('OptionStrict=Off')}, ` +
 				`${code('OptionInfer=On')}, ${code('OptionExplicit=On')}; target ${code('browser-wasm')}; ` +
-				`language-specific AOT bundle ${code('runtime/vbnet/')}; ` +
+				`single-threaded interpreter ${code('runtime/vbnet-single/')} or isolated AOT bundle ${code('runtime/vbnet/')}; ` +
 				`supports ${code('stdin')} and ${code('programArgs')}`,
 			customization:
 				`${code('runtimeAssets.dotnet.moduleUrl')} or ${code('PUBLIC_WASM_DOTNET_MODULE_URL')}; ` +
@@ -1781,8 +1781,8 @@ const runtimeDetailsByLanguage = new Map([
 		{
 			packageBase:
 				'pgilliar/scala3-compiler-sjs browser revision 357051c857d4ffd5d1e1bfc9a56f0cbf5943a325; compiler, linker, classpath and runtime IR pinned together',
-			execution: `Browser compiler emits Scala.js IR; linker emits JavaScript ES modules for a fresh execution Worker; requires WebAssembly JSPI; root ${code('object Main')} with ${code('main(args: Array[String])')}; buffered ${code('stdin')} with EOF only; Scala.js standard library profile, no JVM-only libraries, macros or arbitrary dependencies`,
-			customization: `Program arguments, ${code('workspaceFiles')}, preloaded ${code('stdin')}; no debugger or language server`
+			execution: `Browser compiler emits Scala.js IR; linker emits JavaScript ES modules for a fresh execution Worker; requires WebAssembly JSPI; root ${code('object Main')} with ${code('main(args: Array[String])')}; interactive stdin through the terminal service worker or preloaded stdin with EOF; Scala.js standard library profile, no JVM-only libraries, macros or arbitrary dependencies`,
+			customization: `Program arguments, ${code('workspaceFiles')}, interactive or preloaded ${code('stdin')}; no debugger or language server`
 		}
 	],
 	[
@@ -1950,11 +1950,11 @@ const runtimeDetailsByLanguage = new Map([
 		'Bash',
 		{
 			packageBase:
-				`${workspacePackage('runtimes/wasm-bash')} / GNU Bash WASIX + receipt-pinned ` +
+				`${workspacePackage('runtimes/wasm-bash')} / GNU Bash 5.3 with a private JSPI build and receipt-pinned ` +
 				`${npmPackage('@wasmer/sdk')} profile`,
 			execution:
-				`host-verifies one profile manifest, the stored SDK JavaScript, Wasmer Wasm, and WEBc ` +
-				`before starting a fixed worker generation with no runtime-asset fetches; invokes ` +
+				`ordinary browsers verify the private module factory and GNU Bash Wasm and use JSPI for I/O; ` +
+				`the isolated profile verifies the SDK, Wasmer Wasm and WEBc before startup; invokes ` +
 				`${code('bash -c <code> <activePath> ...programArgs')} and supports ` +
 				`${code('stdin')}, ${code('programArgs')}, ${code('activePath')}, and ${code('workspaceFiles')}`,
 			customization:
@@ -2172,7 +2172,7 @@ const runtimeDetailsByLanguage = new Map([
 		'Common Lisp',
 		{
 			packageBase: `receipt-pinned ${code('wasm-llvm/producer/ecl-browser')} ECL 26.5.5 artifacts downloaded into ${code('static/wasm-commonlisp')}`,
-			execution: `real upstream ECL bytecode compiler/interpreter LOADs the active file in a fresh Worker; shared-ring stdin serves READ-LINE/READ with EOF; unhandled conditions print to stderr and fail the run; recursion deeper than the browser call stack (about 150 levels in a Chromium Worker) fails as a stack-overflow error`,
+			execution: `real upstream ECL bytecode compiler/interpreter LOADs the active file in a fresh Worker; the terminal service worker or shared ring serves READ-LINE/READ with EOF; unhandled conditions print to stderr and fail the run; recursion deeper than the browser call stack (about 150 levels in a Chromium Worker) fails as a stack-overflow error`,
 			customization: `${code('runtimeAssets.commonlisp.baseUrl')} relocates the reviewed bundle; ${code('stdin')}, ${code('activePath')}, workspace files loadable with ${code('LOAD')}, cancellation and Wasm memory limits; no program arguments, native compiler or contrib modules`
 		}
 	],
@@ -2180,7 +2180,7 @@ const runtimeDetailsByLanguage = new Map([
 		'LFortran',
 		{
 			packageBase: `receipt-pinned ${code('wasm-llvm/producer/lfortran-browser')} artifacts in ${code('static/wasm-lfortran')}`,
-			execution: `real LFortran 0.65.0-97-gab867a23 LLVM evaluator compiles and executes Emscripten side modules in a fresh Worker; shared-ring stdin supports delayed READ and EOF; experimental Fortran feature coverage`,
+			execution: `real LFortran 0.65.0-97-gab867a23 LLVM evaluator compiles and executes Emscripten side modules in a fresh Worker; the terminal service worker or shared ring supports delayed READ and EOF; experimental Fortran feature coverage`,
 			customization: `${code('runtimeAssets.lfortran.baseUrl')} relocates the reviewed bundle; ${code('stdin')}, ${code('activePath')}, workspace data/include files, cancellation and execution limits; no program arguments or multi-file module build orchestration`
 		}
 	],
@@ -2469,14 +2469,14 @@ ${renderSupportMatrixTable(rows)}
 ## Browser LLDB debug runtime
 
 Normal execution still compiles and instantiates the user module with the browser WebAssembly
-engine and the existing WASI host. C, C++, Objective-C, Objective-C++, V, and
+engine and the existing WASI host. C, C++, Objective-C, Objective-C++, V, Zig, and
 \`wasm32-wasip1\` Rust debug sessions use a separate, lazy-loaded path:
 
 \`\`\`text
 Monaco / debug UI
-  ↕ DAP over a SharedArrayBuffer byte stream
+  ↕ DAP over a MessagePort
 LLDB worker (ProcessWasm + DWARF)
-  ↕ GDB RSP over a separate SharedArrayBuffer byte stream
+  ↕ GDB RSP over a separate MessagePort
 WAMR target worker (classic interpreter + source-debug stub)
   ↕
 program.wasm + embedded DWARF + WASI
@@ -2492,14 +2492,17 @@ debug target connects.
 \`@wasm-idle/llvm-core/debug\` owns the browser session and \`wasm-llvm\` owns the pinned LLDB/WAMR
 producers and binary manifests.
 
-Debugging requires \`SharedArrayBuffer\` and a cross-origin-isolated deployment. Because verified
-runtime bytes are executed through Blob-backed ES modules and nested pthread Workers, the deployed
-Content Security Policy's \`script-src\`, \`worker-src\`, and \`connect-src\` must permit \`blob:\`. The
-LLDB and WAMR assets are not downloaded until a supported debug session starts. The bundled raw manifest is
-checked against its release receipt before parsing, and custom runtime locations must provide an
-explicit expected manifest SHA-256. The six executable assets are then streamed, bounded, and
-hash-verified exactly once before their owned bytes are transferred to the Workers. Workers do not
-re-fetch executable runtime URLs. Clean Pages builds fetch the exact pinned producer revision and
+On JSPI browsers, LLDB and WAMR run in separate ordinary workers. Each native
+runtime schedules its own helper instances against private linear memory. DAP, GDB RSP
+and target stdin travel over separate message ports. A WAMR interpreter checkpoint lets
+the debugger interrupt a compute-bound program. The default page needs no COEP header.
+Choosing **Open isolated mode** explicitly selects the shared-ring debugger.
+
+Debug sessions load the manifest on demand and verify its release receipt before parsing it.
+The private profile verifies two module factories and two Wasm modules. The shared profile
+also verifies its two pthread worker scripts. Custom runtimes require an explicit manifest
+SHA-256. The Content Security Policy must permit the verified Blob-backed ES modules.
+Clean Pages builds fetch the exact pinned producer revision and
 manifest receipt through the shared release profile before the application build. The deployment
 refuses publication when any logical LLDB/WAMR asset is missing or mismatched after re-verifying
 raw or compressed logical bytes. If transactional publication cannot safely restore or identify an
@@ -2525,14 +2528,14 @@ and runtime-specific behavior can differ. Trace fallback is selected only before
 established; an LLDB or WAMR failure ends that session instead of silently changing debugger
 semantics.
 
-Stable v2 inherits that exact release boundary: 64-bit desktop Chromium on Linux, a
+The legacy shared-ring v2 profile is qualified on 64-bit desktop Chromium on Linux with a
 cross-origin-isolated deployment, one active session, pinned C/C++ and \`wasm32-wasip1\` Rust
 producer artifacts at \`-O0\` with embedded DWARF, and a new WAMR debug execution rather than an
 attachment to an existing browser-engine run. DAP is an internal product protocol boundary; v2
 does not claim compatibility with arbitrary third-party DAP clients or arbitrary externally
 produced Wasm/DWARF artifacts.
 
-Pause is bounded but is not guaranteed to yield an inspectable stop while WAMR is blocked in a
+In the shared-ring profile, pause can time out while WAMR is blocked in a
 synchronous host call. In particular, a synchronous WAMR stdin read may time out instead of
 producing an inspectable pause. After that explicit timeout, **Stop Debug** still performs bounded
 Worker cleanup and permits a fresh debug execution; the session never remains indefinitely pending.
