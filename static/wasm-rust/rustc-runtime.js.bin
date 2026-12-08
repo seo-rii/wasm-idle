@@ -557,7 +557,7 @@ export async function buildPreopenedDirectories(manifest, sysrootAssets, sourceC
         ]
     };
 }
-export async function instantiateRustcInstance({ rustcModule, memory, args, env = DEFAULT_RUSTC_ENV, fds, threadSpawner }) {
+export async function instantiateRustcInstance({ rustcModule, memory, args, env = DEFAULT_RUSTC_ENV, fds, threadSpawner, cooperative }) {
     const wasiInstance = new WASI(args, env, fds, { debug: false });
     wasiInstance.wasiImport.random_get = createSharedSafeRandomGet(memory);
     const instance = await WebAssembly.instantiate(rustcModule, {
@@ -568,8 +568,21 @@ export async function instantiateRustcInstance({ rustcModule, memory, args, env 
         wasi: {
             'thread-spawn': threadSpawner
         },
+        ...(cooperative ? { cooperative } : {}),
         wasi_snapshot_preview1: wasiInstance.wasiImport
     });
     wasiInstance.inst = instance;
     return { instance, wasiInstance };
+}
+const ARCHIVE_MAGIC = new Uint8Array([0x21, 0x3c, 0x61, 0x72, 0x63, 0x68, 0x3e, 0x0a]);
+export function validateRuntimeAssetBytes(assetPath, bytes) {
+    if (!assetPath.endsWith('.rlib') && !assetPath.endsWith('.a')) {
+        return;
+    }
+    if (bytes.length >= ARCHIVE_MAGIC.length &&
+        ARCHIVE_MAGIC.every((byte, index) => bytes[index] === byte)) {
+        return;
+    }
+    const preview = new TextDecoder().decode(bytes.slice(0, 64)).replaceAll(/\s+/g, ' ').trim();
+    throw new Error(`invalid wasm-rust runtime asset ${assetPath}: expected an ar archive but got ${JSON.stringify(preview || 'non-archive bytes')}. This usually means the browser loaded a stale or wrong wasm-rust bundle; hard refresh and resync the runtime assets.`);
 }

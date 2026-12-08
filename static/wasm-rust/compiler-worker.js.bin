@@ -1,3 +1,4 @@
+import { runCooperativeRustc } from './cooperative-rustc.js';
 import { resolveVersionedAssetUrl } from './asset-url.js';
 import { obtainRustcThroughPort } from './rustc-module-service.js';
 import { compileOwnedRustcModule } from './rustc-module.js';
@@ -5,7 +6,7 @@ import { createModuleWorker } from './module-worker.js';
 import { classifyRetryableFailureKind } from './retryable-failure-kind.js';
 import { resolveBrowserRustDebugMode, resolveBrowserRustThreadPoolSize, resolveBrowserRustWorkerLimits } from './compiler-support.js';
 import { configureVerifiedRuntimeExecutableModuleUrls, isIntegratedCompilerOutput, registerRuntimeManifestAssetReceipts, resolveTargetManifest } from './runtime-manifest.js';
-import { buildPreopenedDirectories, instantiateRustcInstance } from './rustc-runtime.js';
+import { buildPreopenedDirectories, instantiateRustcInstance, validateRuntimeAssetBytes, readMirroredBitcode } from './rustc-runtime.js';
 import { dispatchThreadPoolSlotAndWait, reserveIdleThreadPoolSlot } from './thread-startup.js';
 import { createBudgetedThreadWorker, createThreadWorkerBudgetBuffer } from './thread-worker-budget.js';
 import { fetchRuntimeAssetBytes } from './runtime-asset.js';
@@ -13,20 +14,9 @@ import { createRuntimeAssetCacheClient } from './runtime-asset-cache-service.js'
 import { withRuntimeAssetPersistentCache } from './runtime-asset-cache.js';
 import { loadRuntimePackEntries } from './runtime-asset-store.js';
 import { assertRuntimeAssetDeliveryBudgetAvailable, readRuntimeAssetDeliveryBudget, snapshotRuntimeAssetDeliveryBudget } from './runtime-delivery-budget.js';
-const ARCHIVE_MAGIC = new Uint8Array([0x21, 0x3c, 0x61, 0x72, 0x63, 0x68, 0x3e, 0x0a]);
-export function validateRuntimeAssetBytes(assetPath, bytes) {
-    if (!assetPath.endsWith('.rlib') && !assetPath.endsWith('.a')) {
-        return;
-    }
-    if (bytes.length >= ARCHIVE_MAGIC.length &&
-        ARCHIVE_MAGIC.every((byte, index) => bytes[index] === byte)) {
-        return;
-    }
-    const preview = new TextDecoder().decode(bytes.slice(0, 64)).replaceAll(/\s+/g, ' ').trim();
-    throw new Error(`invalid wasm-rust runtime asset ${assetPath}: expected an ar archive but got ${JSON.stringify(preview || 'non-archive bytes')}. This usually means the browser loaded a stale or wrong wasm-rust bundle; hard refresh and resync the runtime assets.`);
-}
+export { validateRuntimeAssetBytes } from './rustc-runtime.js';
 export { fetchRuntimeAssetBytes };
-export function buildRustcArguments(request, manifest) {
+export function buildRustcArguments(request, manifest, privateCompiler = false) {
     const edition = request.edition || '2024';
     const debugMode = resolveBrowserRustDebugMode(request);
     const target = resolveTargetManifest(manifest, request.targetTriple);
@@ -59,7 +49,7 @@ export function buildRustcArguments(request, manifest) {
         ...(request.checkOnly
             ? ['--emit=metadata', '--error-format=json']
             : integratedOutput
-                ? ['--emit=link']
+                ? ['--emit=link', ...(privateCompiler ? ['-Clink-arg=--threads=1'] : [])]
                 : ['-Cno-prepopulate-passes', '-Csave-temps', '--emit=obj']),
         '-o',
         request.checkOnly
@@ -137,6 +127,56 @@ async function compileRustInWorker(request, fetchImpl = fetch) {
     }
     if (request.manifest.assetReceipts) {
         registerRuntimeManifestAssetReceipts(request.runtimeBaseUrl, request.manifest);
+    }
+    if (request.type === 'compile-private') {
+        const compiler = request.manifest.compiler;
+        const outputBuffer = new ArrayBuffer(16 + (request.request.checkOnly ? 0 : compiler.workerSharedOutputBytes));
+        const { fds, stdout, stderr } = await buildPreopenedDirectories(request.manifest, request.sysroot, request.request.code, outputBuffer, new ArrayBuffer(compiler.workerSharedWorkspaceBytes));
+        emitCompileWorkerProgress(request, {
+            stage: 'rustc-main',
+            completed: 0,
+            total: 1,
+            message: 'running private rustc'
+        });
+        const memory = new WebAssembly.Memory({
+            initial: Math.min(256, compiler.rustcMemory.initialPages),
+            maximum: compiler.rustcMemory.maximumPages
+        });
+        let exitCode;
+        try {
+            exitCode = await runCooperativeRustc(request.rustcModule, memory, buildRustcArguments(request.request, request.manifest, true), fds, resolveBrowserRustThreadPoolSize(resolveBrowserRustWorkerLimits(request.request.workerLimits)));
+        }
+        catch (error) {
+            const stderrText = stderr.getText();
+            const message = error instanceof Error ? error.message : String(error);
+            // This rustc aborts after printing JSON diagnostics for rejected metadata.
+            postMessage({
+                type: 'error',
+                message,
+                stderr: [stderrText, message].filter(Boolean).join('\n'),
+                stdout: stdout.getText(),
+                ...(request.request.checkOnly
+                    ? { diagnostics: parseRustcCheckDiagnostics(stderrText) }
+                    : {})
+            });
+            return;
+        }
+        const stderrText = stderr.getText();
+        const output = readMirroredBitcode(outputBuffer);
+        if (output.overflowed)
+            throw new Error('rustc output exceeds the configured artifact buffer');
+        const artifactBytes = !request.request.checkOnly && exitCode === 0 ? output.bytes : undefined;
+        postMessage({
+            type: 'result',
+            exitCode,
+            stdout: stdout.getText(),
+            stderr: stderrText,
+            ...(request.request.checkOnly
+                ? { diagnostics: parseRustcCheckDiagnostics(stderrText) }
+                : {}),
+            ...(artifactBytes ? { artifactBytes } : {})
+        }, { transfer: artifactBytes ? [artifactBytes.buffer] : [] });
+        return;
     }
     const deliveryBudget = request.request.assetDeliveryBudget
         ? snapshotRuntimeAssetDeliveryBudget(request.request.assetDeliveryBudget)
@@ -509,7 +549,7 @@ async function compileRustInWorker(request, fetchImpl = fetch) {
 let acceptedCompileRequest = false;
 if (typeof globalThis.addEventListener === 'function') {
     globalThis.addEventListener('message', (event) => {
-        if (event.data?.type !== 'compile') {
+        if (event.data?.type !== 'compile' && event.data?.type !== 'compile-private') {
             return;
         }
         if (acceptedCompileRequest) {
@@ -520,7 +560,7 @@ if (typeof globalThis.addEventListener === 'function') {
             return;
         }
         acceptedCompileRequest = true;
-        const assetCache = event.data.assetCachePort
+        const assetCache = event.data.type === 'compile' && event.data.assetCachePort
             ? createRuntimeAssetCacheClient(event.data.assetCachePort)
             : undefined;
         const fetchImpl = withRuntimeAssetPersistentCache(fetch, assetCache);

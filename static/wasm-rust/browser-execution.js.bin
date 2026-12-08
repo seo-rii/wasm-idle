@@ -175,7 +175,7 @@ function getJspi() {
 async function runPreview1WasiModule(wasmArtifact, options = {}) {
     const bytes = toStandaloneBytes(wasmArtifact);
     const stdin = new BufferedExecutionInput(options.stdin);
-    const jspi = options.stdin && getJspi();
+    const jspi = (options.stdin || options.afterStderrWrite) && getJspi();
     const stdinFd = new StdinFd(stdin, Boolean(jspi));
     const stdout = new CaptureFd(options.stdout);
     const stderr = new CaptureFd(options.stderr);
@@ -195,6 +195,17 @@ async function runPreview1WasiModule(wasmArtifact, options = {}) {
             // A terminal read consumes at most one available chunk across all iovecs.
             const ready = stdin.fill(true);
             return ready ? ready.then(read) : read();
+        });
+    }
+    if (jspi && options.afterStderrWrite) {
+        const checkpoint = options.afterStderrWrite;
+        const fdWrite = wasiInstance.wasiImport.fd_write;
+        imports.fd_write = new jspi.Suspending((fd, iovs, count, nwritten) => {
+            const result = fdWrite(fd, iovs, count, nwritten);
+            if (result !== wasi.ERRNO_SUCCESS || wasiInstance.fds[fd] !== stderr)
+                return result;
+            const pause = checkpoint();
+            return pause ? pause.then(() => result) : result;
         });
     }
     const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: imports });

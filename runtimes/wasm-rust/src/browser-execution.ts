@@ -25,6 +25,8 @@ export interface BrowserExecutionOptions {
 	stdin?: BrowserExecutionStdinReader;
 	stdout?: (chunk: string) => void;
 	stderr?: (chunk: string) => void;
+	/** A WASIp1 debugger can suspend after observing a trace record on stderr. */
+	afterStderrWrite?: () => void | Promise<void>;
 	assetDeliveryBudget?: RuntimeAssetDeliveryBudgetDescriptor;
 }
 
@@ -252,7 +254,7 @@ async function runPreview1WasiModule(
 ) {
 	const bytes = toStandaloneBytes(wasmArtifact);
 	const stdin = new BufferedExecutionInput(options.stdin);
-	const jspi = options.stdin && getJspi();
+	const jspi = (options.stdin || options.afterStderrWrite) && getJspi();
 	const stdinFd = new StdinFd(stdin, Boolean(jspi));
 	const stdout = new CaptureFd(options.stdout);
 	const stderr = new CaptureFd(options.stderr);
@@ -277,6 +279,17 @@ async function runPreview1WasiModule(
 			return ready ? ready.then(read) : read();
 		});
 	}
+	if (jspi && options.afterStderrWrite) {
+		const checkpoint = options.afterStderrWrite;
+		const fdWrite = wasiInstance.wasiImport.fd_write!;
+		imports.fd_write = new jspi.Suspending((fd, iovs, count, nwritten) => {
+			const result = fdWrite(fd, iovs, count, nwritten);
+			if (result !== wasi.ERRNO_SUCCESS || wasiInstance.fds[fd] !== stderr) return result;
+			const pause = checkpoint();
+			return pause ? pause.then(() => result) : result;
+		});
+	}
+
 	const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: imports });
 	const guest = instance as unknown as Parameters<WASI['start']>[0];
 	let exitCode = 0;

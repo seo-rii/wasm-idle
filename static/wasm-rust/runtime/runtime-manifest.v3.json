@@ -18,6 +18,7 @@
   },
   "compiler": {
     "rustcWasm": "rustc/rustc.wasm.gz",
+    "privateRustcWasm": "rustc/rustc-private.wasm.gz",
     "workerBitcodeFile": "main.wasm",
     "workerSharedOutputBytes": 67108864,
     "workerSharedWorkspaceBytes": 134217728,
@@ -131,6 +132,12 @@
       "sha256": "dbd22b4c728b0d8eb60ca8371bfd2a4de3cc309aec919ac21d4b2e9a5f687bf3",
       "uncompressedBytes": 18202672,
       "uncompressedSha256": "b6c9fb2dfb6fe7de6d21c23eb468b57d2629973e40fd63e0acf2324689592b70"
+    },
+    "wasm-rust/runtime/rustc/rustc-private.wasm.gz": {
+      "bytes": 20603500,
+      "sha256": "4657e3939ef39e12f2e17d25f7c6f89233264aedf39868a4e42d0ab266e896c2",
+      "uncompressedBytes": 69442217,
+      "uncompressedSha256": "08a4e56a2189162e872c41990e20892c7d8768330dbe7b6804ff7322cc7c8453"
     },
     "wasm-rust/runtime/rustc/rustc.wasm.gz": {
       "bytes": 21103827,

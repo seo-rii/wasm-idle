@@ -2477,6 +2477,9 @@ function collectRuntimeManifestAssetPaths(manifest) {
 	if (typeof manifest.compiler?.rustcWasm === 'string') {
 		assetPaths.add(runtimeReceiptPath(manifest.compiler.rustcWasm));
 	}
+	if (typeof manifest.compiler?.privateRustcWasm === 'string') {
+		assetPaths.add(runtimeReceiptPath(manifest.compiler.privateRustcWasm));
+	}
 	let needsComponentAssets = false;
 	for (const target of Object.values(manifest.targets || {})) {
 		if (!target || typeof target !== 'object') continue;
