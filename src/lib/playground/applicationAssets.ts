@@ -357,7 +357,7 @@ export function createApplicationRuntimeAssets(rootUrl: string): PlaygroundRunti
 			compilerUrl: asset(WASM_FENNEL_COMPILER_RECEIPT.path, WASM_FENNEL_ASSET_VERSION)
 		},
 		zig: {
-			compilerUrl: asset('wasm-zig/zig_small.wasm', WASM_ZIG_ASSET_VERSION),
+			compilerUrl: asset('wasm-zig/zig_small.wasm.gz', WASM_ZIG_ASSET_VERSION),
 			stdlibUrl: asset('wasm-zig/std.tar.gz', WASM_ZIG_ASSET_VERSION),
 			integrity: WASM_ZIG_ASSET_RECEIPTS
 		},

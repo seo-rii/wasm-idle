@@ -22,6 +22,7 @@ import { createWasmIdleSharedBuffer } from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerInputReady } from '$lib/playground/workerProgress';
 import {
+	flushPendingMessageStdin,
 	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
@@ -54,6 +55,7 @@ class Cobol implements Sandbox {
 	worker?: Worker = <any>null;
 	buffer = createWasmIdleSharedBuffer(4096);
 	pendingInput: string[] = [];
+	private messageInput = false;
 	begin = 0;
 	elapse = 0;
 	uid = 0;
@@ -394,6 +396,7 @@ class Cobol implements Sandbox {
 								if (!ownsLoad()) return;
 							}
 							if (event.data?.load) {
+								this.messageInput = event.data.jspi === true;
 								this.log = log;
 								this.activeCobolBaseUrl = cobolBaseUrl;
 								resolveOperation();
@@ -465,6 +468,10 @@ class Cobol implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageInput) {
+			flushPendingMessageStdin(this, this.worker, this.uid);
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -621,7 +628,11 @@ class Cobol implements Sandbox {
 							buffer,
 							progress
 						} = event.data;
-						if (buffer && !hasExplicitStdin) {
+						if (
+							buffer &&
+							!hasExplicitStdin &&
+							(!this.messageInput || event.data.runId === runUid)
+						) {
 							this.waitingForInput = true;
 							if (!prepare) {
 								reportWorkerInputReady(prog, 'COBOL runtime ready for input');
@@ -680,7 +691,9 @@ class Cobol implements Sandbox {
 					worker.postMessage({
 						code,
 						prepare,
-						buffer: prepareStdinBuffer(this.buffer),
+						...(this.messageInput
+							? { runId: runUid }
+							: { buffer: prepareStdinBuffer(this.buffer) }),
 						stdin,
 						log,
 						compileArgs,

@@ -338,7 +338,7 @@ describe('application runtime asset root', () => {
 			integrity: WASM_FORTRAN_EXECUTION_ASSET_RECEIPTS
 		});
 		expect(assets.zig).toEqual({
-			compilerUrl: `/foo/bar/wasm-zig/zig_small.wasm?v=${WASM_ZIG_ASSET_VERSION}`,
+			compilerUrl: `/foo/bar/wasm-zig/zig_small.wasm.gz?v=${WASM_ZIG_ASSET_VERSION}`,
 			stdlibUrl: `/foo/bar/wasm-zig/std.tar.gz?v=${WASM_ZIG_ASSET_VERSION}`,
 			integrity: WASM_ZIG_ASSET_RECEIPTS
 		});

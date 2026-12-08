@@ -23,6 +23,7 @@ import { createWasmIdleSharedBuffer, requireSharedArrayBuffer } from '$lib/playg
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerInputReady } from '$lib/playground/workerProgress';
 import {
+	flushPendingMessageStdin,
 	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
@@ -55,6 +56,7 @@ class VLang extends CompiledLldbSandbox implements Sandbox {
 	worker?: Worker = <any>null;
 	buffer = createWasmIdleSharedBuffer(4096);
 	pendingInput: string[] = [];
+	private messageInput = false;
 	begin = 0;
 	elapse = 0;
 	uid = 0;
@@ -398,6 +400,7 @@ class VLang extends CompiledLldbSandbox implements Sandbox {
 								if (!ownsLoad()) return;
 							}
 							if (event.data?.load) {
+								this.messageInput = event.data.jspi === true;
 								this.log = log;
 								this.activeVBaseUrl = vBaseUrl;
 								resolveOperation();
@@ -477,6 +480,10 @@ class VLang extends CompiledLldbSandbox implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageInput) {
+			flushPendingMessageStdin(this, this.worker, this.uid);
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -686,7 +693,11 @@ class VLang extends CompiledLldbSandbox implements Sandbox {
 							);
 							return;
 						}
-						if (buffer && !hasExplicitStdin) {
+						if (
+							buffer &&
+							!hasExplicitStdin &&
+							(!this.messageInput || event.data.runId === runUid)
+						) {
 							this.waitingForInput = true;
 							if (!prepare) {
 								reportWorkerInputReady(prog, 'V runtime ready for input');
@@ -745,7 +756,9 @@ class VLang extends CompiledLldbSandbox implements Sandbox {
 					worker.postMessage({
 						code,
 						prepare,
-						buffer: prepareStdinBuffer(this.buffer),
+						...(this.messageInput
+							? { runId: runUid }
+							: { buffer: prepareStdinBuffer(this.buffer) }),
 						stdin,
 						log,
 						compileArgs,

@@ -43,6 +43,19 @@ export function prepareStdinBuffer<T extends ArrayBufferLike>(buffer: T): T {
 	return buffer;
 }
 
+export function flushPendingMessageStdin(
+	state: { pendingInput: string[]; pendingEof: boolean; waitingForInput: boolean },
+	worker: Pick<Worker, 'postMessage'> | undefined,
+	runId: number
+) {
+	if (!worker || !state.waitingForInput || (!state.pendingInput.length && !state.pendingEof))
+		return;
+	const chunk = state.pendingInput.shift() ?? null;
+	state.waitingForInput = false;
+	if (chunk === null) state.pendingEof = false;
+	worker.postMessage({ control: 'stdin', runId, chunk });
+}
+
 export const flushQueuedStdin = (queue: string[], buffer: StdinBuffer) => {
 	if (!queue.length) return false;
 

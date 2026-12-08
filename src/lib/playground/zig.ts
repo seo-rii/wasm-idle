@@ -28,6 +28,7 @@ import {
 } from '@wasm-idle/core';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	flushPendingMessageStdin,
 	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
@@ -68,6 +69,7 @@ class Zig extends CompiledLldbSandbox implements Sandbox {
 	worker?: Worker = <any>null;
 	buffer = createWasmIdleSharedBuffer(1024);
 	pendingInput: string[] = [];
+	private messageInput = false;
 	begin = 0;
 	elapse = 0;
 	uid = 0;
@@ -416,6 +418,7 @@ class Zig extends CompiledLldbSandbox implements Sandbox {
 							reportWorkerProgress(progress, event.data?.progress);
 							if (!ownsLoad()) return;
 							if (event.data?.load) {
+								this.messageInput = event.data.jspi === true;
 								progress?.set?.(1);
 								if (!ownsLoad()) return;
 								resolveLoad();
@@ -483,6 +486,10 @@ class Zig extends CompiledLldbSandbox implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageInput) {
+			flushPendingMessageStdin(this, this.worker, this.uid);
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -734,7 +741,11 @@ class Zig extends CompiledLldbSandbox implements Sandbox {
 						);
 						return;
 					}
-					if (buffer && !hasExplicitStdin) {
+					if (
+						buffer &&
+						!hasExplicitStdin &&
+						(!this.messageInput || event.data.runId === _uid)
+					) {
 						this.waitingForInput = true;
 						if (!prepare) {
 							reportWorkerInputReady(_prog, 'Zig runtime ready for input');
@@ -805,7 +816,9 @@ class Zig extends CompiledLldbSandbox implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: prepareStdinBuffer(this.buffer),
+					...(this.messageInput
+						? { runId: _uid }
+						: { buffer: prepareStdinBuffer(this.buffer) }),
 					args: programArgs,
 					compileArgs,
 					stdin,
