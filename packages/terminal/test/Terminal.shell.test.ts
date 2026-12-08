@@ -27,6 +27,9 @@ vi.stubGlobal(
 );
 vi.mock('@xterm/xterm', () => ({
 	Terminal: class {
+		cols = 80;
+		rows = 24;
+		buffer = { active: { baseY: 0, cursorY: 0, cursorX: 0, getLine: () => undefined } };
 		parser = { registerOscHandler: () => ({ dispose() {} }) };
 		options: Record<string, unknown> = {};
 		constructor(options: Record<string, unknown>) {
@@ -47,8 +50,9 @@ vi.mock('@xterm/xterm', () => ({
 		getSelection() {
 			return renderer.selection;
 		}
-		write(text: string) {
+		write(text: string, callback?: () => void) {
 			renderer.writes.push(text);
+			callback?.();
 		}
 		onData(callback: (text: string) => void) {
 			renderer.data = callback;

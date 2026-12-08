@@ -17,13 +17,15 @@ vi.stubGlobal(
 
 vi.mock('@xterm/xterm', () => ({
 	Terminal: class {
+		buffer = { active: { baseY: 0, cursorY: 0, cursorX: 0, getLine: () => undefined } };
 		options: Record<string, unknown> = {};
 		open() {}
 		onData() {}
 		attachCustomKeyEventHandler() {}
 		onKey() {}
-		write(text: string) {
+		write(text: string, callback?: () => void) {
 			terminalWrites.push(text);
+			callback?.();
 		}
 		focus() {}
 		reset() {}
