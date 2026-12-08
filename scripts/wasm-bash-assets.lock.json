@@ -69,5 +69,18 @@
 				"sha256": "4c8a2c405f689e6aac28b6cc31a10407215680517b04efbaa036ee58c261fd1d"
 			}
 		}
+	},
+	"rawStreamSdk": {
+		"revision": "8b4491d73cdda45c336c5b139a698ba96345e18d",
+		"javascript": {
+			"path": "host/1343ff6360b5ff7561cbd51f12f5c260d01763ccf3549d4662d4a9d7cff8b070/sdk/index.mjs",
+			"bytes": 104199,
+			"sha256": "4851df0f9e5f26e87eae6ea077e024e69360c28ff2bcb6afee767a737cdcde1d"
+		},
+		"wasm": {
+			"path": "objects/522a8c74c286f6b69256b537a0d3d8a2c17130f4b855ace9605d7434e3414bce/sdk.wasm",
+			"bytes": 9246938,
+			"sha256": "522a8c74c286f6b69256b537a0d3d8a2c17130f4b855ace9605d7434e3414bce"
+		}
 	}
 }

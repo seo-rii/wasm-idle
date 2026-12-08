@@ -3,10 +3,14 @@ import { cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/pr
 import { gunzipSync } from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { syncWasmBashAssets } from '../../scripts/sync-wasm-bash.mjs';
-import { WASM_BASH_ASSET_VERSION, WASM_BASH_WEBC_RECEIPT } from './playground/wasmBashVersion';
+import {
+	WASM_BASH_ASSET_VERSION,
+	WASM_BASH_RUNTIME_PROFILE,
+	WASM_BASH_WEBC_RECEIPT
+} from './playground/wasmBashVersion';
 
 const temporaryDirectories: string[] = [];
 const repositoryRoot = process.cwd();
@@ -245,6 +249,36 @@ afterEach(async () => {
 });
 
 describe('syncWasmBashAssets', () => {
+	it('rejects a corrupt raw-stream SDK before publishing a generation', async () => {
+		const fixture = await createFixture();
+		const hash = '0'.repeat(64);
+		const asset = { bytes: 3, sha256: hash };
+		await writeFile(
+			fixture.lockFilePath,
+			JSON.stringify({
+				...fixture.lock,
+				rawStreamSdk: {
+					revision: '1'.repeat(40),
+					javascript: { ...asset, path: `host/${hash}/sdk/index.mjs` },
+					wasm: { ...asset, path: `objects/${hash}/sdk.wasm` }
+				}
+			})
+		);
+		const download = vi
+			.spyOn(globalThis, 'fetch')
+			.mockImplementation(async () => new Response('bad'));
+		try {
+			await expect(syncWasmBashAssets(fixture)).rejects.toThrow(
+				'does not match its pinned release'
+			);
+			await expect(readFile(fixture.versionModulePath)).rejects.toMatchObject({
+				code: 'ENOENT'
+			});
+		} finally {
+			download.mockRestore();
+		}
+	});
+
 	it('publishes one provenance-bound Bash and Wasmer SDK generation', async () => {
 		const fixture = await createFixture();
 		const result = await syncWasmBashAssets(fixture);
@@ -428,7 +462,21 @@ describe('syncWasmBashAssets', () => {
 			await readFile(path.join(repositoryRoot, 'scripts/wasm-bash-assets.lock.json'), 'utf8')
 		);
 
-		expect(Object.keys(lock).sort()).toEqual(['bash', 'schemaVersion', 'wasmerSdk']);
+		expect(Object.keys(lock).sort()).toEqual([
+			'bash',
+			'rawStreamSdk',
+			'schemaVersion',
+			'wasmerSdk'
+		]);
+		expect(lock.rawStreamSdk.revision).toMatch(/^[a-f0-9]{40}$/u);
+		for (const key of ['javascript', 'wasm']) {
+			const source = lock.rawStreamSdk[key];
+			expect(source.bytes).toBeGreaterThan(0);
+			expect(source.sha256).toMatch(/^[a-f0-9]{64}$/u);
+		}
+		expect(lock.rawStreamSdk.wasm.sha256).toBe(
+			WASM_BASH_RUNTIME_PROFILE.wasmerWasmReceipt.uncompressedSha256
+		);
 		expect(lock.wasmerSdk).toMatchObject({
 			npmPackage: '@wasmer/sdk',
 			npmVersion: '0.10.0',

@@ -18,7 +18,7 @@ export const BASH_PREFLIGHT_PROTOCOL = 'wasm-idle-bash-preflight' as const;
 export const BASH_PREFLIGHT_PROTOCOL_VERSION = 1 as const;
 export const BASH_PREFLIGHT_RUNTIME_ID = 'BASH' as const;
 export const BASH_MAX_MANIFEST_BYTES = 64 * 1024;
-export const BASH_MAX_ASSET_BYTES = 8 * 1024 * 1024;
+export const BASH_MAX_ASSET_BYTES = 10 * 1024 * 1024;
 export const BASH_MAX_DELIVERY_BYTES = 8 * 1024 * 1024;
 export const BASH_MAX_LOGICAL_BYTES = 16 * 1024 * 1024;
 
@@ -203,12 +203,14 @@ function isRevision(value: unknown): value is string {
 	return typeof value === 'string' && /^[a-f0-9]{40}$/u.test(value);
 }
 
-function expectedProfileId(
+function matchesProfileId(
+	profileId: unknown,
 	bashPackageVersion: string,
 	wasmerSdkVersion: string,
 	bashSourceRevision: string
-): string {
-	return `bash-${bashPackageVersion}-wasmer-sdk-${wasmerSdkVersion}-${bashSourceRevision.slice(0, 8)}`;
+): boolean {
+	const base = `bash-${bashPackageVersion}-wasmer-sdk-${wasmerSdkVersion}-${bashSourceRevision.slice(0, 8)}`;
+	return profileId === base || profileId === `${base}-raw-stdin`;
 }
 
 function snapshotReceipt(
@@ -275,12 +277,12 @@ export function snapshotBashRuntimePreflightProfile(
 		!isVersion(value.wasmerSdkVersion) ||
 		typeof value.wasmerSdkPackageIntegrity !== 'string' ||
 		!/^sha512-[A-Za-z0-9+/]+={0,2}$/u.test(value.wasmerSdkPackageIntegrity) ||
-		value.profileId !==
-			expectedProfileId(
-				value.bashPackageVersion,
-				value.wasmerSdkVersion,
-				value.bashSourceRevision
-			) ||
+		!matchesProfileId(
+			value.profileId,
+			value.bashPackageVersion,
+			value.wasmerSdkVersion,
+			value.bashSourceRevision
+		) ||
 		typeof value.manifestFingerprint !== 'string' ||
 		!/^[a-f0-9]{64}$/u.test(value.manifestFingerprint)
 	) {
@@ -363,12 +365,12 @@ export function requireBashRuntimePreflightPayload(value: unknown): BashRuntimeP
 		!isVersion(value.wasmerSdkVersion) ||
 		typeof value.wasmerSdkPackageIntegrity !== 'string' ||
 		!/^sha512-[A-Za-z0-9+/]+={0,2}$/u.test(value.wasmerSdkPackageIntegrity) ||
-		value.profileId !==
-			expectedProfileId(
-				value.bashPackageVersion,
-				value.wasmerSdkVersion,
-				value.bashSourceRevision
-			) ||
+		!matchesProfileId(
+			value.profileId,
+			value.bashPackageVersion,
+			value.wasmerSdkVersion,
+			value.bashSourceRevision
+		) ||
 		typeof value.manifestFingerprint !== 'string' ||
 		!/^[a-f0-9]{64}$/u.test(value.manifestFingerprint) ||
 		!isByteArray(value.manifestBytes) ||

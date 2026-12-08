@@ -1,24 +1,24 @@
 export const WASM_BASH_RUNTIME_PROFILE = Object.freeze({
-	profileId: 'bash-1.0.25-wasmer-sdk-0.10.0-fc809648',
+	profileId: 'bash-1.0.25-wasmer-sdk-0.10.0-fc809648-raw-stdin',
 	bashPackageVersion: '1.0.25',
 	bashSourceRevision: 'fc8096485478055f4fcf31402004fdd8ff6b72b7',
 	wasmerSdkVersion: '0.10.0',
 	wasmerSdkPackageIntegrity:
 		'sha512-YQ+s5tGag6P/I8kp9BTH+XhjoS9UFvWiZJvnWEEovClHffhYToKhprWr4UJG7wLP7c/2HQpGkF7ZrjoUvKjdmA==',
-	manifestFingerprint: '7feb4bf192c1c38e3e129528a5c038405012a4f09bc170719dfb6174cbb63f61',
+	manifestFingerprint: 'ec0a531fc524f9cd15fd62ac8e6102423643ca7380d308b14580ccda1df56860',
 	manifestReceipt: Object.freeze({
-		bytes: 4800,
-		sha256: '2e1a5b7e6d8c85ff605252a64ea2a9fba2d0dd2d42be1d0247732fcd57c9f8cd'
+		bytes: 4886,
+		sha256: '24c3053c8cd76c9ce4770eb1c13b1616a5cc8658773e37d7309a25a67f48d0d3'
 	}),
 	sdkJavaScriptReceipt: Object.freeze({
-		bytes: 48694,
-		sha256: 'd5e0424d9de8173c0c7bc6a6b704aecde620d3f424050e0e6a079d863a44d58b'
+		bytes: 102800,
+		sha256: '4b650b6e4623306143830fff7855833ae80b72c334caf33e47ae94b69541918a'
 	}),
 	wasmerWasmReceipt: Object.freeze({
-		bytes: 2383903,
-		sha256: 'f592295111f5140a0afd5c5905e31e3ef1c9126df182d1249c86e7d6d4d260da',
-		uncompressedBytes: 6598804,
-		uncompressedSha256: '49a6646209f5ab5e7c737eac33407d87d9a9959ac83e5ecaaab9261b2323589e'
+		bytes: 2923314,
+		sha256: 'f00d440f1338167917b35aa4ff35386337bc93ff8d2be05e5c5ace47f8998f8b',
+		uncompressedBytes: 9246938,
+		uncompressedSha256: '522a8c74c286f6b69256b537a0d3d8a2c17130f4b855ace9605d7434e3414bce'
 	}),
 	webcReceipt: Object.freeze({
 		bytes: 648807,

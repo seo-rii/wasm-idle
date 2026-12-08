@@ -588,21 +588,20 @@ class BashWorkerRuntime implements Sandbox {
 	private async flushPendingInput() {
 		const writer = this.stdinWriter;
 		if (!writer) return;
-		const pending = this.pendingInput.splice(0);
-		for (const input of pending) {
-			await writer.write(new TextEncoder().encode(input));
-			if (this.stdinWriter !== writer) return;
-		}
-		if (this.pendingEof && this.stdinWriter === writer) {
-			this.pendingEof = false;
-			await writer.close();
-			if (this.stdinWriter === writer) {
-				this.stdinWriter = null;
-				try {
-					writer.releaseLock();
-				} catch {
-					// The completed stream may already have released its writer.
-				}
+		const encoder = new TextEncoder();
+		const writes = this.pendingInput
+			.splice(0)
+			.map((input) => writer.write(encoder.encode(input)));
+		const eof = this.pendingEof;
+		this.pendingEof = false;
+		if (eof) writes.push(writer.close());
+		await Promise.all(writes);
+		if (eof && this.stdinWriter === writer) {
+			this.stdinWriter = null;
+			try {
+				writer.releaseLock();
+			} catch {
+				// The completed stream may already have released its writer.
 			}
 		}
 	}
@@ -839,7 +838,9 @@ class BashWorkerRuntime implements Sandbox {
 							args: ['--', '/workspace/' + mountedActivePath, ...programArgs],
 							mount: { '/workspace': mountedFiles },
 							cwd: '/workspace',
-							...(suppliedStdin === undefined ? {} : { stdin: suppliedStdin })
+							...(suppliedStdin === undefined
+								? { rawStdin: true }
+								: { stdin: suppliedStdin })
 						});
 					} finally {
 						try {
@@ -899,9 +900,6 @@ class BashWorkerRuntime implements Sandbox {
 					}
 					this.instance = instance;
 					this.stdinWriter = writer;
-					await this.flushPendingInput();
-					if (!ownsRun()) return;
-
 					const outputController = new AbortController();
 					this.outputController = outputController;
 					const outputPipes: Promise<void>[] = [];
@@ -962,6 +960,7 @@ class BashWorkerRuntime implements Sandbox {
 						throw error;
 					}
 					const outputDone = Promise.allSettled(outputPipes);
+					await this.flushPendingInput();
 					if (!ownsRun()) return;
 					this.instance = null;
 					const result = await instance.wait();
