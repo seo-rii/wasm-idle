@@ -20,6 +20,6 @@ export const bundledGrainProfile = {
 	}
 } as const;
 export const bundledGrainWorkerReceipt = {
-	bytes: 30698,
-	sha256: '8fd1a9c95fbbf52388c5619bf6c4ae703359c065ce41ec64c579de2c942ea2ab'
+	bytes: 30864,
+	sha256: '57403b5084e005bf5bf4d247c22a5a8782378e0b6eb43dd0638959226405dd25'
 } as const;

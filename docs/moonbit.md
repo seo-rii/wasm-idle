@@ -58,7 +58,9 @@ fn main {
 
 The local research runner accepts input after execution starts. On a page controlled by
 the playground service worker, it can read from the terminal without cross-origin isolation.
-It also supports the shared stdin buffer on an isolated page. EOF closes the stream.
+On browsers with JSPI, the local research worker suspends the guest in `read_byte` or
+`read_char` until a terminal message arrives. Isolated pages can use the shared stdin
+buffer on older engines. EOF closes the stream.
 `read_char` uses standard UTF-8 replacement decoding for malformed input.
 `println` uses the upstream `spectest.print_char` ABI. The pinned core documents
 that `eprintln` falls back to stdout on WasmGC; compiler diagnostics use stderr.

@@ -2,11 +2,11 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 /** Share the WASI input adapter with verified standalone workers served as single scripts. */
-export async function withStaticWasiStdin(source) {
+export async function withStaticWasiStdin(source, byteImports = false) {
+	const name = byteImports ? 'createStaticByteStdin' : 'createStaticWasiStdin';
 	const { outputFiles } = await build({
 		stdin: {
-			contents:
-				"import { createStaticWasiStdin } from './runtime-workers/jspi-wasi-stdin.ts'; self.createStaticWasiStdin = createStaticWasiStdin;",
+			contents: `import { ${name} } from './runtime-workers/jspi-wasi-stdin.ts'; self.${name} = ${name};`,
 			resolveDir: fileURLToPath(new URL('./', import.meta.url))
 		},
 		bundle: true,

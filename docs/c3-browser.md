@@ -4,7 +4,7 @@ C3 runs the real C3 0.8.3 compiler and builtin LLVM/LLD linker in a fresh browse
 
 The current program target is `wasm32-unknown-unknown`. Export `fn void main() @wasm("main")`. Only function imports `env.readByte` and `env.writeByte` are supported: read returns one UTF-8 byte or `-1` at EOF, and write consumes its low eight bits. The editor's C3 sample echoes input with this ABI. `std::io`, WASI, program arguments, custom compiler flags, and debugger integration are unavailable in this profile. Other unresolved guest imports are rejected before instantiation.
 
-The bundled standard library is available to the compiler. Each `.c3` workspace file is compiled from its original source; there is no source translation. Source diagnostics retain file, line and column information. Terminal input streams through the shared stdin ring on an isolated page. Without `SharedArrayBuffer`, supply prebuffered stdin or finish terminal input before compilation starts.
+The bundled standard library is available to the compiler. Each `.c3` workspace file is compiled from its original source; there is no source translation. Source diagnostics retain file, line and column information. On browsers with JSPI, the compiled program suspends inside `readByte` until a terminal chunk or EOF arrives from the host. Older browsers can use the shared stdin ring on isolated pages or the controlling service worker.
 
 ## Local assets and acceptance
 

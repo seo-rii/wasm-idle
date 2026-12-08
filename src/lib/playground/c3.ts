@@ -1,3 +1,4 @@
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 import { resolveC3BaseUrl } from '$lib/playground/assets';
 import { StaticWorkerRuntimeSandbox } from '$lib/playground/staticWorkerRuntime';
 import { bundledC3Profile as profile, bundledC3WorkerReceipt } from '$lib/playground/wasmC3Version';
@@ -109,7 +110,11 @@ class C3 extends StaticWorkerRuntimeSandbox {
 			defaultActivePath: 'main.c3',
 			workerLifetime: { mode: 'per-run' },
 			runtimePreflightDelivery: 'transfer-owned',
-			stdin: { mode: 'streaming', sourceHintPattern: /\breadByte\b/u },
+			stdin: {
+				mode: 'streaming',
+				useMessageStdin: supportsJspi,
+				sourceHintPattern: /\breadByte\b/u
+			},
 			inlineVerifiedWorker: true,
 			moduleWorker: true,
 			includeExecutionLimits: true,
