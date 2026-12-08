@@ -415,6 +415,7 @@ export function createShellControl(options: ShellControlOptions) {
 		args: Object.freeze(['--noprofile', '--norc', '-i']),
 		env: Object.freeze({
 			WASM_IDLE_SHELL_CONTROL: '1',
+			WASM_IDLE_SHELL_CONTROL_MAILBOX: '1',
 			INPUTRC: SHELL_INPUTRC,
 			[SHELL_CONTROL_FUNCTION_ENV]: `() ${rcfile(session, languages).match(/__wasm_idle_poll\(\) (\{[\s\S]*?\n\})/)![1]}`
 		})
