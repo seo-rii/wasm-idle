@@ -31,7 +31,11 @@ import {
 	flushQueuedStdin,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
-import { createWasmIdleSharedBuffer, requireSharedArrayBuffer } from '$lib/playground/sharedBuffer';
+import {
+	createWasmIdleSharedBuffer,
+	requireSharedArrayBuffer,
+	type WasmIdleSharedBuffer
+} from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerInputReady, reportWorkerProgress } from '$lib/playground/workerProgress';
 import { WASM_D_COMPILER_PROFILE } from '$lib/playground/wasmDVersion';
@@ -61,7 +65,10 @@ class D extends CompiledLldbSandbox implements Sandbox {
 	protected lldbEntryFunction = '_Dmain';
 	output: any = null;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(1024);
+	private legacyBuffer?: WasmIdleSharedBuffer;
+	get buffer() {
+		return (this.legacyBuffer ??= createWasmIdleSharedBuffer(1024));
+	}
 	pendingInput: string[] = [];
 	begin = 0;
 	elapse = 0;
@@ -254,7 +261,7 @@ class D extends CompiledLldbSandbox implements Sandbox {
 		this.pendingEof = false;
 		this.waitingForInput = false;
 		try {
-			resetBufferedStdin(this.buffer);
+			if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		} catch {
 			// Explicit stdin never consumes the shared terminal buffer.
 		}
@@ -852,7 +859,7 @@ class D extends CompiledLldbSandbox implements Sandbox {
 		this.pendingInput = [];
 		this.waitingForInput = false;
 		this.pendingEof = false;
-		resetBufferedStdin(this.buffer);
+		if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		if (this.activeOperation) {
 			this.terminate();
 			return;

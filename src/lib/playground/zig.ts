@@ -34,7 +34,11 @@ import {
 	flushQueuedStdin,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
-import { createWasmIdleSharedBuffer, requireSharedArrayBuffer } from '$lib/playground/sharedBuffer';
+import {
+	createWasmIdleSharedBuffer,
+	requireSharedArrayBuffer,
+	type WasmIdleSharedBuffer
+} from '$lib/playground/sharedBuffer';
 import { CompiledLldbSandbox } from '$lib/playground/compiledLldb';
 import type { LldbSandboxSession } from '$lib/playground/lldbSession';
 import { ZigDebugValues } from '$lib/playground/zigDebugValues';
@@ -67,7 +71,10 @@ class Zig extends CompiledLldbSandbox implements Sandbox {
 	readonly defaultExecutionLimits = Object.freeze({ maxAssetBytes: 256 * 1024 * 1024 });
 	output: any = null;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(1024);
+	private legacyBuffer?: WasmIdleSharedBuffer;
+	get buffer() {
+		return (this.legacyBuffer ??= createWasmIdleSharedBuffer(1024));
+	}
 	pendingInput: string[] = [];
 	private messageInput = false;
 	begin = 0;
@@ -262,7 +269,7 @@ class Zig extends CompiledLldbSandbox implements Sandbox {
 		this.pendingEof = false;
 		this.waitingForInput = false;
 		try {
-			resetBufferedStdin(this.buffer);
+			if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		} catch {
 			// Explicit stdin never consumes the shared terminal buffer.
 		}
@@ -894,7 +901,7 @@ class Zig extends CompiledLldbSandbox implements Sandbox {
 		this.pendingInput = [];
 		this.waitingForInput = false;
 		this.pendingEof = false;
-		resetBufferedStdin(this.buffer);
+		if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		if (this.activeOperation) {
 			this.terminate();
 			return;

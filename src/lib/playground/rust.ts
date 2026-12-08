@@ -23,7 +23,11 @@ import {
 	flushQueuedStdin,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
-import { createWasmIdleSharedBuffer, requireSharedArrayBuffer } from '$lib/playground/sharedBuffer';
+import {
+	createWasmIdleSharedBuffer,
+	requireSharedArrayBuffer,
+	type WasmIdleSharedBuffer
+} from '$lib/playground/sharedBuffer';
 import {
 	loadVerifiedRustExecutableGraph,
 	type LoadedRustExecutableGraph
@@ -90,7 +94,10 @@ class Rust implements Sandbox {
 	output: any = null;
 	ondebug?: (event: DebugSessionEvent) => void;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(1024);
+	private legacyBuffer?: WasmIdleSharedBuffer;
+	get buffer() {
+		return (this.legacyBuffer ??= createWasmIdleSharedBuffer(1024));
+	}
 	debugBuffer = createWasmIdleSharedBuffer(
 		Int32Array.BYTES_PER_ELEMENT * debugBreakpointBufferInts
 	);
@@ -1189,7 +1196,7 @@ class Rust implements Sandbox {
 		this.waitingForInput = false;
 		this.pendingEof = false;
 		if (this.worker) this.worker.onmessage = null;
-		resetBufferedStdin(this.buffer);
+		if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		new Int32Array(this.debugBuffer).fill(0);
 		if (!this.exit) {
 			await this.terminate();

@@ -19,7 +19,11 @@ import {
 import type { SandboxExecutionOptions } from '$lib/playground/options';
 import { resolveSandboxExecutionArgs } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
-import { createWasmIdleSharedBuffer, requireSharedArrayBuffer } from '$lib/playground/sharedBuffer';
+import {
+	createWasmIdleSharedBuffer,
+	requireSharedArrayBuffer,
+	type WasmIdleSharedBuffer
+} from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerInputReady } from '$lib/playground/workerProgress';
 import {
@@ -54,7 +58,10 @@ class VLang extends CompiledLldbSandbox implements Sandbox {
 	protected lldbEntryFunction = 'main__main';
 	language = 'V';
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(4096);
+	private legacyBuffer?: WasmIdleSharedBuffer;
+	get buffer() {
+		return (this.legacyBuffer ??= createWasmIdleSharedBuffer(4096));
+	}
 	pendingInput: string[] = [];
 	private messageInput = false;
 	begin = 0;
@@ -258,7 +265,7 @@ class VLang extends CompiledLldbSandbox implements Sandbox {
 		this.pendingEof = false;
 		this.waitingForInput = false;
 		try {
-			resetBufferedStdin(this.buffer);
+			if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		} catch {
 			// Explicit stdin never consumes the shared terminal buffer.
 		}
@@ -826,7 +833,7 @@ class VLang extends CompiledLldbSandbox implements Sandbox {
 		this.pendingInput = [];
 		this.waitingForInput = false;
 		this.pendingEof = false;
-		resetBufferedStdin(this.buffer);
+		if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		await new Promise((resolve) => setTimeout(resolve, 200));
 	}
 
