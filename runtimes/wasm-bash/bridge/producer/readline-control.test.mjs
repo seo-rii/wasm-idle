@@ -67,32 +67,28 @@ printf alive
 	assert.equal(result, 'alive');
 });
 
-test('WASI Readline readiness accepts terminal input and retains the bounded idle timeout', async () => {
+function addedFunction(patch, signature) {
+	const lines = patch.split('\n');
+	const start = lines.indexOf('+' + signature);
+	assert(start > 0, 'missing function ' + signature);
+	const end = lines.indexOf('+}', start);
+	assert(end > start);
+	return lines.slice(start - 1, end + 1).map((line) => line.slice(1)).join('\n');
+}
+
+test('WASI Readline polls input with the configured timeout', async () => {
 	const patch = await readFile(new URL('readline-control.patch', here), 'utf8');
-	const branches = [...patch.matchAll(/\+#if defined \(__wasi__\)\n(?:\+.*\n)*?\+#else/g)].filter(
-		([branch]) => /\+  (?:result = select|return \(select)/.test(branch)
-	);
-	assert.equal(branches.length, 2, 'both actual WASI readiness branches must be present');
-	const calls = branches.map(([branch]) =>
-		branch
-			.split('\n')
-			.find((line) => /^\+  (?:result = select|return \(select)/.test(line))
-			.slice(1)
-	);
+	const helper = addedFunction(patch, 'wasm_idle_input_ready (int tty, int usecs)');
+	assert.match(patch, /result = wasm_idle_input_ready \(tty, _keyboard_input_timeout\);/);
+	assert.match(patch, /return \(wasm_idle_input_ready \(tty, _keyboard_input_timeout\) > 0\);/);
 	const fixture = await readFile(new URL('readline-input.fixture.c', here), 'utf8');
 	const directory = await mkdtemp(path.join(tmpdir(), 'bash-readline-input-'));
 	try {
 		const source = path.join(directory, 'input.c');
 		const binary = path.join(directory, 'input');
-		for (const call of calls) {
-			const body = call.includes('result =') ? `int result;\n${call}\nreturn result;` : call;
-			await writeFile(source, fixture.replace('/* READINESS_SOURCE */', body));
-			execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', source, '-o', binary]);
-			assert.equal(
-				execFileSync(binary, { encoding: 'utf8' }),
-				'ready; idle timeout; subsequent input: passed\n'
-			);
-		}
+		await writeFile(source, fixture.replace('/* READINESS_SOURCE */', helper));
+		execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', source, '-o', binary]);
+		execFileSync(binary, { timeout: 2000 });
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}
@@ -135,6 +131,7 @@ test('exact C initialization protects only imported control, and the hook defers
 		await writeFile(
 			source,
 			fixture
+				.replace('/* MAILBOX_SOURCE */', addedFunction(patch, 'wasm_idle_request_pending (const char *path, const char *generation_var)'))
 				.replace('/* POLL_SOURCE */', hook)
 				.replace('/* RESIZE_SOURCE */', resize)
 				.replace('/* INIT_SOURCE */', initialize)
@@ -166,7 +163,10 @@ test('actual WASI Readline gather distinguishes EOF from temporarily empty input
 			binary = path.join(directory, 'input');
 		await writeFile(
 			file,
-			fixture.replace('/* GATHER_SOURCE */', gather).replace('/* KEY_SOURCE */', readKey)
+			fixture
+				.replace('/* READINESS_SOURCE */', addedFunction(patch, 'wasm_idle_input_ready (int tty, int usecs)'))
+				.replace('/* GATHER_SOURCE */', gather)
+				.replace('/* KEY_SOURCE */', readKey)
 		);
 		// The pinned upstream key loop intentionally assigns inside a condition.
 		execFileSync('cc', [

@@ -1,13 +1,13 @@
 /* Compile the exact patched Readline gather function against real pipes.
-   Only its input queue and the WASIX select exception-set restriction are
-   modeled here; the readiness, ioctl, nonblocking read and EOF are real. */
+   The fixture models the input queue and a readiness race. The pipe, poll,
+   ioctl, nonblocking read and EOF are real. */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/ioctl.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -45,14 +45,12 @@ static int rl_clear_pending_input(void) { rl_pending_input = 0; return 0; }
 static int _rl_next_macro_key(void) { return 0; }
 static int event_hook(void) { hook_calls++; return 0; }
 static int (*rl_event_hook)(void) = event_hook;
-static int wasi_select(int nfds, fd_set *reads, fd_set *writes,
-                       fd_set *exceptions, struct timeval *timeout) {
-  if (exceptions) { errno = ENOSYS; return -1; }
-  if (force_readiness) return 1; /* Another reader may consume ready data. */
-  return select(nfds, reads, writes, exceptions, timeout);
+static int test_poll(struct pollfd *fds, nfds_t n, int timeout) {
+  if (force_readiness) { fds[0].revents = POLLIN; return 1; }
+  return poll(fds, n, timeout);
 }
-#define select wasi_select
-
+#define poll test_poll
+/* READINESS_SOURCE */
 /* GATHER_SOURCE */
 /* KEY_SOURCE */
 

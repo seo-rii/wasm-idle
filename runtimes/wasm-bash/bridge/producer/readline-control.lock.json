@@ -10,8 +10,8 @@
 	"sourceRevision": "fc8096485478055f4fcf31402004fdd8ff6b72b7",
 	"patch": {
 		"path": "readline-control.patch",
-		"bytes": 18638,
-		"sha256": "7703eee03d2649e15a04166cc993c65afc5754ed13f505a06e518a85388a9828"
+		"bytes": 21253,
+		"sha256": "951c01a1ec41a3b3cef3afa152f05d95d6cfdfd176031557b8f19a2cf91a759a"
 	},
 	"files": {
 		"bashline.c": {
@@ -20,8 +20,8 @@
 				"sha256": "a4c59b4484c3e056b9ccca7f7cddd016e9f12697f717ff27c3a7052c8566b4d9"
 			},
 			"patched": {
-				"bytes": 134409,
-				"sha256": "a470fd6b4c4dffcd3483bc7910f338ef55ff2ed86da491e04f5ce392f5159331"
+				"bytes": 136337,
+				"sha256": "312af8eb1e79f6ff8548ecac779d5f471cdd796d264476b167cca52dff7b1b18"
 			}
 		},
 		"builtins/common.h": {
@@ -50,8 +50,8 @@
 				"sha256": "1bc7cd66a233a92ca62819280ae5ba5503a0b48381c80619d501ca1a1d3413a1"
 			},
 			"patched": {
-				"bytes": 17801,
-				"sha256": "24533cd23f0846c3dd9671f112c9c09509ad37f39b470ade2b36ad6702232f2a"
+				"bytes": 18313,
+				"sha256": "d715c3665192b4294f34f1aa024e98cb82d5f84e92ae268cdb5d3f865837f566"
 			}
 		},
 		"lib/readline/readline.c": {
@@ -87,7 +87,7 @@
 		"exceptionSet": false,
 		"readReadiness": true,
 		"idleTimeout": "existing Readline keyboard timeout",
-		"reason": "pinned WASIX pselect rejects nonempty exceptfds with ENOSYS",
+		"reason": "WASIX select clamps positive subsecond waits to 1 ns; poll preserves the timeout in milliseconds",
 		"paths": [
 			"rl_gather_tyi",
 			"_rl_input_available"
@@ -102,5 +102,8 @@
 		"osc": 6973,
 		"prompt": "P",
 		"resize": "R followed by previous Readline row"
+	},
+	"mailboxControlEnvironment": {
+		"WASM_IDLE_SHELL_CONTROL_MAILBOX": "1"
 	}
 }

@@ -214,11 +214,11 @@ intermediate directories and must keep its original nightly/lockfile pins.
 
 ## Opt-in primary Readline workspace control
 
-The WASI Readline input-gathering and queued-input checks omit exception sets: the pinned
-WASIX libc rejects any nonempty exception set with `ENOSYS` before polling input.
-The read descriptor and existing keyboard timeout remain in place, so terminal
-input and bounded idle callbacks both keep working. A native pipe fixture checks
-ready input, the idle timeout, and subsequent input using both actual patched calls.
+On WASI targets both Readline input-gathering and typeahead use `poll(POLLIN)`.
+The pinned WASIX libc's `select` converts a positive subsecond timeout to
+1 ns. Passing milliseconds to `poll` preserves the normal 100 ms prompt wait
+and wakes immediately for input or EOF. The native pipe fixture also checks
+zero-time probes and rounds positive partial milliseconds up.
 When a WASIX pipe becomes readable with zero buffered bytes, input gathering uses
 the existing nonblocking read path to distinguish actual EOF from `EAGAIN`.
 This lets Bash handle continuation syntax errors and return from `read -e` normally
@@ -242,6 +242,11 @@ export attribute, so commands do not inherit the host control body. Functions
 without Bash's imported attribute remain unchanged; an ordinary rcfile may still
 define the fixed function as readonly. There is no environment bootstrap eval or
 special parser for the function body.
+
+The website sets `WASM_IDLE_SHELL_CONTROL_MAILBOX=1` to check the control
+and resize generations before evaluating the Bash function. This avoids WASIX
+stack checkpoints at an idle prompt. The function still validates each new
+request and owns its acknowledgement. Legacy callbacks run on every idle tick.
 
 The callback runs at real primary Readline idle boundaries. It defers while a
 foreground command, `read -e`, heredoc, secondary prompt, search, completion,

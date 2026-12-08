@@ -203,6 +203,56 @@ describe('browser test asset preparation', () => {
 		expect(fetchImpl).not.toHaveBeenCalled();
 	});
 
+	it('installs the tracked shell files by receipt and uses website paths for a container mirror', async () => {
+		vi.stubEnv('WASM_IDLE_TEST_ASSET_BASE_URL', '');
+		const root = await mkdtemp(path.join(os.tmpdir(), 'wasm-idle-shell-fixture-'));
+		temporaryDirectories.push(root);
+		const manifestPath = path.join(root, 'manifest.json');
+		const staticDir = path.join(root, 'static');
+		const source = 'artifacts/container-bash/readline-control/page-config.json';
+		const target = 'container-app/page-config.json';
+		const bytes = await readFile(source);
+		const asset = {
+			group: 'container',
+			source,
+			target,
+			size: bytes.length,
+			sha256: createHash('sha256').update(bytes).digest('hex')
+		};
+		const manifest = {
+			format: 'wasm-idle-browser-test-assets-v1',
+			defaultBaseUrl: 'https://assets.example.test/',
+			assets: [asset]
+		};
+		await writeFile(manifestPath, JSON.stringify(manifest));
+		const fetchImpl = vi.fn<typeof fetch>(async () => new Response(bytes));
+		const options = { groups: ['container'], manifestPath, staticDir, fetchImpl };
+		await expect(prepareBrowserTestAssets(options)).resolves.toMatchObject({
+			copied: 1,
+			reused: 0,
+			downloaded: 0
+		});
+		expect(await readFile(path.join(staticDir, target))).toEqual(bytes);
+		await expect(prepareBrowserTestAssets(options)).resolves.toMatchObject({ reused: 1 });
+		expect(fetchImpl).not.toHaveBeenCalled();
+
+		await rm(path.join(staticDir, target));
+		await prepareBrowserTestAssets({
+			...options,
+			baseUrl: 'https://mirror.example.test/site/'
+		});
+		expect(String(fetchImpl.mock.calls[0][0])).toBe(
+			`https://mirror.example.test/site/${target}`
+		);
+		asset.sha256 = '0'.repeat(64);
+		await writeFile(manifestPath, JSON.stringify(manifest));
+		await expect(prepareBrowserTestAssets(options)).rejects.toThrow(
+			'failed receipt validation'
+		);
+		expect(await readFile(path.join(staticDir, target))).toEqual(bytes);
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+	});
+
 	it('pins the complete container runtime graph to the committed website release', async () => {
 		const manifest = JSON.parse(await readFile('scripts/browser-test-assets.v1.json', 'utf8'));
 		const source = ts.createSourceFile(
@@ -240,18 +290,22 @@ describe('browser test asset preparation', () => {
 		);
 		const sourcePaths = new Map<string, string>();
 		for (const asset of assets) {
-			const match =
-				/^([a-f0-9]{40})\/((?:container-app|artifacts\/container-bash\/readline-control)\/[a-zA-Z0-9./-]+)$/u.exec(
-					asset.source
+			if (asset.source.startsWith('artifacts/')) {
+				expect(asset.source).toMatch(
+					/^artifacts\/container-bash\/readline-control\/(?:bash\.webc\.bin|distribution\.json|page-config\.json)$/u
 				);
-			expect(match).toBeTruthy();
-			const sourcePath = match![2];
-			expect(sourcePath.split('/')).not.toContain('..');
-			sourcePaths.set(asset.target, sourcePath);
-			if (sourcePath.startsWith('artifacts/')) {
-				const bundled = await readFile(sourcePath);
+				const bundled = await readFile(asset.source);
 				expect(bundled.length).toBe(asset.size);
 				expect(hash(bundled)).toBe(asset.sha256);
+				sourcePaths.set(asset.target, asset.source);
+			} else {
+				const match = /^[a-f0-9]{40}\/(container-app\/[a-zA-Z0-9./-]+)$/u.exec(
+					asset.source
+				);
+				expect(match).toBeTruthy();
+				const sourcePath = match![1];
+				expect(sourcePath.split('/')).not.toContain('..');
+				sourcePaths.set(asset.target, sourcePath);
 			}
 		}
 

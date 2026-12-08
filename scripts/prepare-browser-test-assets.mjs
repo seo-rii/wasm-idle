@@ -19,6 +19,11 @@ const DEFAULT_SCALA_ASSET_DIR = path.join(REPO_ROOT, 'runtimes/wasm-scala/assets
 const DEFAULT_SCALA_LOCK_PATH = path.join(REPO_ROOT, 'runtimes/wasm-scala/assets.lock.json');
 const DEFAULT_STATIC_DIR = path.join(REPO_ROOT, 'static');
 const DEFAULT_CACHE_DIR = path.join(REPO_ROOT, '.cache', 'browser-test-assets');
+const CHECKOUT_SHELL_ASSETS = new Set(
+	['bash.webc.bin', 'distribution.json', 'page-config.json'].map(
+		(name) => `artifacts/container-bash/readline-control/${name}`
+	)
+);
 const ASSET_GROUPS = [
 	'container',
 	'clang',
@@ -365,10 +370,26 @@ export async function prepareBrowserTestAssets({
 		);
 		const mirrorContainer =
 			group === 'container' && (baseUrl || process.env.WASM_IDLE_TEST_ASSET_BASE_URL);
-		// A container mirror serves the assembled website paths, including immutable host objects.
-		const directAssets = assets
-			.filter((asset) => !asset.decoded)
-			.map((asset) => (mirrorContainer ? { ...asset, source: asset.target } : asset));
+		const directAssets = [];
+		for (const asset of assets.filter((asset) => !asset.decoded)) {
+			if (
+				group === 'container' &&
+				!mirrorContainer &&
+				CHECKOUT_SHELL_ASSETS.has(asset.source)
+			) {
+				const result = await installAssets([asset], inputRoot, groupBaseUrl, {
+					bypassCookie: '',
+					fetchImpl: async () =>
+						new Response(await readFile(path.join(REPO_ROOT, asset.source))),
+					timeoutMs
+				});
+				copied += result.downloaded;
+				reused += result.reused;
+			} else {
+				// A container mirror serves the assembled website paths.
+				directAssets.push(mirrorContainer ? { ...asset, source: asset.target } : asset);
+			}
+		}
 		const result = await installAssets(directAssets, inputRoot, groupBaseUrl, {
 			bypassCookie,
 			fetchImpl,
