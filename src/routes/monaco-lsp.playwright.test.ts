@@ -1616,7 +1616,7 @@ async function pinnedContainerWorkerUrls(browserUrl: string): Promise<Set<string
 	if (!/^[a-f0-9]{64}$/u.test(release.hostHash))
 		throw new Error('Invalid fixed Container host identity');
 	const host = new URL(`container-app/host/${release.hostHash}/`, browserUrl);
-	return new Set(
+	const workers = new Set(
 		(['sdkWorkerUrl', 'liveWorkerUrl', 'clangWorkerUrl'] as const).map((key) => {
 			const url = new URL(release.config[key], host);
 			if (url.origin !== host.origin || !url.href.startsWith(host.href))
@@ -1624,6 +1624,8 @@ async function pinnedContainerWorkerUrls(browserUrl: string): Promise<Set<string
 			return url.href;
 		})
 	);
+	workers.add(new URL(`wasix-shell-thread-${release.hostHash}.mjs`, browserUrl).href);
+	return workers;
 }
 
 async function runLspCase(
@@ -2241,18 +2243,21 @@ describe('Monaco LSP browser integration', () => {
 	it('recognizes only exact same-origin release-pinned Container background workers', async () => {
 		const root = 'https://preview.example/wasm-idle/';
 		const workers = await pinnedContainerWorkerUrls(root);
-		expect(workers.size).toBe(3);
+		const sdkWorker = [...workers].find((url) => url.endsWith('/sdk/worker.mjs'));
+		const hash = sdkWorker?.match(/\/host\/([a-f0-9]{64})\/sdk\/worker\.mjs$/u)?.[1];
+		if (!hash) throw new Error('Missing release-pinned SDK worker');
+		expect(workers).toEqual(
+			new Set([
+				new URL(`container-app/host/${hash}/sdk/worker.mjs`, root).href,
+				new URL(`container-app/host/${hash}/live-worker.mjs`, root).href,
+				new URL(`container-app/host/${hash}/clang-worker.mjs`, root).href,
+				new URL(`wasix-shell-thread-${hash}.mjs`, root).href
+			])
+		);
 		for (const worker of workers) {
-			const url = new URL(worker);
-			expect(url.origin).toBe(new URL(root).origin);
-			expect(url.pathname).toMatch(
-				/^\/wasm-idle\/container-app\/host\/[a-f0-9]{64}\/(?:sdk\/worker|live-worker|clang-worker)\.mjs$/u
-			);
 			expect(workers.has(worker.replace('preview.example', 'other.example'))).toBe(false);
 			expect(workers.has(`${worker}?untrusted=1`)).toBe(false);
-			expect(
-				workers.has(worker.replace(/\/host\/[^/]+\//u, `/host/${'0'.repeat(64)}/`))
-			).toBe(false);
+			expect(workers.has(worker.replace(hash, '0'.repeat(64)))).toBe(false);
 		}
 		const host = new URL('.', [...workers][0]);
 		expect(workers.has(new URL('untrusted-worker.mjs', host).href)).toBe(false);
