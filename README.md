@@ -41,6 +41,10 @@ pnpm install
 pnpm dev
 ```
 
+When importing the published `wasm-idle` package in a Vite 8 app, set
+`optimizeDeps: { exclude: ['wasm-idle'] }` in the Vite configuration so its worker
+imports go through Vite's worker transform during development.
+
 The default demo document at `http://localhost:5173/wasm-idle/` is served without COOP or COEP.
 On JSPI-capable browsers, the C family, COBOL, D, V, Zig, TinyGo, Python, Hy, C3, Nim, Grain, Fortran (f2c),
 Go, Java, Lua, Fennel, Ruby, GolfScript, R, Lean 4, raw Wasm and the bundled WASI interpreters (including Wren)
@@ -64,10 +68,10 @@ JavaScript prompt callbacks, native Python file descriptors and static language 
 read from a blocking byte stream. Scala.js reads successive chunks through its Reader. C#, F#
 and VB.NET run in a single-threaded Mono worker with live Console input and output.
 
-In Chromium, programs in 24 static language workers printed a prompt and read input sent after
+In Chromium, programs in 25 public static language workers read input sent after
 execution started on a page without cross-origin isolation. The verified languages were AWK,
 BQN, C3, ClojureScript, Common Lisp, Coq, Dart, Forth, Gleam, Grain, J, Janet, Julia, LFortran,
-Nim, PARI/GP, Pascal, Perl, Picat, Prolog, ReScript, Smalltalk, Tcl and Verilog.
+Lean 4, Nim, PARI/GP, Pascal, Perl, Picat, Prolog, ReScript, Smalltalk, Tcl and Verilog.
 
 Clangd reads the per-file arguments and working directories in the workspace’s
 `compile_commands.json`. When no matching entry exists, it uses the editor’s compiler settings.
