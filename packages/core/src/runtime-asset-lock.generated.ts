@@ -190,7 +190,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-debug/debug/wamr-debug.wasm.gz": {"sha256":"71b8fb4e1aa1927d0e6bb2654950b6e1c89bf20d005b48b97c73b20a6397116b","bytes":100559,"encoding":"gzip","mediaType":"application/wasm","uncompressedSha256":"a1a128771b8fb352725e9b5120bc7448e6cc639b66275c2fa2ef49bd212185e1","uncompressedBytes":278960},
 		"wasm-debug/debug/wamr-debug.worker.mjs": {"sha256":"b02f409a57667da4edf2562fddc1101527bd2ccd6885133c178188e09d2413b8","bytes":111543,"mediaType":"text/javascript"},
 		"wasm-debug/runtime-manifest.v2.json": {"sha256":"78e65afcf84ed709c6d166f4ef55bf34e5e3b10c61155a3484547cb8b27bd3a1","bytes":2853,"mediaType":"application/json"},
-		"wasm-dotnet/browser-execution.js": {"sha256":"b202e668e327b0e286aa4da80f680a2976886642bb23a821c2f034deb7026196","bytes":1305,"mediaType":"text/javascript"},
+		"wasm-dotnet/browser-execution.js": {"sha256":"2feb5bfcaa988af23e7027f1a9798d909e5b68783fbc184e5a2a033d1a397005","bytes":1345,"mediaType":"text/javascript"},
 		"wasm-dotnet/compiler.js": {"sha256":"251908cee4383d34ff1f0ce088e80e831775da89409d057cfc4fbfa0a51d641b","bytes":11053,"mediaType":"text/javascript"},
 		"wasm-dotnet/debug-agent.js": {"sha256":"2243c4738dfa473982e89007ce60ed4074c5830ba6b4aca3c0ef87b892f6016d","bytes":1893,"mediaType":"text/javascript"},
 		"wasm-dotnet/index.js": {"sha256":"eead9d013c87d97162d61566309150dd9e165f0c5c11ebde00e3c07cb60620c6","bytes":693,"mediaType":"text/javascript"},
