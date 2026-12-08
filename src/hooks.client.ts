@@ -1,5 +1,4 @@
 import { asset, resolve } from '$app/paths';
-import type { ClientInit } from '@sveltejs/kit';
 
 function reloadIsolatedDocument() {
 	if (new URL(window.location.href).searchParams.get('isolated') !== '1') return;
@@ -15,7 +14,7 @@ function reloadIsolatedDocument() {
 	}
 }
 
-export const init: ClientInit = async () => {
+export async function init() {
 	const container = navigator.serviceWorker;
 	if (!container) return;
 	const workerPath = `${asset('worker.js')}?build=${encodeURIComponent(__WASM_IDLE_BUILD__.builtAt)}`;
@@ -43,4 +42,4 @@ export const init: ClientInit = async () => {
 		if (container.controller) finish();
 		void registration.catch(finish);
 	});
-};
+}
