@@ -142,6 +142,7 @@ export default class ArtifactRuntime extends Runtime {
 		this.beginTrace(debugMode === 'trace');
 		this.debugBreakpoints = new Set(debugMode === 'trace' ? breakpoints : []);
 		this.debugPauseOnEntry = debugMode === 'trace' && pauseOnEntry;
+		this.debugCommands = debugMode === 'trace' ? options.debugCommands : undefined;
 		this.debugBuffer = debugBuffer;
 		this.debugInterruptBuffer = interruptBuffer;
 		this.debugWatchBuffer = watchBuffer;

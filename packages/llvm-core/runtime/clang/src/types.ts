@@ -5,7 +5,7 @@ export type { ProgressSink };
 export type { CompilerDiagnostic, CompilerDiagnosticSeverity } from './compiler-diagnostics.js';
 
 export type DebugCommand = 'continue' | 'stepInto' | 'nextLine' | 'stepOut';
-export type DebugPauseReason = 'breakpoint' | 'entry' | 'step' | 'nextLine' | 'stepOut';
+export type DebugPauseReason = 'breakpoint' | 'entry' | 'pause' | 'step' | 'nextLine' | 'stepOut';
 export type DebugVariableKind = 'number' | 'bool' | 'array' | 'text';
 export type DebugArrayElementKind = 'int' | 'float' | 'double' | 'bool' | 'char';
 export type SupportedClangLanguage = 'C' | 'CPP';
@@ -164,27 +164,7 @@ export interface BrowserClangCompilerResult {
 	artifact?: BrowserClangArtifact;
 }
 
-export interface BrowserExecutionOptions {
-	maxWasmMemoryBytes?: number;
-	args?: string[];
-	programName?: string;
-	env?: Record<string, string>;
-	stdin?: () => string | Uint8Array | ArrayBuffer | null;
-	stdout?: (chunk: string) => void;
-	stderr?: (chunk: string) => void;
-	files?: Array<{ path: string; contents: string | Uint8Array | ArrayBuffer }>;
-	extraImports?:
-		| WebAssembly.Imports
-		| ((
-				context: import('./browser-execution.js').BrowserExecutionImportContext
-		  ) => WebAssembly.Imports | Promise<WebAssembly.Imports>);
-}
-
-export interface BrowserExecutionResult {
-	exitCode: number | null;
-	stdout: string;
-	stderr: string;
-}
+export type { BrowserExecutionOptions, BrowserExecutionResult } from './browser-execution.js';
 
 export interface BrowserClangCompiler {
 	compile: (request: BrowserClangCompileRequest) => Promise<BrowserClangCompilerResult>;
@@ -196,6 +176,8 @@ export type BrowserClangCompilerFactory = (
 
 export interface BrowserClangRuntimeOptions {
 	stdin?: () => string;
+	/** Guest-only input for JSPI. Compiler tools keep their own synchronous MemFS device. */
+	stdinAsync?: import('./execution-input.js').ReadExecutionInput;
 	stdout?: (chunk: string) => void;
 	progress?: (value: number) => void;
 	signal?: AbortSignal;
@@ -237,6 +219,7 @@ export interface BrowserClangRuntimeRunOptions {
 	debug?: boolean;
 	breakpoints?: number[];
 	pauseOnEntry?: boolean;
+	debugCommands?: import('./debug/trace-commands.js').BrowserClangTraceCommands;
 	debugBuffer?: Int32Array;
 	interruptBuffer?: Uint8Array;
 	watchBuffer?: Int32Array;

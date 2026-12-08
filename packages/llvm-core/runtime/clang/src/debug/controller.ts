@@ -1,4 +1,5 @@
 import type { DebugCommand, BrowserClangRuntimeRunOptions } from '../types.js';
+import { BrowserClangTraceCommands } from './trace-commands.js';
 import {
 	bufferedSequence,
 	flushQueuedStdin,
@@ -14,6 +15,8 @@ const BREAKPOINT_COUNT_INDEX = 3;
 const FIRST_BREAKPOINT_INDEX = 4;
 
 export interface CreateBrowserClangDebugControllerOptions {
+	/** Defaults to shared buffers on the standalone controller and JSPI on a supported debug driver. */
+	transport?: 'shared' | 'jspi';
 	breakpointBufferInts?: number;
 	watchBufferBytes?: number;
 	breakpoints?: number[];
@@ -24,6 +27,7 @@ export type BrowserClangDebugRuntimeOptions = Pick<
 	| 'debug'
 	| 'breakpoints'
 	| 'pauseOnEntry'
+	| 'debugCommands'
 	| 'debugBuffer'
 	| 'interruptBuffer'
 	| 'watchBuffer'
@@ -31,6 +35,7 @@ export type BrowserClangDebugRuntimeOptions = Pick<
 >;
 
 export class BrowserClangDebugController {
+	private commands?: BrowserClangTraceCommands;
 	readonly debugBuffer: Int32Array;
 	readonly watchBuffer: Int32Array;
 	readonly watchResultBuffer: Int32Array;
@@ -49,16 +54,19 @@ export class BrowserClangDebugController {
 			) * Int32Array.BYTES_PER_ELEMENT
 		);
 
+		this.commands = options.transport === 'jspi' ? new BrowserClangTraceCommands() : undefined;
+		const Buffer = this.commands ? ArrayBuffer : SharedArrayBuffer;
 		this.debugBuffer = new Int32Array(
-			new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * breakpointBufferInts)
+			new Buffer(Int32Array.BYTES_PER_ELEMENT * breakpointBufferInts)
 		);
-		this.watchBuffer = new Int32Array(new SharedArrayBuffer(watchBufferBytes));
-		this.watchResultBuffer = new Int32Array(new SharedArrayBuffer(watchBufferBytes));
-		this.interruptBuffer = new Uint8Array(new SharedArrayBuffer(1));
+		this.watchBuffer = new Int32Array(new Buffer(watchBufferBytes));
+		this.watchResultBuffer = new Int32Array(new Buffer(watchBufferBytes));
+		this.interruptBuffer = new Uint8Array(new Buffer(1));
 		this.setBreakpoints(options.breakpoints || []);
 	}
 
 	get breakpoints() {
+		if (this.commands) return [...this.commands.breakpoints];
 		const count = Math.max(0, Atomics.load(this.debugBuffer, BREAKPOINT_COUNT_INDEX));
 		return Array.from({ length: count }, (_, index) =>
 			Atomics.load(this.debugBuffer, FIRST_BREAKPOINT_INDEX + index)
@@ -77,6 +85,10 @@ export class BrowserClangDebugController {
 		const next = [...new Set(lines.filter((line) => Number.isInteger(line) && line > 0))]
 			.sort((left, right) => left - right)
 			.slice(0, Math.max(0, this.debugBuffer.length - FIRST_BREAKPOINT_INDEX));
+		if (this.commands) {
+			this.commands.setBreakpoints(next);
+			return;
+		}
 		for (let index = FIRST_BREAKPOINT_INDEX; index < this.debugBuffer.length; index += 1) {
 			Atomics.store(this.debugBuffer, index, next[index - FIRST_BREAKPOINT_INDEX] || 0);
 		}
@@ -85,6 +97,7 @@ export class BrowserClangDebugController {
 	}
 
 	dispatch(command: DebugCommand) {
+		if (this.commands) return this.commands.dispatch(command);
 		this.notify(
 			command === 'stepInto' ? 2 : command === 'nextLine' ? 3 : command === 'stepOut' ? 4 : 1
 		);
@@ -107,6 +120,7 @@ export class BrowserClangDebugController {
 	}
 
 	async evaluate(expression: string, timeoutMs = 5000) {
+		if (this.commands) return this.commands.evaluate(expression);
 		resetBufferedStdin(this.watchResultBuffer);
 		const previousSequence = bufferedSequence(this.watchResultBuffer);
 		flushQueuedStdin([expression], this.watchBuffer);
@@ -121,11 +135,16 @@ export class BrowserClangDebugController {
 	}
 
 	interrupt() {
+		if (this.commands) return this.commands.interrupt();
 		this.interruptBuffer[0] = 2;
 		this.notify();
 	}
 
 	clear() {
+		if (this.commands) {
+			this.commands.interrupt();
+			this.commands = new BrowserClangTraceCommands();
+		}
 		this.interruptBuffer[0] = 0;
 		resetBufferedStdin(this.watchBuffer);
 		resetBufferedStdin(this.watchResultBuffer);
@@ -135,6 +154,17 @@ export class BrowserClangDebugController {
 	createRuntimeRunOptions(
 		options: Pick<BrowserClangRuntimeRunOptions, 'breakpoints' | 'pauseOnEntry'> = {}
 	): BrowserClangDebugRuntimeOptions {
+		if (this.commands) {
+			const lines = options.breakpoints ?? this.breakpoints;
+			this.commands = new BrowserClangTraceCommands();
+			this.setBreakpoints(lines);
+			return {
+				debug: true,
+				breakpoints: this.breakpoints,
+				pauseOnEntry: !!options.pauseOnEntry,
+				debugCommands: this.commands
+			};
+		}
 		if (options.breakpoints) {
 			this.setBreakpoints(options.breakpoints);
 		}

@@ -120,3 +120,7 @@ export default defaultFactory;
 export { default as ExperimentalIncrementalClangRuntime } from './incremental-runtime.js';
 export type { ExperimentalIncrementalClangRuntimeOptions } from './incremental-runtime.js';
 export type { IncrementalCompilationOptions } from './incremental-compilation.js';
+
+export { BrowserClangTraceCommands } from './debug/trace-commands.js';
+
+export { supportsJspi } from './jspi.js';

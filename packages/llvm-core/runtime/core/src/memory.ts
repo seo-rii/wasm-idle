@@ -77,14 +77,12 @@ export default class Memory {
 	}
 
 	write(o: number, buf: ArrayBufferLike | string | Uint8Array) {
-		if (buf instanceof ArrayBuffer) return this.writeUint8(o, new Uint8Array(buf));
-		if (buf instanceof SharedArrayBuffer) return this.writeUint8(o, new Uint8Array(buf));
 		if (typeof buf === 'string') {
 			// Byte strings store the low byte of each UTF-16 code unit.
 			const dest = new Uint8Array(this.buffer, o, buf.length);
 			for (let i = 0; i < buf.length; i++) dest[i] = buf.charCodeAt(i);
 			return dest.length;
 		}
-		return this.writeUint8(o, buf);
+		return this.writeUint8(o, buf instanceof Uint8Array ? buf : new Uint8Array(buf));
 	}
 }

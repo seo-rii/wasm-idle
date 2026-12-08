@@ -33,7 +33,8 @@ describe('BrowserClangDebugDriver', () => {
 	it('wraps runtime debug execution with shared control buffers', async () => {
 		const driver = await createBrowserClangDebugDriver({
 			runtimeBaseUrl: 'https://cdn.example.com/pkg/runtime/',
-			breakpoints: [4]
+			breakpoints: [4],
+			transport: 'shared'
 		});
 
 		await driver.run({
@@ -67,5 +68,20 @@ describe('BrowserClangDebugDriver', () => {
 				})
 			}
 		]);
+	});
+	it('runs with a same-thread command channel without allocating shared memory', async () => {
+		const driver = await createBrowserClangDebugDriver({
+			runtimeBaseUrl: 'https://cdn.example.com/pkg/runtime/',
+			transport: 'jspi'
+		});
+		expect(driver.controller.debugBuffer.buffer).toBeInstanceOf(ArrayBuffer);
+		await driver.run({ code: '', breakpoints: [9], pauseOnEntry: true });
+		const { debugCommands } = runtimeState.runCalls[0]
+			.options as import('../src/types.js').BrowserClangRuntimeRunOptions;
+		expect(debugCommands?.breakpoints.has(9)).toBe(true);
+		const paused = debugCommands!.waitForResume((expression) => expression.toUpperCase());
+		expect(await driver.evaluate('x')).toBe('X');
+		driver.nextLine();
+		expect(await paused).toBe('nextLine');
 	});
 });

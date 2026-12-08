@@ -6,9 +6,12 @@ import {
 	Inode,
 	PreopenDirectory,
 	WASI,
+	WASIProcExit,
 	wasi
 } from '@bjorn3/browser_wasi_shim';
 
+import { getJspi, suspendingWasiImports } from './jspi.js';
+import { BufferedExecutionInput, type ReadExecutionInput } from './execution-input.js';
 import type { BrowserClangArtifact } from './types.js';
 import { RuntimeConfigurationError } from '@wasm-idle/core';
 import { assertWasmMemoryLimit, resolveWasmMemoryLimit } from './memory-limit.js';
@@ -25,7 +28,8 @@ export interface BrowserExecutionOptions {
 	args?: string[];
 	programName?: string;
 	env?: Record<string, string>;
-	stdin?: () => string | Uint8Array | ArrayBuffer | null;
+	/** Interactive callbacks may return a Promise in engines with JSPI. null signals EOF. */
+	stdin?: ReadExecutionInput;
 	stdout?: (chunk: string) => void;
 	stderr?: (chunk: string) => void;
 	files?: Array<{ path: string; contents: string | Uint8Array | ArrayBuffer }>;
@@ -121,35 +125,9 @@ export class CaptureFd extends Fd {
 	}
 }
 
-class BufferedExecutionInput {
-	private currentChunk = new Uint8Array(0);
-	private currentOffset = 0;
-	private readonly readInput: BrowserExecutionOptions['stdin'];
-
-	constructor(readInput: BrowserExecutionOptions['stdin']) {
-		this.readInput = readInput;
-	}
-
-	read(size: number) {
-		if (size === 0) return new Uint8Array(0);
-		while (this.currentOffset >= this.currentChunk.length) {
-			const nextChunk = this.readInput?.();
-			if (nextChunk == null) {
-				return new Uint8Array(0);
-			}
-			this.currentChunk = toStandaloneBytes(nextChunk);
-			this.currentOffset = 0;
-			if (this.currentChunk.byteLength === 0) continue;
-		}
-		const data = this.currentChunk.slice(this.currentOffset, this.currentOffset + size);
-		this.currentOffset += data.byteLength;
-		return data;
-	}
-}
-
 class StdinFd extends Fd {
 	ino = Inode.issue_ino();
-	private readonly source: BufferedExecutionInput;
+	readonly source: BufferedExecutionInput;
 
 	constructor(source: BufferedExecutionInput) {
 		super();
@@ -173,10 +151,8 @@ class StdinFd extends Fd {
 	}
 
 	fd_read(size: number) {
-		return {
-			ret: wasi.ERRNO_SUCCESS,
-			data: this.source.read(size)
-		};
+		const data = this.source.read(size, false);
+		return { ret: wasi.ERRNO_SUCCESS, data };
 	}
 }
 
@@ -326,20 +302,30 @@ export async function executeBrowserClangArtifact(
 		typeof options.extraImports === 'function'
 			? await options.extraImports({ host, module, instance: instanceRef })
 			: options.extraImports || {};
+	const stdin = host.fds[0] as StdinFd;
+	const jspi = stdin instanceof StdinFd && options.stdin ? getJspi() : undefined;
+	const imports = jspi
+		? suspendingWasiImports(jspi, wasiInstance, stdin, stdin.source)
+		: wasiInstance.wasiImport;
 	const instance = await WebAssembly.instantiate(module, {
 		...extraImports,
-		wasi_unstable: wasiInstance.wasiImport,
-		wasi_snapshot_preview1: wasiInstance.wasiImport
+		wasi_unstable: imports,
+		wasi_snapshot_preview1: imports
 	});
 	instanceRef.current = instance;
-	const exitCode = wasiInstance.start(
-		instance as unknown as {
-			exports: {
-				memory: WebAssembly.Memory;
-				_start: () => unknown;
-			};
+	const guest = instance as unknown as Parameters<WASI['start']>[0];
+	let exitCode = 0;
+	if (jspi) {
+		wasiInstance.inst = guest;
+		try {
+			await jspi.promising(guest.exports._start)();
+		} catch (error) {
+			if (!(error instanceof WASIProcExit)) throw error;
+			exitCode = error.code;
 		}
-	);
+	} else {
+		exitCode = wasiInstance.start(guest);
+	}
 	return {
 		exitCode,
 		stdout: host.stdout.getText(),

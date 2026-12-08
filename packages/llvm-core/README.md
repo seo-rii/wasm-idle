@@ -17,6 +17,13 @@ const compiler = await createClangCompiler({
 });
 ```
 
+When executing a linked artifact, pass a `stdin` callback to `executeBrowserClangArtifact`.
+The callback can return a string, bytes, or `null` for EOF. On an engine with WebAssembly JSPI,
+it can also return a Promise, so a Worker can wait for input delivered by `postMessage` while the
+WASI guest is suspended in `fd_read`. Test support inside the executing Worker with `supportsJspi()`
+from `@wasm-idle/llvm-core/clang/jspi`. For `BrowserClangRuntime.compileLinkRun()`, supply that
+callback as the constructor's `stdinAsync` option.
+
 Clang, V and COBOL compiler options accept `fetchImpl` for both manifests and every binary or
 archive asset, including the shared Clang host used by V and COBOL. The provider remains responsible
 for any host-specific pinning and verification. In-memory byte and module caches are scoped to the

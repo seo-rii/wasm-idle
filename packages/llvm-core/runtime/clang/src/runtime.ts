@@ -187,6 +187,7 @@ class Clang {
 	debug = false;
 	debugBreakpoints = new Set<number>();
 	debugPauseOnEntry = false;
+	debugCommands?: BrowserClangRuntimeRunOptions['debugCommands'];
 	debugBuffer?: Int32Array;
 	debugInterruptBuffer?: Uint8Array;
 	debugWatchBuffer?: Int32Array;
@@ -220,6 +221,7 @@ class Clang {
 	private readonly maxAssetBytes: number;
 	private readonly signal?: AbortSignal;
 	private readonly fetchImpl?: typeof fetch;
+	private readonly stdinAsync?: BrowserClangRuntimeOptions['stdinAsync'];
 	private cppSysrootReady?: Promise<void>;
 	private printscanLongDoubleReady?: Promise<void>;
 	private readonly persistentCache?: RuntimeAssetCacheOptions;
@@ -241,6 +243,7 @@ class Clang {
 		this.maxAssetBytes = maxAssetBytes;
 		this.signal = options.signal;
 		this.fetchImpl = options.fetchImpl;
+		this.stdinAsync = options.stdinAsync;
 		this.persistentCache = options.persistentCache;
 		this.moduleCache = {};
 		this.moduleLoads = {};
@@ -1869,12 +1872,15 @@ class Clang {
 		const start = +new Date();
 		const app = new App(module, this.memfs, args[0], ...args.slice(1), {
 			extraImports,
+			suspendDebug: module === this.wasm && !!this.debugCommands,
+			stdinAsync: module === this.wasm ? this.stdinAsync : undefined,
 			instanceRef
 		});
 		app.environ = { ...app.environ, ...environ };
 		app.trace = (message) => this.trace(message);
 		app.isTraceEnabled = () => this.debug && this.log;
 		app.debugSession = {
+			commands: this.debugCommands,
 			buffer: this.debugBuffer,
 			interruptBuffer: this.debugInterruptBuffer,
 			watchBuffer: this.debugWatchBuffer,
@@ -1975,6 +1981,7 @@ class Clang {
 		this.beginTrace(traceDebug);
 		this.debugBreakpoints = new Set(traceDebug ? breakpoints : []);
 		this.debugPauseOnEntry = traceDebug && pauseOnEntry;
+		this.debugCommands = traceDebug ? options.debugCommands : undefined;
 		this.debugBuffer = debugBuffer;
 		this.debugInterruptBuffer = interruptBuffer;
 		this.debugWatchBuffer = watchBuffer;
@@ -2206,6 +2213,7 @@ class Clang {
 				pauseOnEntry,
 				cppVersion,
 				cVersion,
+				debugCommands: options.debugCommands,
 				debugBuffer,
 				interruptBuffer,
 				watchBuffer,
