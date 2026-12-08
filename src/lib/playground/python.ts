@@ -76,6 +76,9 @@ class Python implements Sandbox {
 	// Fifty locals of 256 name + 200 preview code points fit even if JSON needs
 	// two six-character surrogate escapes per point. Watch/page requests share it.
 	watchResultBuffer = createWasmIdleSharedBuffer(320 * 1024);
+	private workerSupportsJspi = false;
+	private stdinPort?: MessagePort;
+	private debugPort?: MessagePort;
 	private pausedVariablesReference: number | undefined;
 	private inspectionController = new AbortController();
 	private inspectionFailure: Error | undefined;
@@ -361,6 +364,7 @@ class Python implements Sandbox {
 							if (!this.isOperationActive(operation)) return;
 							reportWorkerProgress(progress, event.data?.progress);
 							if (event.data?.load) {
+								this.workerSupportsJspi = event.data.jspi === true;
 								progress?.set?.(1);
 								const snapshotKey = event.data.pythonSnapshotKey;
 								if (typeof snapshotKey === 'string' && !this.disposed)
@@ -655,6 +659,17 @@ class Python implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.stdinPort) {
+			while (this.pendingInput[0] === '') this.pendingInput.shift();
+			const chunk = this.pendingInput.shift();
+			if (chunk === undefined && !this.pendingEof) return;
+			this.stdinPort.postMessage(chunk ?? null);
+			this.stdinPort.close();
+			this.stdinPort = undefined;
+			if (chunk === undefined) this.pendingEof = false;
+			this.waitingForInput = false;
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -754,7 +769,7 @@ class Python implements Sandbox {
 					this.releaseBeforeSession(activeOperation, 'Python execution cancelled')
 				);
 			}
-			if (debug) requireSharedArrayBuffer('Python debugging');
+			if (debug && !this.workerSupportsJspi) requireSharedArrayBuffer('Python debugging');
 			this.assetBridge?.setExecutionPersistentCache(persistentCache);
 			this.setBreakpoints(debug ? breakpoints : []);
 		} catch (error) {
@@ -789,6 +804,16 @@ class Python implements Sandbox {
 				this.worker === worker &&
 				worker.onmessage === handler &&
 				runUid === this.uid;
+			const debugChannel = debug && !isSharedBufferBacked(this.debugBuffer)
+				? new MessageChannel()
+				: undefined;
+			this.debugPort = debugChannel?.port1;
+			activeOperation.cleanups.push(() => {
+				this.debugPort?.close();
+				this.debugPort = undefined;
+				this.stdinPort?.close();
+				this.stdinPort = undefined;
+			});
 			const settleRunState = () => {
 				this.setInspectionPause();
 				this.elapse = Date.now() - this.begin;
@@ -845,6 +870,7 @@ class Python implements Sandbox {
 								label: `${this.runtimeLabel} program is waiting for input`
 							});
 						}
+						this.stdinPort = event.data.stdinPort;
 						this.waitingForInput = true;
 						this.flushPendingInput();
 						if (!ownsRun()) return;
@@ -905,13 +931,14 @@ class Python implements Sandbox {
 			worker.onmessage = handler;
 			this.begin = Date.now();
 			try {
-				worker.postMessage({
+				const request = {
 					code,
 					prepare,
 					language: this.workerLanguage,
 					buffer: this.buffer,
 					debugBuffer: this.debugBuffer,
 					watchBuffer: this.watchBuffer,
+					...(debugChannel ? { debugPort: debugChannel.port2 } : {}),
 					watchResultBuffer: this.watchResultBuffer,
 					interrupt: this.interruptBuffer,
 					context: {},
@@ -922,7 +949,9 @@ class Python implements Sandbox {
 					activePath,
 					debugPath,
 					workspaceFiles
-				});
+				};
+				if (debugChannel) worker.postMessage(request, [debugChannel.port2]);
+				else worker.postMessage(request);
 			} catch (error) {
 				failRun(error);
 			}
@@ -941,14 +970,15 @@ class Python implements Sandbox {
 
 	debugCommand(command: DebugCommand) {
 		this.setInspectionPause();
-		const control = new Int32Array(this.debugBuffer);
-		Atomics.store(
-			control,
-			1,
-			command === 'stepInto' ? 2 : command === 'nextLine' ? 3 : command === 'stepOut' ? 4 : 1
-		);
-		Atomics.add(control, 0, 1);
-		Atomics.notify(control, 0);
+		const value = command === 'stepInto' ? 2 : command === 'nextLine' ? 3 : command === 'stepOut' ? 4 : 1;
+		if (this.debugPort) {
+			this.debugPort.postMessage({ command: value });
+		} else {
+			const control = new Int32Array(this.debugBuffer);
+			Atomics.store(control, 1, value);
+			Atomics.add(control, 0, 1);
+			Atomics.notify(control, 0);
+		}
 		this.ondebug?.({ type: 'resume', command });
 	}
 
@@ -957,6 +987,10 @@ class Python implements Sandbox {
 		const next = [...new Set(lines.filter((line) => Number.isInteger(line) && line > 0))]
 			.sort((left, right) => left - right)
 			.slice(0, Math.max(0, control.length - 4));
+		if (this.debugPort) {
+			this.debugPort.postMessage({ lines: next });
+			return;
+		}
 		for (let index = 4; index < control.length; index += 1) {
 			Atomics.store(control, index, next[index - 4] || 0);
 		}
@@ -974,6 +1008,26 @@ class Python implements Sandbox {
 	private async inspect(command: number, expression: string, signal: AbortSignal) {
 		if (signal.aborted) return '?';
 		if (!this.worker) throw new Error('Worker not loaded');
+		if (this.debugPort) {
+			const { port1, port2 } = new MessageChannel();
+			try {
+				this.debugPort.postMessage({ command, expression, reply: port2 }, [port2]);
+				return await new Promise<string>((resolve, reject) => {
+					const abort = () => finish('?');
+					const timeout = setTimeout(() => finish(undefined), 5000);
+					function finish(value: string | undefined) {
+						clearTimeout(timeout);
+						signal.removeEventListener('abort', abort);
+						if (value === undefined) reject(new Error('Python debugger inspection timed out'));
+						else resolve(value);
+					}
+					signal.addEventListener('abort', abort, { once: true });
+					port1.onmessage = ({ data }) => finish(data);
+				});
+			} finally {
+				port1.close();
+			}
+		}
 		resetBufferedStdin(this.watchResultBuffer);
 		const previousSequence = bufferedSequence(this.watchResultBuffer);
 		flushQueuedStdin([expression], this.watchBuffer);

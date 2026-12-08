@@ -175,11 +175,45 @@ def __wasm_idle_make_flush_installer():
             reconfigure(newline=None, **configuration)
         return stream
 
-    def install(drain):
+    def install(drain, request_input=None):
         builtins.input, builtins.print = original_input, original_print
         # setStdin changes the device callback, but Python's buffered reader can
         # still contain bytes from the previous run. Give each run its own reader.
-        run_stdin = original_open(0, "r", encoding=stdin.encoding, errors=stdin.errors, closefd=False)
+        if request_input is None:
+            run_stdin = original_open(0, "r", encoding=stdin.encoding, errors=stdin.errors, closefd=False)
+        else:
+            import io
+            from pyodide.ffi import run_sync
+
+            class MessageInput(io.RawIOBase):
+                name = "<stdin>"
+                mode = "rb"
+
+                def __init__(self):
+                    self.pending = memoryview(b"")
+                    self.eof = False
+
+                def readable(self):
+                    return True
+
+                def fileno(self):
+                    return 0
+
+                def readinto(self, dest):
+                    if not len(dest):
+                        return 0
+                    if not self.pending and not self.eof:
+                        drain()
+                        chunk = run_sync(request_input())
+                        self.pending = memoryview(chunk.encode("utf-8"))
+                        self.eof = not self.pending
+                    n = min(len(dest), len(self.pending))
+                    dest[:n] = self.pending[:n]
+                    self.pending = self.pending[n:]
+                    return n
+
+            run_stdin = io.TextIOWrapper(io.BufferedReader(MessageInput()), encoding=stdin.encoding,
+                                         errors=stdin.errors)
         sys.stdin, sys.stdout, sys.stderr = run_stdin, stdout, stderr
         patches = []
         writing = [0]

@@ -1,10 +1,11 @@
 import type { Lockfile, PyodideConfig, PyodideInterface } from 'pyodide';
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 import {
 	flushQueuedStdin,
 	readBufferedStdin,
 	waitForBufferedStdin
 } from '$lib/playground/stdinBuffer';
-import { isSharedBufferBackedView } from '$lib/playground/sharedBuffer';
+import { isSharedArrayBufferAvailable, isSharedBufferBackedView } from '$lib/playground/sharedBuffer';
 import { parsePythonPackageLock } from '$lib/playground/pythonPackageLock';
 import { WASM_APECODE_VERSION, WASM_APECODE_WHEELS } from '$lib/playground/wasmApecodeVersion';
 import { compileWorkerRuntimeAsset, withCachedPyodideModule } from './runtimeModule';
@@ -26,7 +27,7 @@ import { createPythonExecutionHelpers, PYTHON_SCRIPT_PROCESS } from './pythonExe
 import { compilePythonBytecode } from './pythonCompile';
 import { createPythonWorkspaceImports } from './pythonWorkspaceImports';
 import { createPythonWorkspaceFiles } from './pythonWorkspaceFiles';
-import { createPythonDebugHelpers } from './pythonDebug';
+import { createPythonDebugHelpers, createPythonDebugPort } from './pythonDebug';
 import { createPythonStdio, PYTHON_FLUSH_HOOK_FACTORY } from './pythonStdio';
 import { createPythonSessionKernel } from './pythonSession';
 import { fetchRuntimeAssetBytes } from './runtimeAssetFetch';
@@ -79,8 +80,19 @@ let invalidateWorkspaceImports: ReturnType<typeof createPythonWorkspaceImports> 
 let syncWorkspaceFiles: ReturnType<typeof createPythonWorkspaceFiles> | undefined;
 let debugHelpers: ReturnType<typeof createPythonDebugHelpers> | undefined;
 let debugPauseSequence = 0;
+function requestPythonInput(): Promise<string> {
+	const { port1, port2 } = new MessageChannel();
+	return new Promise((resolve) => {
+		port1.onmessage = ({ data }) => {
+			port1.close();
+			resolve(data ?? '');
+		};
+		self.postMessage({ buffer: true, stdinPort: port2 }, [port2]);
+	});
+}
+
 type PythonStdioRestore = (() => void) & { destroy(): void };
-let installPythonFlushHooks: ((drain: () => void) => PythonStdioRestore) | undefined;
+let installPythonFlushHooks: ((drain: () => void, requestInput?: () => Promise<string>) => PythonStdioRestore) | undefined;
 // Created by the first session request; ordinary runs never touch its namespace.
 let sessionKernel: ReturnType<typeof createPythonSessionKernel> | undefined;
 
@@ -795,9 +807,11 @@ self.onmessage = async (event: any) => {
 			}
 			postProgress(100, 'Pyodide runtime ready');
 			// A helper worker builds the snapshot so this runtime keeps its ordinary globals.
-			postMessage(
-				snapshotKey ? { load: true, pythonSnapshotKey: snapshotKey } : { load: true }
-			);
+			postMessage({
+				load: true,
+				...(snapshotKey ? { pythonSnapshotKey: snapshotKey } : {}),
+				...(!isSharedArrayBufferAvailable() && supportsJspi() ? { jspi: true } : {})
+			});
 		} catch (e: any) {
 			self.postMessage({ error: e.message || 'Unknown error' });
 		}
@@ -923,7 +937,10 @@ self.onmessage = async (event: any) => {
 		watchBufferPyodide = new Int32Array(watchBuffer);
 		watchResultBufferPyodide = new Int32Array(watchResultBuffer);
 		interruptBufferPyodide = new Uint8Array(interrupt);
-		if (debug && !isSharedBufferBackedView(debugBufferPyodide)) {
+		const messageDebugger = debug && event.data.debugPort
+			? createPythonDebugPort(event.data.debugPort, breakpoints ?? [])
+			: undefined;
+		if (debug && !messageDebugger && !isSharedBufferBackedView(debugBufferPyodide)) {
 			self.postMessage({ error: 'Python debugging requires SharedArrayBuffer.' });
 			return;
 		}
@@ -1069,11 +1086,16 @@ self.onmessage = async (event: any) => {
 		);
 
 		try {
+			const messageStdin =
+				typeof stdin !== 'string' && !isSharedBufferBackedView(stdinBufferPyodide) && supportsJspi();
 			try {
 				if (!installPythonFlushHooks) throw new Error('Python flush hooks are unavailable');
-				restoreStdio = installPythonFlushHooks(stdio.flush);
-			} catch {
-				// Unusual non-mutable streams remain correct, without batching their writes.
+				restoreStdio = messageStdin
+					? installPythonFlushHooks(stdio.flush, requestPythonInput)
+					: installPythonFlushHooks(stdio.flush);
+			} catch (error) {
+				if (messageStdin) throw error;
+				// Unusual non-mutable streams can still write directly to the native I/O device.
 				stdio.disableBatching();
 			}
 			let exitCode: number | undefined;
@@ -1092,7 +1114,8 @@ self.onmessage = async (event: any) => {
 							pause: self[debugPauseName],
 							wait: self[debugWaitName],
 							readWatch: self[debugReadWatchName],
-							writeWatch: self[debugWriteWatchName]
+							writeWatch: self[debugWriteWatchName],
+							...(messageDebugger ?? {})
 						}
 					);
 					self[debugTraceName] = debugTrace;
@@ -1203,6 +1226,7 @@ __wasm_idle_status[0]
 			delete self[debugReadBreakpointsName];
 			delete self[debugBreakpointStateName];
 			delete self[debugTraceName];
+			messageDebugger?.close();
 			debugTrace?.destroy();
 		}
 	}

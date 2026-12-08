@@ -4,6 +4,9 @@ import { PYTHON_DEBUG_PREVIEW } from './pythonDebugPreview';
 /** Fixed code is reusable; every run still gets its own breakpoint and stepping state. */
 export const PYTHON_DEBUG_TRACE = String.raw`
 import os as __wasm_idle_debug_os
+def __wasm_idle_debug_run_sync(awaitable):
+    from pyodide.ffi import run_sync
+    return run_sync(awaitable)
 
 __wasm_idle_debug_breakpoint_state = __wasm_idle_debug_bridge.state
 
@@ -26,6 +29,8 @@ def __wasm_idle_debug_refresh_breakpoints():
     if __wasm_idle_debug_breakpoint_state.version == __wasm_idle_debug_breakpoint_version:
         return
     payload = __wasm_idle_debug_bridge.readBreakpoints(__wasm_idle_debug_breakpoint_version)
+    if hasattr(payload, "__await__"):
+        payload = __wasm_idle_debug_run_sync(payload)
     # JavaScript null crosses Pyodide as JsNull rather than Python None.
     if not isinstance(payload, str):
         return
@@ -121,6 +126,8 @@ def __wasm_idle_debug_trace(frame, event, arg):
     pause_reference = __wasm_idle_debug_bridge.pause(line, reason, json.dumps(__wasm_idle_debug_locals(frame)), json.dumps(__wasm_idle_debug_stack(frame)))
     while True:
         command = __wasm_idle_debug_bridge.wait()
+        if not isinstance(command, int):
+            command = __wasm_idle_debug_run_sync(command)
         if command < 0:
             raise KeyboardInterrupt()
         if command == 6:
@@ -184,11 +191,61 @@ __wasm_idle_compile_debug_helpers
 
 interface PythonDebugBridge {
 	state: { readonly version: number };
-	readBreakpoints(knownVersion: number): string | null;
+	readBreakpoints(knownVersion: number): string | null | Promise<string | null>;
 	pause(line: number, reason: string, locals: string, stack: string): number;
-	wait(): number;
+	wait(): number | Promise<number>;
 	readWatch(): string;
 	writeWatch(value: string): void;
+}
+
+/** The trace hook yields periodically so edits to breakpoints reach a running loop. */
+export function createPythonDebugPort(port: MessagePort, initialLines: number[]) {
+	let version = 0;
+	let lines = initialLines;
+	let lineCount = 0;
+	let checkpoint = performance.now();
+	let yieldPending = false;
+	const reader = new ReadableStream<{ command: number; expression?: string; reply?: MessagePort }>({
+		start(controller) {
+			port.onmessage = ({ data }) => {
+				if (Array.isArray(data.lines)) {
+					lines = data.lines;
+					version++;
+				} else {
+					controller.enqueue(data);
+				}
+			};
+		}
+	}).getReader();
+	let activeCommand: { expression?: string; reply?: MessagePort } | undefined;
+
+	return {
+		state: {
+			get version() {
+				if (++lineCount % 256 === 0 && performance.now() - checkpoint >= 16) yieldPending = true;
+				return yieldPending ? -2 : version;
+			}
+		},
+		readBreakpoints(knownVersion: number) {
+			const snapshot = () => knownVersion === version ? null : JSON.stringify({ version, lines });
+			if (!yieldPending) return snapshot();
+			yieldPending = false;
+			checkpoint = performance.now();
+			return new Promise<string | null>((resolve) => setTimeout(() => resolve(snapshot()), 0));
+		},
+		async wait() {
+			const { value } = await reader.read();
+			activeCommand = value;
+			return value?.command ?? -1;
+		},
+		readWatch: () => activeCommand?.expression ?? '',
+		writeWatch(value: string) {
+			activeCommand?.reply?.postMessage(value);
+			activeCommand?.reply?.close();
+			activeCommand = undefined;
+		},
+		close() { port.close(); }
+	};
 }
 
 /** The worker retains only fixed code; callers destroy each run's returned trace proxy. */

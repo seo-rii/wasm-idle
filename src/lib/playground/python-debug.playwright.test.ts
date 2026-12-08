@@ -28,7 +28,6 @@ type PythonDebugFixture = {
 	completed: boolean;
 	failure: string | null;
 	worker: Worker;
-	gate?: Int32Array;
 	start: (
 		code: string,
 		breakpoints: number[],
@@ -41,7 +40,11 @@ declare global {
 	var __pythonDebugFixture: PythonDebugFixture;
 }
 
-describe.skipIf(!enabled)('real Python live breakpoints in Chromium', () => {
+describe.skipIf(!enabled).each([false, true])('real Python live breakpoints in Chromium (isolated=%s)', (isolated) => {
+	const headers = isolated ? {
+		'Cross-Origin-Opener-Policy': 'same-origin',
+		'Cross-Origin-Embedder-Policy': 'require-corp'
+	} : undefined;
 	let server: ViteDevServer;
 	let browser: Browser;
 	let page: Page;
@@ -97,8 +100,7 @@ ${pageSource.slice(scopeStart, scopeEnd)}`,
 					configureServer(vite) {
 						vite.middlewares.use((request, response, next) => {
 							if (request.url !== '/') return next();
-							response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-							response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+							for (const [name, value] of Object.entries(headers ?? {})) response.setHeader(name, value);
 							response.setHeader('Content-Type', 'text/html');
 							response.end(
 								'<!doctype html><title>Python live breakpoint regression</title>'
@@ -111,10 +113,7 @@ ${pageSource.slice(scopeStart, scopeEnd)}`,
 				watch: null,
 				host: '127.0.0.1',
 				port: 0,
-				headers: {
-					'Cross-Origin-Opener-Policy': 'same-origin',
-					'Cross-Origin-Embedder-Policy': 'require-corp'
-				}
+				headers
 			}
 		});
 		await server.listen();
@@ -160,7 +159,6 @@ const fixture = globalThis.__pythonDebugFixture = {
         fixture.output = '';
         fixture.completed = false;
         fixture.failure = null;
-        fixture.gate = undefined;
         session.reset();
         session.setSourcePath(options.debugPath || options.activePath || 'main.py');
         session.setBreakpoints(breakpoints);
@@ -181,9 +179,6 @@ python.output = (text) => { fixture.output += text; };
 try {
     await python.load({ python: { baseUrl: new URL('pyodide/', location.href).href } });
     fixture.worker = python.worker;
-    python.worker.addEventListener('message', ({ data }) => {
-        if (data?.pythonDebugTestGate) fixture.gate = new Int32Array(data.pythonDebugTestGate);
-    });
     fixture.ready = true;
 } catch (error) { fixture.failure = String(error); }
 `
@@ -200,7 +195,7 @@ try {
 				throw new Error(`${String(error)}; page errors: ${pageErrors.join('; ')}`);
 			});
 		expect(await page.evaluate(() => globalThis.__pythonDebugFixture.failure)).toBeNull();
-		expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
+		expect(await page.evaluate(() => crossOriginIsolated)).toBe(isolated);
 	}, 120_000);
 
 	afterAll(async () => {
@@ -283,36 +278,20 @@ try {
 	it('adds and removes breakpoints while Python is running', browserTestOptions, async () => {
 		await page.evaluate(() => {
 			globalThis.__pythonDebugFixture.start(
-				`import js
-from pyodide.ffi import to_js
-gate = js.Int32Array.new(js.SharedArrayBuffer.new(4))
-js.postMessage(to_js({"pythonDebugTestGate": gate.buffer}, dict_converter=js.Object.fromEntries))
-while js.Atomics.load(gate, 0) == 0:
-    pass
-value = 70
-value += 3
-print("running=" + str(value))`,
-				[7]
+				'value = 70\nrunning = True\nprint("spinning", flush=True)\nwhile running:\n    marker = 1\nvalue += 3\nprint("running=" + str(value))',
+				[6]
 			);
 		});
-		// The real worker signals that user code is executing, then spins until the
-		// main thread changes the breakpoint list. No debugger pause or timing race.
-		await page.waitForFunction(() => !!globalThis.__pythonDebugFixture.gate);
-		expect(await page.evaluate(() => globalThis.__pythonDebugFixture.session.paused)).toBe(
-			false
-		);
-		await page.evaluate(() => {
-			const fixture = globalThis.__pythonDebugFixture;
-			fixture.session.setBreakpoints([8]);
-			Atomics.store(fixture.gate!, 0, 1);
-		});
-		await waitForPause(8);
+		await page.waitForFunction(() => globalThis.__pythonDebugFixture.output.includes('spinning'));
+		await page.evaluate(() => globalThis.__pythonDebugFixture.session.setBreakpoints([5]));
+		await waitForPause(5);
 		await page.evaluate(async () => {
-			const { session } = globalThis.__pythonDebugFixture;
+			const { python, session } = globalThis.__pythonDebugFixture;
+			await python.debugEvaluate('globals().__setitem__("running", False)');
 			session.setBreakpoints([]);
 			await session.sendCommand('continue');
 		});
-		await waitForCompletion('running=73', [8]);
+		await waitForCompletion('spinning\nrunning=73', [5]);
 	});
 
 	it('runs to the cursor once and restores regular breakpoints', browserTestOptions, async () => {
@@ -576,6 +555,29 @@ print("running=" + str(value))`,
 			await waitForCompletion('value: 42', [2]);
 		}
 	);
+
+	it('reads preloaded bytes through the native Python stdin descriptor', browserTestOptions, async () => {
+		await page.evaluate(() => {
+			globalThis.__pythonDebugFixture.start(
+				'import os\nprint(os.read(0, 2) + open(0, "rb", closefd=False).read())',
+				[], false, { stdin: 'abc' }
+			);
+		});
+		await waitForCompletion("b'abc'", []);
+	});
+
+	it.skipIf(!isolated)('reads live input through native descriptor zero on an isolated page', browserTestOptions, async () => {
+		await page.evaluate(() => globalThis.__pythonDebugFixture.start(
+			'import os\nprint("ready", flush=True)\nprint(os.read(0,2) + open(0,"rb",closefd=False).read())', []
+		));
+		await page.waitForFunction(() => globalThis.__pythonDebugFixture.output.includes('ready'));
+		await page.evaluate(() => {
+			const python = globalThis.__pythonDebugFixture.python;
+			python.write('abc');
+			python.eof();
+		});
+		await waitForCompletion("ready\nb'abc'", []);
+	});
 
 	it('cancels a paused program after inspecting its locals', browserTestOptions, async () => {
 		await page.evaluate(() =>
