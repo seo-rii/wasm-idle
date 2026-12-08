@@ -12,6 +12,16 @@
       "compressedLength": 123617,
       "sha256": "aa90f2ad8d5cacd0b2bfb939012b68fceff2fe8dc87ab781db3d58ea3eeb9811"
     },
+    "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz": {
+      "length": 16053371,
+      "compressedLength": 5783543,
+      "sha256": "fa6035613c5042b516120336d27c08b901d2bbbea6dba226583dda92e79bec0a"
+    },
+    "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz": {
+      "length": 7135721,
+      "compressedLength": 2089195,
+      "sha256": "4c330b0021d084ee58fbc372fb4380096212260333d4c4bfef912f93f941c147"
+    },
     "wasm-dotnet/runtime/layers/fsharp-00.pack.gz": {
       "length": 15848729,
       "compressedLength": 4437556,
@@ -22,6 +32,21 @@
       "compressedLength": 3646312,
       "sha256": "d34d96085f3e8d0d739354fd259df0735b4322e765d2a372762b6d3d1d88a8f9"
     },
+    "wasm-dotnet/runtime/layers/fsharp-single-00.pack.gz": {
+      "length": 15848729,
+      "compressedLength": 5649087,
+      "sha256": "1931ebf0b79e78d8e884273854b071f46fccc5bb3fc43969da6808a560b60c82"
+    },
+    "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz": {
+      "length": 16568490,
+      "compressedLength": 5731162,
+      "sha256": "cf846e94c0135d55d88ae12fd0c48840a3f0edfe6233c2307edac7f694d78089"
+    },
+    "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz": {
+      "length": 1663195,
+      "compressedLength": 476208,
+      "sha256": "5a14f87be460fe12254d0cba53f4b35b0f2be6a978ecc096e110f3c3e439dac9"
+    },
     "wasm-dotnet/runtime/layers/ref-00.pack.gz": {
       "length": 8231119,
       "compressedLength": 3133651,
@@ -31,9 +56,394 @@
       "length": 13073765,
       "compressedLength": 3631176,
       "sha256": "e8ad7631d15a94a360aeb563de909faa22469d0a80d46adbceb19c338c3ddd09"
+    },
+    "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz": {
+      "length": 16708659,
+      "compressedLength": 5960841,
+      "sha256": "3435ec9b92d10714201e3f27e792f224aec700f3533e479a21050899fbb2c2d6"
+    },
+    "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz": {
+      "length": 2436869,
+      "compressedLength": 655955,
+      "sha256": "40dc57940d22ce07ac1a0ffaa336c947f1273c1925cd226a669a1b74b7404182"
     }
   },
   "assets": {
+    "wasm-dotnet/runtime/csharp-single/Microsoft.CodeAnalysis.CSharp.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 0,
+      "length": 5094681
+    },
+    "wasm-dotnet/runtime/csharp-single/Microsoft.CodeAnalysis.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 5094681,
+      "length": 1279765
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Collections.Concurrent.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6374446,
+      "length": 25365
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Collections.Immutable.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6399811,
+      "length": 80149
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Collections.NonGeneric.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6479960,
+      "length": 7445
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Collections.Specialized.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6487405,
+      "length": 10517
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Collections.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6497922,
+      "length": 32021
+    },
+    "wasm-dotnet/runtime/csharp-single/System.ComponentModel.Primitives.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6529943,
+      "length": 6933
+    },
+    "wasm-dotnet/runtime/csharp-single/System.ComponentModel.TypeConverter.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6536876,
+      "length": 45333
+    },
+    "wasm-dotnet/runtime/csharp-single/System.ComponentModel.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6582209,
+      "length": 4885
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Console.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6587094,
+      "length": 30997
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Diagnostics.DiagnosticSource.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6618091,
+      "length": 18197
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Globalization.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6636288,
+      "length": 4373
+    },
+    "wasm-dotnet/runtime/csharp-single/System.IO.Compression.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6640661,
+      "length": 25365
+    },
+    "wasm-dotnet/runtime/csharp-single/System.IO.MemoryMappedFiles.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6666026,
+      "length": 24341
+    },
+    "wasm-dotnet/runtime/csharp-single/System.IO.Pipelines.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6690367,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Linq.Expressions.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6696276,
+      "length": 7445
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Linq.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6703721,
+      "length": 46869
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Memory.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6750590,
+      "length": 14101
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Net.Http.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6764691,
+      "length": 138517
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Net.Primitives.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6903208,
+      "length": 7445
+    },
+    "wasm-dotnet/runtime/csharp-single/System.ObjectModel.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6910653,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Private.CoreLib.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 6916562,
+      "length": 1697045
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Private.Uri.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 8613607,
+      "length": 64789
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Private.Xml.Linq.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 8678396,
+      "length": 44309
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Private.Xml.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 8722705,
+      "length": 530709
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Reflection.Metadata.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 9253414,
+      "length": 257813
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Runtime.InteropServices.JavaScript.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 9511227,
+      "length": 42261
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Runtime.Numerics.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 9553488,
+      "length": 80661
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Runtime.Serialization.Primitives.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 9634149,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Security.Cryptography.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 9640058,
+      "length": 23829
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Text.Encodings.Web.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 9663887,
+      "length": 29461
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Text.Json.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 9693348,
+      "length": 198421
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Text.RegularExpressions.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 9891769,
+      "length": 236821
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Threading.Tasks.Parallel.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 10128590,
+      "length": 13589
+    },
+    "wasm-dotnet/runtime/csharp-single/System.Xml.Linq.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 10142179,
+      "length": 4373
+    },
+    "wasm-dotnet/runtime/csharp-single/System.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 10146552,
+      "length": 4373
+    },
+    "wasm-dotnet/runtime/csharp-single/WasmDotnet.Compiler.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 10150925,
+      "length": 84757
+    },
+    "wasm-dotnet/runtime/csharp-single/WasmDotnet.Stdin.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 10235682,
+      "length": 3861
+    },
+    "wasm-dotnet/runtime/csharp-single/blazor.boot.json": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 10239543,
+      "length": 7875
+    },
+    "wasm-dotnet/runtime/csharp-single/cs/Microsoft.CodeAnalysis.CSharp.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 10247418,
+      "length": 430869
+    },
+    "wasm-dotnet/runtime/csharp-single/cs/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 10678287,
+      "length": 37653
+    },
+    "wasm-dotnet/runtime/csharp-single/de/Microsoft.CodeAnalysis.CSharp.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 10715940,
+      "length": 461077
+    },
+    "wasm-dotnet/runtime/csharp-single/de/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 11177017,
+      "length": 39701
+    },
+    "wasm-dotnet/runtime/csharp-single/dotnet.js": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 11216718,
+      "length": 40677
+    },
+    "wasm-dotnet/runtime/csharp-single/dotnet.native.js": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 11257395,
+      "length": 145424
+    },
+    "wasm-dotnet/runtime/csharp-single/dotnet.native.js.symbols": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 11402819,
+      "length": 483955
+    },
+    "wasm-dotnet/runtime/csharp-single/dotnet.native.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 11886774,
+      "length": 2978978
+    },
+    "wasm-dotnet/runtime/csharp-single/dotnet.runtime.js": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 14865752,
+      "length": 194767
+    },
+    "wasm-dotnet/runtime/csharp-single/es/Microsoft.CodeAnalysis.CSharp.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 15060519,
+      "length": 450837
+    },
+    "wasm-dotnet/runtime/csharp-single/es/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 15511356,
+      "length": 39189
+    },
+    "wasm-dotnet/runtime/csharp-single/fr/Microsoft.CodeAnalysis.CSharp.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 15550545,
+      "length": 463125
+    },
+    "wasm-dotnet/runtime/csharp-single/fr/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-00.pack.gz",
+      "offset": 16013670,
+      "length": 39701
+    },
+    "wasm-dotnet/runtime/csharp-single/icudt_CJK.dat": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 0,
+      "length": 956416
+    },
+    "wasm-dotnet/runtime/csharp-single/icudt_EFIGS.dat": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 956416,
+      "length": 550832
+    },
+    "wasm-dotnet/runtime/csharp-single/icudt_no_CJK.dat": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 1507248,
+      "length": 1107168
+    },
+    "wasm-dotnet/runtime/csharp-single/it/Microsoft.CodeAnalysis.CSharp.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 2614416,
+      "length": 457493
+    },
+    "wasm-dotnet/runtime/csharp-single/it/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 3071909,
+      "length": 39701
+    },
+    "wasm-dotnet/runtime/csharp-single/ja/Microsoft.CodeAnalysis.CSharp.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 3111610,
+      "length": 504597
+    },
+    "wasm-dotnet/runtime/csharp-single/ja/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 3616207,
+      "length": 43285
+    },
+    "wasm-dotnet/runtime/csharp-single/ko/Microsoft.CodeAnalysis.CSharp.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 3659492,
+      "length": 462613
+    },
+    "wasm-dotnet/runtime/csharp-single/ko/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 4122105,
+      "length": 39701
+    },
+    "wasm-dotnet/runtime/csharp-single/pl/Microsoft.CodeAnalysis.CSharp.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 4161806,
+      "length": 463637
+    },
+    "wasm-dotnet/runtime/csharp-single/pl/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 4625443,
+      "length": 39701
+    },
+    "wasm-dotnet/runtime/csharp-single/pt-BR/Microsoft.CodeAnalysis.CSharp.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 4665144,
+      "length": 443157
+    },
+    "wasm-dotnet/runtime/csharp-single/pt-BR/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 5108301,
+      "length": 38677
+    },
+    "wasm-dotnet/runtime/csharp-single/ru/Microsoft.CodeAnalysis.CSharp.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 5146978,
+      "length": 610581
+    },
+    "wasm-dotnet/runtime/csharp-single/ru/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 5757559,
+      "length": 49941
+    },
+    "wasm-dotnet/runtime/csharp-single/supportFiles/0_runtimeconfig.bin": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 5807500,
+      "length": 1503
+    },
+    "wasm-dotnet/runtime/csharp-single/tr/Microsoft.CodeAnalysis.CSharp.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 5809003,
+      "length": 439061
+    },
+    "wasm-dotnet/runtime/csharp-single/tr/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 6248064,
+      "length": 38165
+    },
+    "wasm-dotnet/runtime/csharp-single/zh-Hans/Microsoft.CodeAnalysis.CSharp.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 6286229,
+      "length": 390421
+    },
+    "wasm-dotnet/runtime/csharp-single/zh-Hans/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 6676650,
+      "length": 34581
+    },
+    "wasm-dotnet/runtime/csharp-single/zh-Hant/Microsoft.CodeAnalysis.CSharp.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 6711231,
+      "length": 389909
+    },
+    "wasm-dotnet/runtime/csharp-single/zh-Hant/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/csharp-single-01.pack.gz",
+      "offset": 7101140,
+      "length": 34581
+    },
     "wasm-dotnet/runtime/csharp/Microsoft.CodeAnalysis.CSharp.wasm": {
       "layer": "wasm-dotnet/runtime/layers/csharp-00.pack.gz",
       "offset": 0,
@@ -393,6 +803,506 @@
       "layer": "wasm-dotnet/runtime/layers/csharp-01.pack.gz",
       "offset": 389909,
       "length": 34581
+    },
+    "wasm-dotnet/runtime/fsharp-single/FSharp.Compiler.Service.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-00.pack.gz",
+      "offset": 0,
+      "length": 15848729
+    },
+    "wasm-dotnet/runtime/fsharp-single/FSharp.Core.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 0,
+      "length": 1670933
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Buffers.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1670933,
+      "length": 4373
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Collections.Concurrent.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1675306,
+      "length": 30485
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Collections.Immutable.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1705791,
+      "length": 62741
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Collections.NonGeneric.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1768532,
+      "length": 12565
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Collections.Specialized.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1781097,
+      "length": 11029
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Collections.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1792126,
+      "length": 17173
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.ComponentModel.EventBasedAsync.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1809299,
+      "length": 5397
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.ComponentModel.Primitives.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1814696,
+      "length": 11029
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.ComponentModel.TypeConverter.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1825725,
+      "length": 45333
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.ComponentModel.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1871058,
+      "length": 4885
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Console.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1875943,
+      "length": 30997
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Diagnostics.DiagnosticSource.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1906940,
+      "length": 63765
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Diagnostics.Process.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1970705,
+      "length": 8981
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Diagnostics.TraceSource.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1979686,
+      "length": 17173
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.IO.Compression.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 1996859,
+      "length": 30997
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.IO.MemoryMappedFiles.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 2027856,
+      "length": 25877
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.IO.Pipelines.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 2053733,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.IO.Pipes.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 2059642,
+      "length": 6933
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Linq.Expressions.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 2066575,
+      "length": 359189
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Linq.Queryable.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 2425764,
+      "length": 30997
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Linq.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 2456761,
+      "length": 69397
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Memory.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 2526158,
+      "length": 14101
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Net.Http.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 2540259,
+      "length": 142101
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Net.Primitives.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 2682360,
+      "length": 7445
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Net.Requests.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 2689805,
+      "length": 6933
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Net.WebClient.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 2696738,
+      "length": 6421
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.ObjectModel.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 2703159,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Private.CoreLib.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 2709068,
+      "length": 1934613
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Private.Uri.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 4643681,
+      "length": 64789
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Private.Xml.Linq.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 4708470,
+      "length": 35605
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Private.Xml.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 4744075,
+      "length": 688917
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Reflection.Emit.ILGeneration.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 5432992,
+      "length": 4885
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Reflection.Emit.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 5437877,
+      "length": 14613
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Reflection.Metadata.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 5452490,
+      "length": 134933
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Runtime.InteropServices.JavaScript.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 5587423,
+      "length": 42261
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Runtime.InteropServices.RuntimeInformation.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 5629684,
+      "length": 4885
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Runtime.InteropServices.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 5634569,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Runtime.Loader.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 5640478,
+      "length": 4885
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Runtime.Numerics.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 5645363,
+      "length": 83221
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Security.Cryptography.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 5728584,
+      "length": 23829
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Text.Encodings.Web.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 5752413,
+      "length": 29973
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Text.Json.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 5782386,
+      "length": 200981
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Text.RegularExpressions.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 5983367,
+      "length": 252693
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Threading.Tasks.Parallel.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 6236060,
+      "length": 15125
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.Xml.Linq.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 6251185,
+      "length": 4373
+    },
+    "wasm-dotnet/runtime/fsharp-single/System.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 6255558,
+      "length": 4373
+    },
+    "wasm-dotnet/runtime/fsharp-single/WasmDotnet.Compiler.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 6259931,
+      "length": 81173
+    },
+    "wasm-dotnet/runtime/fsharp-single/WasmDotnet.Stdin.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 6341104,
+      "length": 3861
+    },
+    "wasm-dotnet/runtime/fsharp-single/blazor.boot.json": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 6344965,
+      "length": 10224
+    },
+    "wasm-dotnet/runtime/fsharp-single/cs/FSharp.Compiler.Service.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 6355189,
+      "length": 363797
+    },
+    "wasm-dotnet/runtime/fsharp-single/cs/FSharp.Core.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 6718986,
+      "length": 23829
+    },
+    "wasm-dotnet/runtime/fsharp-single/cs/FSharp.DependencyManager.Nuget.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 6742815,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/de/FSharp.Compiler.Service.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 6748724,
+      "length": 386837
+    },
+    "wasm-dotnet/runtime/fsharp-single/de/FSharp.Core.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 7135561,
+      "length": 24853
+    },
+    "wasm-dotnet/runtime/fsharp-single/de/FSharp.DependencyManager.Nuget.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 7160414,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/dotnet.js": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 7166323,
+      "length": 40677
+    },
+    "wasm-dotnet/runtime/fsharp-single/dotnet.native.js": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 7207000,
+      "length": 145424
+    },
+    "wasm-dotnet/runtime/fsharp-single/dotnet.native.js.symbols": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 7352424,
+      "length": 483955
+    },
+    "wasm-dotnet/runtime/fsharp-single/dotnet.native.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 7836379,
+      "length": 2978978
+    },
+    "wasm-dotnet/runtime/fsharp-single/dotnet.runtime.js": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 10815357,
+      "length": 194767
+    },
+    "wasm-dotnet/runtime/fsharp-single/es/FSharp.Compiler.Service.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 11010124,
+      "length": 378133
+    },
+    "wasm-dotnet/runtime/fsharp-single/es/FSharp.Core.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 11388257,
+      "length": 23829
+    },
+    "wasm-dotnet/runtime/fsharp-single/es/FSharp.DependencyManager.Nuget.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 11412086,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/fr/FSharp.Compiler.Service.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 11417995,
+      "length": 385813
+    },
+    "wasm-dotnet/runtime/fsharp-single/fr/FSharp.Core.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 11803808,
+      "length": 24341
+    },
+    "wasm-dotnet/runtime/fsharp-single/fr/FSharp.DependencyManager.Nuget.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 11828149,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/icudt_CJK.dat": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 11834058,
+      "length": 956416
+    },
+    "wasm-dotnet/runtime/fsharp-single/icudt_EFIGS.dat": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 12790474,
+      "length": 550832
+    },
+    "wasm-dotnet/runtime/fsharp-single/icudt_no_CJK.dat": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 13341306,
+      "length": 1107168
+    },
+    "wasm-dotnet/runtime/fsharp-single/it/FSharp.Compiler.Service.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 14448474,
+      "length": 379669
+    },
+    "wasm-dotnet/runtime/fsharp-single/it/FSharp.Core.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 14828143,
+      "length": 23829
+    },
+    "wasm-dotnet/runtime/fsharp-single/it/FSharp.DependencyManager.Nuget.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 14851972,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/ja/FSharp.Compiler.Service.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 14857881,
+      "length": 420629
+    },
+    "wasm-dotnet/runtime/fsharp-single/ja/FSharp.Core.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 15278510,
+      "length": 26389
+    },
+    "wasm-dotnet/runtime/fsharp-single/ja/FSharp.DependencyManager.Nuget.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 15304899,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/ko/FSharp.Compiler.Service.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 15310808,
+      "length": 390933
+    },
+    "wasm-dotnet/runtime/fsharp-single/ko/FSharp.Core.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 15701741,
+      "length": 25365
+    },
+    "wasm-dotnet/runtime/fsharp-single/ko/FSharp.DependencyManager.Nuget.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 15727106,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/netstandard.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 15733015,
+      "length": 18709
+    },
+    "wasm-dotnet/runtime/fsharp-single/pl/FSharp.Compiler.Service.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 15751724,
+      "length": 385301
+    },
+    "wasm-dotnet/runtime/fsharp-single/pl/FSharp.Core.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 16137025,
+      "length": 24853
+    },
+    "wasm-dotnet/runtime/fsharp-single/pl/FSharp.DependencyManager.Nuget.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 16161878,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/pt-BR/FSharp.Compiler.Service.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 16167787,
+      "length": 371477
+    },
+    "wasm-dotnet/runtime/fsharp-single/pt-BR/FSharp.Core.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 16539264,
+      "length": 23317
+    },
+    "wasm-dotnet/runtime/fsharp-single/pt-BR/FSharp.DependencyManager.Nuget.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-01.pack.gz",
+      "offset": 16562581,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/ru/FSharp.Compiler.Service.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz",
+      "offset": 0,
+      "length": 509205
+    },
+    "wasm-dotnet/runtime/fsharp-single/ru/FSharp.Core.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz",
+      "offset": 509205,
+      "length": 30997
+    },
+    "wasm-dotnet/runtime/fsharp-single/ru/FSharp.DependencyManager.Nuget.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz",
+      "offset": 540202,
+      "length": 6421
+    },
+    "wasm-dotnet/runtime/fsharp-single/supportFiles/0_runtimeconfig.bin": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz",
+      "offset": 546623,
+      "length": 1503
+    },
+    "wasm-dotnet/runtime/fsharp-single/tr/FSharp.Compiler.Service.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz",
+      "offset": 548126,
+      "length": 371477
+    },
+    "wasm-dotnet/runtime/fsharp-single/tr/FSharp.Core.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz",
+      "offset": 919603,
+      "length": 23317
+    },
+    "wasm-dotnet/runtime/fsharp-single/tr/FSharp.DependencyManager.Nuget.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz",
+      "offset": 942920,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/zh-Hans/FSharp.Compiler.Service.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz",
+      "offset": 948829,
+      "length": 330517
+    },
+    "wasm-dotnet/runtime/fsharp-single/zh-Hans/FSharp.Core.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz",
+      "offset": 1279346,
+      "length": 21781
+    },
+    "wasm-dotnet/runtime/fsharp-single/zh-Hans/FSharp.DependencyManager.Nuget.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz",
+      "offset": 1301127,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/fsharp-single/zh-Hant/FSharp.Compiler.Service.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz",
+      "offset": 1307036,
+      "length": 328981
+    },
+    "wasm-dotnet/runtime/fsharp-single/zh-Hant/FSharp.Core.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz",
+      "offset": 1636017,
+      "length": 21269
+    },
+    "wasm-dotnet/runtime/fsharp-single/zh-Hant/FSharp.DependencyManager.Nuget.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/fsharp-single-02.pack.gz",
+      "offset": 1657286,
+      "length": 5909
     },
     "wasm-dotnet/runtime/fsharp/FSharp.Compiler.Service.wasm": {
       "layer": "wasm-dotnet/runtime/layers/fsharp-00.pack.gz",
@@ -1713,6 +2623,376 @@
       "layer": "wasm-dotnet/runtime/layers/ref-00.pack.gz",
       "offset": 8130471,
       "length": 100648
+    },
+    "wasm-dotnet/runtime/vbnet-single/Microsoft.CodeAnalysis.VisualBasic.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 0,
+      "length": 3295513
+    },
+    "wasm-dotnet/runtime/vbnet-single/Microsoft.CodeAnalysis.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 3295513,
+      "length": 1174293
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Collections.Concurrent.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4469806,
+      "length": 23829
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Collections.Immutable.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4493635,
+      "length": 77077
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Collections.NonGeneric.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4570712,
+      "length": 7445
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Collections.Specialized.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4578157,
+      "length": 10005
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Collections.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4588162,
+      "length": 35605
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.ComponentModel.Primitives.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4623767,
+      "length": 6933
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.ComponentModel.TypeConverter.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4630700,
+      "length": 45333
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.ComponentModel.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4676033,
+      "length": 4885
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Console.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4680918,
+      "length": 30997
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Diagnostics.DiagnosticSource.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4711915,
+      "length": 18197
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Globalization.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4730112,
+      "length": 4373
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.IO.Compression.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4734485,
+      "length": 25365
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.IO.MemoryMappedFiles.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4759850,
+      "length": 24341
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.IO.Pipelines.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4784191,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Linq.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4790100,
+      "length": 44821
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Memory.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4834921,
+      "length": 14101
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Net.Http.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4849022,
+      "length": 138005
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Net.Primitives.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4987027,
+      "length": 7445
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.ObjectModel.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 4994472,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Private.CoreLib.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 5000381,
+      "length": 1729301
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Private.Uri.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 6729682,
+      "length": 64789
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Private.Xml.Linq.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 6794471,
+      "length": 44309
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Private.Xml.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 6838780,
+      "length": 530709
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Reflection.Metadata.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 7369489,
+      "length": 257813
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Runtime.InteropServices.JavaScript.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 7627302,
+      "length": 42261
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Runtime.Numerics.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 7669563,
+      "length": 82197
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Runtime.Serialization.Primitives.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 7751760,
+      "length": 5909
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Security.Cryptography.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 7757669,
+      "length": 23829
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Text.Encodings.Web.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 7781498,
+      "length": 29461
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Text.Json.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 7810959,
+      "length": 198421
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Text.RegularExpressions.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 8009380,
+      "length": 16149
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Threading.Tasks.Parallel.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 8025529,
+      "length": 13589
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.Xml.Linq.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 8039118,
+      "length": 4373
+    },
+    "wasm-dotnet/runtime/vbnet-single/System.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 8043491,
+      "length": 4373
+    },
+    "wasm-dotnet/runtime/vbnet-single/WasmDotnet.Compiler.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 8047864,
+      "length": 82709
+    },
+    "wasm-dotnet/runtime/vbnet-single/WasmDotnet.Stdin.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 8130573,
+      "length": 3861
+    },
+    "wasm-dotnet/runtime/vbnet-single/blazor.boot.json": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 8134434,
+      "length": 7852
+    },
+    "wasm-dotnet/runtime/vbnet-single/cs/Microsoft.CodeAnalysis.VisualBasic.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 8142286,
+      "length": 292629
+    },
+    "wasm-dotnet/runtime/vbnet-single/cs/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 8434915,
+      "length": 37653
+    },
+    "wasm-dotnet/runtime/vbnet-single/de/Microsoft.CodeAnalysis.VisualBasic.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 8472568,
+      "length": 308501
+    },
+    "wasm-dotnet/runtime/vbnet-single/de/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 8781069,
+      "length": 39701
+    },
+    "wasm-dotnet/runtime/vbnet-single/dotnet.js": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 8820770,
+      "length": 40677
+    },
+    "wasm-dotnet/runtime/vbnet-single/dotnet.native.js": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 8861447,
+      "length": 145424
+    },
+    "wasm-dotnet/runtime/vbnet-single/dotnet.native.js.symbols": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 9006871,
+      "length": 483955
+    },
+    "wasm-dotnet/runtime/vbnet-single/dotnet.native.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 9490826,
+      "length": 2978978
+    },
+    "wasm-dotnet/runtime/vbnet-single/dotnet.runtime.js": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 12469804,
+      "length": 194767
+    },
+    "wasm-dotnet/runtime/vbnet-single/es/Microsoft.CodeAnalysis.VisualBasic.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 12664571,
+      "length": 303893
+    },
+    "wasm-dotnet/runtime/vbnet-single/es/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 12968464,
+      "length": 39189
+    },
+    "wasm-dotnet/runtime/vbnet-single/fr/Microsoft.CodeAnalysis.VisualBasic.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 13007653,
+      "length": 311061
+    },
+    "wasm-dotnet/runtime/vbnet-single/fr/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 13318714,
+      "length": 39701
+    },
+    "wasm-dotnet/runtime/vbnet-single/icudt_CJK.dat": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 13358415,
+      "length": 956416
+    },
+    "wasm-dotnet/runtime/vbnet-single/icudt_EFIGS.dat": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 14314831,
+      "length": 550832
+    },
+    "wasm-dotnet/runtime/vbnet-single/icudt_no_CJK.dat": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 14865663,
+      "length": 1107168
+    },
+    "wasm-dotnet/runtime/vbnet-single/it/Microsoft.CodeAnalysis.VisualBasic.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 15972831,
+      "length": 308501
+    },
+    "wasm-dotnet/runtime/vbnet-single/it/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 16281332,
+      "length": 39701
+    },
+    "wasm-dotnet/runtime/vbnet-single/ja/Microsoft.CodeAnalysis.VisualBasic.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 16321033,
+      "length": 344341
+    },
+    "wasm-dotnet/runtime/vbnet-single/ja/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-00.pack.gz",
+      "offset": 16665374,
+      "length": 43285
+    },
+    "wasm-dotnet/runtime/vbnet-single/ko/Microsoft.CodeAnalysis.VisualBasic.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 0,
+      "length": 313621
+    },
+    "wasm-dotnet/runtime/vbnet-single/ko/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 313621,
+      "length": 39701
+    },
+    "wasm-dotnet/runtime/vbnet-single/pl/Microsoft.CodeAnalysis.VisualBasic.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 353322,
+      "length": 318229
+    },
+    "wasm-dotnet/runtime/vbnet-single/pl/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 671551,
+      "length": 39701
+    },
+    "wasm-dotnet/runtime/vbnet-single/pt-BR/Microsoft.CodeAnalysis.VisualBasic.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 711252,
+      "length": 297749
+    },
+    "wasm-dotnet/runtime/vbnet-single/pt-BR/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 1009001,
+      "length": 38677
+    },
+    "wasm-dotnet/runtime/vbnet-single/ru/Microsoft.CodeAnalysis.VisualBasic.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 1047678,
+      "length": 401173
+    },
+    "wasm-dotnet/runtime/vbnet-single/ru/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 1448851,
+      "length": 49941
+    },
+    "wasm-dotnet/runtime/vbnet-single/supportFiles/0_runtimeconfig.bin": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 1498792,
+      "length": 1503
+    },
+    "wasm-dotnet/runtime/vbnet-single/tr/Microsoft.CodeAnalysis.VisualBasic.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 1500295,
+      "length": 294165
+    },
+    "wasm-dotnet/runtime/vbnet-single/tr/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 1794460,
+      "length": 38165
+    },
+    "wasm-dotnet/runtime/vbnet-single/zh-Hans/Microsoft.CodeAnalysis.VisualBasic.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 1832625,
+      "length": 268053
+    },
+    "wasm-dotnet/runtime/vbnet-single/zh-Hans/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 2100678,
+      "length": 34581
+    },
+    "wasm-dotnet/runtime/vbnet-single/zh-Hant/Microsoft.CodeAnalysis.VisualBasic.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 2135259,
+      "length": 267029
+    },
+    "wasm-dotnet/runtime/vbnet-single/zh-Hant/Microsoft.CodeAnalysis.resources.wasm": {
+      "layer": "wasm-dotnet/runtime/layers/vbnet-single-01.pack.gz",
+      "offset": 2402288,
+      "length": 34581
     },
     "wasm-dotnet/runtime/vbnet/Microsoft.CodeAnalysis.VisualBasic.wasm": {
       "layer": "wasm-dotnet/runtime/layers/vbnet-00.pack.gz",

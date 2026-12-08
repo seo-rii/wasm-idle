@@ -1,3 +1,4 @@
+import { closeSyncChannel, createSyncChannel, writeSyncChannel } from './syncWorkerChannel';
 import { resolveDotnetModuleUrl, type PlaygroundRuntimeAssets } from '$lib/playground/assets';
 import { type CompilerDiagnostic, type SandboxExecutionOptions } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
@@ -27,6 +28,7 @@ type DotnetOperation = {
 	deferCompletion: boolean;
 	abortReasonReading: boolean;
 	sessionActive: boolean;
+	stdinChannel?: string;
 	signal?: AbortSignal;
 	onAbort?: () => void;
 	deferredReject?: (reason: unknown) => void;
@@ -123,6 +125,7 @@ class Dotnet implements Sandbox {
 	pendingInput: string[] = [];
 	pendingEof = false;
 	stdinWaiters: Array<() => void> = [];
+	private workerLiveConsole = false;
 	compiledArtifact: unknown = null;
 	compiledCacheKey = '';
 	compiledRuntimeModule: DotnetRuntimeModule | null = null;
@@ -190,6 +193,7 @@ class Dotnet implements Sandbox {
 	}
 
 	private completeOperation(operation: DotnetOperation) {
+		if (operation.stdinChannel) closeSyncChannel(operation.stdinChannel);
 		operation.deferredReject = undefined;
 		this.releaseOperationTimeout(operation);
 		if (this.activeOperation?.token === operation.token) this.activeOperation = null;
@@ -573,6 +577,7 @@ class Dotnet implements Sandbox {
 						if (!this.isOperationActive(operation) || this.worker !== worker) return;
 						try {
 							if (event.data?.load) {
+								this.workerLiveConsole = event.data.interactiveConsole === true;
 								progress?.set?.(1);
 								if (!this.isOperationActive(operation) || this.worker !== worker)
 									return;
@@ -620,6 +625,10 @@ class Dotnet implements Sandbox {
 
 	write(input: string) {
 		if (this.disposed) return;
+		if (this.activeOperation?.stdinChannel) {
+			writeSyncChannel(this.activeOperation.stdinChannel, input);
+			return;
+		}
 		this.pendingInput.push(input);
 		this.pendingEof = false;
 		this.resolveStdinWaiters();
@@ -627,6 +636,10 @@ class Dotnet implements Sandbox {
 
 	eof() {
 		if (this.disposed) return;
+		if (this.activeOperation?.stdinChannel) {
+			writeSyncChannel(this.activeOperation.stdinChannel, null);
+			return;
+		}
 		this.pendingEof = true;
 		this.resolveStdinWaiters();
 	}
@@ -1126,6 +1139,11 @@ class Dotnet implements Sandbox {
 							'error'
 						);
 						const { output, results, error, diagnostic, progress } = message;
+						if (message.requestStdin && operation.stdinChannel)
+							reportWorkerInputReady(
+								_prog,
+								`${this.languageLabel} runtime ready for input`
+							);
 						reportWorkerProgress(_prog, progress);
 						if (!ownsRun()) return;
 						if (output) {
@@ -1165,7 +1183,20 @@ class Dotnet implements Sandbox {
 				worker.onmessage = handler;
 				if (!ownsRun()) return;
 				this.begin = Date.now();
-				this.collectStdinForRun(code, prepare, request.stdin, _uid, _prog)
+				const stdinChannel =
+					!prepare && this.workerLiveConsole && request.stdin === undefined
+						? createSyncChannel()
+						: undefined;
+				if (stdinChannel) {
+					operation.stdinChannel = stdinChannel;
+					for (const chunk of this.pendingInput) writeSyncChannel(stdinChannel, chunk);
+					if (this.pendingEof) writeSyncChannel(stdinChannel, null);
+					this.resetStdinState();
+				}
+				const input = stdinChannel
+					? Promise.resolve('')
+					: this.collectStdinForRun(code, prepare, request.stdin, _uid, _prog);
+				input
 					.then((stdin) => {
 						if (!ownsRun()) return;
 						worker.postMessage({
@@ -1174,6 +1205,7 @@ class Dotnet implements Sandbox {
 							prepare,
 							args: request.programArgs,
 							stdin,
+							...(stdinChannel ? { stdinChannel } : {}),
 							maxOutputBytes: limits.maxOutputBytes,
 							log: _log
 						});

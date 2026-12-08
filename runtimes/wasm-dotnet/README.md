@@ -16,9 +16,14 @@ requests can pass CLI args, environment variables, and stdin text to the generat
 
 ## Runtime layout
 
-The runtimes use the .NET 9.0.16 multithreaded `browser-wasm` workload. The C# bundle contains
+The playground runs the .NET 9.0.16 single-threaded Mono interpreter in a dedicated worker.
+The `csharp-single`, `fsharp-single` and `vbnet-single` directories use the SDK's native
+interpreter and ICU. F# uses sequential reference resolution and code generation on this host.
+
+The original multithreaded `browser-wasm` bundles remain available to isolated SDK callers.
+The C# bundle contains
 Roslyn C# 4.14.0, the F# bundle contains FSharp.Compiler.Service 43.12.204 and FSharp.Core
-10.1.204, and the VB.NET bundle contains Roslyn Visual Basic 4.14.0. Each selected compiler,
+10.1.204, and the VB.NET bundle contains Roslyn Visual Basic 4.14.0. In those AOT bundles each selected compiler,
 System.Private.CoreLib, and the BCL assemblies on its hot path are AOT compiled. The compiler host
 and remaining framework assemblies stay interpreted. FSharp.Compiler.Service and FSharp.Core are
 trim roots because FCS depends on metadata and resources that cannot be inferred statically.
@@ -34,7 +39,7 @@ F# compilation uses `fsc.exe --target:exe --targetprofile:netcore --noframework
 netstandard, System.Collections, System.Console, System.Net.Requests, System.Net.WebClient,
 System.Runtime, System.Runtime.Numerics, and `WasmDotnet.Stdin`. C# and VB.NET compile through
 Roslyn with concurrent builds disabled. All three languages rewrite `Console` input calls to the
-buffered browser stdin shim before compilation. The shim is a compiler-independent assembly shared
+browser stdin shim before compilation. The shim is a compiler-independent assembly shared
 by all three bundles.
 
 C# source receives an implicit `global using System;` in a separate generated document, so both
@@ -42,18 +47,22 @@ top-level statements and explicit `Main` methods can use `Console` and `Array` w
 user-source diagnostic or debugger line numbers. Other namespaces still need explicit imports.
 The host preserves the public `Array` methods and `Converter<TInput, TOutput>` during trimming:
 user code such as `Array.ConvertAll(values, int.Parse)` is compiled only after the runtime is built.
-The playground provides an input field for all three .NET languages and passes its contents,
-including empty input, before execution. Direct sandbox callers can pass `options.stdin`; callers
-using `write()` must finish their buffered input with `eof()`.
+With the playground service worker active, terminal writes are visible while the program runs.
+`Console.ReadLine()` and `Console.In` wait for typed input, and `eof()` ends the stream.
+Sandbox callers can still pass a fixed string in `options.stdin`. At the lower-level runtime API,
+select `singleThreaded: true` when compiling and executing, and supply `readStdin` for live reads.
 
-The playground executes the threaded runtime in a dedicated host Worker so cancellation can
-terminate compilation and user code. The host sets `dotnetSidecar`; the runtime patcher ensures
+The playground executes compilation and user code in a dedicated Worker so cancellation can
+terminate either operation. For the threaded SDK profiles, the host sets `dotnetSidecar`; the runtime patcher ensures
 Emscripten reads `ENVIRONMENT_IS_WORKER` after .NET initializes its replacements. This identifies
 the host as the runtime's main thread while preserving normal initialization of its pthreads.
 The patcher rejects unfamiliar generated code and refreshes the native JS integrity hash in the
 boot manifest. Runtime abort and exit callbacks reject pending initialization, compilation, and
-execution immediately. The .NET Monaco language servers retain their in-process `MessageChannel`
-JSON-RPC transport.
+execution immediately.
+
+The Monaco language servers use a dedicated worker and JSON-RPC. On ordinary pages they compile
+editor diagnostics with the matching `csharp-single`, `fsharp-single`, or `vbnet-single`
+interpreter profile. On cross-origin-isolated pages the SDK selects the matching threaded profile.
 
 ## Debugging prerequisites
 

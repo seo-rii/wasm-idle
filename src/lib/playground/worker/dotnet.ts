@@ -1,3 +1,4 @@
+import { readSyncChannel } from '../syncWorkerChannel';
 import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
 import { createModuleAssetFetch } from './moduleAssetCache';
 
@@ -22,8 +23,10 @@ workerSelf.document ??= {
 type DotnetCompileLanguage = 'fsharp' | 'csharp' | 'vbnet';
 
 type DotnetRuntimeModule = {
+	supportsInteractiveConsole?: boolean;
 	createDotnetCompiler: (options?: {
 		loadReferences?: boolean;
+		singleThreaded?: boolean;
 		onFatalError?: (error: Error) => void;
 	}) => {
 		prepare?(request?: { language?: DotnetCompileLanguage }): Promise<void>;
@@ -49,6 +52,8 @@ type DotnetRuntimeModule = {
 			args?: string[];
 			env?: Record<string, string>;
 			stdin?: string;
+			readStdin?: () => string | null;
+			singleThreaded?: boolean;
 			maxOutputBytes?: number;
 			stdout?: (chunk: string) => void;
 			stderr?: (chunk: string) => void;
@@ -92,6 +97,7 @@ async function loadRuntime(url: string) {
 			throw new Error('wasm-dotnet module must export executeBrowserDotnetArtifact');
 		}
 		compiler = runtimeModule.createDotnetCompiler({
+			...(runtimeModule.supportsInteractiveConsole ? { singleThreaded: true } : {}),
 			onFatalError(error) {
 				postMessage({ error: error.message, fatal: true });
 			}
@@ -110,6 +116,7 @@ workerSelf.onmessage = async (event: { data: any }) => {
 		prepare,
 		args = [],
 		stdin = '',
+		stdinChannel,
 		maxOutputBytes = 1024 * 1024,
 		log,
 		persistentCache
@@ -127,10 +134,13 @@ workerSelf.onmessage = async (event: { data: any }) => {
 				persistentCache as RuntimeAssetCacheOptions | undefined,
 				networkFetch
 			);
-			await loadRuntime(moduleUrl);
+			const runtime = await loadRuntime(moduleUrl);
 			// Older/custom runtime modules remain compatible without this optional API.
 			await compiler?.prepare?.({ language });
-			postMessage({ load: true });
+			postMessage({
+				load: true,
+				...(runtime.supportsInteractiveConsole ? { interactiveConsole: true } : {})
+			});
 			return;
 		}
 
@@ -192,6 +202,15 @@ workerSelf.onmessage = async (event: { data: any }) => {
 			}
 		});
 		const execution = await runtime.executeBrowserDotnetArtifact(compiledArtifact, {
+			...(runtime.supportsInteractiveConsole ? { singleThreaded: true } : {}),
+			...(stdinChannel
+				? {
+						readStdin() {
+							postMessage({ requestStdin: true });
+							return readSyncChannel(stdinChannel);
+						}
+					}
+				: {}),
 			args,
 			env: {
 				USER: 'jungol'

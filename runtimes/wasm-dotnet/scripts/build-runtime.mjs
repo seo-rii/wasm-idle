@@ -63,15 +63,18 @@ async function resolvePackageCompileAssembly(packageId, assemblyName) {
 	return resolve(packagesRoot, library.path, compilePath);
 }
 
-function publishRuntime(language) {
-	const result = spawnSync(
-		dotnetExecutable,
-		['publish', project, '-c', 'Release', `-p:WasmDotnetLanguage=${language}`],
-		{
-			cwd: root,
-			stdio: 'inherit'
-		}
-	);
+function publishRuntime(language, singleThreaded = false) {
+	const args = ['publish', project, '-c', 'Release', `-p:WasmDotnetLanguage=${language}`];
+	if (singleThreaded) {
+		args.push(
+			'-p:WasmEnableThreads=false',
+			'-p:RunAOTCompilation=false',
+			'-p:WasmBuildNative=false',
+			// The SDK's prebuilt single-threaded Mono includes ICU.
+			'-p:InvariantGlobalization=false'
+		);
+	}
+	const result = spawnSync(dotnetExecutable, args, { cwd: root, stdio: 'inherit' });
 
 	if (result.error) {
 		throw new Error(
@@ -86,24 +89,26 @@ function publishRuntime(language) {
 await rm(runtimeTarget, { recursive: true, force: true });
 await mkdir(runtimeTarget, { recursive: true });
 
+async function buildProfile(language, singleThreaded) {
+	await rm(resolve(projectRoot, 'bin'), { recursive: true, force: true });
+	await rm(resolve(projectRoot, 'obj'), { recursive: true, force: true });
+	publishRuntime(language.id, singleThreaded);
+	const name = singleThreaded ? `${language.id}-single` : language.id;
+	const target = resolve(runtimeTarget, name);
+	await cp(runtimeSource, target, { recursive: true });
+	await patchRuntime({ runtimeDir: target, compilerAssemblies: language.compilerAssemblies });
+	console.log(`Copied ${name} browser-wasm runtime from ${runtimeSource} to ${target}`);
+}
+
 let fsharpCoreReference;
 let stdinReference;
 for (const language of languages) {
-	await rm(resolve(projectRoot, 'bin'), { recursive: true, force: true });
-	await rm(resolve(projectRoot, 'obj'), { recursive: true, force: true });
-	publishRuntime(language.id);
-
-	const target = resolve(runtimeTarget, language.id);
-	await cp(runtimeSource, target, { recursive: true });
-	await patchRuntime({
-		runtimeDir: target,
-		compilerAssemblies: language.compilerAssemblies
-	});
+	await buildProfile(language, false);
+	await buildProfile(language, true);
 	if (language.id === 'fsharp') {
 		fsharpCoreReference = await resolvePackageCompileAssembly('FSharp.Core', 'FSharp.Core.dll');
 	}
 	stdinReference = resolve(buildSource, 'WasmDotnet.Stdin.dll');
-	console.log(`Copied ${language.id} browser-wasm runtime from ${runtimeSource} to ${target}`);
 }
 
 if (!fsharpCoreReference || !stdinReference) {

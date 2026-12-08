@@ -10,6 +10,8 @@ import { connectMonoDebugAgent, type MonoDebugAgentConnection } from './debug-ag
 
 export interface DotnetCompilerRuntimeOptions {
 	language?: DotnetLanguage;
+	/** Use the single-threaded managed compiler bundle and its live terminal. */
+	singleThreaded?: boolean;
 	runtimeBaseUrl?: string | URL;
 	dotnetJsUrl?: string | URL;
 	mainAssemblyName?: string;
@@ -20,11 +22,20 @@ export interface DotnetCompilerRuntimeOptions {
 	enableDebugging?: boolean;
 }
 
+export interface DotnetTerminal {
+	read(): string | null;
+	stdout?(chunk: string): void;
+	stderr?(chunk: string): void;
+}
+
 export interface DotnetCompilerRuntime {
 	debugAgent?: MonoDebugAgentConnection;
 	prepareReferences?(references: DotnetReferenceAssembly[]): Promise<void>;
 	compile(request: DotnetRuntimeCompileRequest): Promise<DotnetRuntimeCompileResponse>;
-	run(request: DotnetRuntimeRunRequest): Promise<DotnetRuntimeRunResponse>;
+	run(
+		request: DotnetRuntimeRunRequest,
+		terminal?: DotnetTerminal
+	): Promise<DotnetRuntimeRunResponse>;
 }
 
 type DotnetBuilder = {
@@ -38,6 +49,7 @@ type DotnetBuilder = {
 	withDebugging?: (level: number) => DotnetBuilder;
 	create: () => Promise<{
 		getAssemblyExports?: (assemblyName: string) => Promise<Record<string, unknown>>;
+		setModuleImports?: (name: string, imports: Record<string, Function>) => void;
 		getConfig?: () => { mainAssemblyName?: string };
 	}>;
 };
@@ -56,7 +68,13 @@ export function resolveDotnetRuntimeBaseUrl(options: DotnetCompilerRuntimeOption
 	if (options.runtimeBaseUrl) {
 		return new URL(options.runtimeBaseUrl, globalThis.location?.href || import.meta.url);
 	}
-	return new URL(`./runtime/${options.language || 'fsharp'}/`, import.meta.url);
+	const single =
+		options.singleThreaded ??
+		(typeof crossOriginIsolated === 'boolean' && !crossOriginIsolated);
+	return new URL(
+		`./runtime/${options.language || 'fsharp'}${single ? '-single' : ''}/`,
+		import.meta.url
+	);
 }
 
 function resolveDotnetJsUrl(options: DotnetCompilerRuntimeOptions) {
@@ -188,6 +206,13 @@ export async function loadDotnetCompilerRuntime(
 			builder = builder.withDebugging(1);
 		}
 		const runtime = await call(() => builder.create());
+		let terminal: DotnetTerminal | undefined;
+		let running = false;
+		runtime.setModuleImports?.('wasm-idle-terminal', {
+			read: () => terminal?.read() ?? null,
+			stdout: (value: string) => terminal?.stdout?.(value),
+			stderr: (value: string) => terminal?.stderr?.(value)
+		});
 		const debugAgent = options.enableDebugging ? connectMonoDebugAgent(runtime) : undefined;
 		if (typeof runtime.getAssemblyExports !== 'function') {
 			throw new Error('wasm-dotnet runtime did not expose getAssemblyExports().');
@@ -283,8 +308,23 @@ export async function loadDotnetCompilerRuntime(
 					callJson<DotnetRuntimeCompileResponse>(compile.bind(bridge), request)
 				);
 			},
-			run(request) {
-				return call(() => callJson<DotnetRuntimeRunResponse>(run.bind(bridge), request));
+			async run(request, io) {
+				if (running) throw new Error('The .NET runtime is already running a program.');
+				if (io && !runtime.setModuleImports)
+					throw new Error('This .NET runtime does not support live terminal imports.');
+				running = true;
+				terminal = io;
+				try {
+					return await call(() =>
+						callJson<DotnetRuntimeRunResponse>(
+							run.bind(bridge),
+							io ? { ...request, liveConsole: true } : request
+						)
+					);
+				} finally {
+					terminal = undefined;
+					running = false;
+				}
 			}
 		};
 	});

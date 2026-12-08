@@ -589,7 +589,7 @@ async function buildServiceWorkerLayers(rootDir) {
 			layerPath: (/** @type {number} */ index) =>
 				`wasm-tinygo/layers/emception-${String(index).padStart(2, '0')}.pack.gz`
 		},
-		...['ref', 'csharp', 'fsharp', 'vbnet'].map(
+		...['ref', 'csharp', 'fsharp', 'vbnet', 'csharp-single', 'fsharp-single', 'vbnet-single'].map(
 			(runtime) =>
 				/** @type {LayerConfig} */ ({
 					family: 'dotnet',

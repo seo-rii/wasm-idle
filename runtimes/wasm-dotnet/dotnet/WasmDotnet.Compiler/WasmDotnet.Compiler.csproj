@@ -14,6 +14,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(WasmEnableThreads)' == 'false'">
+    <DefineConstants>$(DefineConstants);WASM_DOTNET_SINGLE_THREAD</DefineConstants>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(WasmDotnetLanguage)' == 'csharp'">
     <DefineConstants>$(DefineConstants);WASM_DOTNET_CSHARP</DefineConstants>
   </PropertyGroup>

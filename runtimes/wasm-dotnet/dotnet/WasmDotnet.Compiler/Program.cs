@@ -176,7 +176,7 @@ public static partial class CompilerHost
 
     [JSExport]
     [return: JSMarshalAs<JSType.Promise<JSType.String>>]
-    public static Task<string> Run(string requestJson)
+    public static async Task<string> Run(string requestJson)
     {
         var previousOut = Console.Out;
         var previousError = Console.Error;
@@ -186,27 +186,28 @@ public static partial class CompilerHost
                 ?? new RunRequest();
             if (request.AssemblyId is null || !Assemblies.TryGetValue(request.AssemblyId, out var assembly))
             {
-                return Task.FromResult(WriteJson(new RunResponse
+                return WriteJson(new RunResponse
                 {
                     ExitCode = 1,
                     Error = $"Compiled assembly was not found: {request.AssemblyId}"
-                }));
+                });
             }
 
             var outputBudget = new OutputBudget(request.MaxOutputBytes ?? 1024 * 1024);
-            using var stdout = new BoundedOutput(outputBudget);
-            using var stderr = new BoundedOutput(outputBudget);
-            StdinShim.Set(request.Stdin);
+            using var stdout = new BoundedOutput(outputBudget, request.LiveConsole ? WriteOutput : null);
+            using var stderr = new BoundedOutput(outputBudget, request.LiveConsole ? WriteError : null);
+            if (request.LiveConsole) StdinShim.SetReader(new TerminalReader());
+            else StdinShim.Set(request.Stdin);
             Console.SetOut(stdout);
             Console.SetError(stderr);
             var entryPoint = assembly.EntryPoint;
             if (entryPoint is null)
             {
-                return Task.FromResult(WriteJson(new RunResponse
+                return WriteJson(new RunResponse
                 {
                     ExitCode = 1,
                     Stderr = "Compiled assembly does not have an entry point."
-                }));
+                });
             }
 
             var args = request.Args ?? [];
@@ -216,31 +217,31 @@ public static partial class CompilerHost
             var result = entryPoint.Invoke(null, parameters);
             if (result is Task task)
             {
-                task.GetAwaiter().GetResult();
+                await task;
             }
 
-            return Task.FromResult(WriteJson(new RunResponse
+            return WriteJson(new RunResponse
             {
                 ExitCode = 0,
                 Stdout = stdout.ToString(),
                 Stderr = stderr.ToString()
-            }));
+            });
         }
         catch (TargetInvocationException error)
         {
-            return Task.FromResult(WriteJson(new RunResponse
+            return WriteJson(new RunResponse
             {
                 ExitCode = 1,
                 Error = error.InnerException?.ToString() ?? error.ToString()
-            }));
+            });
         }
         catch (Exception error)
         {
-            return Task.FromResult(WriteJson(new RunResponse
+            return WriteJson(new RunResponse
             {
                 ExitCode = 1,
                 Error = error.ToString()
-            }));
+            });
         }
         finally
         {
@@ -332,6 +333,11 @@ public static partial class CompilerHost
             "fsc.exe",
             "--target:exe",
             "--targetprofile:netcore",
+#if WASM_DOTNET_SINGLE_THREAD
+            // FCS must resolve assemblies, check types, and generate IL on this Mono thread.
+            "--parallelcompilation-",
+            "--test:ParallelOff",
+#endif
             "--noframework",
             "--simpleresolution",
             "--nowin32manifest",
@@ -678,7 +684,50 @@ public static partial class CompilerHost
         }
     }
 
-    private sealed class BoundedOutput(OutputBudget budget) : TextWriter
+    [JSImport("read", "wasm-idle-terminal")]
+    private static partial string? ReadTerminal();
+
+    [JSImport("stdout", "wasm-idle-terminal")]
+    private static partial void WriteOutput(string value);
+
+    [JSImport("stderr", "wasm-idle-terminal")]
+    private static partial void WriteError(string value);
+
+    private sealed class TerminalReader : TextReader
+    {
+        private string? chunk = "";
+        private int offset;
+
+        public override int Peek()
+        {
+            while (chunk != null && offset == chunk.Length)
+            {
+                chunk = ReadTerminal();
+                offset = 0;
+            }
+            return chunk == null ? -1 : chunk[offset];
+        }
+
+        public override int Read()
+        {
+            var value = Peek();
+            if (value >= 0) offset++;
+            return value;
+        }
+
+        public override int Read(char[] destination, int start, int count)
+        {
+            ArgumentNullException.ThrowIfNull(destination);
+            var target = destination.AsSpan(start, count);
+            if (count == 0 || Peek() < 0) return 0;
+            var length = Math.Min(target.Length, chunk!.Length - offset);
+            chunk.AsSpan(offset, length).CopyTo(target);
+            offset += length;
+            return length;
+        }
+    }
+
+    private sealed class BoundedOutput(OutputBudget budget, Action<string>? publish) : TextWriter
     {
         private readonly StringBuilder buffer = new();
         public override Encoding Encoding => Encoding.UTF8;
@@ -689,6 +738,7 @@ public static partial class CompilerHost
         {
             budget.Add(value);
             buffer.Append(value);
+            if (!value.IsEmpty) publish?.Invoke(value.ToString());
         }
         public override string ToString() => buffer.ToString();
     }
@@ -698,6 +748,7 @@ public static partial class CompilerHost
         public string? AssemblyId { get; set; }
         public string[]? Args { get; set; }
         public string? Stdin { get; set; }
+        public bool LiveConsole { get; set; }
         public long? MaxOutputBytes { get; set; }
     }
 
