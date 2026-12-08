@@ -42,12 +42,21 @@ pnpm dev
 ```
 
 The default demo document at `http://localhost:5173/wasm-idle/` is served without COOP or COEP.
-On JSPI-capable browsers, C, C++, Objective-C, Objective-C++, TinyGo, Python, Hy, Fortran (f2c),
-raw Wasm and the bundled WASI interpreters (including Wren) accept terminal input and EOF.
+On JSPI-capable browsers, the C family, COBOL, D, V, Zig, TinyGo, Python, Hy, C3, Nim, Grain, Fortran (f2c),
+raw Wasm and the bundled WASI interpreters (including Wren) accept live terminal input and EOF
+through worker messages. Elixir and Erlang run a single-threaded AtomVM with an OTP group
+leader that routes standard I/O to the terminal. These paths also work with the service worker disabled.
+The Rust compiler runs its helper tasks cooperatively in a worker with private memory. It builds
+WASIp1, WASIp2 and WASIp3 programs. WASIp1 programs and WASIp2 CLI components accept live input.
+The interactive terminal runs GNU Bash with Readline in the selected workspace directory.
+It supports BusyBox pipelines, file redirection, `clang`, launching a WASI executable with
+`./a.out`, and explicit `wasm-run` commands. The Bash language runner has a per-run
+`/workspace` filesystem for scripts. Both use private memory on ordinary JSPI browsers.
 The C-family trace debuggers and the Python debugger can pause, evaluate watches, step and
 resume. Each input request suspends the Wasm guest until its worker receives a reply. Stop terminates the execution Worker, including a compute-bound guest.
 
-The demo service worker connects synchronous terminal reads to the owning sandbox. This covers
+Coq requests command input directly from the document and evaluates it with the original
+jsCoq kernel after EOF. The demo service worker connects synchronous terminal reads to the owning sandbox. This covers
 JavaScript prompt callbacks, native Python file descriptors and static language workers that
 read from a blocking byte stream. Scala.js reads successive chunks through its Reader. C#, F#
 and VB.NET run in a single-threaded Mono worker with live Console input and output. The same
@@ -58,13 +67,16 @@ execution started on a page without cross-origin isolation. The verified languag
 BQN, C3, ClojureScript, Common Lisp, Coq, Dart, Forth, Gleam, Grain, J, Janet, Julia, LFortran,
 Nim, PARI/GP, Pascal, Perl, Picat, Prolog, ReScript, Smalltalk, Tcl and Verilog.
 
-Clangd uses single-threaded scheduling and compile flags supplied by the editor. Diagnostics,
-hover and navigation work with workspace headers. Background indexing and compile database
-discovery use the isolated profile. The Nim, Grain and COBOL language servers also run on the
+Clangd reads the per-file arguments and working directories in the workspace’s
+`compile_commands.json`. When no matching entry exists, it uses the editor’s compiler settings.
+Diagnostics, hover and navigation use the project headers. Workspace symbol and reference
+requests index unopened source files on demand. The isolated profile also supports clangd’s
+threaded background index. The Nim, Grain and COBOL language servers also run on the
 ordinary page. The .NET language servers use the same single-threaded profiles as their compilers.
 
-Choose **Open isolated mode** (or visit `/wasm-idle/?isolated=1`) for WASIX Bash, rustc,
-Lean 4 (execution and LSP), Elixir/Erlang on AtomVM, and native LLDB/WAMR. On static hosting
+Choose **Open isolated mode** (or visit `/wasm-idle/?isolated=1`) to use the legacy shared-memory
+profiles. The released pthread Lean 4 compiler and language server use this mode. Elixir and Erlang select the pthread
+build on isolated browsers that lack JSPI. On static hosting
 the asset service worker handles this navigation and adds COEP to worker entry scripts so nested pthread workers can start.
 For local development or preview, `WASM_IDLE_CROSS_ORIGIN_ISOLATED=1` also enables
 the headers server-wide. Other languages retain their runtime-specific input and debug modes.
@@ -77,8 +89,8 @@ be prepared locally before those languages can run:
 - `pnpm run prepare:test-assets` downloads the pinned Clang (with its matching clangd), OCaml,
   C3, LFortran, Lean 4, and Common Lisp payloads. Pass group names, for example
   `-- clang ocaml`, to prepare only some of them.
-- `pnpm run prepare:wasm-debug-release` adds the LLDB debug runtime. Without it, C, C++, and
-  `wasm32-wasip1` Rust debug sessions use the trace fallback.
+- The private LLDB/WAMR profile ships in `static/wasm-debug-private`.
+  `pnpm run prepare:wasm-debug-release` installs the legacy shared-memory debugger for isolated browsers.
 
 Other runtimes are refreshed from their producers with the `sync:*` scripts described under
 [Monorepo layout](#monorepo-layout).
@@ -200,7 +212,7 @@ remaining producer requirements.
 | Janet                             | Janet VM WASM worker                            | Yes                                      | syntax                              | -              |
 | Julia                             | Julia 1.3.0-DEV.560 legacy WASM worker          | Yes                                      | syntax                              | -              |
 | Nim                               | Nim 2.2.4 WASM + clang/lld WASM                 | Yes                                      | Nim LSP                             | -              |
-| Bash                              | GNU Bash WASIX / Wasmer SDK                     | Yes                                      | Bash LSP                            | -              |
+| Bash                              | GNU Bash / JSPI or Wasmer WASIX                  | Yes                                      | Bash LSP                            | -              |
 | ClojureScript                     | cljs.js self-hosted compiler                    | Yes                                      | syntax                              | -              |
 | ReScript                          | ReScript 12.3.1 compiler (js_of_ocaml)          | Yes                                      | ReScript LSP + types                | -              |
 | TinyGo                            | wasm-tinygo                                     | Yes                                      | syntax                              | -              |
@@ -234,14 +246,14 @@ remaining producer requirements.
 ## Browser LLDB debug runtime
 
 Normal execution still compiles and instantiates the user module with the browser WebAssembly
-engine and the existing WASI host. C, C++, Objective-C, Objective-C++, V, and
+engine and the existing WASI host. C, C++, Objective-C, Objective-C++, V, Zig, and
 `wasm32-wasip1` Rust debug sessions use a separate, lazy-loaded path:
 
 ```text
 Monaco / debug UI
-  ↕ DAP over a SharedArrayBuffer byte stream
+  ↕ DAP over a MessagePort
 LLDB worker (ProcessWasm + DWARF)
-  ↕ GDB RSP over a separate SharedArrayBuffer byte stream
+  ↕ GDB RSP over a separate MessagePort
 WAMR target worker (classic interpreter + source-debug stub)
   ↕
 program.wasm + embedded DWARF + WASI
@@ -257,14 +269,17 @@ debug target connects.
 `@wasm-idle/llvm-core/debug` owns the browser session and `wasm-llvm` owns the pinned LLDB/WAMR
 producers and binary manifests.
 
-Native LLDB debugging requires `SharedArrayBuffer` and a cross-origin-isolated deployment. Because verified
-runtime bytes are executed through Blob-backed ES modules and nested pthread Workers, the deployed
-Content Security Policy's `script-src`, `worker-src`, and `connect-src` must permit `blob:`. The
-LLDB and WAMR assets are not downloaded until a supported debug session starts. The bundled raw manifest is
-checked against its release receipt before parsing, and custom runtime locations must provide an
-explicit expected manifest SHA-256. The six executable assets are then streamed, bounded, and
-hash-verified exactly once before their owned bytes are transferred to the Workers. Workers do not
-re-fetch executable runtime URLs. Clean Pages builds fetch the exact pinned producer revision and
+On JSPI browsers, LLDB and WAMR run in separate ordinary workers. Each native
+runtime schedules its own helper instances against private linear memory. DAP, GDB RSP
+and target stdin travel over separate message ports. A WAMR interpreter checkpoint lets
+the debugger interrupt a compute-bound program. The default page needs no COEP header.
+Choosing **Open isolated mode** explicitly selects the shared-ring debugger.
+
+Debug sessions load the manifest on demand and verify its release receipt before parsing it.
+The private profile verifies two module factories and two Wasm modules. The shared profile
+also verifies its two pthread worker scripts. Custom runtimes require an explicit manifest
+SHA-256. The Content Security Policy must permit the verified Blob-backed ES modules.
+Clean Pages builds fetch the exact pinned producer revision and
 manifest receipt through the shared release profile before the application build. The deployment
 refuses publication when any logical LLDB/WAMR asset is missing or mismatched after re-verifying
 raw or compressed logical bytes. If transactional publication cannot safely restore or identify an
@@ -290,14 +305,14 @@ and runtime-specific behavior can differ. Trace fallback is selected only before
 established; an LLDB or WAMR failure ends that session instead of silently changing debugger
 semantics.
 
-Stable v2 inherits that exact release boundary: 64-bit desktop Chromium on Linux, a
+The legacy shared-ring v2 profile is qualified on 64-bit desktop Chromium on Linux with a
 cross-origin-isolated deployment, one active session, pinned C/C++ and `wasm32-wasip1` Rust
 producer artifacts at `-O0` with embedded DWARF, and a new WAMR debug execution rather than an
 attachment to an existing browser-engine run. DAP is an internal product protocol boundary; v2
 does not claim compatibility with arbitrary third-party DAP clients or arbitrary externally
 produced Wasm/DWARF artifacts.
 
-Pause is bounded but is not guaranteed to yield an inspectable stop while WAMR is blocked in a
+In the shared-ring profile, pause can time out while WAMR is blocked in a
 synchronous host call. In particular, a synchronous WAMR stdin read may time out instead of
 producing an inspectable pause. After that explicit timeout, **Stop Debug** still performs bounded
 Worker cleanup and permits a fresh debug execution; the session never remains indefinitely pending.
@@ -1175,7 +1190,7 @@ C base, while C++ or a mixed/opaque-language build loads the C++ add-on before c
 Custom Clang loaders retain the original full sysroot path unless their host explicitly provides
 and verifies a matching profile pair.
 
-Python custom loaders receive file names under the Pyodide asset root and can serve both core assets and package files. TeaVM custom loaders receive file names under the TeaVM asset root. Clang custom loaders receive `bin/memfs.wasm.gz`, `bin/clang.wasm.gz`, `bin/lld.wasm.gz`, and `bin/sysroot.tar.gz`; COBOL loaders receive `cobc.wasm.gz`, `rootfs.tar.gz`, and `c-sysroot.tar.gz`. The shared loader pipes these gzip response bodies through native `DecompressionStream`. Legacy external manifests that still reference ZIP assets remain supported through the dynamically loaded `fflate` compatibility path. Zig custom loaders receive `zig_small.wasm` and `std.tar.gz`; an explicitly configured legacy `std.zip` URL remains compatible. Clangd custom loaders receive `clangd.js` and `clangd.wasm.gz`, with the worker decompressing the gzip payload before instantiation. Rust expects a logical, profile-pinned graph entry URL whose sibling inert storage exactly matches the generated receipts; it does not import that HTTP entry directly. C#, F#, and VB.NET expect a browser-loadable `wasm-dotnet` module with its language-specific static .NET `browser-wasm` runtime assets. Compressed TeaVM runtime assets are no longer unpacked inside the library; provide the final file URL or handle decompression in your own loader.
+Python custom loaders receive file names under the Pyodide asset root and can serve both core assets and package files. TeaVM custom loaders receive file names under the TeaVM asset root. Clang custom loaders receive `bin/memfs.wasm.gz`, `bin/clang.wasm.gz`, `bin/lld.wasm.gz`, and `bin/sysroot.tar.gz`; COBOL loaders receive `cobc.wasm.gz`, `rootfs.tar.gz`, and `c-sysroot.tar.gz`. The shared loader pipes these gzip response bodies through native `DecompressionStream`. Legacy external manifests that still reference ZIP assets remain supported through the dynamically loaded `fflate` compatibility path. Zig custom loaders receive the logical names `zig_small.wasm` and `std.tar.gz`. The demo serves the pinned compiler as `zig_small.wasm.gz`. Custom compiler URLs can serve raw Wasm or gzip, and the standard library loader accepts legacy `std.zip` URLs. Clangd custom loaders receive `clangd.js` and `clangd.wasm.gz`, with the worker decompressing the gzip payload before instantiation. Rust expects a logical, profile-pinned graph entry URL whose sibling inert storage exactly matches the generated receipts; it does not import that HTTP entry directly. C#, F#, and VB.NET expect a browser-loadable `wasm-dotnet` module with its language-specific static .NET `browser-wasm` runtime assets. Compressed TeaVM runtime assets are no longer unpacked inside the library; provide the final file URL or handle decompression in your own loader.
 
 To reuse the same runtime asset configuration for both `<Terminal>` and direct `playground(...)`
 access, bind it once:
