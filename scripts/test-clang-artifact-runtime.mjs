@@ -60,6 +60,7 @@ class LegacyRuntime {
 		this.links = [];
 		this.runs = [];
 		this.files = new Map();
+		this.mountedWorkspace = new Map();
 		this.memfs = {
 			addFile: (name, bytes) => this.files.set(name, bytes),
 			setFile: (name, bytes) => this.files.set(name, bytes),

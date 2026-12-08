@@ -566,7 +566,7 @@ describe('Monaco route debug sync', () => {
 			/import \{\s+createApplicationAssetResolver,\s+createApplicationRuntimeAssets\s+\} from '\$lib\/playground\/applicationAssets';/s
 		);
 		expect(pageSource).toMatch(
-			/let runtimeAssets = \$derived\.by\(\(\) =>\s+applyExampleRuntimeEnvironment\(\s+\{\s+\.\.\.createApplicationRuntimeAssets\(applicationRootUrl\),/s
+			/applyExampleRuntimeEnvironment\(\s*createApplicationRuntimeAssets\(applicationRootUrl\),\s*publicEnvironment/
 		);
 		expect(pageSource).toMatch(
 			/import elixirRuntimeWorkerUrl from '\$lib\/playground\/worker\/elixir\?worker&url';/
