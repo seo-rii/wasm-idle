@@ -692,18 +692,38 @@ self.addEventListener('message', (event) => {
 });
 
 async function readWorkerChannel(url) {
-	const headers = { 'X-Wasm-Idle-IO': '1', 'Cache-Control': 'no-store', 'Content-Type': 'application/json' };
+	const headers = {
+		'X-Wasm-Idle-IO': '1',
+		'Cache-Control': 'no-store',
+		'Content-Type': 'application/json'
+	};
 	const client = await self.clients.get(url.searchParams.get('client'));
 	if (!client || client.type !== 'window') return new Response(null, { status: 410, headers });
 	const poll = url.searchParams.get('poll') === '1';
 	url.searchParams.delete('poll');
 	const { port1, port2 } = new MessageChannel();
-	const reply = await new Promise((resolve) => {
-		const timer = setTimeout(() => resolve({ status: 410 }), 15000);
-		port1.onmessage = ({ data }) => { clearTimeout(timer); resolve(data); };
-		client.postMessage({ type: 'wasm-idle:read-sync-io', url: url.href, poll }, [port2]);
-	}).finally(() => port1.close());
-	return new Response(reply.status === 200 ? JSON.stringify(reply.value) : null, { status: reply.status, headers });
+	let checkOwner;
+	try {
+		const reply = await new Promise((resolve, reject) => {
+			// Timers in background tabs can be throttled. Only a closed owner means EOF.
+			checkOwner = setInterval(async () => {
+				try {
+					if (!(await self.clients.get(client.id))) resolve({ status: 410 });
+				} catch (error) {
+					reject(error);
+				}
+			}, 15000);
+			port1.onmessage = ({ data }) => resolve(data);
+			client.postMessage({ type: 'wasm-idle:read-sync-io', url: url.href, poll }, [port2]);
+		});
+		return new Response(reply.status === 200 ? JSON.stringify(reply.value) : null, {
+			status: reply.status,
+			headers
+		});
+	} finally {
+		clearInterval(checkOwner);
+		port1.close();
+	}
 }
 
 self.addEventListener('fetch', function (event) {
