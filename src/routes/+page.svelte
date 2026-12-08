@@ -501,7 +501,7 @@
 		($syncChannelStatus ||
 			(sharedBufferAvailable && !serviceWorkerStdinLanguages.has(language)) ||
 			(jspiStdinLanguages.has(language) && supportsJspi()) ||
-			language === 'COQ' || language === 'R' || bundledPhpStdin)
+			['COQ', 'R', 'AWK'].includes(language) || bundledPhpStdin)
 	);
 
 	function isolationUrl() {
@@ -567,20 +567,16 @@
 			: {})
 	}));
 	const editorLanguage = $derived(editorLanguages[language]);
-	const isolatedExecutionLanguages = new Set<PlaygroundLanguage>(['LEAN4']);
-	const jspiRuntimeNeedsThreads = $derived(
-		['ELIXIR', 'ERLANG', 'RUST'].includes(language) && !supportsJspi()
-	);
 	const executionNeedsIsolation = $derived(
-		!sharedBufferAvailable && (isolatedExecutionLanguages.has(language) || jspiRuntimeNeedsThreads)
+		!sharedBufferAvailable &&
+			!supportsJspi() &&
+			['ELIXIR', 'ERLANG', 'RUST', 'LEAN4'].includes(language)
 	);
 	const executionUnavailableReason = $derived(
 		language === 'MOONBIT'
 			? MOONBIT_SERVICE_POLICY.message
 			: executionNeedsIsolation
-				? jspiRuntimeNeedsThreads
-					? `This browser needs isolated mode to run ${languageLabels[language]} because WebAssembly JSPI is unavailable.`
-					: `The bundled ${languageLabels[language]} runtime uses WebAssembly threads.`
+				? `This browser needs isolated mode to run ${languageLabels[language]} because WebAssembly JSPI is unavailable.`
 				: ''
 	);
 	const executionAvailable = $derived(

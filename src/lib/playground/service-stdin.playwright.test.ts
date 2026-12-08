@@ -44,7 +44,14 @@ if IO.gets("") == :eof, do: IO.puts("done")`
 io:format("echo[~ts]~n", [lists:delete(10, Line)]),
 case io:get_line("") of eof -> io:format("done~n"); _ -> ok end.`
 		},
-		{ language: 'R', filename: 'main.R', content: "cat(paste0(rep(readLines(stdin()), 2), collapse = ''))" },
+		{
+			language: 'R',
+			filename: 'main.R',
+			content: String.raw`cat("wasm-idle-guest-ready\n")
+line <- readLines(stdin(), n = 1L)
+cat(sprintf("echo[%s]\n", line))
+if (!length(readLines(stdin(), n = 1L))) cat("done\n")`
+		},
 		{ language: 'GOLFSCRIPT', filename: 'main.gs', content: String.raw`'guest:'\+` },
 		{
 			language: 'RUBY',
@@ -158,7 +165,9 @@ pub fn main(init: std.process.Init) !void {
 				'ERLANG',
 				'RUST',
 				'RUBY',
-				'GOLFSCRIPT'
+				'GOLFSCRIPT',
+				'AWK',
+				'R'
 			].includes(language);
 			const context = await browser.newContext({
 				serviceWorkers: messageOnly ? 'block' : 'allow'
@@ -217,8 +226,8 @@ pub fn main(init: std.process.Init) !void {
 						throw new Error(`Missing ${JSON.stringify(text)} (${failure})\n${output}`);
 					}
 				};
-				// GolfScript initializes its stack at EOF. WebR mounts the collected bytes as a file.
-				if (language === 'GOLFSCRIPT' || language === 'R') {
+				// The GolfScript interpreter initializes its stack at EOF.
+				if (language === 'GOLFSCRIPT') {
 					await page.waitForFunction(
 						() => {
 							const state = (window as any).__wasmIdleDebug.getExecutionState();
@@ -234,8 +243,8 @@ pub fn main(init: std.process.Init) !void {
 					if (language !== 'JAVASCRIPT') await waitOutput('echo[한글🙂]');
 				}
 				await page.evaluate(() => (window as any).__wasmIdleDebug.writeTerminalInput('', true));
-				if (language === 'GOLFSCRIPT' || language === 'R') {
-					await waitOutput(language === 'GOLFSCRIPT' ? 'guest:한글🙂' : '한글🙂한글🙂');
+				if (language === 'GOLFSCRIPT') {
+					await waitOutput('guest:한글🙂');
 				} else {
 					await waitOutput('done');
 					expect(await transcript.textContent()).toContain('echo[한글🙂]');

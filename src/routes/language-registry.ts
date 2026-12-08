@@ -79,6 +79,7 @@ export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 	'LUA',
 	'FENNEL',
 	'JAVA',
+	'LEAN4',
 	'RUST',
 	'ELIXIR',
 	'ERLANG',

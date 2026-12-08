@@ -1527,6 +1527,8 @@ describe('example route debug actions', () => {
 		'LUA',
 		'FENNEL',
 		'R',
+		'AWK',
+		'LEAN4',
 		'PHP',
 		'DUCKDB',
 		'CSHARP',
@@ -1558,7 +1560,7 @@ describe('example route debug actions', () => {
 					);
 					expect(live).toBe(
 						!preloaded &&
-							(bridge || language === 'COQ' || language === 'R' || language === 'PHP' ||
+							(bridge || ['COQ', 'R', 'AWK', 'PHP'].includes(language) ||
 								(!serviceOnly.has(language) &&
 									(sharedBufferAvailable || jspi)))
 					);

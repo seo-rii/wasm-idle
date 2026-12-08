@@ -32,6 +32,14 @@ import { WASM_LEAN4_PROFILE } from '../../packages/lsp/src/bundledLean4Runtime';
 import { WASM_RUST_EXECUTABLE_GRAPH_PROFILE } from '$lib/playground/wasmRustVersion';
 import { JAVA_LANGUAGE_SERVER_ASSETS } from '../../packages/lsp/src/java/assets';
 
+const lean4PrivateAssets = Object.entries({
+	...WASM_LEAN4_PROFILE.assets,
+	...WASM_LEAN4_PROFILE.cooperative.assets
+}).map(([key, receipt]) => ({
+	path: '/wasm-lean4/' + ('path' in receipt ? receipt.path : key),
+	sha256: receipt.sha256
+}));
+
 interface LspBrowserCase {
 	language: string;
 	label: string;
@@ -225,17 +233,12 @@ const lspBrowserCases: LspBrowserCase[] = [
 		errorLine: 1,
 		timeoutMs: 240000,
 		assertNoPreEnableRequests: ['/wasm-lean4/'],
-		expectedResponses: ['/wasm-lean4/lean.mjs?', '/wasm-lean4/lean.wasm.gz.bin?'],
-		expectedRequestPathnames: Object.keys(WASM_LEAN4_PROFILE.assets).map(
-			(name) => '/wasm-lean4/' + name
-		),
+		expectedResponses: ['/wasm-lean4/lean-jspi.mjs?', '/wasm-lean4/lean-jspi.wasm.gz.bin?'],
+		expectedRequestPathnames: lean4PrivateAssets.map((asset) => asset.path),
 		requestPathMarker: '/wasm-lean4/',
 		requireSha256RequestPins: true,
 		expectedRequestSha256Pins: Object.fromEntries(
-			Object.entries(WASM_LEAN4_PROFILE.assets).map(([name, receipt]) => [
-				'/wasm-lean4/' + name,
-				receipt.sha256
-			])
+			lean4PrivateAssets.map((asset) => [asset.path, asset.sha256])
 		)
 	},
 	{
