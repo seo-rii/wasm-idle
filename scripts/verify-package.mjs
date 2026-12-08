@@ -332,7 +332,8 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 			'@wasm-idle/core',
 			'@wasm-idle/llvm-core'
 		],
-		budget: { maxBytes: 8605696, maxFiles: 1100, maxPackages: 7 },
+		// The pinned container install with managed output batching is 8,605,732 bytes.
+		budget: { maxBytes: 8606720, maxFiles: 1100, maxPackages: 7 },
 		absentPackageNames: [
 			'@wasm-idle/terminal',
 			'@wasm-idle/debug',
@@ -529,7 +530,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Round the 43,452,678-byte aggregate to the next KiB.
 		// The combined worker, WASI, debugger, and language-service fixes measure 43,476,859 bytes.
 		// SDK 1.6.0 measures 43,579,881 bytes and 3,518 files in the pinned aggregate.
-		budget: { maxBytes: 43927552, maxFiles: 3581, maxPackages: 70 },
+		// Managed output batching brings the pinned aggregate to 43,927,792 bytes.
+		budget: { maxBytes: 43928576, maxFiles: 3581, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",

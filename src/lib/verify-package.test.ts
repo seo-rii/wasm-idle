@@ -196,7 +196,7 @@ describe('package install budgets', () => {
 				maxPackages: 4
 			},
 			'wasm-idle/container install': {
-				maxBytes: 8605696,
+				maxBytes: 8606720,
 				maxFiles: 1100,
 				maxPackages: 7
 			},
@@ -216,7 +216,7 @@ describe('package install budgets', () => {
 				maxPackages: 10
 			},
 			'all public packages/adapters aggregate': {
-				maxBytes: 43927552,
+				maxBytes: 43928576,
 				maxFiles: 3581,
 				maxPackages: 70
 			}
