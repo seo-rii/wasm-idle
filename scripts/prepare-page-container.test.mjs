@@ -16,19 +16,90 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { transform } from 'esbuild';
 import ts from 'typescript';
+import { release } from '../src/lib/playground/container/release.ts';
 import { selectPageContainerSource } from './lib/page-container-source.mjs';
-import { prepareWebsiteAssetDelivery, websiteReleaseModule } from './prepare-page-container.mjs';
+import {
+	prepareWebsiteAssetDelivery,
+	verifyPreparedPageContainer,
+	websiteReleaseModule
+} from './prepare-page-container.mjs';
 
 const packageTemplate = JSON.parse(
 	await readFile(new URL('../packages/container/package.json', import.meta.url), 'utf8')
 );
 
+const releaseURL = new URL('../src/lib/playground/container/release.ts', import.meta.url);
+
+test('cached page preparation requires the Bash image and metadata selected by the website', async (t) => {
+	const output = await mkdtemp(join(tmpdir(), 'cached-page-container-'));
+	t.after(() => rm(output, { recursive: true, force: true }));
+	const artifacts = new URL('../artifacts/container-bash/readline-control/', import.meta.url);
+	const page = JSON.parse(await readFile(new URL('page-config.json', artifacts), 'utf8'));
+	const manifest = await readFile(new URL('distribution.json', artifacts));
+	const webc = await readFile(new URL('bash.webc.bin', artifacts));
+	const shell = release.distribution.packages.find((pkg) => pkg.id === 'shell');
+	const bash = shell.assets.find((asset) => asset.id === 'bash');
+	const objectPath = join(output, 'objects', bash.delivery.sha256, 'bash.webc.bin');
+	const pagePath = join(output, 'page-config.json');
+	const distributionPath = join(output, 'distribution.json');
+	const verify = () => verifyPreparedPageContainer(output, release);
+	await mkdir(dirname(objectPath), { recursive: true });
+	await writeFile(objectPath, webc);
+	await writeFile(distributionPath, manifest);
+	await writeFile(pagePath, JSON.stringify(page));
+	await verify();
+
+	await writeFile(pagePath, JSON.stringify({ ...page, manifestSha256: '0'.repeat(64) }));
+	await assert.rejects(verify);
+	await writeFile(pagePath, JSON.stringify({ ...page, hostHash: '0'.repeat(64) }));
+	await assert.rejects(verify);
+	await writeFile(pagePath, JSON.stringify(page));
+
+	await writeFile(distributionPath, Buffer.concat([manifest, Buffer.from('\n')]));
+	await assert.rejects(verify);
+	await writeFile(distributionPath, manifest);
+
+	await rm(objectPath);
+	await assert.rejects(verify);
+	const damaged = Buffer.from(webc);
+	damaged[0] ^= 1;
+	await writeFile(objectPath, damaged);
+	await assert.rejects(verify);
+	await writeFile(objectPath, webc);
+	await verify();
+
+	const source = Buffer.from('corresponding source archive fixture');
+	const sourceReceipt = {
+		bytes: source.length,
+		sha256: createHash('sha256').update(source).digest('hex')
+	};
+	const sourceFile = { package: 'bash', path: 'bash-source-materials.tar.gz', ...sourceReceipt };
+	const sourcePath = join(output, 'sources', sourceFile.path);
+	await mkdir(dirname(sourcePath));
+	await writeFile(sourcePath, source);
+	const provenance = {
+		bash: {
+			artifacts: {
+				webc: { bytes: webc.length, sha256: bash.delivery.sha256 },
+				sourceMaterials: sourceReceipt
+			}
+		},
+		sourceFiles: [sourceFile]
+	};
+	const provenancePath = join(output, 'provenance.json');
+	await writeFile(provenancePath, JSON.stringify(provenance));
+	await verify();
+
+	provenance.bash.artifacts.webc.sha256 = '0'.repeat(64);
+	await writeFile(provenancePath, JSON.stringify(provenance));
+	await assert.rejects(verify);
+	provenance.bash.artifacts.webc.sha256 = bash.delivery.sha256;
+	await writeFile(provenancePath, JSON.stringify(provenance));
+	await writeFile(sourcePath, Buffer.alloc(source.length));
+	await assert.rejects(verify);
+});
+
 test('generated full and layered releases satisfy the canonical owner configuration type', async () => {
-	const releaseURL = new URL('../src/lib/playground/container/release.ts', import.meta.url);
-	const releaseSource = await readFile(releaseURL, 'utf8');
-	const release = JSON.parse(
-		releaseSource.match(/const release = ([\s\S]*?\n\})(?: satisfies [^\n]+)?;/)[1]
-	);
 	const {
 		sysrootLayers = {
 			schemaVersion: 1,
