@@ -288,12 +288,18 @@
 	const applicationRootUrl = resolve('');
 	const resolveApplicationAsset = createApplicationAssetResolver(applicationRootUrl);
 	let clangdBaseUrl = $derived(resolveApplicationAsset('clangd/'));
-	let runtimeAssets = $derived.by(() =>
-		applyExampleRuntimeEnvironment(
+	const sharedBufferAvailable = $derived(!browser || isSharedArrayBufferAvailable());
+	const shellAvailable = $derived(sharedBufferAvailable || supportsJspi());
+	let runtimeAssets = $derived.by(() => {
+		const assets = applyExampleRuntimeEnvironment(
 			createApplicationRuntimeAssets(applicationRootUrl),
 			publicEnvironment
-		)
-	);
+		);
+		if (!assets.debug && browser && sharedBufferAvailable && page.url.searchParams.get('isolated') === '1') {
+			assets.debug = { baseUrl: resolveApplicationAsset('wasm-debug/') };
+		}
+		return assets;
+	});
 	let savedDirectories = $state.raw<SavedWorkspaceDirectory[]>([]);
 	const playground = $derived.by(() =>
 		createContainerPlaygroundBinding(runtimeAssets, {
@@ -484,7 +490,6 @@
 	let executionAbortController: AbortController | undefined;
 	let fileInput = $state<HTMLInputElement | null>(null);
 	let dragActive = $state(false);
-	const sharedBufferAvailable = $derived(!browser || isSharedArrayBufferAvailable());
 	const clangJspiAvailable = $derived(
 		['C', 'CPP', 'OBJC', 'OBJECTIVECXX'].includes(language) && supportsJspi()
 	);
@@ -492,7 +497,7 @@
 		!preloadedStdinLanguages.has(language) &&
 		($syncChannelStatus ||
 			(sharedBufferAvailable && !serviceWorkerStdinLanguages.has(language)) ||
-			(jspiStdinLanguages.has(language) && supportsJspi()))
+			(jspiStdinLanguages.has(language) && supportsJspi()) || language === 'COQ')
 	);
 
 	function isolationUrl() {
@@ -560,7 +565,7 @@
 	const editorLanguage = $derived(editorLanguages[language]);
 	const isolatedExecutionLanguages = new Set<PlaygroundLanguage>(['LEAN4']);
 	const jspiRuntimeNeedsThreads = $derived(
-		['BASH', 'ELIXIR', 'ERLANG', 'RUST'].includes(language) && !supportsJspi()
+		['ELIXIR', 'ERLANG', 'RUST'].includes(language) && !supportsJspi()
 	);
 	const executionNeedsIsolation = $derived(
 		!sharedBufferAvailable && (isolatedExecutionLanguages.has(language) || jspiRuntimeNeedsThreads)
@@ -3539,6 +3544,10 @@
 		void untrack(() => refreshContainerWorkspace()).catch((error) => {
 			if (binding === playground) saveStatus = `Workspace refresh failed: ${String(error)}`;
 		});
+		if (!shellAvailable) {
+			shellDirectoryPending = false;
+			return;
+		}
 		shellDirectoryPending = true;
 		void binding.setShellDirectory(selectedLanguage).then(
 			() => {
@@ -4829,7 +4838,7 @@
 			<Terminal
 				bind:terminal
 				{playground}
-				shell={sharedBufferAvailable ? playground.shell : undefined}
+				shell={shellAvailable ? playground.shell : undefined}
 				font={terminalFont}
 				dark={darkMode}
 				ondebug={onDebugEvent}
@@ -5905,7 +5914,7 @@
 				<a
 					href={isolationUrl()}
 					data-sveltekit-reload
-					title="Enable threaded runtimes and native LLDB">Open isolated mode</a
+					title="Use the shared-memory runtime profiles">Open isolated mode</a
 				>
 			{/if}
 			<label class="switch" for="lsp-toggle" title="Language server features in the editor">

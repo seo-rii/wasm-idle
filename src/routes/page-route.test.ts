@@ -1517,6 +1517,10 @@ describe('example route debug actions', () => {
 		'ELIXIR',
 		'ERLANG',
 		'BASH',
+		'NIM',
+		'GRAIN',
+		'C3',
+		'COQ',
 		'DUCKDB',
 		'CSHARP',
 		'FSHARP',
@@ -1546,24 +1550,25 @@ describe('example route debug actions', () => {
 					);
 					expect(live).toBe(
 						!preloaded &&
-							(bridge ||
+							(bridge || language === 'COQ' ||
 								(!serviceOnly.has(language) &&
-									(sharedBufferAvailable || (jspi && language !== 'JAVA' && language !== 'BASH'))))
+									(sharedBufferAvailable || (jspi && language !== 'JAVA'))))
 					);
 				}
 			}
 		}
 	});
 
-	it('derives non-debug runtime assets from the deployed application base', () => {
+	it('derives bundled assets from the deployed application base and honors isolated mode', () => {
 		expect(source).toContain("from '$lib/playground/applicationAssets';");
 		expect(source).toContain("const applicationRootUrl = resolve('');");
 		expect(source).toContain(
 			'const resolveApplicationAsset = createApplicationAssetResolver(applicationRootUrl);'
 		);
 		expect(source).toMatch(
-			/let runtimeAssets = \$derived\.by\(\(\) =>\s+applyExampleRuntimeEnvironment\(\s+\{\s+\.\.\.createApplicationRuntimeAssets\(applicationRootUrl\),/s
+			/applyExampleRuntimeEnvironment\(\s*createApplicationRuntimeAssets\(applicationRootUrl\),\s*publicEnvironment/s
 		);
+		expect(source).toContain("assets.debug = { baseUrl: resolveApplicationAsset('wasm-debug/') }");
 		expect(source).toMatch(
 			/\{#each playgroundLanguages as languageOption \(languageOption\)\}\s+<option value=\{languageOption\}>\{languageLabels\[languageOption\]\}<\/option>/s
 		);
@@ -1572,7 +1577,8 @@ describe('example route debug actions', () => {
 			/const playground = \$derived\.by\([\s\S]*?createContainerPlaygroundBinding\(runtimeAssets, \{/
 		);
 		expect(source).toMatch(/<Terminal\s+bind:terminal\s+\{playground\}/s);
-		expect(source).toContain('shell={sharedBufferAvailable ? playground.shell : undefined}');
+		expect(source).toContain('const shellAvailable = $derived(sharedBufferAvailable || supportsJspi());');
+		expect(source).toContain('shell={shellAvailable ? playground.shell : undefined}');
 		expect(source).toContain('await publishContainerWorkspace(');
 		expect(source).not.toContain("resolve('/container/')");
 		expect(applicationRuntimeAssets.rootUrl).toBe('/wasm-idle');
