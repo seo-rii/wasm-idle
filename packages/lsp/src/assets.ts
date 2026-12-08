@@ -1,4 +1,5 @@
 import { runWithSignalAndTimeout } from './lifecycle.js';
+import { decompressGzip } from '@wasm-idle/llvm-core';
 import {
 	AWK_RUNTIME_WORKER_PATH,
 	ProtocolError,
@@ -228,8 +229,13 @@ async function fetchAsset(
 					config.integrity?.[asset],
 					signal
 				);
-	if (!receipt?.sha256)
-		return fetchAssetNetwork(runtime, url, asset, config, reportProgress, signal);
+	const download = async () => {
+		const loaded = await fetchAssetNetwork(runtime, url, asset, config, reportProgress, signal);
+		if (runtime !== 'objectivec' || !requestUrl.pathname.endsWith('.gz')) return loaded;
+		const json = await decompressGzip(loaded.bytes, requestUrl, byteLimit, signal);
+		return { bytes: Uint8Array.from(json), mimeType: 'application/json' };
+	};
+	if (!receipt?.sha256) return download();
 	const cache = resolveLanguageToolPersistentOptions(config).persistentCache;
 	// Include the validation policy: a permissive request may not seed a stricter
 	// exact-URL, MIME, origin allowlist or size-constrained request.
@@ -255,7 +261,7 @@ async function fetchAsset(
 		reportProgress(cached.byteLength, cached.byteLength);
 		return { bytes: cached, mimeType: receipt.mediaType };
 	}
-	const loaded = await fetchAssetNetwork(runtime, url, asset, config, reportProgress, signal);
+	const loaded = await download();
 	await verifyRuntimeAssetIntegrity({
 		asset,
 		bytes: loaded.bytes,

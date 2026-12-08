@@ -346,7 +346,7 @@ describe('application runtime asset root', () => {
 			/^\/foo\/bar\/lsp\/typescript-libs\.json\.gz\?v=/u
 		);
 		expect(assets.objectivec?.foundationHeadersUrl).toMatch(
-			/^\/foo\/bar\/wasm-objectivec\/foundation-headers\.json\?v=/u
+			/^\/foo\/bar\/wasm-objectivec\/foundation-headers\.json\.gz\?v=/u
 		);
 		expect(assets.objectivec?.integrity).toBe(WASM_OBJECTIVEC_ASSET_RECEIPTS);
 		expect(assets.r?.baseUrl).toBe(`/foo/bar/webr/${WASM_R_ASSET_VERSION}/`);

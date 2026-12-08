@@ -6,6 +6,7 @@ import {
 import { verifyRuntimeAssetIntegrity } from '@wasm-idle/core';
 import { decompressGzip } from '@wasm-idle/llvm-core';
 import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { clangSystemIncludePaths } from '@wasm-idle/llvm-core/core/clang-profile';
 import { writeGccCompatibilityHeaders } from '@wasm-idle/llvm-core/core/gcc-compat';
 import { installClangSimdHeaders } from '@wasm-idle/llvm-core/core/clang-simd';
 import {
@@ -280,6 +281,7 @@ self.addEventListener('message', async (event: MessageEvent<ClangdWorkerInboundM
 				// by the translation unit remain available to its AST and completion.
 				(privateMemory ? '\n---\nIndex:\n  StandardLibrary: false\n' : '')
 		);
+		const systemHeaders = clangSystemIncludePaths('OBJCXX', '/usr', resourceDir);
 		for (const [path, source] of Object.entries(event.data.assets.objectiveCHeaders || {})) {
 			if (
 				!path ||
@@ -289,6 +291,14 @@ self.addEventListener('message', async (event: MessageEvent<ClangdWorkerInboundM
 				typeof source !== 'string'
 			)
 				throw new Error('Invalid Objective-C header path or contents');
+			// GNUstep's bootstrap package contains C-only substitutes for standard headers.
+			// Use clangd's C++/WASI headers when available. Its Foundation build uses
+			// the bundled setjmp declarations on targets without Wasm exceptions.
+			if (
+				path !== 'setjmp.h' &&
+				systemHeaders.some((dir) => clangdRuntime.FS.analyzePath(`${dir}/${path}`).exists)
+			)
+				continue;
 			const target = `/objc/${path}`;
 			clangdRuntime.FS.mkdirTree(target.slice(0, target.lastIndexOf('/')));
 			clangdRuntime.FS.writeFile(target, source);

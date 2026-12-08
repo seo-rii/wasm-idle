@@ -413,15 +413,15 @@ export function createApplicationRuntimeAssets(rootUrl: string): PlaygroundRunti
 			libobjcUrl: asset('wasm-objectivec/libobjc.a', WASM_OBJECTIVEC_ASSET_VERSION),
 			headersUrl: asset('wasm-objectivec/headers.json', WASM_OBJECTIVEC_ASSET_VERSION),
 			libgnustepBaseUrl: asset(
-				'wasm-objectivec/libgnustep-base.a',
+				'wasm-objectivec/libgnustep-base.a.gz',
 				WASM_OBJECTIVEC_ASSET_VERSION
 			),
 			libgnustepBaseObjectUrl: asset(
-				'wasm-objectivec/libgnustep-base.o',
+				'wasm-objectivec/libgnustep-base.o.gz',
 				WASM_OBJECTIVEC_ASSET_VERSION
 			),
 			foundationHeadersUrl: asset(
-				'wasm-objectivec/foundation-headers.json',
+				'wasm-objectivec/foundation-headers.json.gz',
 				WASM_OBJECTIVEC_ASSET_VERSION
 			),
 			libffiUrl: asset('wasm-objectivec/libffi.a', WASM_OBJECTIVEC_ASSET_VERSION),
