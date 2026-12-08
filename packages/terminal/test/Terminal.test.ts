@@ -120,38 +120,6 @@ describe('Terminal source', () => {
 		expect(source).toMatch(/if \(!sandbox \|\| requiresSandboxReset\) \{/);
 	});
 
-	it('buffers stdin until the current sandbox is ready to accept it', () => {
-		const prepareStart = source.slice(
-			source.indexOf('async prepare('),
-			source.indexOf('async run(', source.indexOf('async prepare('))
-		);
-		const runStart = source.slice(
-			source.indexOf('async run('),
-			source.indexOf('async destroy(', source.indexOf('async run('))
-		);
-		expect(source).toMatch(/sandboxAcceptingInput = false,/);
-		expect(source).toMatch(/pendingSandboxEof = false,/);
-		expect(prepareStart).not.toContain('pendingSandboxEof = false;');
-		expect(runStart).not.toContain('pendingSandboxEof = false;');
-		expect(source).toMatch(/sandboxAcceptingInput = true;/);
-		expect(source).toMatch(
-			/if \(sandbox && sandboxAcceptingInput\) sandbox\.write\?\.\(submittedInput\);\s+else pendingSandboxInput\.push\(submittedInput\);/s
-		);
-		expect(source).toMatch(
-			/function flushPendingSandboxInput\(\) \{\s+if \(pendingSandboxInput\.length > 0\) \{\s+for \(const pendingInput of pendingSandboxInput\) \{\s+sandbox\.write\?\.\(pendingInput\);\s+\}\s+pendingSandboxInput = \[\];\s+\}\s+if \(pendingSandboxEof\) \{\s+sandbox\.eof\?\.\(\);\s+pendingSandboxEof = false;\s+\}\s+\}/s
-		);
-		expect(source).toMatch(
-			/function discardPendingSandboxInput\(\) \{\s+pendingSandboxInput = \[\];\s+pendingSandboxEof = false;\s+\}/s
-		);
-		expect(source).toMatch(
-			/if \(sandbox && sandboxAcceptingInput\) sandbox\.eof\?\.\(\);\s+else pendingSandboxEof = true;/s
-		);
-		expect(source).toMatch(
-			/function finishSandboxRun\(\) \{\s+sandboxAcceptingInput = false;/s
-		);
-		expect(source).toMatch(/\.finally\(\(\) => \{\s+if \(finalize\) return finishSandboxRun\(\);/s);
-	});
-
 	it('scopes progress lifecycles without fabricating cross-runtime phase bands', () => {
 		expect(source).toContain('const progressController = new RuntimeProgressController();');
 		expect(source).toMatch(

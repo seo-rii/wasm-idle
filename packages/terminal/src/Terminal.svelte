@@ -81,7 +81,7 @@
 		pendingSandboxInput: string[] = [],
 		pendingDebugBreakpoints = new SvelteMap<string, number[]>(),
 		pendingDebugSpecifications = new Map<string, DebugSourceBreakpoint[]>(),
-		pendingSandboxEof = false,
+		sandboxEofRequested = false,
 		sandbox: BoundSandbox,
 		sandboxAcceptingInput = false,
 		tc = 0,
@@ -402,24 +402,24 @@
 			}
 			pendingSandboxInput = [];
 		}
-		if (pendingSandboxEof) {
-			sandbox.eof?.();
-			pendingSandboxEof = false;
-		}
+		if (sandboxEofRequested) sandbox.eof?.();
 	}
 
 	function discardPendingSandboxInput() {
 		pendingSandboxInput = [];
-		pendingSandboxEof = false;
+		if (!sandboxAcceptingInput) sandboxEofRequested = false;
 	}
 
 	function submitSandboxEof() {
+		if (sandboxEofRequested) return;
 		if (input.length > 0) submitCurrentInput();
+		sandboxEofRequested = true;
 		if (sandbox && sandboxAcceptingInput) sandbox.eof?.();
-		else pendingSandboxEof = true;
 	}
 
 	function finishSandboxRun() {
+		// A prepare-only pass may still have input and EOF queued for Run.
+		if (sandboxAcceptingInput) sandboxEofRequested = false;
 		sandboxAcceptingInput = false;
 		input = '';
 		inputCursor = 0;
@@ -826,6 +826,7 @@
 	}
 
 	function writeProgramInput(text: string) {
+		if (sandboxEofRequested) return;
 		if (activeInputMode === 'key') return writeKeyInput(text);
 		applyPastedText(text);
 		if (!text.endsWith('\n') && !text.endsWith('\r')) submitCurrentInput();
@@ -1296,6 +1297,7 @@
 						if (shell) void sendShellInput(shell, data).catch(reportShellError);
 						return;
 					}
+					if (sandboxEofRequested) return;
 					if (activeInputMode === 'key') {
 						// onKey delivers Ctrl-C and Ctrl-D through the interrupt and EOF paths.
 						if (data && data !== '\x03' && data !== '\x04') writeKeyInput(data);

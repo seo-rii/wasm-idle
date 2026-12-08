@@ -122,6 +122,48 @@ it('delivers each key, escape sequence and paste immediately in per-key mode', a
 	expect(eof).toHaveBeenCalledOnce();
 });
 
+it('keeps stdin closed after EOF until the next run, including across a screen clear', async () => {
+	const { term, write, eof, control, run } = await runningTerminal('key');
+	term.input('a');
+	await control.eof?.();
+	await control.clear();
+	term.input('b');
+	await control.write('c');
+	await control.eof?.();
+	expect(write.mock.calls.flat()).toEqual(['a']);
+	expect(eof).toHaveBeenCalledOnce();
+
+	endRun();
+	await run;
+	const release = control.reserveInput!(() => {});
+	try {
+		term.input('d');
+		await control.eof?.();
+		term.input('e');
+		await control.run('CPP', '');
+		expect(write.mock.calls.flat()).toEqual(['a', 'd']);
+		expect(eof).toHaveBeenCalledTimes(2);
+	} finally {
+		release();
+	}
+});
+
+it('flushes queued keys before EOF when prepare and run reuse a sandbox', async () => {
+	const { write, eof, control, run } = await runningTerminal('key');
+	endRun();
+	await run;
+	await control.write('x');
+	await control.eof?.();
+	await control.write('y');
+	await control.prepare('CPP', '');
+	expect(write).not.toHaveBeenCalled();
+	expect(eof).not.toHaveBeenCalled();
+	await control.run('CPP', '');
+	expect(write.mock.calls.flat()).toEqual(['x']);
+	expect(eof).toHaveBeenCalledOnce();
+	expect(write.mock.invocationCallOrder[0]).toBeLessThan(eof.mock.invocationCallOrder[0]);
+});
+
 it.each(['exit', 'stop'])(
 	'discards the previous program draft before an idle EOF after %s',
 	async (action) => {
