@@ -2,6 +2,7 @@
 
 import { expect, it } from 'vitest';
 import { chromium } from 'playwright-core';
+import { openWorkerBrowserPage } from '../../../scripts/worker-browser-page';
 import { addBrowserTestCookies } from '../../../scripts/browser-test-cookies.mjs';
 import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-lib.mjs';
 
@@ -69,34 +70,22 @@ it.each([false, true])(
 			headless: true
 		});
 		try {
-			const context = await browser.newContext({ serviceWorkers: 'block' });
+			const context = await browser.newContext({ serviceWorkers: isolated ? 'allow' : 'block' });
 			await addBrowserTestCookies(context, base);
 			const page = await context.newPage();
 			const pageErrors: string[] = [];
 			page.on('pageerror', (error) => pageErrors.push(error.message));
-			const probe = new URL('__java_values_probe__', base).href;
-			await page.route(probe, (route) =>
-				route.fulfill({
-					status: 200,
-					contentType: 'text/html',
-					headers: {
-						...(isolated
-							? {
-									'Cross-Origin-Opener-Policy': 'same-origin',
-									'Cross-Origin-Embedder-Policy': 'require-corp'
-								}
-							: {})
-					},
-					body: '<!doctype html><title>Java values integration</title>'
-				})
-			);
-			await page.goto(probe);
-			expect(
-				await page.evaluate(() => [
-					crossOriginIsolated,
-					!!navigator.serviceWorker.controller
-				])
-			).toEqual([isolated, false]);
+			if (isolated) await openWorkerBrowserPage(page, base, true);
+			else {
+				await page.goto(new URL('teavm/runtime-manifest.v2.json', base).href);
+				expect(
+					await page.evaluate(() => [
+						crossOriginIsolated,
+						typeof SharedArrayBuffer,
+						!!navigator.serviceWorker.controller
+					])
+				).toEqual([false, 'undefined', false]);
+			}
 			const result = await page.evaluate(
 				async ({ base, source }) => {
 					const { createContainerPlaygroundBinding } = await new Function(
