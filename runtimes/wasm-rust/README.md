@@ -167,6 +167,12 @@ if (result.success && result.artifact) {
 `./runtime/` bundle. If a consumer hosts those assets elsewhere, pass an explicit third-argument
 override: `executeBrowserRustArtifact(result.artifact, runtimeBaseUrl, options)`.
 
+The execution API also accepts an artifact compiled ahead of time. On a JSPI-capable
+browser, a non-threaded WASI command or supported CLI component can run on an ordinary
+page. Return a Promise from `stdin` to wait for bytes and resolve it to `null` for EOF.
+For example, a worker can resolve the Promise when the page posts its next input line.
+The bundled browser compiler still needs cross-origin isolation for its rustc helper threads.
+
 Result shape:
 
 ```ts

@@ -1,16 +1,20 @@
 // @vitest-environment node
+import { stripVTControlCharacters } from 'node:util';
+import { disableBrowserPrewarm } from '../../../scripts/browser-test-prewarm.mjs';
+import { isStdinEditorReady } from '../../../scripts/stdin-browser-probe-lib.mjs';
 import { expect, it } from 'vitest';
+import { openWorkerBrowserPage } from '../../../scripts/worker-browser-page';
 import { chromium } from 'playwright-core';
 import { addBrowserTestCookies } from '../../../scripts/browser-test-cookies.mjs';
 import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-lib.mjs';
 
-it(
-	'runs extension-free Java hooks through the container with genuine stacks, stepping, I/O and cancellation',
+it.each([false, true])(
+	'runs extension-free Java hooks through the container with genuine stacks, stepping, I/O and cancellation (isolated=%s)',
 	{
 		skip: process.env.WASM_IDLE_RUN_JAVA_HOOKS !== '1',
 		timeout: 180_000
 	},
-	async () => {
+	async (isolated) => {
 		const base = process.env.WASM_IDLE_BROWSER_URL;
 		if (!base) throw new Error('Set WASM_IDLE_BROWSER_URL to the local Vite application root.');
 		const browser = await chromium.launch({
@@ -18,22 +22,22 @@ it(
 			headless: true
 		});
 		try {
-			const context = await browser.newContext();
+			const context = await browser.newContext({
+				serviceWorkers: isolated ? 'allow' : 'block'
+			});
 			await addBrowserTestCookies(context, base);
 			const page = await context.newPage();
-			const probe = new URL('__java_hooks_probe__', base).href;
-			await page.route(probe, (route) =>
-				route.fulfill({
-					status: 200,
-					contentType: 'text/html',
-					headers: {
-						'Cross-Origin-Opener-Policy': 'same-origin',
-						'Cross-Origin-Embedder-Policy': 'require-corp'
-					},
-					body: '<!doctype html><title>Java hooks integration</title>'
-				})
-			);
-			await page.goto(probe);
+			if (isolated) await openWorkerBrowserPage(page, base, true);
+			else {
+				await page.goto(new URL('teavm/runtime-manifest.v2.json', base).href);
+				expect(
+					await page.evaluate(() => [
+						crossOriginIsolated,
+						typeof SharedArrayBuffer,
+						!!navigator.serviceWorker.controller
+					])
+				).toEqual([false, 'undefined', false]);
+			}
 			const result = await page.evaluate(async (base) => {
 				const { createContainerPlaygroundBinding } = await new Function(
 					'url',
@@ -216,4 +220,88 @@ it(
 			await browser.close();
 		}
 	}
+);
+
+it.skipIf(process.env.WASM_IDLE_RUN_JAVA_HOOKS !== '1')(
+	'reads Unicode keyboard input and EOF through the normal Java editor on an ordinary origin',
+	async () => {
+		const url = new URL(process.env.WASM_IDLE_BROWSER_URL!);
+		url.searchParams.set('lsp-test', '1');
+		const browser = await chromium.launch({
+			executablePath: await resolveChromiumExecutable()
+		});
+		try {
+			const context = await browser.newContext({ serviceWorkers: 'block' });
+			await addBrowserTestCookies(context, url.href);
+			await disableBrowserPrewarm(context);
+			const code = `import java.io.*;
+public class Main {
+    public static void main(String[] args) throws Exception {
+        BufferedReader reader = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
+        System.out.println("Java-stdin-ready");
+        System.out.println("Java-line=" + (char)inputs.First.read() + reader.readLine());
+        if (reader.readLine() == null && reader.read() == -1) System.out.println("Java-stdin-EOF");
+    }
+}`;
+			await context.addInitScript(
+				(code) =>
+					localStorage.setItem(
+						'wasm-idle:example-workspace:v3',
+						JSON.stringify({
+							version: 6,
+							language: 'JAVA',
+							activePath: 'Main.java',
+							files: [
+								{ path: 'Main.java', content: code },
+								{
+									path: 'inputs/First.java',
+									content:
+										'package inputs; public class First { public static int read() throws Exception { return System.in.read(); } }'
+								}
+							],
+							lspEnabled: false
+						})
+					),
+				code
+			);
+			const page = await context.newPage();
+			const errors: string[] = [];
+			page.on('pageerror', (e) => errors.push(e.message));
+			await page.goto(url.href, { waitUntil: 'domcontentloaded' });
+			expect(
+				await page.evaluate(() => [
+					crossOriginIsolated,
+					typeof SharedArrayBuffer,
+					!!navigator.serviceWorker.controller
+				])
+			).toEqual([false, 'undefined', false]);
+			await page.waitForFunction(isStdinEditorReady, 'JAVA', { timeout: 60_000 });
+			await page.evaluate(async (code) => {
+				const api = (
+					window as unknown as {
+						__wasmIdleDebug: { setEditorValue(code: string): Promise<unknown> };
+					}
+				).__wasmIdleDebug;
+				await api.setEditorValue(code);
+			}, code);
+			await page.locator('button.action-button--run').first().click();
+			const transcript = () =>
+				page
+					.getByTestId('terminal-debug-output')
+					.textContent()
+					.then((s) => stripVTControlCharacters(s || ''));
+			await expect.poll(transcript, { timeout: 65_000 }).toContain('Java-stdin-ready');
+			await page.locator('.terminal-shell .xterm-helper-textarea').focus();
+			await page.keyboard.type('keyboard-');
+			await page.keyboard.insertText('한글');
+			await page.keyboard.press('Enter');
+			await expect.poll(transcript, { timeout: 30_000 }).toContain('Java-line=keyboard-한글');
+			await page.keyboard.press('Control+d');
+			await expect.poll(transcript, { timeout: 30_000 }).toContain('Java-stdin-EOF');
+			expect(errors).toEqual([]);
+		} finally {
+			await browser.close();
+		}
+	},
+	180_000
 );

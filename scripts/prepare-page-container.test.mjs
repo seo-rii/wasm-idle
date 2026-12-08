@@ -21,7 +21,8 @@ import { selectPageContainerSource } from './lib/page-container-source.mjs';
 import {
 	prepareWebsiteAssetDelivery,
 	verifyPreparedPageContainer,
-	websiteReleaseModule
+	websiteReleaseModule,
+	websiteShellThreadModule
 } from './prepare-page-container.mjs';
 
 const packageTemplate = JSON.parse(
@@ -100,6 +101,13 @@ test('cached page preparation requires the Bash image and metadata selected by t
 });
 
 test('generated full and layered releases satisfy the canonical owner configuration type', async () => {
+	assert.equal(
+		await readFile(
+			new URL(`../static/wasix-shell-thread-${release.hostHash}.mjs`, import.meta.url),
+			'utf8'
+		),
+		websiteShellThreadModule(release.hostHash)
+	);
 	const {
 		sysrootLayers = {
 			schemaVersion: 1,
@@ -210,6 +218,10 @@ for (const capability of [true, false, undefined]) {
 		assert.equal(
 			config.clangWorkerUrl,
 			new URL(`container-app/host/${hostHash}/clang-worker.mjs`, application).href
+		);
+		assert.equal(
+			config.sdkThreadEntryUrl,
+			new URL(`wasix-shell-thread-${hostHash}.mjs`, application).href
 		);
 		assert.equal(sdk.pinned, true);
 	});

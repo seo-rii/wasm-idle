@@ -25,7 +25,30 @@ int main(void) {
     return 0;
 }`;
 
-const cases = [
+const cases: Array<{
+	language: string;
+	module: string;
+	path: string;
+	entrySymbol?: string;
+	expectedError?: string;
+	source: string;
+	expected: string;
+}> = [
+	...['C', 'CPP'].map((language) => ({
+		language,
+		module: 'clang',
+		path: language === 'C' ? 'main.c' : 'main.cpp',
+		entrySymbol: 'main',
+		source: `#include <stdio.h>
+int main(void) {
+    int value = 0;
+    scanf("%d", &value);
+    value += 5; // breakpoint
+    printf("lldb-result=%d\\n", value);
+    return 0;
+}`,
+		expected: 'lldb-result=73'
+	})),
 	{
 		language: 'OBJC',
 		module: 'objectivec',
@@ -56,6 +79,25 @@ fn main() {
 		expected: 'lldb-v=73'
 	},
 	{
+		language: 'ZIG',
+		module: 'zig',
+		path: 'main.zig',
+		entrySymbol: 'main.main',
+		source: String.raw`const std = @import("std");
+pub fn main(init: std.process.Init) !void {
+    var in_buf: [128]u8 = undefined;
+    var reader = std.Io.File.stdin().reader(init.io, &in_buf);
+    const line = try reader.interface.takeDelimiterExclusive('\n');
+    var value = try std.fmt.parseInt(i32, line, 10);
+    value += 5; // breakpoint
+    var out_buf: [128]u8 = undefined;
+    var writer = std.Io.File.stdout().writer(init.io, &out_buf);
+    try writer.interface.print("lldb-zig={d}\n", .{value});
+    try writer.interface.flush();
+}`,
+		expected: 'lldb-zig=73'
+	},
+	{
 		language: 'D',
 		module: 'd',
 		path: 'main.d',
@@ -75,7 +117,7 @@ void main() {
 
 const enabled = process.env.WASM_IDLE_RUN_COMPILED_LLDB === '1';
 const selected = new Set(
-	(process.env.WASM_IDLE_COMPILED_LLDB_LANGUAGES || 'OBJC,OBJECTIVECXX,V,D').split(',')
+	(process.env.WASM_IDLE_COMPILED_LLDB_LANGUAGES || 'C,CPP,OBJC,OBJECTIVECXX,V,ZIG,D').split(',')
 );
 
 describe('compiled language LLDB in Chromium', () => {
@@ -104,15 +146,26 @@ describe('compiled language LLDB in Chromium', () => {
 					route.fulfill({
 						status: 200,
 						contentType: 'text/html',
-						headers: {
-							'Cross-Origin-Opener-Policy': 'same-origin',
-							'Cross-Origin-Embedder-Policy': 'require-corp'
-						},
+						headers:
+							process.env.WASM_IDLE_LLDB_BROWSER_ISOLATED === '1'
+								? {
+										'Cross-Origin-Opener-Policy': 'same-origin',
+										'Cross-Origin-Embedder-Policy': 'require-corp'
+									}
+								: {},
 						body: '<!doctype html><title>Compiled LLDB integration probe</title>'
 					})
 				);
 				try {
 					await page.goto(probeUrl);
+					if (process.env.WASM_IDLE_LLDB_BROWSER_ISOLATED !== '1') {
+						expect(
+							await page.evaluate(() => [
+								crossOriginIsolated,
+								typeof SharedArrayBuffer
+							])
+						).toEqual([false, 'undefined']);
+					}
 					const result = await page.evaluate(
 						async ({ testCase, browserUrl }) => {
 							const moduleUrl = new URL(
@@ -123,10 +176,9 @@ describe('compiled language LLDB in Chromium', () => {
 								'url',
 								'return import(url)'
 							)(moduleUrl);
-							const sandbox =
-								testCase.module === 'objectivec'
-									? new Sandbox(testCase.language)
-									: new Sandbox();
+							const sandbox = ['objectivec', 'clang'].includes(testCase.module)
+								? new Sandbox(testCase.language)
+								: new Sandbox();
 							let output = '';
 							const pauses: any[] = [];
 							const breakpointEvents: any[] = [];
@@ -154,6 +206,12 @@ describe('compiled language LLDB in Chromium', () => {
 											);
 									}
 									pauses.push({ ...event, variables });
+									if (pauses.length === 1) {
+										setTimeout(() => {
+											sandbox.write('68\n');
+											sandbox.eof();
+										}, 150);
+									}
 									await sandbox.debugCommand(
 										pauses.length === 2 ? 'nextLine' : 'continue'
 									);
@@ -163,7 +221,18 @@ describe('compiled language LLDB in Chromium', () => {
 								});
 							};
 							try {
-								await sandbox.load(browserUrl, '', false);
+								const { createApplicationRuntimeAssets } = await new Function(
+									'url',
+									'return import(url)'
+								)(
+									new URL('src/lib/playground/applicationAssets.ts', browserUrl)
+										.href
+								);
+								await sandbox.load(
+									createApplicationRuntimeAssets(browserUrl),
+									'',
+									false
+								);
 								const completed = await sandbox.run(
 									testCase.source,
 									false,
@@ -174,8 +243,7 @@ describe('compiled language LLDB in Chromium', () => {
 										debugMode: 'lldb',
 										pauseOnEntry: !!testCase.entrySymbol,
 										activePath: testCase.path,
-										breakpoints: [breakpointLine],
-										stdin: '68\n'
+										breakpoints: [breakpointLine]
 									}
 								);
 								return {

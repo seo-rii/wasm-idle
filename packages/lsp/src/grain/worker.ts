@@ -1,4 +1,4 @@
-import { SharedByteQueue, type SharedByteQueueDescriptor } from '@wasm-idle/llvm-core/debug';
+import { openLspInput, type LspInputDescriptor } from '../stdio-input.js';
 import { fetchBoundedExternalAsset } from '../external-asset.js';
 import { configureWorkerLanguageToolPersistentAssets } from '../persistent-assets.js';
 import { GRAIN_LSP_PROFILE } from './profile.js';
@@ -47,10 +47,10 @@ scope.addEventListener('message', async ({ data }: MessageEvent) => {
 		configureWorkerLanguageToolPersistentAssets(data.persistentAssets);
 		const options = data.options as {
 			baseUrl: string;
-			stdin: SharedByteQueueDescriptor;
+			stdin: LspInputDescriptor;
 			workspaceFiles?: Array<{ path: string; content: string }>;
 		};
-		const stdin = new SharedByteQueue(options.stdin);
+		const stdin = openLspInput(options.stdin);
 		const load = (name: 'host.mjs' | 'grainlsp.js.gz.bin' | 'stdlib.pack.gz.bin') =>
 			fetchBoundedExternalAsset({
 				url: new URL(name, options.baseUrl),

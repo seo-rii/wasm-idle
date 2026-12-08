@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 import { SQUIRREL_PROFILE } from '../squirrelProfile';
 import { WASI_INTERPRETERS } from '../wasiInterpreters';
 
@@ -55,6 +56,25 @@ async function run(code: string, stdin = '', extra: Record<string, unknown> = {}
 
 describe('pinned upstream Brainfuck WASI interpreter', () => {
 	beforeEach(() => loadInterpreter('BRAINFUCK'));
+	it.skipIf(!supportsJspi())(
+		'echoes a message-delivered UTF-8 chunk and stops at the next EOF reply',
+		async () => {
+			const worker = (globalThis as any).self;
+			const running = worker.onmessage({
+				data: { code: ',[.,]', activePath: profile.sourcePath, runId: 1 }
+			});
+			const reads = () =>
+				messages.filter((message) => message.buffer && message.runId === 1).length;
+			await vi.waitFor(() => expect(reads()).toBe(1));
+			await worker.onmessage({ data: { control: 'stdin', runId: 1, chunk: '한글🙂\n' } });
+			await vi.waitFor(() => expect(reads()).toBe(2));
+			await worker.onmessage({ data: { control: 'stdin', runId: 1, chunk: null } });
+			await running;
+			expect(messages.map((message) => message.output ?? '').join('')).toBe('한글🙂\n');
+			expect(messages.at(-1)).toEqual({ results: true });
+		}
+	);
+
 	it('echoes UTF-8 bytes and terminates at explicit EOF', async () => {
 		expect(await run(',[.,]', '한글🙂\n')).toEqual({
 			output: '한글🙂\n',

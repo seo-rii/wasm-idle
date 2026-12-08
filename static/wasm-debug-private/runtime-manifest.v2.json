@@ -1,0 +1,85 @@
+{
+  "manifestVersion": 2,
+  "version": "llvmorg-22.1.8",
+  "defaultTarget": "wasm32-wasi",
+  "compiler": {
+    "memfs": {
+      "asset": "bin/memfs.zip",
+      "argv0": "memfs"
+    },
+    "clang": {
+      "asset": "bin/clang.zip",
+      "argv0": "clang"
+    },
+    "lld": {
+      "asset": "bin/lld.zip",
+      "argv0": "wasm-ld"
+    },
+    "sysroot": {
+      "asset": "bin/sysroot.tar.zip"
+    },
+    "provenance": {
+      "name": "clang",
+      "version": "22.1.8",
+      "revision": "ca7933e47d3a3451d81e72ac174dcb5aa28b59d1"
+    },
+    "resourceDir": "/lib/clang/22",
+    "compilerRuntimeLibDir": "lib/clang/22/lib/wasi"
+  },
+  "clangd": {
+    "js": "clangd/clangd.js",
+    "wasm": "clangd/clangd.wasm.gz"
+  },
+  "targets": {
+    "wasm32-wasi": {
+      "artifactFormat": "wasi-core-wasm",
+      "execution": {
+        "kind": "wasi-preview1"
+      }
+    }
+  },
+  "debugger": {
+    "protocolVersion": 1,
+    "transport": "message-port-jspi-v1",
+    "lldb": {
+      "js": "lldb-private.js.bin",
+      "wasm": "lldb-private.wasm.gz",
+      "worker": "lldb-private.js.bin",
+      "jsSha256": "99a3a8abb073f176dc32120774ebab10a3ebf95e29b49199b8d1e9cf1c351a75",
+      "wasmSha256": "0c25f519741a0336e4820b585dff63b1e898aa2ad5adf4fb5755216e02f6d88a",
+      "workerSha256": "99a3a8abb073f176dc32120774ebab10a3ebf95e29b49199b8d1e9cf1c351a75",
+      "llvmVersion": "22.1.8",
+      "llvmRevision": "ca7933e47d3a3451d81e72ac174dcb5aa28b59d1",
+      "patchesSha256": "5812710a11b6d9a83b30981753123f9de0b0931a1c13eda07d20f4a4556c081f",
+      "sourcesLockSha256": "ef0352666fd3ec65164a67af8c380241a4d12dd432dfd4a73abd8080ddce855d"
+    },
+    "targetRuntime": {
+      "name": "wamr",
+      "js": "wamr-private.js.bin",
+      "wasm": "wamr-private.wasm.gz",
+      "worker": "wamr-private.js.bin",
+      "jsSha256": "1a04a2a4d8164a65d53b4f3069addf6d2d9868864281b119309dd37521797bd7",
+      "wasmSha256": "f94b46b1a4aad70c7aaa23de2765cf4caa96224d1a94b4fc0e9f87f7a4ac67e0",
+      "workerSha256": "1a04a2a4d8164a65d53b4f3069addf6d2d9868864281b119309dd37521797bd7",
+      "revision": "25bd7eb63e828e4bd242cc9b38d260b4b31c6605",
+      "provenance": {
+        "sourcesLockSha256": "18f924fa418c7dccb0c557c1310ae877f5e5ab41ce34256230565879fe1f2727",
+        "producerManifestSha256": "ff8e065eff4d43520429fd3e651da727e2926a98e1d715667886b816ae21d5b7",
+        "patchesSha256": "a419e4aa69141b476a897c750ad762c7b679d589077c578eba1ac5015e4250db",
+        "overlaysSha256": "59a504fb047a67577202b4ff9a79f056d080fa6a39ca3eb6bd27118d497b14d7"
+      }
+    },
+    "capabilities": {
+      "breakpoints": true,
+      "stepping": true,
+      "stackTrace": true,
+      "locals": true,
+      "globals": true,
+      "readMemory": true,
+      "writeMemory": true,
+      "evaluateExpressions": false,
+      "dataBreakpoints": true,
+      "wasmThreads": false
+    }
+  }
+}

@@ -357,7 +357,7 @@ export function createApplicationRuntimeAssets(rootUrl: string): PlaygroundRunti
 			compilerUrl: asset(WASM_FENNEL_COMPILER_RECEIPT.path, WASM_FENNEL_ASSET_VERSION)
 		},
 		zig: {
-			compilerUrl: asset('wasm-zig/zig_small.wasm', WASM_ZIG_ASSET_VERSION),
+			compilerUrl: asset('wasm-zig/zig_small.wasm.gz', WASM_ZIG_ASSET_VERSION),
 			stdlibUrl: asset('wasm-zig/std.tar.gz', WASM_ZIG_ASSET_VERSION),
 			integrity: WASM_ZIG_ASSET_RECEIPTS
 		},
@@ -413,15 +413,15 @@ export function createApplicationRuntimeAssets(rootUrl: string): PlaygroundRunti
 			libobjcUrl: asset('wasm-objectivec/libobjc.a', WASM_OBJECTIVEC_ASSET_VERSION),
 			headersUrl: asset('wasm-objectivec/headers.json', WASM_OBJECTIVEC_ASSET_VERSION),
 			libgnustepBaseUrl: asset(
-				'wasm-objectivec/libgnustep-base.a',
+				'wasm-objectivec/libgnustep-base.a.gz',
 				WASM_OBJECTIVEC_ASSET_VERSION
 			),
 			libgnustepBaseObjectUrl: asset(
-				'wasm-objectivec/libgnustep-base.o',
+				'wasm-objectivec/libgnustep-base.o.gz',
 				WASM_OBJECTIVEC_ASSET_VERSION
 			),
 			foundationHeadersUrl: asset(
-				'wasm-objectivec/foundation-headers.json',
+				'wasm-objectivec/foundation-headers.json.gz',
 				WASM_OBJECTIVEC_ASSET_VERSION
 			),
 			libffiUrl: asset('wasm-objectivec/libffi.a', WASM_OBJECTIVEC_ASSET_VERSION),

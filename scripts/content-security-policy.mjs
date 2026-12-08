@@ -60,8 +60,12 @@ export function createReleasePreviewSecurityHeaders(
 		...(strictContentSecurityPolicy
 			? { 'Content-Security-Policy': releaseResponseContentSecurityPolicy }
 			: {}),
-		'Cross-Origin-Opener-Policy': 'same-origin',
-		'Cross-Origin-Embedder-Policy': 'require-corp',
+		...(process.env.WASM_IDLE_CROSS_ORIGIN_ISOLATED === '1'
+			? {
+					'Cross-Origin-Opener-Policy': 'same-origin',
+					'Cross-Origin-Embedder-Policy': 'require-corp'
+				}
+			: {}),
 		'Cross-Origin-Resource-Policy': 'same-origin'
 	};
 }

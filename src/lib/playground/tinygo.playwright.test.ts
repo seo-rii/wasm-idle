@@ -27,7 +27,14 @@ describe('wasm-idle TinyGo browser playwright integration', () => {
 			expect.hasAssertions();
 
 			await runWithBrowserProbeSessionLock(async () => {
-				const configuredBrowserUrl = process.env.WASM_IDLE_BROWSER_URL || '';
+				const configuredBrowserUrl =
+					process.env.WASM_IDLE_ORDINARY_BROWSER_URL ||
+					process.env.WASM_IDLE_BROWSER_URL ||
+					'';
+				const isolated = Boolean(
+					configuredBrowserUrl &&
+					new URL(configuredBrowserUrl).searchParams.get('isolated') === '1'
+				);
 				const serverMode =
 					process.env.WASM_IDLE_BROWSER_SERVER_MODE === 'dev' ? 'dev' : 'preview';
 				const previewServer = shouldReuseProvidedBrowserUrl(configuredBrowserUrl)
@@ -48,9 +55,10 @@ describe('wasm-idle TinyGo browser playwright integration', () => {
 									? {
 											origin: new URL(configuredBrowserUrl).origin,
 											basePath: new URL(configuredBrowserUrl).pathname,
+											isolated,
 											serverMode
 										}
-									: { origin: 'http://127.0.0.1:4273', serverMode }
+									: { origin: 'http://127.0.0.1:4273', serverMode, isolated }
 							);
 						})();
 
@@ -63,8 +71,8 @@ describe('wasm-idle TinyGo browser playwright integration', () => {
 						stdinText: '5\n'
 					});
 
-					expect(summary.activeState.crossOriginIsolated).toBe(true);
-					expect(summary.activeState.sharedArrayBuffer).toBe(true);
+					expect(summary.activeState.crossOriginIsolated).toBe(isolated);
+					expect(summary.activeState.sharedArrayBuffer).toBe(isolated);
 					expect(summary.activeState.serviceWorkerControlled).toBe(true);
 					expect(summary.pageErrors).toEqual([]);
 					expect(summary.transcript).not.toContain('artifact probe failed:');

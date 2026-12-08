@@ -1,3 +1,4 @@
+export { supportsGoMessageStdin } from './browser-execution.js';
 import { compileGo, createGoCompiler, preloadBrowserGoRuntime } from './compiler.js';
 import { createBrowserGoBuildPlan } from './build-planner.js';
 import { executeBrowserGoArtifact, createBrowserWasiHost } from './browser-execution.js';

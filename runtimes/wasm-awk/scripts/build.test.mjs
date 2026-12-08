@@ -84,9 +84,15 @@ test('uses a repeatable Go build command without VCS metadata', async (t) => {
 		'./cmd/wasm-awk'
 	];
 
-	assert.equal(buildInvocations.length, 2);
-	assert.deepEqual(buildInvocations[0], expectedBuildInvocation);
-	assert.deepEqual(buildInvocations[1], expectedBuildInvocation);
+	const streamInvocation = [...expectedBuildInvocation];
+	streamInvocation.splice(4, 0, '-tags=awk_stream');
+	streamInvocation[6] = join(distDir, 'goawk-stream.wasm');
+	assert.deepEqual(buildInvocations, [
+		expectedBuildInvocation,
+		streamInvocation,
+		expectedBuildInvocation,
+		streamInvocation
+	]);
 	assert.deepEqual(secondWasm, firstWasm);
 	assert.equal(secondMetadata, firstMetadata);
 });

@@ -38,6 +38,14 @@ import {
 	type SandboxExecutionOptions
 } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
+import {
+	createSyncChannel,
+	getServiceWorkerContainer,
+	syncChannelAvailable
+} from '$lib/playground/syncWorkerChannel';
+import { StaticPullStdinHost, StaticServiceStdinHost } from './staticServiceStdin';
+import staticServiceStdinSource from './staticServiceStdin.worker.js?raw';
+import { isSharedArrayBufferAvailable } from './sharedBuffer';
 import { StaticStdinRingHost } from '$lib/playground/staticStdinRing';
 import {
 	deserializeStaticRuntimePreflightError,
@@ -91,6 +99,8 @@ export type StaticWorkerRuntimeStdin =
 	| {
 			readonly mode: 'streaming';
 			readonly sourceHintPattern: RegExp;
+			/** A JSPI-capable worker can receive input directly over postMessage. */
+			readonly useMessageStdin?: (workerReceipt: StaticWorkerReceipt | null) => boolean;
 	  };
 
 export interface StaticWorkerRuntimeConfig {
@@ -181,7 +191,7 @@ type ActiveRun = {
 	resolve: (result: boolean | string) => void;
 	reject: (reason: unknown) => void;
 	settledReported: boolean;
-	stdinRing?: StaticStdinRingHost;
+	stdinRing?: StaticStdinRingHost | StaticPullStdinHost;
 	stdinRingClosed?: boolean;
 	startExecutionDeadline?: () => void;
 	compilerModuleWorker?: Worker;
@@ -206,6 +216,14 @@ type StdinWaiter = {
 
 const WORKER_READY_MESSAGE = '__wasmIdleStaticWorkerReady';
 const outputEncoder = new TextEncoder();
+
+function supportsStdinRing() {
+	return (
+		isSharedArrayBufferAvailable() &&
+		typeof Atomics === 'object' &&
+		typeof Atomics.notify === 'function'
+	);
+}
 
 function cancelWorkerScriptResponse(response: Response, reason?: unknown) {
 	try {
@@ -234,6 +252,7 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 	pendingEof = false;
 	stdinWaiters: StdinWaiter[] = [];
 
+	private readonly workersCreatedBeforeControl = new WeakSet<Worker>();
 	private activeRun: ActiveRun | null = null;
 	private bootstrapUrl = '';
 	private disposed = false;
@@ -449,11 +468,9 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 
 	get stdinMode(): RuntimeStdinMode {
 		if (this.config.stdin.mode !== 'streaming') return this.config.stdin.mode;
-		const isolated = globalThis.crossOriginIsolated;
-		return typeof SharedArrayBuffer === 'function' &&
-			typeof Atomics === 'object' &&
-			typeof Atomics.notify === 'function' &&
-			(typeof isolated !== 'boolean' || isolated)
+		return this.config.stdin.useMessageStdin?.(this.workerReceipt) ||
+			syncChannelAvailable() ||
+			supportsStdinRing()
 			? 'streaming'
 			: 'prebuffered';
 	}
@@ -1218,9 +1235,11 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 			}
 			verifiedWorkerSource = verifiedWorkerBytes;
 		}
-		const prefix = `const __wasmIdleNativePostMessage = self.postMessage.bind(self);
+		const prefix = `${staticServiceStdinSource}
+const __wasmIdleNativePostMessage = self.postMessage.bind(self);
 let __wasmIdleRunId = null;
 const __wasmIdleExecutionKeys = ['output', 'results', 'error', 'diagnostic', 'progress', 'evidence'];
+((NativeXHR) => {
 self.addEventListener('message', (event) => {
   const message = event.data;
   const runId = message?.runId;
@@ -1230,7 +1249,11 @@ self.addEventListener('message', (event) => {
     return;
   }
   __wasmIdleRunId = runId;
+  const channel = message.stdinChannel;
+  const reader = event.isTrusted && createStaticServiceStdin(channel, () => self.postMessage({ type: 'stdin-request' }), NativeXHR);
+  if (reader) Object.defineProperty(channel, 'reader', { value: reader });
 }, { capture: true });
+})(self.XMLHttpRequest);
 self.postMessage = (message, transferOrOptions) => {
   const executionMessage = __wasmIdleRunId !== null &&
     message !== null && typeof message === 'object' &&
@@ -1752,6 +1775,10 @@ self.postMessage = (message, transferOrOptions) => {
 					? new Worker(this.bootstrapUrl, { type: 'module' })
 					: new Worker(this.bootstrapUrl);
 				workerCreated = true;
+				const serviceWorkers = getServiceWorkerContainer();
+				if (serviceWorkers && !serviceWorkers.controller) {
+					this.workersCreatedBeforeControl.add(worker);
+				}
 			} catch (error) {
 				this.revokeBootstrapUrl();
 				if (this.disposed) throw this.getDisposeReason();
@@ -2395,7 +2422,7 @@ self.postMessage = (message, transferOrOptions) => {
 
 		this.exit = false;
 		return new Promise<boolean | string>((resolve, reject) => {
-			let stdinRing: StaticStdinRingHost | undefined;
+			let stdinRing: StaticStdinRingHost | StaticPullStdinHost | undefined;
 			let stdinRingClosed = false;
 			if (this.stdinMode === 'streaming') {
 				try {
@@ -2403,10 +2430,30 @@ self.postMessage = (message, transferOrOptions) => {
 						128 * 1024,
 						controls.limits.maxWorkspaceBytes
 					);
-					stdinRing = new StaticStdinRingHost({
-						capacity: Math.min(64 * 1024, maxBufferedBytes),
-						maxBufferedBytes
-					});
+					if (
+						this.config.stdin.mode === 'streaming' &&
+						this.config.stdin.useMessageStdin?.(this.workerReceipt)
+					) {
+						stdinRing = new StaticPullStdinHost(
+							{ protocol: 'wasm-idle-message-stdin' },
+							maxBufferedBytes,
+							(chunk) =>
+								this.worker?.postMessage({
+									type: 'stdin-response',
+									runId: id,
+									chunk
+								})
+						);
+					} else if (supportsStdinRing()) {
+						stdinRing = new StaticStdinRingHost({
+							capacity: Math.min(64 * 1024, maxBufferedBytes),
+							maxBufferedBytes
+						});
+					} else {
+						const url = createSyncChannel();
+						if (!url) throw new Error('Static stdin service worker is unavailable.');
+						stdinRing = new StaticServiceStdinHost(url, maxBufferedBytes);
+					}
 					const explicitStdin = typeof options.stdin === 'string';
 					const initialInput = explicitStdin
 						? (options.stdin ?? '')
@@ -2472,9 +2519,20 @@ self.postMessage = (message, transferOrOptions) => {
 
 			void (async () => {
 				try {
-					const worker = await this.ensureWorkerStarted(progress, controls);
+					let worker = await this.ensureWorkerStarted(progress, controls);
 					const activeRun = this.activeRun;
 					if (!activeRun || activeRun.id !== id) return;
+					// A blob worker created before first-page activation keeps its original
+					// controller, including when it launches a nested execution worker.
+					if (
+						activeRun.stdinRing instanceof StaticServiceStdinHost &&
+						this.workersCreatedBeforeControl.has(worker) &&
+						getServiceWorkerContainer()?.controller
+					) {
+						this.releaseWorkerLease(false);
+						worker = await this.ensureWorkerStarted(progress, controls);
+						if (this.activeRun !== activeRun) return;
+					}
 					const { stdin, stdinEof } = activeRun.stdinRing
 						? { stdin: undefined, stdinEof: false }
 						: await this.collectStdinForRun(code, options, activeRun);

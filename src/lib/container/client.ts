@@ -1,3 +1,4 @@
+import { createSyncWorkerRelay } from '../playground/syncWorkerChannel.js';
 import { ScriptExitError } from '../playground/executionObservation.js';
 import {
 	CONTAINER_WORKER_PROTOCOL,
@@ -35,6 +36,7 @@ export function createContainerWorkerClient(
 ): ContainerWorkerClient {
 	const channel = crypto.randomUUID();
 	const worker = options.workerFactory();
+	const syncIO = createSyncWorkerRelay();
 	const listeners = new Set<(event: ContainerWorkerEvent) => void>();
 	const pending = new Map<
 		number,
@@ -52,7 +54,10 @@ export function createContainerWorkerClient(
 	let retirementError: unknown;
 	const cleanupDeadlineMs = options.cleanupDeadlineMs ?? OWNER_CLEANUP_DEADLINE_MS;
 	const abortError = () => new DOMException('Container operation cancelled', 'AbortError');
-	const post = (data: ContainerWorkerRequest) => worker.postMessage(data);
+	const post = (data: ContainerWorkerRequest) =>
+		data.type === 'init' && data.syncIO
+			? worker.postMessage(data, [data.syncIO.port])
+			: worker.postMessage(data);
 	const retire = (error: unknown) => {
 		if (disposed) return;
 		retirementError = error;
@@ -60,6 +65,7 @@ export function createContainerWorkerClient(
 		worker.removeEventListener('message', message);
 		worker.removeEventListener('error', crash);
 		worker.removeEventListener('messageerror', crash);
+		syncIO?.close();
 		worker.terminate();
 		for (const entry of pending.values()) {
 			entry.cleanup();
@@ -104,12 +110,13 @@ export function createContainerWorkerClient(
 		entry.cleanup();
 		pending.delete(data.id);
 		if (data.type === 'error') {
-			const error = data.error.exitCode !== undefined
-				? new ScriptExitError(data.error.exitCode)
-				: Object.assign(new Error(data.error.message), {
-					name: data.error.name,
-					code: data.error.code
-				});
+			const error =
+				data.error.exitCode !== undefined
+					? new ScriptExitError(data.error.exitCode)
+					: Object.assign(new Error(data.error.message), {
+							name: data.error.name,
+							code: data.error.code
+						});
 			entry.reject(error);
 		} else entry.resolve(data.value);
 	};
@@ -129,6 +136,7 @@ export function createContainerWorkerClient(
 				channel,
 				id: 0,
 				type: 'init',
+				...(syncIO ? { syncIO: syncIO.connection } : {}),
 				settings: snapshotContainerArguments({
 					runtimeAssets: options.runtimeAssets,
 					applicationRootURL: options.applicationRootURL,

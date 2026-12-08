@@ -1,4 +1,5 @@
 import Runtime from '../runtime.js';
+import { supportsJspi } from '../jspi.js';
 import type { BrowserClangRuntimeOptions, BrowserClangRuntimeRunOptions } from '../types.js';
 import {
 	BrowserClangDebugController,
@@ -13,6 +14,7 @@ export interface BrowserClangDebugRunRequest extends Omit<
 	| 'debug'
 	| 'breakpoints'
 	| 'pauseOnEntry'
+	| 'debugCommands'
 	| 'debugBuffer'
 	| 'interruptBuffer'
 	| 'watchBuffer'
@@ -83,6 +85,9 @@ export class BrowserClangDebugDriver {
 export async function createBrowserClangDebugDriver(options: CreateBrowserClangDebugDriverOptions) {
 	const runtime = new Runtime(options);
 	await runtime.ready;
-	const controller = new BrowserClangDebugController(options);
+	const controller = new BrowserClangDebugController({
+		...options,
+		transport: options.transport ?? (supportsJspi() ? 'jspi' : 'shared')
+	});
 	return new BrowserClangDebugDriver(runtime, controller);
 }

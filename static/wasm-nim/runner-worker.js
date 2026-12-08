@@ -1,5 +1,7 @@
 (()=>{var g=e=>e.reason??new DOMException("Runtime Wasm module request aborted","AbortError");var l=e=>{try{e.onmessage=null}catch{}try{e.onmessageerror=null}catch{}try{e.close()}catch{}};function d(e,n,u={}){return M(n,u,()=>{let i=e.buffer instanceof ArrayBuffer&&e.byteOffset===0&&e.byteLength===e.buffer.byteLength?e.buffer:Uint8Array.from(e).buffer;n.postMessage({type:"compile",bytes:i},[i])})}function M(e,n,u,i){let o=n.timeoutMs??12e4;if(!Number.isSafeInteger(o)||o<=0||o>2147483647)return l(e),Promise.reject(new TypeError("Runtime Wasm module timeout must be a positive integer"));let a=n.signal;return new Promise((f,y)=>{let c=!1,s=(r,t,p=!1)=>{if(!c){if(c=!0,clearTimeout(b),a?.removeEventListener("abort",m),p)try{e.postMessage({type:"cancel"})}catch{}l(e),r!==void 0?y(r):f(t)}},m=()=>s(g(a),void 0,!0),b=setTimeout(()=>s(new Error("Runtime Wasm module service timed out"),void 0,!0),o);if(e.onmessageerror=()=>s(new Error("Runtime Wasm module response could not be cloned"),void 0,!0),e.onmessage=r=>{let t=r.data;t?.type==="module"&&t.module instanceof WebAssembly.Module?i&&!i(t)?s(new Error("Runtime Wasm module receipt or profile mismatch"),void 0,!0):s(void 0,t.module):s(new Error(t?.type==="error"&&typeof t.message=="string"?t.message:"Invalid runtime Wasm module response"),void 0,!0)},a?.addEventListener("abort",m,{once:!0}),a?.aborted){m();return}try{u(),e.start()}catch(r){s(r instanceof Error?r:new Error(String(r)),void 0,!0)}})}globalThis.__wasmIdleRequestRuntimeWasmModule=d;})();
 
+(()=>{var y=class{constructor(e){this.readInput=e}readInput;bytes=new Uint8Array(0);offset=0;eof=!1;accept(e){if(e===null){this.eof=!0;return}this.bytes=typeof e=="string"?new TextEncoder().encode(e):new Uint8Array(e),this.offset=0}read(e,i=!0){if(e===0)return new Uint8Array(0);for(;!this.eof&&this.offset>=this.bytes.length;){let t=this.readInput?.()??null;if(t!==null&&typeof t=="object"&&"then"in t){if(!i)throw Promise.resolve(t).catch(()=>{}),new Error("Asynchronous stdin requires WebAssembly JSPI.");return Promise.resolve(t).then(s=>(this.accept(s),this.read(e)))}this.accept(t)}let r=this.bytes.subarray(this.offset,this.offset+e);return this.offset+=r.byteLength,r}readIovecs(e,i,r,t){let s=new DataView(e.buffer),p=[],c=0;for(let o=0;o<r>>>0;++o){let a=(i>>>0)+8*o,u=s.getUint32(a,!0),m=s.getUint32(a+4,!0);m>0&&(p.push({address:u,length:m}),c+=m)}let d=o=>{let a=new Uint8Array(e.buffer),u=0;for(let{address:m,length:w}of p){if(u===o.length)break;let h=o.subarray(u,u+w);a.set(h,m),u+=h.byteLength}return new DataView(a.buffer).setUint32(t>>>0,u,!0),0},f=this.read(c);return f instanceof Promise?f.then(d):d(f)}};function l(){if(typeof WebAssembly>"u")return;let n=WebAssembly;if(typeof n.Suspending=="function"&&typeof n.promising=="function")return n}function b(n,e){return new Promise(i=>{let r=t=>{let s=t.data;!t.isTrusted||s?.type!=="stdin-response"||s.runId!==n||s.chunk!==null&&typeof s.chunk!="string"||(self.removeEventListener("message",r),i(s.chunk))};self.addEventListener("message",r);try{e()}catch(t){throw self.removeEventListener("message",r),t}})}function A(n,e){let i=l();if(!i||typeof n!="string")throw new Error("Message stdin requires WebAssembly JSPI and a run ID.");return{input:new y(()=>b(n,()=>{e?.(),self.postMessage({type:"stdin-request",runId:n})})),jspi:i}}function g(n,e){let{input:i,jspi:r}=A(n,e);return{install(t,s){for(let p of Object.values(t)){let c=p.fd_read;typeof c=="function"&&(p.fd_read=new r.Suspending((d,f,o,a)=>d===0?i.readIovecs(s(),f,o,a):c(d,f,o,a)))}},start:t=>r.promising(t)()}}self.createStaticWasiStdin=g;})();
+
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 const fatalDecoder = new TextDecoder('utf-8', { fatal: true });
@@ -1017,6 +1019,7 @@ class ProcExit extends Error {
 }
 
 function createStdinReader(stdin, channel) {
+	if (channel?.reader) return channel.reader;
 	if (channel === undefined) {
 		const bytes = textEncoder.encode(stdin);
 		let offset = 0;
@@ -1283,12 +1286,15 @@ function createWasiRunner({
 	async function run(bytes) {
 		postProgress(80, 'Instantiating Nim executable');
 		const module = await WebAssembly.compile(bytes);
-		const instance = await WebAssembly.instantiate(module, importsFor(module));
+		const imports = importsFor(module);
+		stdinReader.install?.(imports, () => memory);
+		const instance = await WebAssembly.instantiate(module, imports);
 		memory = instance.exports.memory;
 		let code = 0;
 		try {
 			postProgress(85, 'Running Nim program');
-			instance.exports._start();
+			if (stdinReader.start) await stdinReader.start(instance.exports._start);
+			else instance.exports._start();
 		} catch (error) {
 			if (error instanceof ProcExit) {
 				code = error.code;
@@ -1354,6 +1360,7 @@ async function runVerifiedNim({
 }
 
 self.onmessage = async (event) => {
+	if (event.data?.type === 'stdin-response') return;
 	if (requestConsumed) {
 		self.postMessage({ error: 'Nim worker accepts exactly one run.' });
 		return;
@@ -1383,7 +1390,9 @@ self.onmessage = async (event) => {
 		) {
 			throw new Error('Nim code, run path, arguments, and buffered stdin are invalid.');
 		}
-		const stdinReader = createStdinReader(stdin || '', stdinChannel);
+		const stdinReader = stdinChannel?.protocol === 'wasm-idle-message-stdin'
+			? self.createStaticWasiStdin(event.data.runId)
+			: createStdinReader(stdin || '', stdinChannel);
 		if (log) console.log('[wasm-idle:nim-worker] run start');
 		const verifiedRuntime = await verifyRuntimePreflight(runtimePreflight, maxAssetBytes);
 		const result = await runVerifiedNim({

@@ -1,7 +1,9 @@
+import { jspiStdinLanguages } from './language-registry';
 import { createDebugSessionController } from '@wasm-idle/debug/controller';
 import { normalizeWorkspaceFilePath, workspaceFilePath } from './workspacePath';
 import { createProjectBreakpointSelection, workspaceDebugPath } from './workspaceBreakpoints';
 import layoutSource from './+layout.svelte?raw';
+import clientHook from '../hooks.client.ts?raw';
 import source from './+page.svelte?raw';
 import { createApplicationRuntimeAssets } from '$lib/playground/applicationAssets';
 import { emptyProjectDirectories } from '$lib/container/workspace';
@@ -998,12 +1000,9 @@ describe('example route debug actions', () => {
 		expect(context.dataBreakpointLoadingOwner).toBeNull();
 	});
 
-	it('reloads once the Pages isolation service worker is ready', () => {
-		expect(layoutSource).toMatch(/await navigator\.serviceWorker\.ready;/);
-		expect(layoutSource).not.toMatch(/!navigator\.serviceWorker\.controller/);
-		const isolationGuard = layoutSource.match(
-			/await navigator\.serviceWorker\.ready;([\s\S]*?)\} catch \(err\) \{/
-		)?.[1];
+	it('only reloads for an explicit isolated navigation, at most once', () => {
+		expect(clientHook).toContain("container.addEventListener('controllerchange', finish)");
+		const isolationGuard = clientHook.match(/function reloadIsolatedDocument\(\) \{([\s\S]*?)\n\}/)?.[1];
 		expect(isolationGuard).toBeTruthy();
 		const stored = new Map<string, string>();
 		const storage = {
@@ -1011,16 +1010,22 @@ describe('example route debug actions', () => {
 			removeItem: (key: string) => void stored.delete(key),
 			setItem: (key: string, value: string) => void stored.set(key, value)
 		};
-		const load = (crossOriginIsolated: boolean, sessionStorage: object = storage) => {
+		const load = (
+			crossOriginIsolated: boolean,
+			sessionStorage: object = storage,
+			search = '?isolated=1'
+		) => {
 			const reload = vi.fn();
-			runInNewContext(isolationGuard!, {
+			runInNewContext(`(() => { ${isolationGuard} })()`, {
+				URL,
 				crossOriginIsolated,
 				sessionStorage,
-				window: { location: { reload } }
+				window: { location: { reload, href: `https://example.com/${search}` } }
 			});
 			return reload.mock.calls.length;
 		};
 
+		expect(load(false, storage, '')).toBe(0);
 		expect(load(false)).toBe(1);
 		// Isolation stayed unreachable after the reload: keep the page up in degraded mode.
 		expect(load(false)).toBe(0);
@@ -1240,6 +1245,8 @@ describe('example route debug actions', () => {
 		]) {
 			expect(
 				runInNewContext(selectedMode!, {
+					sharedBufferAvailable: false,
+					supportsJspi: () => true,
 					language,
 					lldbDebugLanguages: new Set(['C', 'CPP', 'RUST', 'OBJC', 'OBJECTIVECXX', 'V'])
 				})
@@ -1485,58 +1492,93 @@ describe('example route debug actions', () => {
 		expect(source).not.toContain('compilerDiagnosticLanguages.has(language)');
 	});
 
-	it('preloads stdin when SharedArrayBuffer is unavailable or a start-time stdin runtime is selected', () => {
-		expect(source).not.toMatch(/location\.reload\(\)/);
+	it('uses the same stdin capability for execution and the preload editor', () => {
 		expect(source).toMatch(
-			/const sharedBufferAvailable = \$derived\(\s*!browser \|\| isSharedArrayBufferAvailable\(\)\s*\);/s
+			/const preloadedStdin =\s*liveStdinAvailable \? undefined : stdinInput/
 		);
-		expect(source).toMatch(
-			/const preloadedStdinLanguages = new Set<PlaygroundLanguage>\(\[\s*'GRAPHQL',\s*'BASH',\s*'DUCKDB',\s*'POSTGRESQL',\s*'SCALA',\s*'CSHARP',\s*'FSHARP',\s*'VBNET'\s*\]\);/
-		);
-		expect(source).toMatch(
-			/const preloadedStdin =\s+sharedBufferAvailable && !preloadedStdinLanguages\.has\(language\)\s+\? undefined\s+: stdinInput;/s
-		);
-		expect(source).toMatch(/stdin: preloadedStdin/);
-		expect(source).toMatch(
-			/\{#if !sharedBufferAvailable \|\| preloadedStdinLanguages\.has\(language\)\}\s+<div class="stdin-panel">/s
-		);
-		expect(source).toMatch(/bind:value=\{stdinInput\}/);
-		expect(source).toMatch(
-			/disabled=\{!!runningMode \|\|\s+!debugLanguage \|\|\s+!sharedBufferAvailable \|\|\s+!debugTargetAvailable\}/s
-		);
+		expect(source).toContain('stdin: preloadedStdin');
+		expect(source).toMatch(/\{#if !liveStdinAvailable\}\s+<div class="stdin-panel">/);
+		expect(source).toContain('bind:value={stdinInput}');
 	});
 
-	it.each(['DUCKDB', 'CSHARP', 'FSHARP', 'VBNET'])(
-		'passes preloaded %s input and empty EOF without waiting for terminal input',
-		(language) => {
-			const languages = source.match(
-				/const preloadedStdinLanguages = new Set<PlaygroundLanguage>\(([\s\S]*?)\);/
-			)?.[1];
-			const inputSelection = source.match(/const preloadedStdin =([\s\S]*?);/)?.[1];
-			expect(languages).toBeTruthy();
-			expect(inputSelection).toBeTruthy();
-			for (const sharedBufferAvailable of [true, false]) {
-				for (const stdinInput of ['12 34\n56 78\n', '']) {
-					const stdin = runInNewContext(
-						`const preloadedStdinLanguages = new Set(${languages}); ${inputSelection}`,
-						{ language, sharedBufferAvailable, stdinInput }
+	it.each([
+		'C',
+		'CPP',
+		'PYTHON',
+		'HY',
+		'FORTRAN',
+		'WASM',
+		'WREN',
+		'TINYGO',
+		'D',
+		'COBOL',
+		'V',
+		'ZIG',
+		'ELIXIR',
+		'ERLANG',
+		'BASH',
+		'NIM',
+		'GRAIN',
+		'C3',
+		'COQ',
+		'GO',
+		'RUBY',
+		'GOLFSCRIPT',
+		'LUA',
+		'FENNEL',
+		'R',
+		'AWK',
+		'LEAN4',
+		'PHP',
+		'DUCKDB',
+		'CSHARP',
+		'FSHARP',
+		'VBNET',
+		'SCALA',
+		'JAVA'
+	])('selects terminal input for %s according to the available transport', (language) => {
+		const languages = source.match(
+			/const preloadedStdinLanguages = new Set<PlaygroundLanguage>\(([\s\S]*?)\);/
+		)![1];
+		const expression = source.match(/const liveStdinAvailable = \$derived\(([\s\S]*?)\);/)![1];
+		for (const sharedBufferAvailable of [true, false]) {
+			for (const jspi of [true, false]) {
+				for (const bridge of [true, false]) {
+					const preloaded = language === 'DUCKDB';
+					const serviceOnly = new Set(['SCALA', 'CSHARP', 'FSHARP', 'VBNET']);
+					const live = runInNewContext(
+						`const preloadedStdinLanguages = new Set(${languages}); ${expression}`,
+						{
+							language,
+							sharedBufferAvailable,
+							supportsJspi: () => jspi,
+							$syncChannelStatus: bridge,
+							jspiStdinLanguages,
+							serviceWorkerStdinLanguages: serviceOnly,
+							bundledPhpStdin: language === 'PHP'
+						}
 					);
-					expect(stdin).toBe(stdinInput);
+					expect(live).toBe(
+						!preloaded &&
+							(bridge || ['COQ', 'R', 'AWK', 'PHP'].includes(language) ||
+								(!serviceOnly.has(language) &&
+									(sharedBufferAvailable || jspi)))
+					);
 				}
 			}
-			expect(source).toContain('C#, F#, and VB.NET read all stdin when the program starts.');
 		}
-	);
+	});
 
-	it('derives non-debug runtime assets from the deployed application base', () => {
+	it('derives bundled assets from the deployed application base and honors isolated mode', () => {
 		expect(source).toContain("from '$lib/playground/applicationAssets';");
 		expect(source).toContain("const applicationRootUrl = resolve('');");
 		expect(source).toContain(
 			'const resolveApplicationAsset = createApplicationAssetResolver(applicationRootUrl);'
 		);
 		expect(source).toMatch(
-			/let runtimeAssets = \$derived\.by\(\(\) =>\s+applyExampleRuntimeEnvironment\(\s+\{\s+\.\.\.createApplicationRuntimeAssets\(applicationRootUrl\),/s
+			/applyExampleRuntimeEnvironment\(\s*createApplicationRuntimeAssets\(applicationRootUrl\),\s*publicEnvironment/s
 		);
+		expect(source).toContain("assets.debug = { baseUrl: resolveApplicationAsset('wasm-debug/') }");
 		expect(source).toMatch(
 			/\{#each playgroundLanguages as languageOption \(languageOption\)\}\s+<option value=\{languageOption\}>\{languageLabels\[languageOption\]\}<\/option>/s
 		);
@@ -1545,7 +1587,8 @@ describe('example route debug actions', () => {
 			/const playground = \$derived\.by\([\s\S]*?createContainerPlaygroundBinding\(runtimeAssets, \{/
 		);
 		expect(source).toMatch(/<Terminal\s+bind:terminal\s+\{playground\}/s);
-		expect(source).toContain('shell={playground.shell}');
+		expect(source).toContain('const shellAvailable = $derived(sharedBufferAvailable || supportsJspi());');
+		expect(source).toContain('shell={shellAvailable ? playground.shell : undefined}');
 		expect(source).toContain('await publishContainerWorkspace(');
 		expect(source).not.toContain("resolve('/container/')");
 		expect(applicationRuntimeAssets.rootUrl).toBe('/wasm-idle');
@@ -2089,7 +2132,7 @@ describe('example route debug actions', () => {
 	});
 
 	it('surfaces Zig through bundled wasm compiler assets and the browser runtime', () => {
-		expect(applicationRuntimeAssets.zig?.compilerUrl).toContain('/wasm-zig/zig_small.wasm?');
+		expect(applicationRuntimeAssets.zig?.compilerUrl).toContain('/wasm-zig/zig_small.wasm.gz?');
 		expect(applicationRuntimeAssets.zig?.stdlibUrl).toContain('/wasm-zig/std.tar.gz?');
 		expectPlaygroundLanguage('ZIG');
 		expect(normalizeRequestedLanguage('zig')).toBe('ZIG');

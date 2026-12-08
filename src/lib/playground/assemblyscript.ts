@@ -16,6 +16,7 @@ import {
 } from '$lib/playground/assets';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -582,7 +583,7 @@ class AssemblyScriptSandbox implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: this.buffer,
+					buffer: prepareStdinBuffer(this.buffer),
 					stdin,
 					activePath: workspace.activePath,
 					workspaceFiles: workspace.workspaceFiles,

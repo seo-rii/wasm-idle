@@ -17,6 +17,13 @@ const compiler = await createClangCompiler({
 });
 ```
 
+When executing a linked artifact, pass a `stdin` callback to `executeBrowserClangArtifact`.
+The callback can return a string, bytes, or `null` for EOF. On an engine with WebAssembly JSPI,
+it can also return a Promise, so a Worker can wait for input delivered by `postMessage` while the
+WASI guest is suspended in `fd_read`. Test support inside the executing Worker with `supportsJspi()`
+from `@wasm-idle/llvm-core/clang/jspi`. For `BrowserClangRuntime.compileLinkRun()`, supply that
+callback as the constructor's `stdinAsync` option.
+
 Clang, V and COBOL compiler options accept `fetchImpl` for both manifests and every binary or
 archive asset, including the shared Clang host used by V and COBOL. The provider remains responsible
 for any host-specific pinning and verification. In-memory byte and module caches are scoped to the
@@ -171,8 +178,11 @@ compiler manifests retain their original configuration. See `LICENSE.emscripten.
 ## LLDB debug sessions
 
 `@wasm-idle/llvm-core/debug` provides the low-level browser session that connects a dedicated LLDB
-worker to a dedicated WAMR target worker. DAP and GDB RSP are carried on separate
-`SharedArrayBuffer` byte queues, and stdin, stdout, and stderr use independent queues. Zero-length
+worker to a dedicated WAMR target worker. A `message-port-jspi-v1` manifest selects
+private linear memory, cooperative native tasks, and separate message ports for DAP, RSP
+and target stdin. Target output arrives as worker messages. A `shared-ring-v1` manifest
+selects shared byte queues for DAP, RSP and terminal I/O. The following queue contracts
+apply to the shared transport. Zero-length
 asynchronous and blocking reads complete immediately, so an empty consumer buffer cannot wait
 indefinitely for a queue signal. Blocking operations accept a non-negative finite timeout or
 `Infinity`; invalid values are rejected before bytes move or a wait begins. Queue generations are
@@ -488,13 +498,14 @@ memory change. The current basic fixture reports one sample at exactly 256 MiB a
 respectively. These values are the Emscripten linear-memory backing-buffer sizes, not total browser
 RSS; both workers retain bounded memory growth for workloads that exceed the initial allocation.
 
-The debug runtime requires a cross-origin-isolated page with `SharedArrayBuffer`. Its verified
-Blob-backed modules and nested pthread Workers also require `blob:` in the deployment CSP's
+The JSPI transport runs on an ordinary page. The shared-ring transport requires a
+cross-origin-isolated page. Verified Blob-backed modules and shared-profile pthread
+workers require `blob:` in the deployment CSP's
 `script-src`, `worker-src`, and `connect-src`. LLDB and WAMR assets are lazy-loaded from the
 versioned producer manifest and are not included in this npm package.
-The bundled `/wasm-debug/` profile pins the raw `runtime-manifest.v2.json` response to its exact
+The bundled `/wasm-debug-private/` and `/wasm-debug/` profiles pin their raw `runtime-manifest.v2.json` response to its exact
 byte length and SHA-256 receipt. The consumer verifies those response bytes before JSON parsing or
-Worker creation; the verified manifest then supplies the six LLDB/WAMR asset receipts. A custom
+Worker creation; the verified manifest then supplies the LLDB/WAMR asset receipts. A custom
 `runtimeAssets.debug.baseUrl` or `manifestUrl` must include
 `runtimeAssets.debug.manifestSha256`. Deployments configured through public environment variables
 must pair `PUBLIC_WASM_DEBUG_RUNTIME_URL` with

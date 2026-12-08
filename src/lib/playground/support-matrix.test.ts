@@ -25,7 +25,8 @@ describe('README support matrix', () => {
 			).trimEnd()
 		).toBe(section.trimEnd());
 		expect(section).toContain('## Browser LLDB debug runtime');
-		expect(section).toContain('Stable v2 inherits that exact release boundary');
+		expect(section).toContain('DAP over a MessagePort');
+		expect(section).toContain('The legacy shared-ring v2 profile');
 		expect(section).not.toContain('v2 inspection preview');
 		expect(section).toContain(
 			'one-byte watched subrange that overlaps a four-byte scalar store'
@@ -40,7 +41,7 @@ describe('README support matrix', () => {
 		expect(section).toContain(
 			'`script-src`, `worker-src`, and `connect-src` must permit `blob:`'
 		);
-		expect(section).toMatch(/Workers do not\s+re-fetch executable runtime URLs/);
+		expect(section).toContain('Workers receive the verified executable bytes before launch');
 		expect(section).toMatch(
 			/Clean Pages builds fetch the exact pinned producer revision and\s+manifest receipt/
 		);
@@ -75,10 +76,10 @@ describe('README support matrix', () => {
 		expect(rowsMissingBrowserIo).toEqual([]);
 		expect(supportMatrixRows.find((row) => row.language === 'C')?.stdin).toBe('Yes');
 		expect(supportMatrixRows.find((row) => row.language === 'C++')?.stdin).toBe('Yes');
-		expect(supportMatrixRows.find((row) => row.language === 'C')?.debug).toBe('LLDB');
-		expect(supportMatrixRows.find((row) => row.language === 'C++')?.debug).toBe('LLDB');
-		expect(supportMatrixRows.find((row) => row.language === 'Rust')?.debug).toBe('LLDB');
-		expect(supportMatrixRows.find((row) => row.language === 'Objective-C')?.debug).toBe('LLDB');
+		expect(supportMatrixRows.find((row) => row.language === 'C')?.debug).toBe('Trace / LLDB');
+		expect(supportMatrixRows.find((row) => row.language === 'C++')?.debug).toBe('Trace / LLDB');
+		expect(supportMatrixRows.find((row) => row.language === 'Rust')?.debug).toBe('Trace / LLDB');
+		expect(supportMatrixRows.find((row) => row.language === 'Objective-C')?.debug).toBe('Trace / LLDB');
 		expect(supportMatrixRows.find((row) => row.language === 'F#')?.stdin).toBe('Yes');
 		expect(supportMatrixRows.find((row) => row.language === 'Fortran')?.stdin).toBe('Yes');
 		expect(supportMatrixRows.find((row) => row.language === 'Haskell')?.stdin).toBe('Yes');
@@ -102,7 +103,7 @@ describe('README support matrix', () => {
 			candidateIds: ['SWIFT']
 		});
 		expect(swiftBlockedRow?.currentEvidence).toContain('production WASM worker');
-		expect(swiftBlockedRow?.currentEvidence).toContain('explicit and shared-buffer input');
+		expect(swiftBlockedRow?.currentEvidence).toContain('preloaded input, shared buffers or JSPI messages');
 		expect(swiftBlockedRow?.blocker).toContain('browser-hosted real Swift compiler');
 		expect(swiftBlockedRow?.requiredFollowUp).toContain('source compilation, diagnostics');
 		expect(blockedTable).toContain('| Swift');

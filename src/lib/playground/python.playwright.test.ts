@@ -15,7 +15,10 @@ import {
 	startBrowserPreviewServer
 } from '../../../scripts/browser-preview-server.mjs';
 import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-lib.mjs';
-import { runStdinBrowserProbe } from '../../../scripts/stdin-browser-probe-lib.mjs';
+import {
+	isStdinEditorReady,
+	runStdinBrowserProbe
+} from '../../../scripts/stdin-browser-probe-lib.mjs';
 
 const enabled = process.env.WASM_IDLE_RUN_REAL_BROWSER_PYTHON === '1';
 const browserMeta = { browser: true, requiredBrowser: enabled };
@@ -204,22 +207,8 @@ async function withPythonBrowser(
 		try {
 			const wheels = await verifyServedWheelAssets(context, browserUrl, wheelPackages);
 			await page.goto(url.href, { waitUntil: 'domcontentloaded' });
-			await page.evaluate(() => localStorage.clear());
-			for (let attempt = 0; attempt < 4; attempt += 1) {
-				await page.goto(url.href, { waitUntil: 'domcontentloaded' });
-				if (
-					await page.evaluate(
-						() => crossOriginIsolated && !!navigator.serviceWorker?.controller
-					)
-				)
-					break;
-				await page.evaluate(async () => {
-					await navigator.serviceWorker.ready;
-				});
-			}
-			await page.waitForFunction(
-				() => crossOriginIsolated && !!(globalThis as any).__wasmIdleDebug?.setEditorValue
-			);
+			await page.waitForFunction(() => !!navigator.serviceWorker?.controller);
+			await page.waitForFunction(isStdinEditorReady, '');
 			await page.locator('#language-select').selectOption('PYTHON');
 			await page.waitForFunction(
 				() =>
@@ -396,6 +385,7 @@ except RuntimeError as error:
 				const summary = await runStdinBrowserProbe({
 					browserUrl,
 					language: 'PYTHON',
+					requireSharedArrayBuffer: false,
 					runTimeoutMs: timeoutMs,
 					expectedOutput: 'main=73',
 					stdinText: '68\n',

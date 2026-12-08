@@ -6,8 +6,16 @@ import {
 	OpenFile,
 	PreopenDirectory,
 	WASI,
+	WASIProcExit,
 	wasi
 } from '@bjorn3/browser_wasi_shim';
+
+import {
+	BufferedExecutionInput,
+	getJspi,
+	suspendingWasiImports
+} from '@wasm-idle/llvm-core/clang/jspi';
+import type { BrowserDExecutionOptions } from './types.js';
 
 export function normalizeGuestPath(value: string) {
 	const normalized = value.replace(/\\/g, '/');
@@ -75,29 +83,6 @@ export class CaptureFd extends Fd {
 	}
 }
 
-class BufferedExecutionInput {
-	private currentChunk = new Uint8Array(0);
-	private currentOffset = 0;
-	private readonly readInput?: () => string | Uint8Array | ArrayBuffer | null;
-
-	constructor(readInput?: () => string | Uint8Array | ArrayBuffer | null) {
-		this.readInput = readInput;
-	}
-
-	read(size: number) {
-		while (this.currentOffset >= this.currentChunk.length) {
-			const nextChunk = this.readInput?.();
-			if (nextChunk == null) return new Uint8Array(0);
-			this.currentChunk = toStandaloneBytes(nextChunk);
-			this.currentOffset = 0;
-			if (this.currentChunk.byteLength === 0) continue;
-		}
-		const data = this.currentChunk.slice(this.currentOffset, this.currentOffset + size);
-		this.currentOffset += data.byteLength;
-		return data;
-	}
-}
-
 class StdinFd extends Fd {
 	ino = Inode.issue_ino();
 	private readonly source: BufferedExecutionInput;
@@ -126,7 +111,7 @@ class StdinFd extends Fd {
 	fd_read(size: number) {
 		return {
 			ret: wasi.ERRNO_SUCCESS,
-			data: this.source.read(size)
+			data: this.source.read(size, false)
 		};
 	}
 }
@@ -179,7 +164,7 @@ export async function runWasiModule(
 		args?: string[];
 		programName?: string;
 		env?: Record<string, string>;
-		stdin?: () => string | Uint8Array | ArrayBuffer | null;
+		stdin?: BrowserDExecutionOptions['stdin'];
 		stdout?: (chunk: string) => void;
 		stderr?: (chunk: string) => void;
 	} = {}
@@ -188,11 +173,13 @@ export async function runWasiModule(
 	const stdout = new CaptureFd(options.stdout);
 	const stderr = new CaptureFd(options.stderr);
 	const env = new Map<string, string>([['PWD', '/'], ...Object.entries(options.env || {})]);
+	const input = new BufferedExecutionInput(options.stdin);
+	const stdin = new StdinFd(input);
 	const wasiInstance = new WASI(
 		[options.programName || 'program.wasm', ...(options.args || [])],
 		Array.from(env.entries()).map(([key, value]) => `${key}=${value}`),
 		[
-			new StdinFd(new BufferedExecutionInput(options.stdin)),
+			stdin,
 			stdout,
 			stderr,
 			new PreopenDirectory('/', root.contents),
@@ -204,18 +191,27 @@ export async function runWasiModule(
 		moduleBytes instanceof WebAssembly.Module
 			? moduleBytes
 			: await WebAssembly.compile(Uint8Array.from(new Uint8Array(moduleBytes)).buffer);
+	const jspi = options.stdin && getJspi();
+	const imports = jspi
+		? suspendingWasiImports(jspi, wasiInstance, stdin, input)
+		: wasiInstance.wasiImport;
 	const instance = await WebAssembly.instantiate(module, {
-		wasi_snapshot_preview1: wasiInstance.wasiImport,
-		wasi_unstable: wasiInstance.wasiImport
+		wasi_snapshot_preview1: imports,
+		wasi_unstable: imports
 	});
-	const exitCode = wasiInstance.start(
-		instance as unknown as {
-			exports: {
-				memory: WebAssembly.Memory;
-				_start: () => unknown;
-			};
+	const guest = instance as unknown as Parameters<WASI['start']>[0];
+	let exitCode = 0;
+	if (jspi) {
+		wasiInstance.inst = guest;
+		try {
+			await jspi.promising(guest.exports._start)();
+		} catch (error) {
+			if (!(error instanceof WASIProcExit)) throw error;
+			exitCode = error.code;
 		}
-	);
+	} else {
+		exitCode = wasiInstance.start(guest);
+	}
 	return {
 		exitCode,
 		stdout: stdout.getText(),

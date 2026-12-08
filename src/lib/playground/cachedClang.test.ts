@@ -32,6 +32,7 @@ vi.mock('./assetBridge', () => ({
 }));
 
 import { createCachedClangSandbox } from './cachedClang';
+import * as jspi from '@wasm-idle/llvm-core/clang/jspi';
 import { CompiledArtifactCache } from './compiledArtifactCache';
 
 const assets = { rootUrl: 'https://assets.example/repl-v1' };
@@ -126,6 +127,11 @@ async function run(
 ) {
 	return sandbox.run(code, prepare, false, undefined, [], options);
 }
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
+});
 
 describe('cached C/C++ sandbox', () => {
 	it('forwards compile warnings on misses and replays immutable diagnostics on hits', async () => {
@@ -478,7 +484,32 @@ describe('cached C/C++ sandbox', () => {
 		expect(h.executionWorkers).toHaveLength(2);
 	});
 
+	it('delivers bounded messages and EOF without a shared buffer', async () => {
+		vi.stubGlobal('SharedArrayBuffer', undefined);
+		vi.spyOn(jspi, 'supportsJspi').mockReturnValue(true);
+		const h = makeHarness();
+		await h.sandbox.load(assets, '', false, [], { limits: { maxWorkspaceBytes: 8 } });
+		h.behavior.execute = () => {};
+		const pending = run(h.sandbox);
+		await vi.waitFor(() => expect(h.executionWorkers).toHaveLength(1));
+		const [worker] = h.executionWorkers;
+		expect(worker.messages[0].inputBuffer).toBeUndefined();
+		worker.respond({ type: 'stdin' });
+		h.sandbox.write?.('한🙂');
+		expect(worker.messages[1]).toEqual({
+			type: 'stdin-response',
+			bytes: new TextEncoder().encode('한🙂')
+		});
+		expect(() => h.sandbox.write?.('ab')).toThrow('stdin buffered bytes exceed 8');
+		h.sandbox.eof();
+		worker.respond({ type: 'stdin' });
+		expect(worker.messages[2]).toEqual({ type: 'stdin-response', bytes: null });
+		worker.respond({ type: 'done', exitCode: 0 });
+		await pending;
+	});
+
 	it('forwards queued UTF-8 input and EOF only on requests and resets EOF after a run', async () => {
+		vi.spyOn(jspi, 'supportsJspi').mockReturnValue(false);
 		const h = makeHarness();
 		await h.sandbox.load(assets);
 		await run(h.sandbox, source, {}, true);
@@ -524,6 +555,7 @@ describe('cached C/C++ sandbox', () => {
 	});
 
 	it('counts UTF-8 bytes against the load limit and preserves accepted input after overflow', async () => {
+		vi.spyOn(jspi, 'supportsJspi').mockReturnValue(false);
 		const h = makeHarness();
 		await h.sandbox.load(assets, '', false, [], { limits: { maxWorkspaceBytes: 8 } });
 		h.sandbox.write?.('한🙂');
@@ -551,6 +583,7 @@ describe('cached C/C++ sandbox', () => {
 	});
 
 	it('includes published bytes in backpressure until the worker requests its next chunk', async () => {
+		vi.spyOn(jspi, 'supportsJspi').mockReturnValue(false);
 		const h = makeHarness();
 		await h.sandbox.load(assets, '', false, [], { limits: { maxWorkspaceBytes: 8 } });
 		h.sandbox.write?.('abcd');
@@ -579,6 +612,7 @@ describe('cached C/C++ sandbox', () => {
 	});
 
 	it('rechecks queued input against tighter run limits before constructing workers', async () => {
+		vi.spyOn(jspi, 'supportsJspi').mockReturnValue(false);
 		const h = makeHarness();
 		await h.sandbox.load(assets, '', false, [], { limits: { maxWorkspaceBytes: 8 } });
 		h.sandbox.write?.('12345678');
@@ -639,6 +673,7 @@ describe('cached C/C++ sandbox', () => {
 	});
 
 	it('preserves a multibyte character split across transport chunks', async () => {
+		vi.spyOn(jspi, 'supportsJspi').mockReturnValue(false);
 		const h = makeHarness();
 		const input = 'a'.repeat(65535) + '🙂';
 		await h.sandbox.load(assets);
@@ -665,6 +700,7 @@ describe('cached C/C++ sandbox', () => {
 	});
 
 	it('clears queued input and EOF on cancellation before the next execution', async () => {
+		vi.spyOn(jspi, 'supportsJspi').mockReturnValue(false);
 		const h = makeHarness();
 		await h.sandbox.load(assets);
 		h.sandbox.write?.('old');

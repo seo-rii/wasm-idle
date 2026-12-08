@@ -151,7 +151,7 @@ describe('Rust worker', () => {
 		`);
 		await import('./rust');
 		await (globalThis as any).self.onmessage({ data: compilerBootstrap(compilerModuleUrl) });
-		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ load: true });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 		const ports: MessagePort[] = [];
 		for (const code of ['fn main() {}', 'fn main() { }']) {
 			const broker = new MessageChannel();
@@ -282,7 +282,7 @@ describe('Rust worker', () => {
 		});
 		await Promise.resolve();
 
-		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ load: true });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({
 			diagnostic: {
 				lineNumber: 1,

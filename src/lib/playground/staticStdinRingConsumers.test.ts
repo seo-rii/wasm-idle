@@ -45,7 +45,14 @@ function workerFile(runtime: string) {
 // duplicating the ring arithmetic in the test. Atomics.wait must never block the test process.
 function createReader(
 	runtime: keyof typeof readers,
-	channel: StaticStdinRingDescriptor,
+	channel:
+		| StaticStdinRingDescriptor
+		| {
+				reader: {
+					read(n: number): Uint8Array;
+					readByte(blocking?: boolean): number | null | undefined;
+				};
+		  },
 	wait: (control: Int32Array, index: number, value: number, timeout?: number) => string = () => {
 		throw new Error('Unexpected blocking stdin read');
 	}
@@ -67,7 +74,7 @@ function createReader(
 		.map((statement) => statement.getText(source))
 		.join('\n');
 	const construct = runInNewContext(`${declarations}\n${readers[runtime]}`, {
-		SharedArrayBuffer,
+		SharedArrayBuffer: 'reader' in channel ? undefined : SharedArrayBuffer,
 		Int32Array,
 		Uint8Array,
 		TextEncoder,
@@ -108,6 +115,39 @@ describe('static stdin consumer rollover contract', () => {
 
 	for (const runtime of Object.keys(readers) as (keyof typeof readers)[]) {
 		describe(runtime, () => {
+			if (runtime !== 'awk-v1') {
+				it('reads delayed UTF-8 chunks and EOF without a shared buffer', () => {
+					const chunks = [new TextEncoder().encode('안'), new TextEncoder().encode('🙂')];
+					let remaining = new Uint8Array();
+					const service = {
+						readByte(blocking = true) {
+							if (!remaining.length) {
+								if (!blocking) return undefined;
+								remaining = chunks.shift() ?? new Uint8Array();
+								if (!remaining.length) return null;
+							}
+							const [byte] = remaining;
+							remaining = remaining.subarray(1);
+							return byte;
+						},
+						read(max: number) {
+							const bytes = [];
+							while (bytes.length < max) {
+								const next = service.readByte(!bytes.length);
+								if (next == null) break;
+								bytes.push(next);
+							}
+							return Uint8Array.from(bytes);
+						}
+					};
+					const read = createReader(runtime, { reader: service });
+					const output = [];
+					for (let i = 0; i < 12; i++) output.push(...read(3));
+					expect(new TextDecoder().decode(Uint8Array.from(output))).toBe('안🙂');
+					expect(read(3)).toHaveLength(0);
+				});
+			}
+
 			it.each([1, 3, 7, 8])(
 				'preserves every UTF-8 byte through signed and unsigned rollover at capacity %i',
 				(capacity) => {

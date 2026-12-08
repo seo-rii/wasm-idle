@@ -1,0 +1,113 @@
+import { WASIProcExit } from './vendor/browser_wasi_shim/index.js';
+import { instantiateRustcInstance } from './rustc-runtime.js';
+// The lowered rustc helpers each retain their own Wasm globals, stack and TLS.
+// All heaps refer to the same ordinary Memory inside this one compiler worker.
+export async function runCooperativeRustc(rustcModule, memory, args, fds, maxThreads) {
+    const jspi = WebAssembly;
+    if (typeof jspi.Suspending !== 'function' || typeof jspi.promising !== 'function') {
+        throw new Error('the private rustc compiler requires WebAssembly JSPI in its worker');
+    }
+    const waiters = new Map();
+    let stopped = false;
+    let nextThread = 0;
+    let activeThreads = 0;
+    let failHelper;
+    const helperFailure = new Promise((_, reject) => {
+        failHelper = reject;
+    });
+    function addressOf(base, offset, alignment) {
+        const address = (base >>> 0) + (offset >>> 0);
+        if (address % alignment || address + alignment > memory.buffer.byteLength) {
+            throw new WebAssembly.RuntimeError('invalid rustc futex address');
+        }
+        return address;
+    }
+    const wait = (width) => (base, expected, timeoutNs, offset) => {
+        if (stopped)
+            throw new Error('rustc has exited');
+        const address = addressOf(base, offset, width);
+        const view = new DataView(memory.buffer);
+        const value = width === 4 ? view.getInt32(address, true) : view.getBigInt64(address, true);
+        if (value !== expected)
+            return 1;
+        if (timeoutNs === 0n)
+            return 2;
+        const queue = waiters.get(address) ?? new Set();
+        waiters.set(address, queue);
+        return new Promise((resolve, reject) => {
+            let timer;
+            const wake = (result) => {
+                clearTimeout(timer);
+                queue.delete(wake);
+                if (!queue.size)
+                    waiters.delete(address);
+                if (result === undefined)
+                    reject(new Error('rustc has exited'));
+                else
+                    resolve(result);
+            };
+            queue.add(wake);
+            if (timeoutNs > 0n) {
+                const deadline = performance.now() + Number(timeoutNs) / 1e6;
+                const expire = () => {
+                    const remaining = Math.ceil(deadline - performance.now());
+                    if (remaining <= 0)
+                        wake(2);
+                    else
+                        timer = setTimeout(expire, Math.min(remaining, 0x7fffffff));
+                };
+                expire();
+            }
+        });
+    };
+    const cooperative = {
+        wait32: new jspi.Suspending(wait(4)),
+        wait64: new jspi.Suspending(wait(8)),
+        notify(base, count, offset) {
+            const queue = waiters.get(addressOf(base, offset, 4));
+            let woken = 0;
+            if (queue)
+                for (const wake of queue) {
+                    if (woken >= count >>> 0)
+                        break;
+                    wake(0);
+                    woken++;
+                }
+            return woken;
+        }
+    };
+    const instantiate = () => instantiateRustcInstance({ rustcModule, memory, args, fds, threadSpawner, cooperative });
+    function threadSpawner(startArg) {
+        if (stopped || activeThreads >= maxThreads)
+            throw new Error('rustc browser thread pool exhausted');
+        const id = ++nextThread;
+        activeThreads++;
+        void instantiate()
+            .then(({ instance }) => {
+            if (stopped)
+                return;
+            return jspi.promising(instance.exports.wasi_thread_start)(id, startArg);
+        })
+            .catch(failHelper)
+            .finally(() => {
+            activeThreads--;
+        });
+        return id;
+    }
+    try {
+        const { instance } = await instantiate();
+        await Promise.race([jspi.promising(instance.exports._start)(), helperFailure]);
+        return 0;
+    }
+    catch (error) {
+        if (error instanceof WASIProcExit)
+            return error.code;
+        throw error;
+    }
+    finally {
+        stopped = true;
+        for (const queue of waiters.values())
+            for (const wake of queue)
+                wake();
+    }
+}

@@ -1,5 +1,5 @@
 import type { WebR } from 'webr';
-import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
+import { WorkerProgramInput } from './programInput';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
 
 declare var self: any;
@@ -7,7 +7,7 @@ declare var self: any;
 const encoder = new TextEncoder();
 const stdinPath = '/tmp/wasm-idle-stdin';
 
-let stdinBufferR: Int32Array | null = null;
+const programInput = new WorkerProgramInput();
 let baseUrl = '';
 let loadedBaseUrl = '';
 let loadedArgs = '[]';
@@ -104,23 +104,72 @@ function codeMightReadStdin(code: string) {
 	return /\b(stdin|readLines|readline|scan)\s*\(/.test(code);
 }
 
-function readInitialStdin(code: string, initialStdin: unknown, log = true) {
+async function readInitialStdin(
+	code: string,
+	initialStdin: string | undefined,
+	buffer?: ArrayBufferLike,
+	runId?: number
+) {
 	if (typeof initialStdin === 'string') return initialStdin;
 	if (!codeMightReadStdin(code)) return '';
 	// R reads stdin from a file written before the program starts, so collect
 	// terminal input until EOF instead of dropping chunks typed after the first.
-	let input = '';
+	const read = programInput.forRun(undefined, buffer, runId);
+	const chunks: string[] = [];
 	while (true) {
-		const chunk = waitForBufferedStdin(stdinBufferR!, () => postMessage({ buffer: true }));
-		if (log) {
-			console.log(
-				chunk == null
-					? '[wasm-idle:r-stdin] read(bytes=0, eof=true)'
-					: `[wasm-idle:r-stdin] read(bytes=${encoder.encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
-			);
-		}
-		if (chunk == null) return input;
-		input += chunk;
+		const chunk = await read();
+		if (chunk === null) return chunks.join('');
+		chunks.push(chunk);
+	}
+}
+
+async function runNativeConsole(
+	webR: WebR,
+	activePath: string,
+	read: () => string | null | Promise<string | null>
+) {
+	const runtime = webR as WebR & { openWasmIdleConsole?: (port: MessagePort) => void };
+	if (!runtime.openWasmIdleConsole) return false;
+	const channel = new MessageChannel();
+	try {
+		return await new Promise<boolean>((resolve, reject) => {
+			channel.port1.onmessageerror = () => reject(new Error('Invalid WebR console message.'));
+			channel.port1.onmessage = async ({ data }) => {
+				try {
+					switch (data.type) {
+						case 'unavailable':
+							resolve(false);
+							break;
+						case 'ready':
+							channel.port1.postMessage({
+								type: 'run',
+								source: `(function() {
+								on.exit(.Internal(printDeferredWarnings()))
+								base::source(${rString('/workspace/' + normalizeWorkspacePath(activePath))}, local = base::new.env(parent = base::globalenv()), echo = FALSE, print.eval = FALSE)
+							})()`
+							});
+							break;
+						case 'read':
+							channel.port1.postMessage({ type: 'stdin', chunk: await read() });
+							break;
+						case 'output':
+							postMessage({ output: data.output });
+							break;
+						case 'done':
+							resolve(true);
+							break;
+						case 'error':
+							reject(new Error(data.message));
+							break;
+					}
+				} catch (error) {
+					reject(error);
+				}
+			};
+			runtime.openWasmIdleConsole!(channel.port2);
+		});
+	} finally {
+		channel.port1.close();
 	}
 }
 
@@ -166,10 +215,12 @@ function emitCapturedOutput(output: { type: string; data: any }[]) {
 }
 
 self.onmessage = async (event: { data: any }) => {
+	if (programInput.handleMessage(event.data)) return;
 	const {
 		load,
 		baseUrl: nextBaseUrl,
 		buffer,
+		runId,
 		code,
 		prepare,
 		args = [],
@@ -185,11 +236,10 @@ self.onmessage = async (event: { data: any }) => {
 				console.log(`[wasm-idle:r-worker] load baseUrl=${baseUrl}`);
 			}
 			await loadWebR(baseUrl, log);
-			postMessage({ load: true });
+			postMessage({ load: true, messageStdin: true });
 			return;
 		}
 
-		stdinBufferR = new Int32Array(buffer);
 		const webR = await loadWebR(baseUrl, log, prepare ? undefined : args);
 
 		if (prepare) {
@@ -204,15 +254,13 @@ self.onmessage = async (event: { data: any }) => {
 
 		await mkdirp(webR, 'workspace');
 		await webR.evalRVoid('setwd("/workspace")');
-		await webR.evalRVoid('unlink(list.files("/workspace", all.files = TRUE, full.names = TRUE, no.. = TRUE), recursive = TRUE, force = TRUE)');
+		await webR.evalRVoid(
+			'unlink(list.files("/workspace", all.files = TRUE, full.names = TRUE, no.. = TRUE), recursive = TRUE, force = TRUE)'
+		);
 		for (const file of workspaceFiles as SandboxWorkspaceFile[]) {
 			await writeWorkspaceFile(webR, file.path, file.content);
 		}
 		await writeWorkspaceFile(webR, activePath, code);
-		await webR.FS.writeFile(
-			stdinPath,
-			encoder.encode(readInitialStdin(code, stdin, log))
-		);
 
 		if (log) {
 			console.log(
@@ -227,23 +275,40 @@ self.onmessage = async (event: { data: any }) => {
 				label: 'R program started'
 			}
 		});
+		if (await runNativeConsole(webR, activePath, programInput.forRun(stdin, buffer, runId))) {
+			postMessage({ results: true });
+			return;
+		}
+		await webR.FS.writeFile(
+			stdinPath,
+			encoder.encode(await readInitialStdin(code, stdin, buffer, runId))
+		);
+
 		const outputPath = `/tmp/wasm-idle-output-${crypto.randomUUID()}`;
 		try {
-			const captured = await webR.globalShelter.captureR(buildRunnerSource(activePath, outputPath), {
-				captureStreams: true,
-				captureConditions: false,
-				captureGraphics: false,
-				withAutoprint: false,
-				throwJsException: false
-			});
+			const captured = await webR.globalShelter.captureR(
+				buildRunnerSource(activePath, outputPath),
+				{
+					captureStreams: true,
+					captureConditions: false,
+					captureGraphics: false,
+					withAutoprint: false,
+					throwJsException: false
+				}
+			);
 			const bytes = await webR.FS.readFile(outputPath);
-			if (bytes.length) postMessage({ output: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) });
+			if (bytes.length)
+				postMessage({
+					output: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
+				});
 			const output = captured.output || [];
 			const failure = output.findIndex((entry) => entry.type === 'error');
 			emitCapturedOutput(failure < 0 ? output : output.slice(0, failure));
 			const condition = failure >= 0 ? output[failure].data : captured.result;
 			if (failure >= 0 || !(await condition.isNull())) {
-				throw new Error(await webR.evalRString('conditionMessage(condition)', { env: { condition } }));
+				throw new Error(
+					await webR.evalRString('conditionMessage(condition)', { env: { condition } })
+				);
 			}
 		} finally {
 			await webR.FS.unlink(outputPath).catch(() => undefined);

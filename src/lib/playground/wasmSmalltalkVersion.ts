@@ -15,10 +15,10 @@ export const SMALLTALK_PROFILE = {
 	}
 } as const;
 export const SMALLTALK_WORKER_RECEIPT = {
-	bytes: 8688,
-	sha256: 'f2d8829062a4afc4bce2e58c6650f314e9f14686c49d1536dc30d2ecad48cbd3'
+	bytes: 8742,
+	sha256: 'd3e2ef109fde3902ce3a42c753d5eee56df7d620e956f112c37cf84e65d0d075'
 } as const;
 export const SMALLTALK_MANIFEST_RECEIPT = {
 	bytes: 2028,
-	sha256: '7192080f689da6257d8780c3643a31e4831814088a3f22d17b64dbe7bdff6efd'
+	sha256: '5cf4daeecf8e2ebb885609b3e8694114eb4b363202f1455a41b150b2910f0908'
 } as const;

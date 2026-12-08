@@ -38,4 +38,7 @@ export {
 	resetDotnetCompilerRuntimeForTests
 };
 
+// The matching single-threaded language bundles include the managed terminal imports.
+export const supportsInteractiveConsole = true;
+
 export default createDotnetCompiler;

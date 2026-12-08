@@ -8,6 +8,7 @@ import {
 	BUNDLED_ELIXIR_ASSET_RECEIPTS,
 	BUNDLED_ELIXIR_ASSET_VERSION
 } from '../../packages/lsp/src/bundledElixirRuntimeIntegrity';
+import { STATIC_RUNTIME_MIN_COMPRESS_BYTES } from '../../scripts/compress-static-runtime-assets.mjs';
 import { WASM_ELIXIR_ASSET_FILES } from '../../scripts/sync-wasm-elixir.mjs';
 import {
 	WASM_ELIXIR_ASSET_RECEIPTS,
@@ -36,7 +37,11 @@ describe('checked-in wasm-elixir asset receipts', () => {
 			const logical = compressed
 				? gunzipSync(compressed)
 				: await readFile(path.join(runtimeDir, fileName));
-			const delivery = compressed || gzipSync(logical, { level: 9 });
+			const delivery =
+				compressed ||
+				(logical.length >= STATIC_RUNTIME_MIN_COMPRESS_BYTES
+					? gzipSync(logical, { level: 9 })
+					: logical);
 			actualReceipts[fileName] = {
 				bytes: delivery.byteLength,
 				sha256: createHash('sha256').update(delivery).digest('hex'),

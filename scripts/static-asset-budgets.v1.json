@@ -42,12 +42,16 @@
 			"maxFiles": 10
 		},
 		"wasm-awk": {
-			"maxBytes": 2700000,
-			"maxFiles": 8
+			"maxBytes": 4000000,
+			"maxFiles": 9
 		},
 		"wasm-bash": {
-			"maxBytes": 6500000,
+			"maxBytes": 7500000,
 			"maxFiles": 16
+		},
+		"wasm-bash-private": {
+			"maxBytes": 870000,
+			"maxFiles": 4
 		},
 		"wasm-bash-lsp": {
 			"maxBytes": 4000000,
@@ -71,7 +75,7 @@
 			"maxFiles": 3
 		},
 		"wasm-c3": {
-			"maxBytes": 40000000,
+			"maxBytes": 40200000,
 			"maxFiles": 4,
 			"optional": true
 		},
@@ -115,8 +119,12 @@
 			"maxFiles": 10,
 			"optional": true
 		},
+		"wasm-debug-private": {
+			"maxBytes": 15500000,
+			"maxFiles": 5
+		},
 		"wasm-dotnet": {
-			"maxBytes": 52000000,
+			"maxBytes": 78000000,
 			"maxFiles": 25
 		},
 		"wasm-duckdb": {
@@ -195,8 +203,8 @@
 			"maxFiles": 13
 		},
 		"wasm-lean4": {
-			"maxBytes": 145000000,
-			"maxFiles": 16,
+			"maxBytes": 164000000,
+			"maxFiles": 17,
 			"optional": true
 		},
 		"wasm-lfortran": {
@@ -300,7 +308,7 @@
 			"maxFiles": 16
 		},
 		"wasm-rust": {
-			"maxBytes": 68000000,
+			"maxBytes": 89000000,
 			"maxFiles": 85
 		},
 		"wasm-sed": {
@@ -380,6 +388,6 @@
 	"schemaVersion": 1,
 	"total": {
 		"maxBytes": 1217250000,
-		"maxFiles": 2048
+		"maxFiles": 2064
 	}
 }

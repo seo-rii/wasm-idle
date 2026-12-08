@@ -1,6 +1,7 @@
 import { WorkerAssetBridge } from '$lib/playground/assetBridge';
 import { CompiledLldbSandbox } from '$lib/playground/compiledLldb';
 import type { RuntimeAssetCache } from '$lib/playground/runtimeAssetCache';
+import type { DebugEvaluateOptions } from '@wasm-idle/core';
 import type { DebugCommand } from '$lib/playground/options';
 import {
 	resolveObjectiveCRuntimeAssetConfig,
@@ -15,6 +16,7 @@ import { createWasmIdleSharedBuffer, requireSharedArrayBuffer } from '$lib/playg
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerInputReady } from '$lib/playground/workerProgress';
 import {
+	prepareStdinBuffer,
 	bufferedSequence,
 	flushBufferedEof,
 	flushQueuedStdin,
@@ -58,11 +60,14 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 	exit = true;
 	assetBridge: WorkerAssetBridge | null = null;
 	activeObjectiveCAssetsKey = '';
+	private workerJspi = false;
+	private runPort?: MessagePort;
 	private runtimeAssetCache?: RuntimeAssetCache;
 	private readonly workerSession = new WorkerSession({
 		label: 'Objective-C',
 		onDispose: (worker) => {
 			if (this.worker === worker) {
+				this.closeRunPort();
 				const assetBridge = this.assetBridge;
 				delete this.worker;
 				this.assetBridge = null;
@@ -160,7 +165,10 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 					if (!this.workerSession.isActive(operation)) return;
 					if (this.assetBridge?.handleMessage(event)) return;
 					if (event.data?.progress != null) progress?.set?.(event.data.progress);
-					if (event.data?.load) resolve();
+					if (event.data?.load) {
+						this.workerJspi = event.data.jspi === true;
+						resolve();
+					}
 					if (event.data?.error) reject(event.data.error);
 				};
 				this.worker.postMessage({
@@ -207,6 +215,13 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.runPort) {
+			const chunk = this.pendingInput.shift();
+			if (chunk === undefined && !this.pendingEof) return;
+			this.runPort.postMessage({ type: 'stdin', chunk: chunk ?? null });
+			this.waitingForInput = false;
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -232,7 +247,8 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 				new Error(`Objective-C does not support ${debugMode} debugging.`)
 			);
 		}
-		if (debugMode !== 'none') requireSharedArrayBuffer('Objective-C debugging');
+		if (debugMode === 'trace' && !this.workerJspi)
+			requireSharedArrayBuffer('Objective-C debugging');
 		if (debugMode === 'lldb') {
 			this.prepareLldb(options, this.language === 'OBJECTIVECXX' ? 'main.mm' : 'main.m');
 		} else this.lldbPending = false;
@@ -245,7 +261,12 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 				args,
 				options
 			);
-			if (debugMode !== 'lldb') {
+			const channel =
+				this.workerJspi && !prepare && debugMode !== 'lldb'
+					? new MessageChannel()
+					: undefined;
+			this.runPort = channel?.port1;
+			if (debugMode !== 'lldb' && !channel) {
 				this.setBreakpoints(debugMode === 'trace' ? [...(options.breakpoints || [])] : []);
 			}
 			const interrupt = new Uint8Array(this.interruptBuffer);
@@ -300,6 +321,7 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 				if (output) this.output?.(output);
 				if (debugEvent) this.ondebug?.(debugEvent);
 				if (results) {
+					this.closeRunPort();
 					this.lldbPending = false;
 					this.elapse = Date.now() - this.begin;
 					this.exit = true;
@@ -311,6 +333,7 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 				}
 				if (log) console.log(log);
 				if (error) {
+					this.closeRunPort();
 					this.lldbPending = false;
 					this.elapse = Date.now() - this.begin;
 					this.waitingForInput = false;
@@ -325,10 +348,11 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 			this.worker.onmessage = handler;
 			interrupt[0] = 0;
 			this.begin = Date.now();
-			this.worker.postMessage({
+			const request = {
+				...(channel ? { runPort: channel.port2 } : {}),
 				code,
 				prepare,
-				buffer: this.buffer,
+				buffer: prepareStdinBuffer(this.buffer),
 				debugBuffer: this.debugBuffer,
 				watchBuffer: this.watchBuffer,
 				watchResultBuffer: this.watchResultBuffer,
@@ -348,12 +372,19 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 				debug: debugMode === 'trace',
 				breakpoints: [...(options.breakpoints || [])],
 				pauseOnEntry: !!options.pauseOnEntry
-			});
+			};
+			if (channel) this.worker.postMessage(request, [channel.port2]);
+			else this.worker.postMessage(request);
 		});
 	}
 
 	debugCommand(command: DebugCommand) {
 		if (this.lldbPending) return super.debugCommand(command);
+		if (this.runPort) {
+			this.runPort.postMessage({ type: 'command', command });
+			this.ondebug?.({ type: 'resume', command });
+			return;
+		}
 		const control = new Int32Array(this.debugBuffer);
 		Atomics.store(
 			control,
@@ -367,6 +398,10 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 
 	setBreakpoints(lines: number[], sourcePath?: string) {
 		if (this.lldbPending) return super.setBreakpoints(lines, sourcePath);
+		if (this.runPort) {
+			this.runPort.postMessage({ type: 'breakpoints', lines });
+			return;
+		}
 		const control = new Int32Array(this.debugBuffer);
 		const next = [...new Set(lines.filter((line) => Number.isInteger(line) && line > 0))]
 			.sort((left, right) => left - right)
@@ -388,8 +423,36 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 		);
 	}
 
+	debugPause() {
+		if (this.runPort) {
+			this.runPort.postMessage({ type: 'pause' });
+			return;
+		}
+		return super.debugPause();
+	}
+
+	debugEvaluateValue(expression: string, options?: DebugEvaluateOptions) {
+		if (this.lldbPending) return super.debugEvaluateValue(expression, options);
+		return this.debugEvaluate(expression).then((result) => ({ result, variablesReference: 0 }));
+	}
+
 	async debugEvaluate(expression: string) {
 		if (this.lldbPending) return super.debugEvaluate(expression);
+		if (this.runPort) {
+			const { port1, port2 } = new MessageChannel();
+			this.runPort.postMessage({ type: 'evaluate', expression }, [port2]);
+			return new Promise<string>((resolve, reject) => {
+				const timer = setTimeout(() => {
+					port1.close();
+					reject(new Error('Objective-C watch evaluation timed out'));
+				}, 5_000);
+				port1.onmessage = ({ data }) => {
+					clearTimeout(timer);
+					port1.close();
+					resolve(data);
+				};
+			});
+		}
 		if (!this.worker) throw new Error('Worker not loaded');
 		resetBufferedStdin(this.watchResultBuffer);
 		const previousSequence = bufferedSequence(this.watchResultBuffer);
@@ -408,7 +471,13 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 		this.terminate();
 	}
 
+	private closeRunPort() {
+		this.runPort?.close();
+		this.runPort = undefined;
+	}
+
 	terminate() {
+		this.closeRunPort();
 		this.waitingForInput = false;
 		this.pendingEof = false;
 		this.uid += 1;

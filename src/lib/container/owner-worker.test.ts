@@ -19,9 +19,14 @@ afterEach(() => {
 async function retirementFixture(
 	createBashConfiguration: ContainerWorkerOptions['createBashConfiguration']
 ) {
+	const launched: Array<[string | URL, WorkerOptions | undefined]> = [];
 	vi.stubGlobal(
 		'Worker',
 		class extends EventTarget {
+			constructor(url: string | URL, options?: WorkerOptions) {
+				super();
+				launched.push([url, options]);
+			}
 			terminate() {}
 		}
 	);
@@ -59,7 +64,7 @@ async function retirementFixture(
 				}
 			}
 		});
-	return { owner, initialize, postMessage };
+	return { owner, initialize, postMessage, launched };
 }
 
 async function shellInputFixture() {
@@ -504,6 +509,42 @@ describe('application-owned container worker', () => {
 		expect(worker).not.toHaveBeenCalled();
 		expect(fetcher).not.toHaveBeenCalled();
 	}, 15_000);
+
+	it.each([undefined, 'https://app.test/shell-thread.mjs'])(
+		'uses the configured WASIX thread entry %s only for the pinned SDK worker',
+		async (sdkThreadEntryUrl) => {
+			const { createContainer } = await import('@wasm-idle/container');
+			const container = createContainer();
+			vi.doMock('./bash-profile.js', () => ({
+				createBashProfile: async () => ({ container, dispose: () => container.dispose() })
+			}));
+			const sdkWorkerUrl = 'https://app.test/sdk/worker.mjs';
+			const { owner, initialize, postMessage, launched } = await retirementFixture(
+				async () => ({ config: { sdkWorkerUrl, sdkThreadEntryUrl }, sdk: {} }) as never
+			);
+			try {
+				initialize();
+				await vi.waitFor(() =>
+					expect(postMessage).toHaveBeenCalledWith(
+						expect.objectContaining({ type: 'result', id: 0 })
+					)
+				);
+				new Worker(sdkWorkerUrl, { name: 'pthread' });
+				new Worker('https://app.test/other.mjs', { type: 'module' });
+				expect(launched).toEqual([
+					[
+						sdkThreadEntryUrl ?? sdkWorkerUrl,
+						sdkThreadEntryUrl
+							? { name: 'pthread', type: 'module' }
+							: { name: 'pthread' }
+					],
+					['https://app.test/other.mjs', { type: 'module' }]
+				]);
+			} finally {
+				await owner.dispose();
+			}
+		}
+	);
 
 	it('runs the injected engine against source snapshots and retires every owned child', async () => {
 		const terminated = vi.fn();

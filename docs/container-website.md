@@ -2,9 +2,8 @@
 
 The existing editor, file explorer, terminal, Run, Debug, Stop, stdin and debugger
 controls communicate with one dedicated container-owner Worker. There is no
-separate container page or iframe. The existing terminal starts actual GNU Bash
-when shared memory is available; typing while a program runs goes to that
-program, and idle input goes to Bash.
+separate container page or iframe. The terminal starts GNU Bash with private memory on
+the default JSPI page. Typing while a program runs goes to that program. Idle input goes to Bash.
 
 The optional public `wasm-idle/container` entry preserves the existing playground and
 Terminal interfaces. Its versioned Worker channel carries operations,
@@ -125,8 +124,6 @@ private files. Invalid saved bytes remain available through workspace recovery.
 The terminal is a byte stream UI, without a full PTY or job-control promise.
 Closing Bash input ends that shell session; reload opens a fresh SDK realm.
 Runtime commands and debugging continue through the owner after shell EOF.
-Browsers without isolation can use supported batch commands but cannot start
-the interactive Bash profile.
 
 The application depends on the workspace `@wasm-idle/container` package. Build
 the workspace packages before preparing the website; the local package's actual

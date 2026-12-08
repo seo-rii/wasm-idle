@@ -6,11 +6,20 @@ import {
 	OpenFile,
 	PreopenDirectory,
 	WASI,
+	WASIProcExit,
 	wasi
 } from '@bjorn3/browser_wasi_shim';
+import {
+	BufferedExecutionInput,
+	getJspi,
+	supportsJspi,
+	suspendingWasiImports
+} from '@wasm-idle/llvm-core/clang/jspi';
+import { WorkerProgramInput } from './programInput';
 import { decompressGzip, untar } from '@wasm-idle/llvm-core';
 import {
 	configureRuntimeAssetCache,
+	loadRuntimeAssetLockEntry,
 	verifyRuntimeAssetIntegrity,
 	type RuntimeAssetIntegrityEntry,
 	type WorkspaceFile
@@ -28,6 +37,7 @@ import type { ZigDebugBackend, ZigLldbArtifact } from './zigDebug';
 declare var self: any;
 
 const encoder = new TextEncoder();
+const programInput = new WorkerProgramInput();
 const DEFAULT_ZIG_STDLIB_MAX_EXPANDED_BYTES = 256 * 1024 * 1024;
 const DEFAULT_ZIG_STDLIB_MAX_FILES = 32768;
 const DEFAULT_ZIP_FILE_BUFFER_BYTES = 64 * 1024;
@@ -224,7 +234,7 @@ async function fetchBytes(
 	maxAssetBytes: number,
 	progressStart: number,
 	progressEnd: number,
-	expected: RuntimeAssetIntegrityEntry,
+	expected: RuntimeAssetIntegrityEntry | undefined,
 	signal?: AbortSignal
 ) {
 	const data = await fetchRuntimeAssetBytes({
@@ -544,15 +554,41 @@ async function loadAssets(
 			// Observe both branches together so a failure cancels outstanding sibling I/O.
 			const [compilerModule, libDirectory] = await Promise.all([
 				(async () => {
-					const compilerBytes = await fetchBytes(
+					const logical = receipts['zig_small.wasm'];
+					const compilerURL = resolveRuntimeAssetUrl(nextCompilerUrl, 'zig_small.wasm');
+					const compressed = compilerURL.pathname.endsWith('.gz');
+					// Static hosts can serve the physical gzip file directly. A custom host may
+					// also return decoded bytes through HTTP Content-Encoding.
+					const pinnedDelivery = compressed
+						? await loadRuntimeAssetLockEntry('zig_small.wasm.gz', {
+								assetRoot: new URL('.', compilerURL),
+								assetPrefix: 'wasm-zig',
+								signal: controller.signal
+							})
+						: undefined;
+					const delivery = compressed
+						? pinnedDelivery?.uncompressedSha256 === logical.sha256
+							? pinnedDelivery
+							: undefined
+						: logical;
+					const downloaded = await fetchBytes(
 						nextCompilerUrl,
 						'zig_small.wasm',
-						receipts['zig_small.wasm'].bytes,
+						compressed ? maxAssetBytes : logical.bytes,
 						5,
 						45,
-						receipts['zig_small.wasm'],
+						delivery,
 						controller.signal
 					);
+					const compilerBytes =
+						compressed && downloaded[0] === 0x1f && downloaded[1] === 0x8b
+							? await decompressGzip(
+									downloaded,
+									nextCompilerUrl,
+									logical.bytes,
+									controller.signal
+								)
+							: downloaded;
 					await verifyRuntimeAssetIntegrity({
 						asset: 'zig_small.wasm',
 						bytes: compilerBytes,
@@ -560,7 +596,7 @@ async function loadAssets(
 						runtimeId: 'ZIG'
 					});
 					controller.signal.throwIfAborted();
-					return WebAssembly.compile(compilerBytes);
+					return WebAssembly.compile(compilerBytes.slice());
 				})(),
 				(async () => {
 					const stdlibBytes = await fetchBytes(
@@ -759,11 +795,13 @@ async function runZigArtifact({
 	artifact,
 	args,
 	stdin,
+	runId,
 	log
 }: {
 	artifact: Uint8Array;
 	args: string[];
 	stdin?: string;
+	runId?: number;
 	log: boolean;
 }) {
 	stdinChunkZig = new Uint8Array(0);
@@ -778,16 +816,26 @@ async function runZigArtifact({
 		const text = stderrDecoder.decode(chunk, { stream: true });
 		if (text) postMessage({ output: text });
 	});
+	const stdinFd = new ZigStdin(stdin, log);
 	const zigWasi = new WASI(
 		['output.wasm', ...args],
 		['USER=jungol'],
-		[new ZigStdin(stdin, log), stdout, stderr, new PreopenDirectory('.', new Map())],
+		[stdinFd, stdout, stderr, new PreopenDirectory('.', new Map())],
 		{ debug: false }
 	);
+	const jspi = runId === undefined ? undefined : getJspi();
+	const imports = jspi
+		? suspendingWasiImports(
+				jspi,
+				zigWasi,
+				stdinFd,
+				new BufferedExecutionInput(programInput.forRun(stdin, undefined, runId))
+			)
+		: zigWasi.wasiImport;
 	const instance = instantiateResult(
 		await WebAssembly.instantiate(artifact, {
-			wasi_snapshot_preview1: zigWasi.wasiImport,
-			wasi_unstable: zigWasi.wasiImport
+			wasi_snapshot_preview1: imports,
+			wasi_unstable: imports
 		})
 	);
 	postMessage({
@@ -800,9 +848,17 @@ async function runZigArtifact({
 	});
 	let exitCode: number;
 	try {
-		exitCode = zigWasi.start(
-			instance as { exports: { memory: WebAssembly.Memory; _start: () => unknown } }
-		);
+		const guest = instance as Parameters<WASI['start']>[0];
+		if (jspi) {
+			zigWasi.inst = guest;
+			await jspi.promising(guest.exports._start)();
+			exitCode = 0;
+		} else {
+			exitCode = zigWasi.start(guest);
+		}
+	} catch (error) {
+		if (!jspi || !(error instanceof WASIProcExit)) throw error;
+		exitCode = error.code;
 	} finally {
 		for (const decoder of [stdoutDecoder, stderrDecoder]) {
 			const text = decoder.decode();
@@ -818,6 +874,7 @@ async function runZigArtifact({
 }
 
 self.onmessage = async (event: { data: any }) => {
+	if (programInput.handleMessage(event.data)) return;
 	const {
 		load,
 		compilerUrl: nextCompilerUrl,
@@ -853,7 +910,7 @@ self.onmessage = async (event: { data: any }) => {
 			stdlibUrl = nextStdlibUrl;
 			assetIntegrity = receipts;
 			runtimeMaxAssetBytes = nextMaxAssetBytes;
-			postMessage({ load: true });
+			postMessage({ load: true, ...(supportsJspi() ? { jspi: true } : {}) });
 			return;
 		}
 
@@ -873,7 +930,7 @@ self.onmessage = async (event: { data: any }) => {
 				maxWasmMemoryBytes
 			);
 		}
-		stdinBufferZig = new Int32Array(buffer);
+		stdinBufferZig = buffer ? new Int32Array(buffer) : null;
 		const compileCacheKey = JSON.stringify({
 			targetTriple,
 			activePath,
@@ -909,6 +966,7 @@ self.onmessage = async (event: { data: any }) => {
 		}
 		await runZigArtifact({
 			artifact: compiledArtifact.bytes,
+			runId: event.data.runId,
 			args,
 			stdin,
 			log

@@ -1,4 +1,11 @@
-import { LuaFactory } from 'wasmoon';
+import {
+	LuaInput,
+	createFactory,
+	getLuaFactory,
+	luaIoBridge,
+	supportsLuaMessageInput
+} from './wasmoon';
+export { supportsLuaMessageInput } from './wasmoon';
 import { runLuaWithMobDebug, type LuaDebugOptions } from './mobdebug';
 
 export type { LuaDebugOptions, LuaDebugEvent, LuaDebugFrame, LuaDebugVariable } from './mobdebug';
@@ -50,7 +57,7 @@ export interface BrowserLuaExecutionOptions {
 	args?: string[];
 	workspaceFiles?: readonly { path: string; content: string | Uint8Array }[];
 	onReady?: () => void;
-	stdin?: () => string | null;
+	stdin?: () => string | null | Promise<string | null>;
 	stdout?: (chunk: string) => void;
 	stderr?: (chunk: string) => void;
 	wasmUrl?: string;
@@ -61,29 +68,6 @@ export interface BrowserLuaExecutionResult {
 	exitCode: number | null;
 	stdout: string;
 	stderr: string;
-}
-
-const luaFactories = new Map<string, LuaFactory>();
-
-function defaultLuaWasmUrl() {
-	if (/\/src\/index\.ts(?:$|\?)/u.test(import.meta.url)) {
-		return new URL('../dist/glue.wasm', import.meta.url).href;
-	}
-	return new URL('./glue.wasm', import.meta.url).href;
-}
-
-function normalizeWasmUrl(value?: string) {
-	return value && value.trim() ? value.trim() : defaultLuaWasmUrl();
-}
-
-function getLuaFactory(wasmUrl?: string) {
-	const normalized = normalizeWasmUrl(wasmUrl);
-	let factory = luaFactories.get(normalized);
-	if (!factory) {
-		factory = new LuaFactory(normalized);
-		luaFactories.set(normalized, factory);
-	}
-	return factory;
 }
 
 function parseLuaDiagnostic(error: unknown, fileName: string): BrowserLuaDiagnostic {
@@ -123,7 +107,7 @@ export async function compileLua(
 	request: BrowserLuaCompileRequest
 ): Promise<BrowserLuaCompileResult> {
 	const fileName = request.fileName || 'main.lua';
-	const factory = getLuaFactory(request.wasmUrl);
+	const factory = await getLuaFactory(request.wasmUrl);
 	const lua = await factory.createEngine();
 	try {
 		lua.global.set('__wasm_idle_source', request.code);
@@ -161,7 +145,7 @@ export async function createLuaCompiler(
 	options: BrowserLuaCompilerOptions | string = {}
 ): Promise<BrowserLuaCompiler> {
 	const wasmUrl = typeof options === 'string' ? options : options.wasmUrl;
-	getLuaFactory(wasmUrl);
+	await getLuaFactory(wasmUrl);
 	return {
 		compile: (request) =>
 			compileLua({
@@ -187,7 +171,25 @@ export async function executeBrowserLuaArtifact(
 	};
 
 	// Wasmoon stores its filesystem on the factory rather than the Lua state.
-	const factory = new LuaFactory(normalizeWasmUrl(options.wasmUrl));
+	const direct = supportsLuaMessageInput;
+	if (options.debug?.waitForCommand && !direct)
+		throw new Error('Asynchronous Lua debugging requires JSPI.');
+	const stdin = new LuaInput(options.stdin);
+	let debugBlocking = false;
+	const debugPath = options.debug?.waitForCommand
+		? '/.wasm-idle-debug-' + crypto.randomUUID()
+		: undefined;
+	const debugInput = debugPath
+		? new LuaInput(async () => {
+				await options.debug!.waitForCommand!(debugBlocking);
+				return 'x';
+			})
+		: undefined;
+	let deviceFor: (fd: number) => LuaInput | undefined = () => undefined;
+	const factory = createFactory(
+		options.wasmUrl,
+		direct ? luaIoBridge((fd) => deviceFor(fd)) : undefined
+	);
 	const module = await factory.getLuaModule();
 	const fs = module.module.FS;
 	fs.mkdir('/workspace');
@@ -199,32 +201,26 @@ export async function executeBrowserLuaArtifact(
 		}
 		factory.mountFileSync(module, '/workspace/' + file.path, file.content);
 	}
+	if (debugPath) factory.mountFileSync(module, debugPath, '');
 	const lua = await factory.createEngine();
-	// The Wasmoon build exports the descriptor table, but not getStream().
 	const { streams } = fs as typeof fs & { streams: Parameters<typeof fs.write>[0][] };
 	const [stdinStream, stdoutStream, stderrStream] = streams;
+	const streamInput = (stream: (typeof streams)[number]) =>
+		stream === stdinStream
+			? stdin
+			: debugPath && (stream as { path?: string } | undefined)?.path === debugPath
+				? debugInput
+				: undefined;
+	deviceFor = (fd) => streamInput(streams[fd]);
 	const read = fs.read.bind(fs);
-	const encoder = new TextEncoder();
-	let pending = new Uint8Array();
-	let cursor = 0;
-	let eof = false;
 	fs.read = (stream, buffer, offset, length, position) => {
-		if (stream !== stdinStream) return read(stream, buffer, offset, length, position);
-		if (!length || eof) return 0;
-		while (cursor === pending.length) {
-			const chunk = options.stdin?.();
-			if (chunk == null) {
-				eof = true;
-				return 0;
-			}
-			pending = encoder.encode(chunk);
-			cursor = 0;
-		}
-		const count = Math.min(length, pending.length - cursor);
-		const target = new Uint8Array(buffer.buffer, buffer.byteOffset + offset, count);
-		target.set(pending.subarray(cursor, cursor + count));
-		cursor += count;
-		return count;
+		const input = streamInput(stream);
+		if (!input) return read(stream, buffer, offset, length, position);
+		if (!length) return 0;
+		if (!direct) input.ready(false);
+		const data = input.take(length);
+		new Uint8Array(buffer.buffer, buffer.byteOffset + offset, data.length).set(data);
+		return data.length;
 	};
 	const stdoutDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	const stderrDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
@@ -256,7 +252,16 @@ end
 		await lua.doString(createLuaArgBootstrap(artifact.fileName, options.args || []));
 		options.onReady?.();
 		if (options.debug) {
-			await runLuaWithMobDebug(lua, artifact.source, artifact.fileName, options.debug);
+			await runLuaWithMobDebug(
+				lua,
+				artifact.source,
+				artifact.fileName,
+				options.debug,
+				debugPath,
+				(blocking) => {
+					debugBlocking = blocking;
+				}
+			);
 		} else {
 			const thread = lua.global.newThread();
 			try {

@@ -4,7 +4,7 @@ import { createMessageConnection } from 'vscode-jsonrpc/node';
 import { WASM_LEAN4_PROFILE } from '../src/bundledLean4Runtime.js';
 import { getLean4LanguageServer } from '../src/lean4/language-server.js';
 import { LEAN4_RUNTIME_MANIFEST, resolveLean4RuntimeAssetConfig } from '../src/lean4/assets.js';
-import { frameMessage, LeanStdin, LspFrameDecoder } from '../src/lean4/stdio.js';
+import { frameMessage, LeanMessageStdin, LeanStdin, LspFrameDecoder } from '../src/lean4/stdio.js';
 
 describe('original Lean distribution contract', () => {
 	it.each(['supervisor-error', 'dispose'])(
@@ -258,6 +258,44 @@ describe('Lean byte transport', () => {
 			new LspFrameDecoder().push(new TextEncoder().encode('Content-Length: 2\r\n\r\n{}'))
 		).toThrow('JSON-RPC');
 		expect(() => new LspFrameDecoder().push(new Uint8Array(8193))).toThrow('header');
+	});
+	it('suspends on empty message stdin and preserves fragmented frames and EOF', () => {
+		const deliveries: Uint8Array[] = [];
+		const stdin = new LeanMessageStdin((bytes) => deliveries.push(bytes));
+		const frame = frameMessage(message);
+		stdin.pull(5);
+		expect(deliveries).toHaveLength(0);
+		stdin.write(message);
+		stdin.write(message);
+		expect(deliveries[0]).toEqual(frame.subarray(0, 5));
+		stdin.pull(frame.length);
+		expect(deliveries[1]).toEqual(frame.subarray(5));
+		stdin.pull(frame.length);
+		expect(deliveries[2]).toEqual(frame);
+		stdin.pull(1);
+		expect(() => stdin.pull(1)).toThrow();
+		stdin.close();
+		expect(deliveries[3]).toEqual(new Uint8Array());
+	});
+	it('wakes a suspended document for upstream refreshes and cancels the timer on close', () => {
+		vi.useFakeTimers();
+		try {
+			const deliveries: Uint8Array[] = [];
+			const stdin = new LeanMessageStdin((bytes) => deliveries.push(bytes));
+			stdin.write({ jsonrpc: '2.0', method: 'textDocument/didOpen' });
+			stdin.pull(1024);
+			stdin.pull(1024);
+			vi.advanceTimersByTime(1000);
+			expect(new LspFrameDecoder().push(deliveries[1])).toEqual([
+				{ jsonrpc: '2.0', method: '$/lean/browserTick' }
+			]);
+			stdin.pull(1024);
+			stdin.close();
+			vi.runAllTimers();
+			expect(deliveries).toHaveLength(3);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 	it('delivers a standard UTF-8 frame to synchronous original stdin and closes it', () => {
 		const stdin = new LeanStdin();

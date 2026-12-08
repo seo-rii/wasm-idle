@@ -6,6 +6,7 @@ import { RUBY_DEBUG_PREVIEW } from './rubyDebugPreview';
 export interface RubyTracepointOptions {
 	path: string;
 	debugPath?: string;
+	debugInputPath?: string;
 	breakpoints: number[];
 	sourceBreakpoints?: DebugSourceBreakpoints[];
 	pauseOnEntry: boolean;
@@ -18,14 +19,17 @@ export async function executeRubyTracepoint(
 	source: string,
 	options: RubyTracepointOptions,
 	notify: (message: any) => void,
-	read: (blocking: boolean) => string | null
+	read: (blocking: boolean) => string | null,
+	setDebugReadBlocking?: (blocking: boolean) => void
 ) {
 	const files = [...options.files, { path: options.path, content: source }];
 	const hashes: Record<string, string> = {};
 	for (const file of files) {
 		const digest = await crypto.subtle.digest(
 			'SHA-256',
-			typeof file.content === 'string' ? new TextEncoder().encode(file.content) : file.content.slice()
+			typeof file.content === 'string'
+				? new TextEncoder().encode(file.content)
+				: file.content.slice()
 		);
 		hashes[file.path] = [...new Uint8Array(digest)]
 			.map((byte) => byte.toString(16).padStart(2, '0'))
@@ -33,13 +37,29 @@ export async function executeRubyTracepoint(
 	}
 	const key = `__wasmIdleRubyDebug_${crypto.randomUUID().replaceAll('-', '')}`;
 	const globals = globalThis as unknown as Record<string, unknown>;
+	if (options.debugInputPath !== undefined && (!options.debugInputPath || !setDebugReadBlocking)) {
+		throw new Error('Invalid private Ruby debugger input path');
+	}
+	let nextCheckpoint = performance.now() + 30;
 	globals[key] = {
 		notify: (json: string) => {
 			if (json.length > 2_000_000)
 				throw new Error('Ruby debugger snapshot exceeds its limit');
 			notify(JSON.parse(json));
 		},
-		read: (blocking: boolean) => read(blocking) ?? '{"op":"stop"}'
+		read(blocking: boolean) {
+			if (options.debugInputPath === undefined) return read(blocking) ?? '{"op":"stop"}';
+			// A newline asks CRuby to enter the suspending WASI read. Yield periodically
+			// while running so the worker can receive a pause during a busy Ruby loop.
+			if (blocking) return '\n';
+			const command = read(false);
+			if (command === null) return '{"op":"stop"}';
+			if (command) return command;
+			if (performance.now() < nextCheckpoint) return '';
+			nextCheckpoint = performance.now() + 30;
+			return '\n';
+		},
+		blocking: setDebugReadBlocking
 	};
 	// Byte-backed Ruby sources already exist in the VM's workspace with their original encoding.
 	const sources = files.map(({ path, content }) => ({
@@ -49,15 +69,22 @@ export async function executeRubyTracepoint(
 	const data = JSON.stringify({ ...options, source, files: sources, hashes, key });
 	const literal = rubyStringLiteral(data);
 	try {
-		return rubyExitCode(vm.eval(String.raw`
+		return rubyExitCode(
+			await vm.eval(String.raw`
 require 'json'
 require 'js'
 Class.new do
 def self.run(settings)
 bridge = JS.global[settings['key']]
 send_event = ->(value) { bridge.call(:notify, JSON.generate(value)) }
+debug_input = File.open(settings['debugInputPath'], 'rb') if settings['debugInputPath']
 read_command = ->(blocking) do
   text = bridge.call(:read, blocking).to_s
+  if debug_input && text == "\n"
+    bridge.call(:blocking, blocking)
+    line = debug_input.gets
+    text = line ? line.chomp : '{"op":"stop"}'
+  end
   text.empty? ? nil : JSON.parse(text)
 end
 display_path = ->(path) do
@@ -186,9 +213,12 @@ ensure
   STDOUT.flush
   STDERR.flush
 end
+ensure
+  debug_input&.close
 end
 end.run(JSON.parse(${literal}))
-`));
+`)
+		);
 	} finally {
 		delete globals[key];
 	}

@@ -1,3 +1,4 @@
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const answerWasm = 'AGFzbQEAAAABBQFgAAF/AwIBAAcKAQZhbnN3ZXIAAAoGAQQAQSoL';
@@ -28,7 +29,9 @@ describe('WASM worker', () => {
 	it('skips a parameterized WASI _start and executes a zero-argument main', async () => {
 		await import('./wasm');
 		await (globalThis as any).self.onmessage({
-			data: { code: 'AGFzbQEAAAABCQJgAX8AYAABfwIkARZ3YXNpX3NuYXBzaG90X3ByZXZpZXcxCXByb2NfZXhpdAAAAwMCAAEFAwEAAQcaAwZtZW1vcnkCAAZfc3RhcnQAAQRtYWluAAIKDQIGAEEFEAALBABBKgs=' }
+			data: {
+				code: 'AGFzbQEAAAABCQJgAX8AYAABfwIkARZ3YXNpX3NuYXBzaG90X3ByZXZpZXcxCXByb2NfZXhpdAAAAwMCAAEFAwEAAQcaAwZtZW1vcnkCAAZfc3RhcnQAAQRtYWluAAIKDQIGAEEFEAALBABBKgs='
+			}
 		});
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ output: 'main=42\n' });
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ results: true });
@@ -138,7 +141,10 @@ describe('WASM worker', () => {
 		expect(readyIndex).toBeLessThan(
 			messages.findIndex((message: any) => message.output === 'answer=42\n')
 		);
-		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ load: true });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({
+			load: true,
+			jspi: expect.any(Boolean)
+		});
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ output: 'answer=42\n' });
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ results: true });
 	});
@@ -150,6 +156,22 @@ describe('WASM worker', () => {
 		});
 		expect(globalThis.postMessage).toHaveBeenCalledWith({ results: true });
 	});
+
+	it.skipIf(!supportsJspi())(
+		'waits for a run-scoped stdin reply in a real env.readByte import',
+		async () => {
+			await import('./wasm');
+			const worker = (globalThis as any).self;
+			const run = worker.onmessage({ data: { code: stdinWasm, runId: 15 } });
+			await vi.waitFor(() =>
+				expect(globalThis.postMessage).toHaveBeenCalledWith({ buffer: true, runId: 15 })
+			);
+			await worker.onmessage({ data: { control: 'stdin', runId: 14, chunk: 'B' } });
+			await worker.onmessage({ data: { control: 'stdin', runId: 15, chunk: 'A' } });
+			await run;
+			expect(globalThis.postMessage).toHaveBeenCalledWith({ output: 'main=65\n' });
+		}
+	);
 
 	it('provides stdin through the env readByte import', async () => {
 		await import('./wasm');

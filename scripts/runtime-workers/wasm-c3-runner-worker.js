@@ -17,6 +17,7 @@ function c3CompilerDiagnostic(line) {
 }
 
 function c3Stdin(source, channel) {
+	if (channel?.reader) return () => channel.reader.readByte() ?? -1;
 	const input = new TextEncoder().encode(source || '');
 	let offset = 0;
 	if (!channel) return () => (offset < input.length ? input[offset++] : -1);
@@ -267,7 +268,9 @@ self.onmessage = async ({ data }) => {
 			buffered = [];
 			if (text) self.postMessage({ output: text, stream: 'stdout' });
 		};
-		const readByte = c3Stdin(data.stdin, data.stdinChannel);
+		const messageStdin = data.stdinChannel?.protocol === 'wasm-idle-message-stdin'
+			? self.createStaticByteStdin(data.runId, flush) : undefined;
+		const readByte = messageStdin?.readByte ?? c3Stdin(data.stdin, data.stdinChannel);
 		if (
 			!WebAssembly.Module.exports(module).some(
 				(item) => item.name === 'main' && item.kind === 'function'
@@ -278,7 +281,7 @@ self.onmessage = async ({ data }) => {
 		self.postMessage({ type: 'execution-ready' });
 		const instance = await WebAssembly.instantiate(module, {
 			env: {
-				readByte: () => {
+				readByte: messageStdin ? messageStdin.suspending(readByte) : () => {
 					flush();
 					return readByte();
 				},
@@ -300,8 +303,11 @@ self.onmessage = async ({ data }) => {
 		if (typeof instance.exports.main !== 'function')
 			throw new Error('Export fn void main() @wasm("main") for the C3 byte ABI');
 		try {
-			instance.exports._initialize?.();
-			const status = instance.exports.main();
+			if (instance.exports._initialize) {
+				if (messageStdin) await messageStdin.start(instance.exports._initialize);
+				else instance.exports._initialize();
+			}
+			const status = messageStdin ? await messageStdin.start(instance.exports.main) : instance.exports.main();
 			if (status !== undefined && status !== 0) throw new Error('C3 main returned ' + status);
 		} finally {
 			flush(true);

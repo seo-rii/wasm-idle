@@ -17,8 +17,10 @@ import { runStdinBrowserProbe } from '../../../scripts/stdin-browser-probe-lib.m
 import { WASM_BASH_RUNTIME_PROFILE } from './wasmBashVersion';
 
 const workerRetireTimeoutMs = 5_000;
-const bashStdinSource = `IFS= read -r value
-printf 'main=%d\\n' "$(( value + 5 ))"
+const bashStdinSource = `printf 'bash-ready-for-input\\n'
+IFS= read -r value
+printf 'value=%s\\n' "$value"
+IFS= read -r tail || printf 'bash-eof\\n'
 `;
 
 interface WorkerTarget {
@@ -221,26 +223,15 @@ async function setEditorSource(page: Page, source: string, timeoutMs: number) {
 }
 
 async function waitForControlledBashPage(page: Page, browserUrl: string, timeoutMs: number) {
-	for (let attempt = 0; attempt < 4; attempt += 1) {
-		await page.goto(browserUrl, { waitUntil: 'domcontentloaded' });
-		await page.waitForTimeout(1_500 + attempt * 500);
-		const ready = await page.evaluate(
-			() =>
-				crossOriginIsolated &&
-				typeof SharedArrayBuffer !== 'undefined' &&
-				!!navigator.serviceWorker?.controller
-		);
-		if (ready) return;
-		await page.evaluate(async () => {
-			if (!navigator.serviceWorker) return;
-			await Promise.race([
-				navigator.serviceWorker.ready,
-				new Promise((resolve) => setTimeout(resolve, 1_500))
-			]);
-		});
-	}
-	throw new Error(
-		`Bash cancellation page was not service-worker controlled within ${timeoutMs}ms`
+	await page.goto(browserUrl, { waitUntil: 'domcontentloaded' });
+	// The isolation service worker reloads the first visit after it takes control.
+	await page.waitForFunction(
+		() =>
+			crossOriginIsolated &&
+			typeof SharedArrayBuffer !== 'undefined' &&
+			!!navigator.serviceWorker?.controller,
+		undefined,
+		{ timeout: timeoutMs }
 	);
 }
 
@@ -271,19 +262,19 @@ async function runBashCancellationProbe(browserUrl: string, runTimeoutMs: number
 		() => finishedRuntimeAssetRequests.length
 	);
 	page.on('pageerror', (error) => pageErrors.push(error.stack || error.message));
-	page.on('request', (request) => {
-		if (!captureRuntimeNetwork) return;
+	context.on('request', (request) => {
+		if (request.serviceWorker() || !captureRuntimeNetwork) return;
 		const url = request.url();
 		runtimeRequests.push(url);
 		if (new URL(url).pathname.includes('/wasm-bash/')) runtimeAssetRequests.push(url);
 	});
-	page.on('requestfinished', (request) => {
-		if (!captureRuntimeNetwork) return;
+	context.on('requestfinished', (request) => {
+		if (request.serviceWorker() || !captureRuntimeNetwork) return;
 		const url = request.url();
 		if (matchCanonicalBashRequest(url)) finishedRuntimeAssetRequests.push(url);
 	});
-	page.on('response', (response) => {
-		if (!captureRuntimeNetwork) return;
+	context.on('response', (response) => {
+		if (response.request().serviceWorker() || !captureRuntimeNetwork) return;
 		const url = response.url();
 		if (!matchCanonicalBashRequest(url)) return;
 		runtimeResponseContentTypes.set(
@@ -292,7 +283,16 @@ async function runBashCancellationProbe(browserUrl: string, runTimeoutMs: number
 		);
 	});
 	page.on('websocket', (socket) => {
-		if (captureRuntimeNetwork) runtimeWebSockets.push(socket.url());
+		if (!captureRuntimeNetwork) return;
+		const url = new URL(socket.url());
+		const app = new URL(browserUrl);
+		const viteHmr =
+			process.env.WASM_IDLE_BROWSER_SERVER_MODE === 'dev' &&
+			url.host === app.host &&
+			url.pathname === app.pathname &&
+			url.searchParams.has('token') &&
+			[...url.searchParams].length === 1;
+		if (!viteHmr) runtimeWebSockets.push(socket.url());
 	});
 	cdp.on('Target.targetCreated', ({ targetInfo }) => {
 		outerWorkerOrdering.targetCreated(
@@ -617,17 +617,18 @@ describe('wasm-idle Bash browser playwright integration', () => {
 				try {
 					const stdinSummary = await runStdinBrowserProbe({
 						browserUrl: previewServer.browserUrl,
-						expectedOutput: 'main=73',
+						expectedOutput: 'bash-eof',
 						language: 'BASH',
-						preloadStdin: true,
+						waitForOutputBeforeStdin: 'bash-ready-for-input',
 						runTimeoutMs: Number(process.env.WASM_IDLE_BASH_RUN_TIMEOUT_MS || '180000'),
 						source: bashStdinSource,
-						stdinText: '68\n'
+						stdinText: '한글🙂\n',
+						sendEof: true
 					});
 					expect(stdinSummary.activeState.crossOriginIsolated).toBe(true);
 					expect(stdinSummary.activeState.sharedArrayBuffer).toBe(true);
 					expect(stdinSummary.pageErrors).toEqual([]);
-					expect(stdinSummary.transcript).toContain('main=73');
+					expect(stdinSummary.transcript).toContain('value=한글🙂');
 					expect(stdinSummary.transcript).toContain('Process finished after');
 
 					await runBashCancellationProbe(
@@ -641,3 +642,47 @@ describe('wasm-idle Bash browser playwright integration', () => {
 		}
 	);
 });
+
+it.skipIf(process.env.WASM_IDLE_RUN_PRIVATE_BASH !== '1')(
+	'runs GNU Bash scripts and delayed stdin without cross-origin isolation',
+	async () => {
+		const result = await runStdinBrowserProbe({
+			browserUrl: process.env.WASM_IDLE_BROWSER_URL || 'http://127.0.0.1:4682/wasm-idle/',
+			chromiumExecutable: process.env.WASM_IDLE_CHROMIUM_EXECUTABLE,
+			requireSharedArrayBuffer: false,
+			runTimeoutMs: 120000,
+			language: 'BASH',
+			source: `printf 'GNU Bash %s\\n' "$BASH_VERSION"
+source ./lib/functions.sh
+printf 'file-value' > saved.txt
+printf 'file=%s\\n' "$( < saved.txt )"
+( say_subshell )
+printf '%s\\n' pipeline | while IFS= read -r item; do printf 'pipe=%s\\n' "$item"; done
+printf 'bash-ready-for-input\\n'
+IFS= read -r input && printf 'value=%s\\n' "$input"
+IFS= read -r tail || printf 'bash-eof\\n'
+`,
+			workspaceFiles: [
+				{ path: 'lib/functions.sh', content: 'say_subshell() { echo sourced-subshell; }' }
+			],
+			waitForOutputBeforeStdin: 'bash-ready-for-input',
+			stdinText: '한글🙂\n',
+			sendEof: true,
+			expectedOutput: 'bash-eof'
+		});
+		expect(result.activeState.crossOriginIsolated).toBe(false);
+		expect(result.activeState.sharedArrayBuffer).toBe(false);
+		expect(result.pageErrors).toEqual([]);
+		for (const text of [
+			'GNU Bash 5.3',
+			'file=file-value',
+			'sourced-subshell',
+			'pipe=pipeline',
+			'value=한글🙂',
+			'Process finished after'
+		])
+			expect(result.transcript).toContain(text);
+		expect(result.transcript).not.toMatch(/read error|command not found/iu);
+	},
+	180000
+);

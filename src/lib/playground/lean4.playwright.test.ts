@@ -3,9 +3,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser } from 'playwright-core';
 import { startBrowserPreviewServer } from '../../../scripts/browser-preview-server.mjs';
 import { addBrowserTestCookies } from '../../../scripts/browser-test-cookies.mjs';
-import { prepareContainerRuntimePage } from '../../../scripts/container-runtime-browser-observer.mjs';
+import { disableBrowserPrewarm } from '../../../scripts/browser-test-prewarm.mjs';
+import { isStdinEditorReady } from '../../../scripts/stdin-browser-probe-lib.mjs';
 import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-lib.mjs';
-import { installBrowserRuntimeDelivery } from '../../../scripts/browser-runtime-delivery.mjs';
 import { editorDefaults } from '../../routes/editor-defaults';
 
 const promptSource = `def main : IO Unit := do
@@ -28,7 +28,8 @@ describe.skipIf(!enabled)('real Lean 4 runtime in Chromium', () => {
 	beforeAll(async () => {
 		server = await startBrowserPreviewServer({
 			origin: 'http://127.0.0.1:4987',
-			serverMode: 'dev'
+			serverMode: 'dev',
+			isolated: false
 		});
 		browser = await chromium.launch({
 			headless: true,
@@ -47,26 +48,28 @@ describe.skipIf(!enabled)('real Lean 4 runtime in Chromium', () => {
 		{ timeout: 600_000, meta: browserMeta },
 		async () => {
 			expect.hasAssertions();
-			const context = await browser.newContext();
+			const context = await browser.newContext({ serviceWorkers: 'block' });
 			await addBrowserTestCookies(context, server.browserUrl);
 			const page = await context.newPage();
 			const consoleMessages: string[] = [];
 			page.on('console', (message) => consoleMessages.push(message.text()));
+			page.on('pageerror', (error) => consoleMessages.push(error.message));
+			page.on('response', (response) => {
+				if (response.status() >= 400)
+					consoleMessages.push(
+						`${response.status()} ${new URL(response.url()).pathname}`
+					);
+			});
 			try {
 				const harnessUrl = `${server.browserUrl.replace(/\/$/, '')}/lean4-runtime-harness`;
 				await context.route(harnessUrl, (route) =>
 					route.fulfill({
 						contentType: 'text/html',
-						body: '<!doctype html><title>Lean 4 runtime test</title>',
-						headers: {
-							'Cross-Origin-Opener-Policy': 'same-origin',
-							'Cross-Origin-Embedder-Policy': 'require-corp'
-						}
+						body: '<!doctype html><title>Lean 4 runtime test</title>'
 					})
 				);
 				await page.goto(harnessUrl, { waitUntil: 'domcontentloaded' });
 				const base = `${server.browserUrl.replace(/\/$/, '')}/`;
-				await installBrowserRuntimeDelivery(page, base);
 				await page.addScriptTag({
 					type: 'module',
 					content: `import Lean4 from ${JSON.stringify(base + 'src/lib/playground/lean4.ts')}; globalThis.__lean4Sandbox = Lean4;`
@@ -89,7 +92,10 @@ describe.skipIf(!enabled)('real Lean 4 runtime in Chromium', () => {
 						const sandbox = new Lean4();
 						const rootUrl = new URL(base).pathname.replace(/\/$/, '');
 						await sandbox.load({ rootUrl });
-						const reports: Record<string, unknown> = { isolated: crossOriginIsolated };
+						const reports: Record<string, unknown> = {
+							isolated: crossOriginIsolated,
+							shared: typeof SharedArrayBuffer
+						};
 						async function run(
 							code: string,
 							options: Record<string, unknown> = {},
@@ -213,13 +219,15 @@ describe.skipIf(!enabled)('real Lean 4 runtime in Chromium', () => {
 					}
 				);
 				process.stdout.write(`Lean 4 adapter result: ${JSON.stringify(result)}\n`);
-				expect(result.isolated).toBe(true);
+				expect(result.isolated).toBe(false);
+				expect(result.shared).toBe('undefined');
 				expect(result.delayed).toMatchObject({
 					value: true,
 					output: 'count?\nsum=42 안녕\n',
 					evidence: {
 						protocol: 'wasm-idle-lean4-evidence-v1',
 						leanVersion: '4.34.1',
+						sharedMemory: false,
 						exitCode: 0
 					}
 				});
@@ -287,14 +295,22 @@ describe.skipIf(!enabled)('real Lean 4 runtime in Chromium', () => {
 		{ timeout: 600_000, meta: browserMeta },
 		async () => {
 			expect.hasAssertions();
-			const browserUrl = process.env.WASM_IDLE_BROWSER_URL || server.browserUrl;
-			const context = await browser.newContext();
+			const browserUrl =
+				process.env.WASM_IDLE_ORDINARY_BROWSER_URL ||
+				process.env.WASM_IDLE_BROWSER_URL ||
+				server.browserUrl;
+			const context = await browser.newContext({ serviceWorkers: 'block' });
+			await disableBrowserPrewarm(context);
 			await addBrowserTestCookies(context, browserUrl);
 			const page = await context.newPage();
 			const pageErrors: string[] = [];
 			page.setDefaultTimeout(240_000);
 			try {
-				await prepareContainerRuntimePage(page, browserUrl);
+				await page.goto(browserUrl, { waitUntil: 'domcontentloaded' });
+				await page.waitForFunction(isStdinEditorReady, undefined, { timeout: 120_000 });
+				expect(
+					await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
+				).toEqual([false, 'undefined']);
 				page.on('pageerror', (error) => pageErrors.push(error.message));
 				await page.locator('#language-select').selectOption('LEAN4');
 				await page.waitForFunction(() =>
@@ -345,14 +361,23 @@ describe.skipIf(!enabled)('real Lean 4 runtime in Chromium', () => {
 		'places Lean compiler errors at the editor column after Unicode text',
 		{ timeout: 600_000, meta: browserMeta },
 		async () => {
-			const url = new URL(process.env.WASM_IDLE_BROWSER_URL || server.browserUrl);
+			const url = new URL(
+				process.env.WASM_IDLE_ORDINARY_BROWSER_URL ||
+					process.env.WASM_IDLE_BROWSER_URL ||
+					server.browserUrl
+			);
 			url.searchParams.set('lsp-test', '1');
-			const context = await browser.newContext();
+			const context = await browser.newContext({ serviceWorkers: 'block' });
+			await disableBrowserPrewarm(context);
 			await addBrowserTestCookies(context, url.href);
 			try {
 				const page = await context.newPage();
 				page.setDefaultTimeout(240_000);
-				await prepareContainerRuntimePage(page, url.href);
+				await page.goto(url.href, { waitUntil: 'domcontentloaded' });
+				await page.waitForFunction(isStdinEditorReady, undefined, { timeout: 120_000 });
+				expect(
+					await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
+				).toEqual([false, 'undefined']);
 				await page.locator('#language-select').selectOption('LEAN4');
 				await page.waitForFunction(() =>
 					(window as any).__wasmIdleDebug.getEditorValue().includes('What is your name?')

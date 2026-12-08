@@ -126,6 +126,40 @@ describe('canonical WASI compiler runtime paths', () => {
 });
 
 describe('shared Bash profile configuration', () => {
+	it('retires a shared profile while the optional shell SDK import is pending', async () => {
+		const { config, workerGroup, fetcher } = await fixture('live');
+		const sdk = Promise.withResolvers<WasixSdk>();
+		const profile = await createBashProfile({
+			config,
+			sdk: () => sdk.promise,
+			workerGroup,
+			fetch: fetcher
+		});
+		const starting = expect(profile.startShell()).rejects.toMatchObject({ name: 'AbortError' });
+		await profile.dispose();
+		await starting;
+		sdk.resolve({} as WasixSdk);
+		await Promise.resolve();
+		expect(createWasixShellSession).not.toHaveBeenCalled();
+	});
+
+	it('keeps the workspace usable when the optional WASIX SDK module is absent', async () => {
+		const { config, workerGroup, fetcher } = await fixture('live');
+		const sdk = vi.fn(async () => {
+			throw new TypeError('Failed to fetch the SDK module');
+		});
+		const profile = await createBashProfile({ config, sdk, workerGroup, fetch: fetcher });
+		try {
+			expect(sdk).not.toHaveBeenCalled();
+			await expect(profile.startShell()).rejects.toThrow('Failed to fetch the SDK module');
+			profile.container.fs.writeFile('/workspace/main.c', Uint8Array.of(42));
+			expect(profile.container.fs.readFile('/workspace/main.c')).toEqual(Uint8Array.of(42));
+			expect(sdk).toHaveBeenCalledOnce();
+		} finally {
+			await profile.dispose();
+		}
+	});
+
 	it.each([null, 'unknown'])(
 		'rejects an unsupported compiler filesystem selector: %s',
 		async (value) => {

@@ -5,10 +5,8 @@ Grain 0.7.2 release, revision `49829d7966b38b177291f7e91f5eb81c65ec07aa`.
 This is upstream's js_of_ocaml language server, distinct from `grainc.bc.js`.
 Its parser, type checker, dispatcher and semantic handlers are unchanged.
 
-The host supplies the existing Grain virtual filesystem and a synchronous stdin
-backed by the shared byte queue from `@wasm-idle/llvm-core/debug`. JSON-RPC stream
-framing uses `vscode-jsonrpc`. A dedicated Worker executes the original CLI loop;
-no diagnostic output is converted into an alternative language server.
+The host supplies the Grain virtual filesystem and synchronous stdin for the
+original CLI loop in a dedicated Worker. `vscode-jsonrpc` handles JSON-RPC stream framing.
 
 ## Prepare and verify
 
@@ -53,9 +51,10 @@ files and 16 MiB. Recreate the provider after changing its project snapshot.
 The playground supplies other Grain files and uses normal document notifications
 for edits to the current file.
 
-Cross-origin isolation and `SharedArrayBuffer` are required for upstream's
-synchronous stdin. Abort, startup timeout and dispose terminate the Worker;
-dispose also closes the shared queue and interrupts any pending writer.
+On an ordinary page, a controlling wasm-idle service worker delivers JSON-RPC
+bytes to the server's synchronous stdin. On an isolated page the SDK uses a
+shared byte queue. Abort, startup timeout and disposal terminate the Worker.
+Disposal also closes the input channel.
 
 Capabilities are the original server's: diagnostics, hover, cross-file definition,
 type definition, document symbols, formatting, code actions/lenses and inlay

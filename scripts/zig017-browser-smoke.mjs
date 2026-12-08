@@ -44,6 +44,8 @@ export default function(assets) {
 			resolveDir: root
 		}));
 		context.onResolve({ filter: /^@wasm-idle\/(core|llvm-core)(\/|$)/ }, ({ path: name }) => {
+			if (name === '@wasm-idle/llvm-core/clang/jspi')
+				return { path: path.join(root, 'packages/llvm-core/runtime/clang/src/jspi.ts') };
 			if (name === '@wasm-idle/llvm-core/clang')
 				return { path: path.join(root, 'packages/llvm-core/runtime/clang/src/index.ts') };
 			if (name === '@wasm-idle/llvm-core/debug')

@@ -1,5 +1,6 @@
 export type BrowserExecutionStdinChunk = string | Uint8Array | ArrayBuffer | null;
-export type BrowserExecutionStdinReader = (() => BrowserExecutionStdinChunk) | undefined;
+export type BrowserExecutionStdinReader =
+	(() => BrowserExecutionStdinChunk | Promise<BrowserExecutionStdinChunk>) | undefined;
 
 export function toStandaloneBytes(value: Uint8Array | ArrayBuffer) {
 	const source = value instanceof Uint8Array ? value : new Uint8Array(value);
@@ -22,30 +23,46 @@ export class BufferedExecutionInput {
 		this.readInput = readInput;
 	}
 
-	read(size: number) {
-		while (this.currentOffset >= this.currentChunk.length) {
-			if (!this.readInput) {
-				return new Uint8Array(0);
-			}
-			const nextChunk = this.readInput();
-			if (nextChunk === null) {
-				return new Uint8Array(0);
-			}
-			if (nextChunk === undefined) {
-				throw new Error(
-					'wasm-rust stdin() must return null to signal EOF; undefined is not a valid stdin chunk'
-				);
-			}
-			this.currentChunk = toTextBytes(nextChunk);
-			this.currentOffset = 0;
-			if (this.currentChunk.byteLength === 0) {
-				throw new Error(
-					'wasm-rust stdin() must return a non-empty chunk or null to signal EOF; empty chunks are not allowed'
-				);
-			}
+	private eof = false;
+
+	private accept(chunk: BrowserExecutionStdinChunk) {
+		if (chunk === null) {
+			this.eof = true;
+			return;
 		}
-		const data = this.currentChunk.slice(this.currentOffset, this.currentOffset + size);
+		if (chunk === undefined) {
+			throw new Error(
+				'wasm-rust stdin() must return null to signal EOF; undefined is not a valid stdin chunk'
+			);
+		}
+		this.currentChunk = toTextBytes(chunk);
+		this.currentOffset = 0;
+		if (this.currentChunk.byteLength === 0) {
+			throw new Error(
+				'wasm-rust stdin() must return a non-empty chunk or null to signal EOF; empty chunks are not allowed'
+			);
+		}
+	}
+
+	fill(asynchronous: boolean) {
+		if (this.currentOffset < this.currentChunk.length || this.eof || !this.readInput) return;
+		const chunk = this.readInput();
+		if (chunk !== null && typeof chunk === 'object' && 'then' in chunk) {
+			if (asynchronous) return Promise.resolve(chunk).then((value) => this.accept(value));
+			void Promise.resolve(chunk).catch(() => {});
+			throw new Error('Asynchronous Rust stdin requires WebAssembly JSPI.');
+		}
+		this.accept(chunk);
+	}
+
+	readBuffered(size: number) {
+		const data = this.currentChunk.subarray(this.currentOffset, this.currentOffset + size);
 		this.currentOffset += data.byteLength;
 		return data;
+	}
+
+	read(size: number) {
+		if (size > 0) this.fill(false);
+		return this.readBuffered(size);
 	}
 }

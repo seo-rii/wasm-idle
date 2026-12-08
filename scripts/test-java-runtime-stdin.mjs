@@ -12,10 +12,11 @@ function transpile(source) {
 	assert.equal(result.diagnostics.length, 0);
 	return result.outputText;
 }
-function load(relative, dependencies = {}) {
+function load(relative, dependencies = {}, globals = {}) {
 	const exports = {};
 	vm.runInNewContext(transpile(readFileSync(new URL(relative, import.meta.url), 'utf8')), {
 		exports,
+		...globals,
 		performance,
 		setTimeout,
 		clearTimeout,
@@ -32,7 +33,7 @@ function load(relative, dependencies = {}) {
 const snapshot = load('../src/lib/playground/javaStdin.ts');
 const helpers = load('../src/lib/playground/javaRuntimeStdin.ts', { './javaStdin': snapshot });
 const exceptionHelpers = load('../src/lib/playground/javaRuntimeErrors.ts');
-const outputHelpers = load('../src/lib/playground/worker/javaOutput.ts');
+const outputHelpers = load('../src/lib/playground/worker/workerOutput.ts');
 const { prepareJavaRuntimeStdinInjection: prepare, createJavaStdinBridge: bridge } = helpers;
 const source =
 	'public class Main { public static void main(String[] args) throws Exception { System.out.println(System.in.read()); } }';
@@ -149,6 +150,19 @@ function worker() {
 	let handler;
 	const originalWindow = {},
 		originalBridge = {};
+	const jspi = { getJspi: () => undefined };
+	const programInput = load(
+		'../src/lib/playground/worker/programInput.ts',
+		{
+			'../stdinBuffer': {
+				waitForBufferedStdin: (_, notify) => {
+					notify();
+					return queue.shift() ?? null;
+				}
+			}
+		},
+		{ postMessage: (message) => messages.push(message) }
+	);
 	const context = {
 		exports: {},
 		TextDecoder,
@@ -170,7 +184,11 @@ function worker() {
 			}
 		},
 		require(id) {
-			if (id === './javaOutput') return outputHelpers;
+			if (id === '@wasm-idle/llvm-core/clang/jspi') return jspi;
+			if (id === './programInput') return programInput;
+			if (id === './javaJspi') return {};
+			if (id === '../javaStdin') return snapshot;
+			if (id === './workerOutput') return outputHelpers;
 			if (id === '$lib/playground/javaRuntimeStdin') return helpers;
 			if (id === '$lib/playground/javaRuntimeErrors') return exceptionHelpers;
 			// This host fixture supplies fake class bytes; real-worker tests cover metadata selection.
@@ -182,13 +200,6 @@ function worker() {
 						mainClass: 'Main',
 						sourcePath: 'Main.java'
 					})
-				};
-			if (id === '$lib/playground/stdinBuffer')
-				return {
-					waitForBufferedStdin: (_, notify) => {
-						notify();
-						return queue.shift() ?? null;
-					}
 				};
 			if (id.endsWith('/assets')) return { handleWorkerAssetMessage: () => false };
 			if (id === './javaStreaming') return {};

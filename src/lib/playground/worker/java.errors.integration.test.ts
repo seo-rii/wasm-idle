@@ -1,10 +1,11 @@
 // @vitest-environment node
 
+import { javaWorkerHostModules } from '../../test-fixtures/javaWorkerHostModules';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { gunzipSync } from 'node:zlib';
 import ts from 'typescript';
-import * as javaOutput from './javaOutput';
+import * as workerOutput from './workerOutput';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import * as javaDebugBridge from '../javaDebugBridge';
@@ -122,12 +123,13 @@ async function createRealWorker() {
 			postMessage: (message: WorkerMessage) => messages.push(structuredClone(message))
 		},
 		require(id: string) {
+			if (Object.hasOwn(javaWorkerHostModules, id)) return javaWorkerHostModules[id];
 			if (id === '../javaDebugBridge') return javaDebugBridge;
 			if (id === '../javaDebugSource') return javaDebugSource;
 			if (id === '../debugMailbox') return debugMailbox;
 			if (id === './javaDebugRuntime') return javaDebugRuntime;
 			if (id === 'blob:local-teavm') return runtimeBridge;
-			if (id === './javaOutput') return javaOutput;
+			if (id === './workerOutput') return workerOutput;
 			if (id === './javaStreaming') return javaStreaming;
 			if (id === '$lib/playground/javaRuntimeErrors') return javaRuntimeErrors;
 			if (id === '$lib/playground/javaMain') return javaMain;

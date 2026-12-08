@@ -269,12 +269,12 @@ describe('Zig worker', () => {
 		try {
 			await vi.waitFor(() => expect(WebAssembly.compile).toHaveBeenCalledOnce());
 			expect(globalThis.fetch).toHaveBeenCalledTimes(2);
-			expect(globalThis.postMessage).not.toHaveBeenCalledWith({ load: true });
+			expect(globalThis.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 		} finally {
 			finishLibrary(responseFor(stdlibTarGzip, request.data.stdlibUrl));
 			await Promise.all([first, concurrent]);
 		}
-		expect(globalThis.postMessage).toHaveBeenCalledWith({ load: true });
+		expect(globalThis.postMessage).toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 		await (globalThis as any).self.onmessage(request);
 		expect(globalThis.fetch).toHaveBeenCalledTimes(2);
 		expect(WebAssembly.compile).toHaveBeenCalledOnce();
@@ -326,7 +326,7 @@ describe('Zig worker', () => {
 		await load;
 		expect(compilerSignal?.aborted).toBe(true);
 		expect(WebAssembly.compile).not.toHaveBeenCalled();
-		expect(globalThis.postMessage).not.toHaveBeenCalledWith({ load: true });
+		expect(globalThis.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 	});
 
 	it('aborts a pending library download after compilation fails and allows a fresh retry', async () => {
@@ -361,7 +361,7 @@ describe('Zig worker', () => {
 		);
 		await load;
 		expect(librarySignal?.aborted).toBe(true);
-		expect(globalThis.postMessage).not.toHaveBeenCalledWith({ load: true });
+		expect(globalThis.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 		vi.mocked(globalThis.fetch).mockImplementation(
 			async (url) =>
 				responseFor(
@@ -370,7 +370,7 @@ describe('Zig worker', () => {
 				) as Response
 		);
 		await (globalThis as any).self.onmessage(request);
-		expect(globalThis.postMessage).toHaveBeenCalledWith({ load: true });
+		expect(globalThis.postMessage).toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 		expect(WebAssembly.compile).toHaveBeenCalledTimes(2);
 	});
 
@@ -410,7 +410,7 @@ describe('Zig worker', () => {
 		expect(decompressionSignal?.aborted).toBe(true);
 		expect(decompressionSignal?.reason).toBe(failure);
 		expect(globalThis.postMessage).toHaveBeenCalledWith({ error: failure.message });
-		expect(globalThis.postMessage).not.toHaveBeenCalledWith({ load: true });
+		expect(globalThis.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 	});
 
 	it('does not unpack library files after cancellation during expanded-byte verification', async () => {
@@ -534,7 +534,7 @@ describe('Zig worker', () => {
 		}
 		expect(runWasi.args).toEqual(['output.wasm', 'demo']);
 		expect(runWasi.env).toEqual(['USER=jungol']);
-		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ load: true });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ output: 'compile log\n' });
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ buffer: true });
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ output: '5\n' });
@@ -955,7 +955,7 @@ describe('Zig worker', () => {
 		await (globalThis as any).self.onmessage({ data: loadRequest });
 
 		expect(WebAssembly.compile).toHaveBeenCalledOnce();
-		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ load: true });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 	});
 
 	it('rejects incomplete receipts and oversized expanded metadata before fetching', async () => {

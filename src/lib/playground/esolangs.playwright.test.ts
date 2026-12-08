@@ -1913,7 +1913,8 @@ async function withBrowserPreview(
 					: await startBrowserPreviewServer({
 							origin: configured?.origin ?? 'http://127.0.0.1:4980',
 							...(configured ? { basePath: configured.pathname } : {}),
-							serverMode: 'dev'
+							serverMode: 'dev',
+							isolated: false
 						});
 		} finally {
 			if (requiresDevServer) {
@@ -1950,7 +1951,6 @@ async function runSedDefaultPage(browserUrl: string) {
 		});
 		await page.goto(browserUrl, { waitUntil: 'domcontentloaded' });
 		await page.waitForFunction(isStdinEditorReady, undefined);
-		await page.waitForFunction(() => crossOriginIsolated);
 		// The page imports BusyBox's command-name metadata during setup. Only the
 		// actual sed binary is an execution asset for this language's lazy-load check.
 		expect(runtimeRequests).toEqual([]);
@@ -1998,19 +1998,14 @@ async function prepareConsumerPage(page: Page, browserUrl: string, language: str
 	for (let attempt = 0; attempt < 4; attempt += 1) {
 		try {
 			await page.goto(browserUrl, { waitUntil: 'domcontentloaded' });
-			await page.waitForFunction(
-				() =>
-					crossOriginIsolated &&
-					typeof SharedArrayBuffer !== 'undefined' &&
-					Boolean(navigator.serviceWorker?.controller)
-			);
+			await page.waitForFunction(() => Boolean(navigator.serviceWorker?.controller));
 			await page.waitForFunction(isStdinEditorReady, undefined);
 			await page.addScriptTag({
 				type: 'module',
 				content: `import playground from ${JSON.stringify(moduleUrl)}; globalThis.__esolangPlayground = playground;`
 			});
 			await page.waitForFunction(() => Boolean((globalThis as any).__esolangPlayground));
-			// Warm lazy host/worker imports while the initial isolation reload can still occur.
+			// Warm lazy imports after the asset service worker takes control.
 			// Semantic programs execute once after this setup has completed.
 			await page.evaluate(
 				async ({ language, rootUrl }) => {
@@ -2310,11 +2305,11 @@ for (const profile of profiles) {
 							browserUrl,
 							profile.language
 						);
-						// The isolation reload can abort imports in the initial document.
+						// Initial service worker activation can replace the first document.
 						// Record errors in the controlled document used by the consumer.
 						page.on('pageerror', (error) => pageErrors.push(error.message));
 						const report = await runInterpreterBrowserCases(page, profile, rootUrl);
-						expect(report.crossOriginIsolated).toBe(true);
+						expect(report.crossOriginIsolated).toBe(false);
 						const byName = Object.fromEntries(
 							report.results.map((result) => [result.name, result])
 						);

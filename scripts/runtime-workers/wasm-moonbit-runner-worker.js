@@ -315,7 +315,8 @@ function virtualCompiler(files, assets, emit) {
 }
 
 function stdinReader(data, flush) {
-	const channel = data.stdinChannel;
+	const serviceReader = data.stdinChannel?.reader;
+	const channel = serviceReader ? undefined : data.stdinChannel;
 	if (
 		channel &&
 		(channel.protocolVersion !== 2 ||
@@ -334,6 +335,7 @@ function stdinReader(data, flush) {
 	let offset = 0;
 	const readByte = () => {
 		flush();
+		if (serviceReader) return serviceReader.readByte() ?? -1;
 		if (!channel) return offset < buffer.length ? buffer[offset++] : -1;
 		while (true) {
 			if (Atomics.load(control, 3) === 1) throw new Error('MoonBit stdin cancelled');
@@ -369,8 +371,8 @@ function stdinReader(data, flush) {
 	return { readByte, readChar };
 }
 
-function importsForProgram(data, printChar, emit, flush) {
-	const { readByte, readChar } = stdinReader(data, flush);
+function importsForProgram(data, printChar, emit, input) {
+	const { readByte, readChar } = input;
 	const environment = new Map();
 	const readString = (value) => ({
 		chars: [...String(value)].map((c) => c.codePointAt(0)),
@@ -569,7 +571,9 @@ self.onmessage = async ({ data }) => {
 			return;
 		}
 		const module = await WebAssembly.compile(files.get('/work/.wasm-idle/main.wasm'));
-		const importsObject = importsForProgram(data, printChar, emit, flush);
+		const messageStdin = data.stdinChannel?.protocol === 'wasm-idle-message-stdin'
+			? self.createStaticByteStdin(data.runId, flush) : undefined;
+		const importsObject = importsForProgram(data, printChar, emit, messageStdin ?? stdinReader(data, flush));
 		for (const entry of WebAssembly.Module.imports(module))
 			if (
 				entry.kind !== 'function' ||
@@ -578,6 +582,10 @@ self.onmessage = async ({ data }) => {
 				throw new Error(
 					`Unsupported MoonBit browser host import: ${entry.module}.${entry.name}`
 				);
+		if (messageStdin) {
+			importsObject.wasm_idle.read_byte = messageStdin.suspending(messageStdin.readByte);
+			importsObject.wasm_idle.read_char = messageStdin.suspending(messageStdin.readChar);
+		}
 		const instance = await WebAssembly.instantiate(module, importsObject);
 		self.postMessage({
 			progress: {
@@ -588,7 +596,8 @@ self.onmessage = async ({ data }) => {
 			}
 		});
 		drainCompiler();
-		instance.exports._start();
+		if (messageStdin) await messageStdin.start(instance.exports._start);
+		else instance.exports._start();
 		if (highSurrogate) {
 			emit(highSurrogate);
 			highSurrogate = '';

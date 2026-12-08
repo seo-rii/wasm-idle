@@ -46,3 +46,28 @@ it('paginates Ruby frame snapshots and reports only the available local count', 
 	expect(() => session.variables(1001, -1, 50)).toThrow('page');
 	session.dispose();
 });
+
+it('sends direct debug controls without creating a shared or service mailbox', async () => {
+	const commands: string[] = [];
+	const session = new RubyDebugSession(
+		'main.rb',
+		() => {},
+		(text) => commands.push(text)
+	);
+	expect(session.mailbox.buffer).toBeUndefined();
+	session.setBreakpoints([3]);
+	session.pause();
+	session.handle({ event: { type: 'pause', frameId: 1001 }, frames: [{ id: 1001, locals: [] }] });
+	const evaluation = session.evaluate('answer');
+	session.handle({ response: { id: 1, value: '42' } });
+	expect(await evaluation).toBe('42');
+	session.command('stepInto');
+	expect(commands.map((text) => JSON.parse(text).op)).toEqual([
+		'breakpoints',
+		'pause',
+		'evaluate',
+		'control'
+	]);
+	session.dispose();
+	expect(() => session.pause()).toThrow('closed');
+});

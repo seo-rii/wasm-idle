@@ -3,8 +3,9 @@ export function coqPpText(message: unknown, state?: { vertical: boolean }): stri
 export function readCoqCommandInput(
 	channel: unknown,
 	maxBytes: number,
-	notify: () => void
-): Uint8Array;
+	notify: () => void,
+	runId?: string
+): Promise<Uint8Array>;
 export function guardCoqFilesystem(
 	runtime: any,
 	maxBytes: number

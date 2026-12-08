@@ -1,3 +1,4 @@
+import { GccStdinReader, defaultStreamInputLimit } from './wasi-stdin.js';
 import { gccWorkspaceInputs } from './plan.js';
 import { snapshotWasiGccLinkInputs } from './wasm-link-inputs.js';
 import type {
@@ -28,6 +29,7 @@ type WorkerMessage =
 			identity: CrossGccIdentity | WasiGccIdentity;
 	  }
 	| { id: number; type: 'result'; result: CrossGccCompileResult | WasiGccCompileResult }
+	| { id: number; type: 'output'; stream: 'stdout' | 'stderr'; text: string }
 	| { id: number; type: 'run-result'; result: WasiGccRunResult }
 	| { id: number; type: 'precompiled'; result: CrossGccPrecompileResult }
 	| { id: number; type: 'error'; message: string };
@@ -51,6 +53,7 @@ export async function createGccWorker(
 		type: 'module',
 		name: `gcc-${options.target}-compiler`
 	});
+	let onRunOutput: WasiGccRunOptions['onOutput'];
 	let disposed = false,
 		busy = false,
 		nextId = 0;
@@ -80,13 +83,30 @@ export async function createGccWorker(
 			typeof data !== 'object' ||
 			!Number.isSafeInteger(data.id) ||
 			data.id < 0 ||
-			!['ready', 'result', 'run-result', 'precompiled', 'error'].includes(data.type)
+			!['ready', 'result', 'run-result', 'precompiled', 'error', 'output'].includes(data.type)
 		) {
 			stop(new Error('GCC Worker returned an invalid response'));
 			return;
 		}
 		const request = pending.get(data.id);
 		if (!request) return;
+		if (data.type === 'output') {
+			if (
+				request.expected !== 'run-result' ||
+				!onRunOutput ||
+				!['stdout', 'stderr'].includes(data.stream) ||
+				typeof data.text !== 'string'
+			) {
+				stop(new Error('GCC Worker returned an invalid output message'));
+				return;
+			}
+			try {
+				onRunOutput(data.stream, data.text);
+			} catch (error) {
+				stop(error instanceof Error ? error : new Error(String(error)));
+			}
+			return;
+		}
 		if (
 			(data.type !== 'error' && data.type !== request.expected) ||
 			(data.type === 'error' && typeof data.message !== 'string') ||
@@ -112,7 +132,7 @@ export async function createGccWorker(
 			[key: string]: unknown;
 		},
 		signal?: AbortSignal,
-		transfer: ArrayBuffer[] = []
+		transfer: Transferable[] = []
 	): Promise<WorkerMessage> {
 		if (disposed) return Promise.reject(new Error('GCC Worker is disposed'));
 		signal?.throwIfAborted();
@@ -240,20 +260,60 @@ export async function createGccWorker(
 							artifact: WasiGccArtifact,
 							{
 								signal,
+								onOutput,
 								...runOptions
 							}: WasiGccRunOptions & { signal?: AbortSignal } = {}
 						) {
 							if (busy) throw new Error('GCC Worker is busy');
+							if (onOutput !== undefined && typeof onOutput !== 'function')
+								throw new TypeError('Invalid GCC WASI output callback');
 							busy = true;
+							let input: GccStdinReader | undefined;
 							try {
+								if (disposed) throw new Error('GCC Worker is disposed');
+								signal?.throwIfAborted();
+								const transfer: Transferable[] = [];
+								if (
+									typeof ReadableStream !== 'undefined' &&
+									runOptions.stdin instanceof ReadableStream
+								) {
+									// Retain control of the caller's source when a blocked Worker is terminated.
+									const reader = new GccStdinReader(
+										runOptions.stdin,
+										runOptions.maxStdinBytes ?? defaultStreamInputLimit
+									);
+									input = reader;
+									const stream = new ReadableStream<Uint8Array>(
+										{
+											async pull(controller) {
+												const bytes = await reader.next();
+												if (bytes === null) controller.close();
+												else controller.enqueue(bytes);
+											},
+											cancel: () => reader.close()
+										},
+										{ highWaterMark: 0 }
+									);
+									runOptions.stdin = stream;
+									transfer.push(stream);
+								}
+								onRunOutput = onOutput;
 								const response = await send(
-									{ type: 'run', artifact, options: runOptions },
-									signal
+									{
+										type: 'run',
+										artifact,
+										options: runOptions,
+										...(onOutput ? { reportOutput: true } : {})
+									},
+									signal,
+									transfer
 								);
 								if (response.type !== 'run-result')
 									throw new Error('GCC Worker returned an invalid run response');
 								return response.result;
 							} finally {
+								input?.close();
+								onRunOutput = undefined;
 								busy = false;
 							}
 						}

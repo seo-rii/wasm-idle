@@ -1,16 +1,17 @@
 // @vitest-environment node
 import { expect, it } from 'vitest';
+import { openWorkerBrowserPage } from '../../../scripts/worker-browser-page';
 import { chromium } from 'playwright-core';
 import { addBrowserTestCookies } from '../../../scripts/browser-test-cookies.mjs';
 import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-lib.mjs';
 
-it(
-	'controls real Ruby TracePoint through the container owner, including I/O, stepping, stop and restart',
+it.each([false, true])(
+	'controls real Ruby TracePoint through the container owner, including I/O, stepping, stop and restart (isolated=%s)',
 	{
 		skip: process.env.WASM_IDLE_RUN_RUBY_DEBUG !== '1',
 		timeout: 120_000
 	},
-	async () => {
+	async (isolated) => {
 		const base = process.env.WASM_IDLE_BROWSER_URL;
 		if (!base) throw new Error('Set WASM_IDLE_BROWSER_URL to the local Vite application root.');
 		const browser = await chromium.launch({
@@ -18,22 +19,26 @@ it(
 			headless: true
 		});
 		try {
-			const context = await browser.newContext();
+			const context = await browser.newContext({
+				serviceWorkers: isolated ? 'allow' : 'block'
+			});
 			await addBrowserTestCookies(context, base);
 			const page = await context.newPage();
-			const probe = new URL('__ruby_debug_probe__', base).href;
-			await page.route(probe, (route) =>
-				route.fulfill({
-					status: 200,
-					contentType: 'text/html',
-					headers: {
-						'Cross-Origin-Opener-Policy': 'same-origin',
-						'Cross-Origin-Embedder-Policy': 'require-corp'
-					},
-					body: '<!doctype html><title>Ruby TracePoint integration</title>'
-				})
-			);
-			await page.goto(probe);
+			if (isolated) await openWorkerBrowserPage(page, base, true);
+			else {
+				const probe = new URL('__ruby_direct_debug__', base).href;
+				await page.route(probe, (route) =>
+					route.fulfill({ contentType: 'text/html', body: '<title>Ruby trace</title>' })
+				);
+				await page.goto(probe);
+				expect(
+					await page.evaluate(() => [
+						crossOriginIsolated,
+						typeof SharedArrayBuffer,
+						!!navigator.serviceWorker.controller
+					])
+				).toEqual([false, 'undefined', false]);
+			}
 			const result = await page.evaluate(async (base) => {
 				const { createContainerPlaygroundBinding } = await new Function(
 					'url',
@@ -122,13 +127,48 @@ it(
 					await sandbox.run(plainSource, false, false, undefined, [], {
 						activePath: 'main.rb'
 					});
-					return { output, evaluation, failure, pauses, entry, stopped };
+					const loop =
+						'done = false\ncounter = 0\nputs "start loop"\nuntil done\n  counter += 1\nend\nputs "left loop"';
+					await binding.syncWorkspace('RUBY', [{ path: 'main.rb', content: loop }]);
+					let pausedRunningLoop = false;
+					sandbox.output = (chunk: string) => {
+						if (chunk.includes('start loop'))
+							setTimeout(() => void sandbox.debugPause(), 50);
+					};
+					sandbox.ondebug = (event: any) => {
+						if (event.type !== 'pause') return;
+						void (async () => {
+							pausedRunningLoop =
+								event.reason === 'pause' &&
+								(await sandbox.debugEvaluate('counter >= 0')) === 'true';
+							await sandbox.debugEvaluate('done = true');
+							await sandbox.debugCommand('continue');
+						})().catch((error) => {
+							failure = String(error);
+							void sandbox.terminate();
+						});
+					};
+					await sandbox.run(loop, false, false, undefined, [], {
+						debugMode: 'tracepoint',
+						activePath: 'main.rb',
+						limits: { runTimeoutMs: 10_000 }
+					});
+					return {
+						output,
+						evaluation,
+						failure,
+						pauses,
+						entry,
+						stopped,
+						pausedRunningLoop
+					};
 				} finally {
 					await binding.dispose();
 				}
 			}, base);
 			expect(result.failure).toBe('');
 			expect(result.evaluation).toBe('11');
+			expect(result.pausedRunningLoop).toBe(true);
 			expect(result.pauses.map((pause: any) => pause.line)).toEqual([6, 2, 7, 8]);
 			expect(result.pauses.map((pause: any) => pause.sourcePath)).toEqual([
 				'/workspace/nested/main.rb',

@@ -1,5 +1,9 @@
 /** Values stay in the real Java VM while a stopped hook services inspection requests. */
-export function createJavaDebugBridge(className: string, packageName = 'wasm_idle_debug') {
+export function createJavaDebugBridge(
+	className: string,
+	packageName = 'wasm_idle_debug',
+	jspi = false
+) {
 	if (![className, packageName].every((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)))
 		throw new Error('Invalid Java debugger helper name');
 	return {
@@ -68,7 +72,9 @@ public final class ${className} {
         JSMapLike<JSObject> globals = window.cast();
         return globals.get("wasmIdleJavaDebug");
     }
+    ${jspi ? '@org.teavm.interop.Import(module="wasm_idle", name="pollDebug") private static native void pollDebug();\n    @org.teavm.interop.Import(module="wasm_idle", name="waitDebug") private static native void waitDebug();' : ''}
     public static boolean poll(String source, int line, int column) {
+        ${jspi ? 'pollDebug();' : ''}
         JSObject target = target();
         if (target == null) return false;
         JSMapLike<JSObject> methods = target.cast();
@@ -100,6 +106,16 @@ public final class ${className} {
             JSString.valueOf(snapshot.variables(0, 0, 50)), JSNumber.valueOf(names.length));
         while (request != null) {
             JSMapLike<JSObject> fields = request.cast();
+            ${
+				jspi
+					? `if (((JSString) fields.get("op")).stringValue().equals("wait")) {
+                waitDebug();
+                JSFunction next = methods.get("next").cast();
+                request = (JSObject) next.call(target);
+                continue;
+            }`
+					: ''
+			}
             int id = ((JSNumber) fields.get("id")).intValue();
             int stopId = ((JSNumber) fields.get("stopId")).intValue();
             String op = ((JSString) fields.get("op")).stringValue();

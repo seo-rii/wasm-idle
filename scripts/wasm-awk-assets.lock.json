@@ -1,6 +1,6 @@
 {
 	"format": "wasm-awk-assets-lock-v1",
-	"profileId": "goawk-v1.31.0-go1.25.3",
+	"profileId": "goawk-v1.31.0-go1.25.3-stream",
 	"source": {
 		"repository": "https://github.com/benhoyt/goawk",
 		"goVersion": "go1.25.3",
@@ -36,5 +36,10 @@
 			"bytes": 16992,
 			"sha256": "0c949f4996f9a89698e4b5c586de32249c3b69b7baadb64d220073cc04acba14"
 		}
-	]
+	],
+	"messageWasm": {
+		"path": "goawk-stream.wasm",
+		"bytes": 4712451,
+		"sha256": "a9de13e0fc799dfc1f9d557c7e44b5b0fc43f65563beb763dd97f99a591d3d1f"
+	}
 }

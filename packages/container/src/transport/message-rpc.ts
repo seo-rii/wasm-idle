@@ -1,0 +1,81 @@
+// The worker sends bounded syscall arguments to the owner. Its synchronous WASI host
+// reads the matching reply through the service worker while the owner dispatches it.
+import { FsError } from '../fs/index.js';
+import { createRpcClient, Operation, RPC_BYTES, RPC_VERSION, type RpcCall, type RpcNotice, type RpcReply } from './rpc.js';
+
+type MessageRequest = RpcNotice & { operation: Operation; args: unknown[]; bytes: Uint8Array };
+type Dispatch = (op: Operation, args: unknown[], bytes: Uint8Array) => Promise<RpcReply>;
+const encoder = new TextEncoder();
+
+export type LiveRpcTransport = { buffer: SharedArrayBuffer } | { ioUrl: string };
+
+export function createLiveRpcClient(transport: LiveRpcTransport, generation: number, post: (notice: RpcNotice) => void, maxBlockedIoMs: number) {
+  return 'buffer' in transport
+    ? createRpcClient(transport.buffer, generation, post, maxBlockedIoMs)
+    : createMessageRpcClient(transport.ioUrl, generation, post, maxBlockedIoMs);
+}
+
+function createMessageRpcClient(url: string, generation: number, post: (notice: RpcNotice) => void, maxBlockedIoMs: number): RpcCall {
+  let sequence = 0;
+  return (operation, args, bytes = new Uint8Array()) => {
+    if (sequence === 0x7fffffff || bytes.byteLength > RPC_BYTES || encoder.encode(JSON.stringify(args)).length > RPC_BYTES)
+      throw new FsError('ENOSPC', 'RPC request exceeds bounded channel');
+    const id = ++sequence;
+    const notice: MessageRequest = { type: 'io', version: RPC_VERSION, generation, id, operation, args: [...args], bytes: new Uint8Array(bytes) };
+    post(notice);
+    // This worker entry is also distributed as native, unbundled ESM. Dedicated workers
+    // do not inherit a document import map. Only the owner imports the core channel SDK.
+    const deadline = performance.now() + maxBlockedIoMs;
+    for (;;) {
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) throw new Error('RPC wait deadline exceeded');
+      const request = new XMLHttpRequest();
+      request.open('POST', url, false);
+      request.timeout = remaining;
+      request.send();
+      if (request.getResponseHeader('X-Wasm-Idle-IO') !== '1') throw new Error('Missing container I/O service worker');
+      if (request.status === 204) continue;
+      if (request.status !== 200) throw new Error('Live command I/O channel closed');
+      const reply = JSON.parse(JSON.parse(request.responseText));
+      if (reply.id !== id) throw new Error('Invalid RPC response sequence');
+      if (reply.error) throw new FsError(reply.error, `Live I/O failed: ${reply.error}`);
+      return { value: reply.value, bytes: Uint8Array.from(reply.bytes) };
+    }
+  };
+}
+
+export function createMessageRpcServer(generation: number, maxBlockedIoMs: number, dispatch: Dispatch, write: (text: string) => void) {
+  let sequence = 0, stopped = false, busy = false;
+  return {
+    stop() { stopped = true; },
+    async accept(raw: RpcNotice) {
+      if (stopped) return;
+      const notice = raw as MessageRequest;
+      if (busy || !notice || notice.type !== 'io' || notice.version !== RPC_VERSION || notice.generation !== generation ||
+          notice.id !== sequence + 1 || notice.id > 0x7fffffff || !Number.isInteger(notice.operation) ||
+          notice.operation < Operation.Open || notice.operation > Operation.PathSetTimes ||
+          !Array.isArray(notice.args) || notice.args.length > 4 || encoder.encode(JSON.stringify(notice.args)).length > RPC_BYTES ||
+          !(notice.bytes instanceof Uint8Array) || notice.bytes.length > RPC_BYTES) throw new Error('Invalid live command I/O request');
+      busy = true;
+      sequence = notice.id;
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const reply = await Promise.race([
+          dispatch(notice.operation, notice.args, notice.bytes),
+          new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error('RPC wait deadline exceeded')), maxBlockedIoMs); })
+        ]);
+        if (stopped) return;
+        const value = reply.value ?? null;
+        if (encoder.encode(JSON.stringify(value)).length > RPC_BYTES || (reply.bytes?.length ?? 0) > RPC_BYTES)
+          throw new Error('RPC response exceeds bounded channel');
+        write(JSON.stringify({ id: sequence, value, bytes: reply.bytes ? Array.from(reply.bytes) : [] }));
+      } catch (error) {
+        if (!(error instanceof FsError)) throw error;
+        if (!stopped) write(JSON.stringify({ id: sequence, error: error.code }));
+      } finally {
+        clearTimeout(deadline);
+        busy = false;
+      }
+    }
+  };
+}

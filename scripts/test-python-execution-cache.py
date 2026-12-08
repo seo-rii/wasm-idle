@@ -83,7 +83,8 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 await self.execute(code, filename)
             except ValueError as error:
                 import traceback
-                self.assertEqual(traceback.extract_tb(error.__traceback__)[-1].filename, filename)
+                self.assertEqual(Path(traceback.extract_tb(error.__traceback__)[-1].filename).resolve(),
+                                 Path(filename).resolve())
         self.assertEqual(self.helpers['info']()['code']['misses'], 2)
 
     async def test_file_uses_the_active_filename_on_cached_and_uncached_runs(self):

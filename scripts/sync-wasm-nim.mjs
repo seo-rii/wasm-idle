@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { NIM_LLVM_PROFILE } from './llvm-contracts/nim.mjs';
+import { withStaticWasiStdin } from './bundle-static-wasi-stdin.mjs';
 import { withRuntimeWasmModuleClient } from './runtime-wasm-module-client.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -927,7 +928,7 @@ export async function syncWasmNimAssets(options = {}) {
 			publishedWorkerSource = publishedWorkerSource.replace(placeholder, expected);
 		}
 		const publishedWorkerBytes = Buffer.from(
-			await withRuntimeWasmModuleClient(publishedWorkerSource),
+			await withRuntimeWasmModuleClient(await withStaticWasiStdin(publishedWorkerSource)),
 			'utf8'
 		);
 		const workerReceipt = Object.freeze({

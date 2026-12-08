@@ -9,7 +9,7 @@ import { resolveChromiumExecutable } from './rust-browser-probe-lib.mjs';
 import { addBrowserTestCookies } from './browser-test-cookies.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 
-export async function runLean4LspBrowserProbe() {
+export async function runLean4LspBrowserProbe({ pthread = false } = {}) {
 	const bundles = await build({
 		absWorkingDir: root,
 		entryPoints: {
@@ -34,8 +34,10 @@ export async function runLean4LspBrowserProbe() {
 	);
 	const requests = [];
 	const server = createServer(async (req, res) => {
-		res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-		res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+		if (pthread) {
+			res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+			res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+		}
 		res.setHeader(
 			'Content-Security-Policy',
 			"default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self'"
@@ -49,6 +51,10 @@ export async function runLean4LspBrowserProbe() {
 			}
 			if (scripts.has(url.pathname)) {
 				res.setHeader('Content-Type', 'text/javascript');
+				if (pthread && url.pathname === '/worker.js')
+					res.write(
+						'Object.defineProperty(WebAssembly, "Suspending", {value:undefined});\n'
+					);
 				res.end(scripts.get(url.pathname));
 				return;
 			}
@@ -78,11 +84,14 @@ export async function runLean4LspBrowserProbe() {
 	try {
 		browser = await chromium.launch({
 			headless: true,
-			executablePath: await resolveChromiumExecutable('')
+			executablePath: await resolveChromiumExecutable(
+				process.env.WASM_IDLE_CHROMIUM_EXECUTABLE || ''
+			)
 		});
-		const context = await browser.newContext();
+		const context = await browser.newContext({ serviceWorkers: 'block' });
 		await addBrowserTestCookies(context, origin);
-		await context.addInitScript(() => {
+		await context.addInitScript((pthread) => {
+			if (pthread) Object.defineProperty(WebAssembly, 'Suspending', { value: undefined });
 			globalThis.__leanWorkerOwnership = [];
 			const OriginalWorker = globalThis.Worker;
 			globalThis.Worker = class extends OriginalWorker {
@@ -100,7 +109,7 @@ export async function runLean4LspBrowserProbe() {
 					return super.terminate();
 				}
 			};
-		});
+		}, pthread);
 		const page = await context.newPage();
 		const errors = [];
 		page.on('pageerror', (e) => errors.push(e.stack));
@@ -120,6 +129,8 @@ export async function runLean4LspBrowserProbe() {
 			page.evaluate(async () => {
 				const probe = await import('/client.js');
 				return {
+					isolated: crossOriginIsolated,
+					shared: typeof SharedArrayBuffer,
 					sdk: await probe.runLean4SdkBrowserProbe(),
 					lifecycle: await probe.runLean4LifecycleProbe()
 				};
@@ -141,19 +152,36 @@ export async function runLean4LspBrowserProbe() {
 		const lock = JSON.parse(
 			await readFile(path.join(root, 'scripts/wasm-lean4-assets.lock.json'), 'utf8')
 		);
-		if (requests.length !== Object.keys(lock.assets).length)
+		if (result.isolated !== pthread || result.shared !== (pthread ? 'function' : 'undefined'))
+			throw Error('Unexpected browser isolation for the selected Lean profile.');
+		const assets = Object.fromEntries(
+			Object.entries({
+				...lock.assets,
+				...(pthread ? {} : lock.cooperative?.assets)
+			}).map(([name, asset]) => [asset.path ?? name, asset])
+		);
+		if (requests.length !== Object.keys(assets).length)
 			throw Error('Verified Lean assets were fetched again instead of reused.');
 		for (const request of requests) {
 			const url = new URL(request, origin);
-			if (url.search !== '?v=' + lock.assets[path.basename(url.pathname)].sha256)
+			if (url.search !== '?v=' + assets[path.basename(url.pathname)].sha256)
 				throw Error('Lean browser asset request was not bound to the reviewed receipt.');
 		}
 		const evidence =
 			process.env.LEAN4_LSP_BROWSER_EVIDENCE ||
-			path.join(root, '.cache/lean4-lsp-sdk-evidence.json');
+			path.join(
+				root,
+				pthread
+					? '.cache/lean4-lsp-pthread-evidence.json'
+					: '.cache/lean4-lsp-sdk-evidence.json'
+			);
 		await mkdir(path.dirname(evidence), { recursive: true });
 		await writeFile(evidence, JSON.stringify(result, null, 2));
-		if (result.workersAfterDispose || errors.length)
+		if (
+			result.workersAfterDispose ||
+			errors.length ||
+			result.workerOwnership.some((worker) => worker.name === 'em-pthread') !== pthread
+		)
 			throw Error(
 				'Lean worker cleanup or page errors: ' +
 					JSON.stringify({
@@ -180,4 +208,4 @@ export async function runLean4LspBrowserProbe() {
 	}
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url)
-	await runLean4LspBrowserProbe();
+	await runLean4LspBrowserProbe({ pthread: process.argv.includes('--pthread') });

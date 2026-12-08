@@ -26,6 +26,16 @@
 			"import": "./dist/clang/src/index.js",
 			"default": "./dist/clang/src/index.js"
 		},
+		"./clang/jspi": {
+			"types": "./dist/clang/src/jspi.d.ts",
+			"import": "./dist/clang/src/jspi.js",
+			"default": "./dist/clang/src/jspi.js"
+		},
+		"./lean4": {
+			"types": "./dist/lean4/src/index.d.ts",
+			"import": "./dist/lean4/src/index.js",
+			"default": "./dist/lean4/src/index.js"
+		},
 		"./debug": {
 			"types": "./dist/debug/src/index.d.ts",
 			"import": "./dist/debug/src/index.js",
@@ -84,6 +94,7 @@
 	"devDependencies": {
 		"@types/node": "^24.19.2",
 		"typescript": "^6.0.3",
-		"vitest": "^5.0.5"
+		"vitest": "^5.0.5",
+		"wabt": "^1.0.39"
 	}
 }

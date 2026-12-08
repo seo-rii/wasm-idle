@@ -7,7 +7,7 @@ CLI support.
 
 | Capability | Implemented and tested | Remaining boundary |
 | --- | --- | --- |
-| Direct command API | `spawn/run`, argv/env snapshots, byte stdout/stderr, normal/nonzero exit, timeout/termination/disposal, CPU-loop restart; optional live WASI and explicit `spawnPipeline` | Batch execution starts after EOF; live mode requires isolation and has an explicit blocked-I/O deadline |
+| Direct command API | `spawn/run`, argv/env snapshots, byte stdout/stderr, normal/nonzero exit, timeout/termination/disposal, CPU-loop restart; optional live WASI and explicit `spawnPipeline` | Batch execution starts after EOF. Live WASI uses the controlling wasm-idle service worker or a shared-memory bridge and enforces a blocked-I/O deadline |
 | WASI commands | Bounded core wasm32 Preview 1 modules in a dedicated Worker; explicit syscall/import allowlist and pointer validation | No components, shared/imported/unbounded memory, start section, sockets or arbitrary imports |
 | Working directory | Real cwd capability plus producer `wasm_idle_process_v1.initial_cwd`; libc producers call actual `chdir` | Legacy Preview 1 modules must use explicit `cwd: '/'`; PWD alone is insufficient |
 | Memory workspace | Inodes, descriptors, symlinks, relative paths, mount capabilities, readonly packages, atomic snapshot commit and writer lease; live guests share completed VFS operations. Builtin `/dev/null` returns EOF/discards writes, and reserved inode 0 preserves stored user IDs | Snapshot writer leases reject conflicting namespace changes; redirected file descriptors preserve inode/offset and nonzero writes at commit. No hardlinks, arbitrary device creation or general chmod |

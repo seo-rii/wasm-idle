@@ -38,7 +38,8 @@ pnpm dev
 ```
 
 `pnpm dev` builds the publishable workspace packages (`prepare:app`) and starts the Vite dev
-server, which sends the cross-origin isolation headers. The app is served under the `/wasm-idle/`
+server. Use the default non-isolated page to test JSPI and service-worker terminal I/O.
+Set `WASM_IDLE_CROSS_ORIGIN_ISOLATED=1` to test pthread-based runtimes. The app is served under the `/wasm-idle/`
 base path; Vite prints the full URL.
 
 Most runtime assets are committed under `static/`, but some are ignored by Git and must be

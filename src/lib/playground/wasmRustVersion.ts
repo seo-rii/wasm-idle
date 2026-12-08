@@ -1,11 +1,11 @@
 export const WASM_RUST_RUNTIME_PROFILE = Object.freeze({
-	profileId: 'wasm-rust-eb3c349088d622440a20f7f6ddcb5dc276555aeb1e9f202a704d61e3b620c881',
+	profileId: 'wasm-rust-9fed1f867c2209e4761ed76ced5253884eb00171b7ddabebbae3ac2e53c21b7f',
 	protocolVersion: 1,
 	manifestPath: 'runtime/runtime-manifest.v3.json',
-	manifestFingerprint: 'eb3c349088d622440a20f7f6ddcb5dc276555aeb1e9f202a704d61e3b620c881',
+	manifestFingerprint: '9fed1f867c2209e4761ed76ced5253884eb00171b7ddabebbae3ac2e53c21b7f',
 	manifestReceipt: {
-		bytes: 6185,
-		sha256: '30b210003632395a1effd19f7a46565d5f8c52a9d3a28a310fa24219f97a5a9a'
+		bytes: 6543,
+		sha256: 'dd7a068829b7c786b3bc350afe1ac5061797c1d7166577c0636b92505a217bf3'
 	},
 	assetReceipts: {
 		'wasm-rust/runtime/packs/sysroot/wasm32-wasip1.index.json.gz': {
@@ -43,6 +43,12 @@ export const WASM_RUST_RUNTIME_PROFILE = Object.freeze({
 			sha256: 'dbd22b4c728b0d8eb60ca8371bfd2a4de3cc309aec919ac21d4b2e9a5f687bf3',
 			uncompressedBytes: 18202672,
 			uncompressedSha256: 'b6c9fb2dfb6fe7de6d21c23eb468b57d2629973e40fd63e0acf2324689592b70'
+		},
+		'wasm-rust/runtime/rustc/rustc-private.wasm.gz': {
+			bytes: 20603500,
+			sha256: '4657e3939ef39e12f2e17d25f7c6f89233264aedf39868a4e42d0ab266e896c2',
+			uncompressedBytes: 69442217,
+			uncompressedSha256: '08a4e56a2189162e872c41990e20892c7d8768330dbe7b6804ff7322cc7c8453'
 		},
 		'wasm-rust/runtime/rustc/rustc.wasm.gz': {
 			bytes: 21103827,
@@ -110,12 +116,12 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 				encoding: 'identity'
 			},
 			storage: {
-				bytes: 12627,
-				sha256: '7860e2c261bb3d40daacc3c4dfefa18fb8e558ce56f4f0527b50f3134ce15be3'
+				bytes: 13681,
+				sha256: '9770d2fffb914557ec2728728271ce7c66794fd4e8b8e3f93c7a9cba4fa3bc9f'
 			},
 			logical: {
-				bytes: 12627,
-				sha256: '7860e2c261bb3d40daacc3c4dfefa18fb8e558ce56f4f0527b50f3134ce15be3'
+				bytes: 13681,
+				sha256: '9770d2fffb914557ec2728728271ce7c66794fd4e8b8e3f93c7a9cba4fa3bc9f'
 			},
 			imports: [
 				{
@@ -183,12 +189,12 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 				encoding: 'identity'
 			},
 			storage: {
-				bytes: 10748,
-				sha256: 'b18798a82090629e5f86524476d757932de74af580431874c2eeebf6b704cb0f'
+				bytes: 13463,
+				sha256: '877464ecc52c0b936c7a5c138ca7afd989b0c7f8c20904c9bcf6c97938ea0f0f'
 			},
 			logical: {
-				bytes: 10748,
-				sha256: 'b18798a82090629e5f86524476d757932de74af580431874c2eeebf6b704cb0f'
+				bytes: 13463,
+				sha256: '877464ecc52c0b936c7a5c138ca7afd989b0c7f8c20904c9bcf6c97938ea0f0f'
 			},
 			imports: [
 				{
@@ -259,12 +265,12 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 				encoding: 'identity'
 			},
 			storage: {
-				bytes: 1482,
-				sha256: '52dba3d7edc435816adb4b795033000f3d5fee16bb265710b4361601f9a1eee5'
+				bytes: 1943,
+				sha256: '940e152613c0f7a6fc2bdf0cfbee8ecb447e1e7208201ae972271322ce68e29b'
 			},
 			logical: {
-				bytes: 1482,
-				sha256: '52dba3d7edc435816adb4b795033000f3d5fee16bb265710b4361601f9a1eee5'
+				bytes: 1943,
+				sha256: '940e152613c0f7a6fc2bdf0cfbee8ecb447e1e7208201ae972271322ce68e29b'
 			},
 			imports: [],
 			assets: [],
@@ -276,12 +282,12 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 				encoding: 'identity'
 			},
 			storage: {
-				bytes: 7403,
-				sha256: '644aa8d25bd4adbb190d07a0bc23923149a912dee7b511e25809fb67312c89a9'
+				bytes: 7446,
+				sha256: '8bcfe3a288fcd7f84196afbc6e6e5c591adae5f8e19f36168554401488d20e5f'
 			},
 			logical: {
-				bytes: 7403,
-				sha256: '644aa8d25bd4adbb190d07a0bc23923149a912dee7b511e25809fb67312c89a9'
+				bytes: 7446,
+				sha256: '8bcfe3a288fcd7f84196afbc6e6e5c591adae5f8e19f36168554401488d20e5f'
 			},
 			imports: [
 				{
@@ -419,12 +425,12 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 				encoding: 'identity'
 			},
 			storage: {
-				bytes: 24993,
-				sha256: 'cabea85ff4812666f405306609370e49a8665537726be4110fdf607a8f643549'
+				bytes: 27035,
+				sha256: '0d853913b673a5c4be63d7374d59b861ee17408f7c8279c0bbd2b9e576f5f7fc'
 			},
 			logical: {
-				bytes: 24993,
-				sha256: 'cabea85ff4812666f405306609370e49a8665537726be4110fdf607a8f643549'
+				bytes: 27035,
+				sha256: '0d853913b673a5c4be63d7374d59b861ee17408f7c8279c0bbd2b9e576f5f7fc'
 			},
 			imports: [
 				{
@@ -436,6 +442,11 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 					kind: 'static',
 					specifier: './compiler-support.js',
 					target: 'compiler-support.js'
+				},
+				{
+					kind: 'static',
+					specifier: './cooperative-rustc.js',
+					target: 'cooperative-rustc.js'
 				},
 				{
 					kind: 'static',
@@ -517,12 +528,12 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 				encoding: 'identity'
 			},
 			storage: {
-				bytes: 37956,
-				sha256: 'd948487286c5920a5bbdaab94188ebeeadd8e405be74f4839c1cf8ddaf083c52'
+				bytes: 42481,
+				sha256: 'c5516814857c750151ef61cdc83ed732ed56d5a768f0917b66f41f26484698ce'
 			},
 			logical: {
-				bytes: 37956,
-				sha256: 'd948487286c5920a5bbdaab94188ebeeadd8e405be74f4839c1cf8ddaf083c52'
+				bytes: 42481,
+				sha256: 'c5516814857c750151ef61cdc83ed732ed56d5a768f0917b66f41f26484698ce'
 			},
 			imports: [
 				{
@@ -572,6 +583,11 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 				},
 				{
 					kind: 'static',
+					specifier: './runtime-asset-store.js',
+					target: 'runtime-asset-store.js'
+				},
+				{
+					kind: 'static',
 					specifier: './runtime-asset.js',
 					target: 'runtime-asset.js'
 				},
@@ -592,6 +608,11 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 				},
 				{
 					kind: 'static',
+					specifier: './rustc-module.js',
+					target: 'rustc-module.js'
+				},
+				{
+					kind: 'static',
 					specifier: './rustc-runtime.js',
 					target: 'rustc-runtime.js'
 				},
@@ -609,18 +630,46 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 			assets: [],
 			externals: []
 		},
+		'cooperative-rustc.js': {
+			delivery: {
+				storagePath: 'cooperative-rustc.js.bin',
+				encoding: 'identity'
+			},
+			storage: {
+				bytes: 4262,
+				sha256: '851ae2d4c28202117eb84ad973ae45c65483acd9326fff6fc3255e35814b2430'
+			},
+			logical: {
+				bytes: 4262,
+				sha256: '851ae2d4c28202117eb84ad973ae45c65483acd9326fff6fc3255e35814b2430'
+			},
+			imports: [
+				{
+					kind: 'static',
+					specifier: './rustc-runtime.js',
+					target: 'rustc-runtime.js'
+				},
+				{
+					kind: 'static',
+					specifier: './vendor/browser_wasi_shim/index.js',
+					target: 'vendor/browser_wasi_shim/index.js'
+				}
+			],
+			assets: [],
+			externals: []
+		},
 		'index.js': {
 			delivery: {
 				storagePath: 'index.js.bin',
 				encoding: 'identity'
 			},
 			storage: {
-				bytes: 3969,
-				sha256: 'c3ee4682af8d8b9f338f1258fdff5701754f72753aa1b5385b7848bff1ff3e8d'
+				bytes: 4055,
+				sha256: '4d3e122259c17411fcb356bdfb2c97996a84302a5742c487870d5cceeaad1d83'
 			},
 			logical: {
-				bytes: 3969,
-				sha256: 'c3ee4682af8d8b9f338f1258fdff5701754f72753aa1b5385b7848bff1ff3e8d'
+				bytes: 4055,
+				sha256: '4d3e122259c17411fcb356bdfb2c97996a84302a5742c487870d5cceeaad1d83'
 			},
 			imports: [
 				{
@@ -637,6 +686,11 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 					kind: 'static',
 					specifier: './compiler.js',
 					target: 'compiler.js'
+				},
+				{
+					kind: 'static',
+					specifier: './runtime-delivery-budget.js',
+					target: 'runtime-delivery-budget.js'
 				},
 				{
 					kind: 'static',
@@ -783,12 +837,12 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 				encoding: 'identity'
 			},
 			storage: {
-				bytes: 9681,
-				sha256: '9340496c81f33b0780ac760d89939dfe22442df0318989b8edf1dc97d57f36e5'
+				bytes: 10189,
+				sha256: '53958cfcfd2091408694825055e277f71057ec3c7d0cb7276b10262da19d8fda'
 			},
 			logical: {
-				bytes: 9681,
-				sha256: '9340496c81f33b0780ac760d89939dfe22442df0318989b8edf1dc97d57f36e5'
+				bytes: 10189,
+				sha256: '53958cfcfd2091408694825055e277f71057ec3c7d0cb7276b10262da19d8fda'
 			},
 			imports: [],
 			assets: [],
@@ -800,12 +854,12 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 				encoding: 'identity'
 			},
 			storage: {
-				bytes: 49498,
-				sha256: '52939e1bb35c208ab7ad26000ea52e4a5ad9b724a35533f0b004f65212e22314'
+				bytes: 50164,
+				sha256: 'b9737acf6e1768e83d74f6879f973a91972526b75d14be7eb31a02cfe4baf4ad'
 			},
 			logical: {
-				bytes: 49498,
-				sha256: '52939e1bb35c208ab7ad26000ea52e4a5ad9b724a35533f0b004f65212e22314'
+				bytes: 50164,
+				sha256: 'b9737acf6e1768e83d74f6879f973a91972526b75d14be7eb31a02cfe4baf4ad'
 			},
 			imports: [
 				{
@@ -873,12 +927,12 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 				encoding: 'identity'
 			},
 			storage: {
-				bytes: 22766,
-				sha256: 'f72739e496d8b9e012f323f30f5869f8fee2d444986494cfe08c378fc05e6913'
+				bytes: 23578,
+				sha256: '37fc8e58f552e731b7744c92bf963b003a8ed1eae129ce010109a6e7e9cb22fc'
 			},
 			logical: {
-				bytes: 22766,
-				sha256: 'f72739e496d8b9e012f323f30f5869f8fee2d444986494cfe08c378fc05e6913'
+				bytes: 23578,
+				sha256: '37fc8e58f552e731b7744c92bf963b003a8ed1eae129ce010109a6e7e9cb22fc'
 			},
 			imports: [
 				{
@@ -1575,7 +1629,7 @@ export const WASM_RUST_EXECUTABLE_GRAPH_PROFILE = Object.freeze({
 			externals: []
 		}
 	},
-	fingerprint: 'abf83d8854fb91c9b6468b437d314ce822c9e7f6a03ed12eb7f3c884d009d1c3'
+	fingerprint: '8dc4f0c33e71e2a1e0052ca04cf98a2a5f25058c9c28d689dfd41602023d030a'
 } as const);
 
 export const WASM_RUST_ASSET_VERSION = WASM_RUST_RUNTIME_PROFILE.manifestFingerprint;

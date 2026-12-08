@@ -12,7 +12,6 @@ import {
 
 import type { NormalizedRuntimeManifest } from './runtime-manifest.js';
 import { SharedWorkspaceFile, SharedWorkspaceStore } from './shared-workspace.js';
-import type { SharedRuntimeAssetFile } from './worker-protocol.js';
 
 const BITCODE_LENGTH_INDEX = 0;
 const BITCODE_OVERFLOW_INDEX = 1;
@@ -227,7 +226,7 @@ export class MirroredBitcodeFile extends Inode {
 	readonly bytes: Uint8Array;
 	readonly capacity: number;
 
-	constructor(sharedBuffer: SharedArrayBuffer) {
+	constructor(sharedBuffer: ArrayBufferLike) {
 		super();
 		this.state = new Int32Array(sharedBuffer, 0, BITCODE_HEADER_LENGTH / 4);
 		this.bytes = new Uint8Array(sharedBuffer, BITCODE_HEADER_LENGTH);
@@ -271,7 +270,7 @@ export class MirroredBitcodeFile extends Inode {
 	}
 }
 
-export function readMirroredBitcode(sharedBuffer: SharedArrayBuffer) {
+export function readMirroredBitcode(sharedBuffer: ArrayBufferLike) {
 	const state = new Int32Array(sharedBuffer, 0, BITCODE_HEADER_LENGTH / 4);
 	const bytes = new Uint8Array(sharedBuffer, BITCODE_HEADER_LENGTH);
 	const length = Atomics.load(state, BITCODE_LENGTH_INDEX);
@@ -637,10 +636,10 @@ class MirroredBitcodeDirectory extends Directory {
 
 export async function buildPreopenedDirectories(
 	manifest: NormalizedRuntimeManifest,
-	sysrootAssets: SharedRuntimeAssetFile[],
+	sysrootAssets: { runtimePath: string; buffer: ArrayBufferLike }[],
 	sourceCode: string,
-	sharedBitcodeBuffer: SharedArrayBuffer,
-	sharedWorkspaceBuffer: SharedArrayBuffer
+	sharedBitcodeBuffer: ArrayBufferLike,
+	sharedWorkspaceBuffer: ArrayBufferLike
 ) {
 	const sharedWorkspace = new SharedWorkspaceStore(sharedWorkspaceBuffer);
 	const sysrootRoot = new Directory(new Map());
@@ -725,7 +724,8 @@ export async function instantiateRustcInstance({
 	args,
 	env = DEFAULT_RUSTC_ENV,
 	fds,
-	threadSpawner
+	threadSpawner,
+	cooperative
 }: {
 	rustcModule: WebAssembly.Module;
 	memory: WebAssembly.Memory;
@@ -733,6 +733,7 @@ export async function instantiateRustcInstance({
 	env?: string[];
 	fds: Fd[];
 	threadSpawner: (startArg: number) => number;
+	cooperative?: WebAssembly.ModuleImports;
 }) {
 	const wasiInstance = new WASI(args, env, fds, { debug: false });
 	wasiInstance.wasiImport.random_get = createSharedSafeRandomGet(memory);
@@ -744,8 +745,27 @@ export async function instantiateRustcInstance({
 		wasi: {
 			'thread-spawn': threadSpawner
 		},
+		...(cooperative ? { cooperative } : {}),
 		wasi_snapshot_preview1: wasiInstance.wasiImport
 	});
 	wasiInstance.inst = instance as any;
 	return { instance, wasiInstance };
+}
+
+const ARCHIVE_MAGIC = new Uint8Array([0x21, 0x3c, 0x61, 0x72, 0x63, 0x68, 0x3e, 0x0a]);
+
+export function validateRuntimeAssetBytes(assetPath: string, bytes: Uint8Array) {
+	if (!assetPath.endsWith('.rlib') && !assetPath.endsWith('.a')) {
+		return;
+	}
+	if (
+		bytes.length >= ARCHIVE_MAGIC.length &&
+		ARCHIVE_MAGIC.every((byte, index) => bytes[index] === byte)
+	) {
+		return;
+	}
+	const preview = new TextDecoder().decode(bytes.slice(0, 64)).replaceAll(/\s+/g, ' ').trim();
+	throw new Error(
+		`invalid wasm-rust runtime asset ${assetPath}: expected an ar archive but got ${JSON.stringify(preview || 'non-archive bytes')}. This usually means the browser loaded a stale or wrong wasm-rust bundle; hard refresh and resync the runtime assets.`
+	);
 }

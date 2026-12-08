@@ -8,6 +8,7 @@ import { arch, platform, release, version } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { createCoreSourceAliasMap } from './core-source-aliases.mjs';
 import { addBrowserTestCookies } from './browser-test-cookies.mjs';
 import { selectClangProfile } from '../examples/container/clang-profile.mjs';
 import { BUSYBOX_COMMANDS, BUSYBOX_SHELL_COMMANDS } from '../runtimes/wasm-busybox/commands.mjs';
@@ -39,7 +40,7 @@ async function bundles(inputs, clangProfile) {
 			'@wasm-idle/container/adapters/clang-live': join(root, 'packages/container/src/adapters/clang-live/index.ts'),
 			'@wasm-idle/container/adapters/wasi-live': join(root, 'packages/container/src/adapters/wasi-live/index.ts'),
 			'@wasm-idle/container/adapters/wasix': join(root, 'packages/container/src/adapters/wasix/index.ts'),
-			'@wasm-idle/core': join(root, 'packages/core/src/index.ts'),
+			...createCoreSourceAliasMap(root),
 			'@wasm-idle/llvm-core/tool-host': join(root, 'packages/llvm-core/runtime/clang/src/tool-host.ts')
 		},
 		plugins: [{ name: 'pinned-sdk-module', setup(builder) {

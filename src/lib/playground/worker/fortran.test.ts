@@ -184,7 +184,10 @@ describe('Fortran worker runtime assets', () => {
 			maxAssetBytes: 128 * 1024 * 1024,
 			useAssetBridge: false
 		});
-		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ load: true });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({
+			load: true,
+			jspi: expect.any(Boolean)
+		});
 	});
 
 	it('rejects relative f2c asset URLs before network access', async () => {
@@ -371,7 +374,10 @@ describe('Fortran worker runtime assets', () => {
 		expect(fetchMock).toHaveBeenCalledTimes(4);
 		expect(compile).toHaveBeenCalledOnce();
 		expect(workerMocks.addFile).toHaveBeenCalledTimes(2);
-		expect((globalThis as any).postMessage).toHaveBeenLastCalledWith({ load: true });
+		expect((globalThis as any).postMessage).toHaveBeenLastCalledWith({
+			load: true,
+			jspi: expect.any(Boolean)
+		});
 	});
 
 	it('posts non-Error load and translation failures as error text', async () => {
@@ -413,7 +419,10 @@ describe('Fortran worker runtime assets', () => {
 		});
 
 		await load();
-		expect((globalThis as any).postMessage).toHaveBeenLastCalledWith({ load: true });
+		expect((globalThis as any).postMessage).toHaveBeenLastCalledWith({
+			load: true,
+			jspi: expect.any(Boolean)
+		});
 		workerMocks.createBrowserWasiHost.mockImplementationOnce(() => {
 			throw 'f2c host unavailable';
 		});

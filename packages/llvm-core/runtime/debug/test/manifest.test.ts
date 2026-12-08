@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -215,6 +216,37 @@ describe('debug runtime manifest', () => {
 			'https://cdn.example/runtime/debug/wamr.wasm',
 			'https://cdn.example/runtime/debug/wamr.worker.mjs'
 		]);
+	});
+
+	it('verifies private module bytes once per factory and after gzip decoding', async () => {
+		const fixture = manifest();
+		fixture.debugger.transport = 'message-port-jspi-v1';
+		for (const asset of [fixture.debugger.lldb, fixture.debugger.targetRuntime]) {
+			asset.worker = asset.js;
+			asset.wasm += '.gz';
+			asset.jsSha256 = asset.wasmSha256 = asset.workerSha256 = debugAssetHash;
+		}
+		const parsed = parseDebugRuntimeManifest(fixture);
+		const fetchAsset = vi.fn(
+			async (url: URL | RequestInfo) =>
+				new Response(
+					String(url).endsWith('.gz')
+						? Uint8Array.from(gzipSync('debug-asset'))
+						: 'debug-asset'
+				)
+		);
+		const verified = await preflightDebugRuntimeAssets(
+			parsed,
+			'https://cdn.example/',
+			fetchAsset
+		);
+		expect(fetchAsset).toHaveBeenCalledTimes(4);
+		for (const group of [verified.lldb, verified.targetRuntime]) {
+			expect(group.worker).toBe(group.js);
+			expect(new TextDecoder().decode(group.wasm)).toBe('debug-asset');
+		}
+		fixture.debugger.lldb.workerSha256 = hash;
+		expect(() => parseDebugRuntimeManifest(fixture)).toThrow(/verified module factory/);
 	});
 
 	it('limits concurrent downloads to three and charges chunks against one total budget', async () => {

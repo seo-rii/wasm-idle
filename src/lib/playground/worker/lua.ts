@@ -1,4 +1,4 @@
-import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
+import { WorkerProgramInput } from './programInput';
 import { readLuaDebugCommand } from '$lib/playground/luaDebug';
 import type { LuaDebugEvent } from '../../../../runtimes/wasm-lua/src/mobdebug';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
@@ -13,24 +13,55 @@ import {
 
 declare var self: any;
 
-let stdinBufferLua: Int32Array | null = null;
+const programInput = new WorkerProgramInput();
+class LuaDebugCommands {
+	private commands: string[] = [];
+	private wake?: () => void;
+	constructor(readonly runId: number) {}
+
+	push(command: string) {
+		if (this.commands.length >= 64 || new TextEncoder().encode(command).byteLength > 65_536) {
+			postMessage({ error: 'Lua debugger command queue limit exceeded.' });
+			return;
+		}
+		this.commands.push(command);
+		this.wake?.();
+	}
+	read = () => {
+		const command = this.commands.shift();
+		if (command) postMessage({ debugCommandConsumed: true });
+		return command ?? '';
+	};
+	wait = async (blocking: boolean) => {
+		if (!blocking) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+		else if (!this.commands.length) {
+			await new Promise<void>((resolve) => {
+				this.wake = resolve;
+			});
+			this.wake = undefined;
+		}
+	};
+}
+let activeDebug: LuaDebugCommands | undefined;
 let moduleUrl = '';
 let loadedModuleUrl = '';
 let runtimePromise: Promise<{
 	compiler: any;
+	messageInput: boolean;
 	executeBrowserLuaArtifact: (
 		artifact: any,
 		options?: {
 			args?: string[];
 			workspaceFiles?: { path: string; content: string | Uint8Array }[];
 			onReady?: () => void;
-			stdin?: () => string | null;
+			stdin?: () => string | null | Promise<string | null>;
 			stdout?: (chunk: string) => void;
 			stderr?: (chunk: string) => void;
 			debug?: {
 				breakpoints: number[];
 				pauseOnEntry: boolean;
 				readCommand: (blocking: boolean) => string | null;
+				waitForCommand?: (blocking: boolean) => Promise<void>;
 				onEvent: (event: LuaDebugEvent) => void;
 			};
 		}
@@ -72,6 +103,7 @@ async function loadRuntime(url: string) {
 		}
 		return {
 			compiler: await factory(),
+			messageInput: module.supportsLuaMessageInput === true,
 			executeBrowserLuaArtifact: module.executeBrowserLuaArtifact
 		};
 	})();
@@ -129,6 +161,12 @@ async function compileFennel(
 }
 
 self.onmessage = async (event: { data: any }) => {
+	if (programInput.handleMessage(event.data)) return;
+	if (event.data?.control === 'lua-debug') {
+		if (activeDebug?.runId === event.data.runId && typeof event.data.command === 'string')
+			activeDebug?.push(event.data.command);
+		return;
+	}
 	const {
 		load,
 		moduleUrl: nextModuleUrl,
@@ -148,7 +186,7 @@ self.onmessage = async (event: { data: any }) => {
 			if (log) {
 				console.log(`[wasm-idle:lua-worker] load moduleUrl=${moduleUrl}`);
 			}
-			await loadRuntime(moduleUrl);
+			const runtime = await loadRuntime(moduleUrl);
 			if (fennelCompiler) {
 				fennelSource = await loadFennelCompilerSource(
 					fennelCompiler as FennelCompilerAsset
@@ -157,11 +195,10 @@ self.onmessage = async (event: { data: any }) => {
 				compiledArtifact = null;
 				compiledCacheKey = '';
 			}
-			postMessage({ load: true });
+			postMessage(runtime.messageInput ? { load: true, messageInput: true } : { load: true });
 			return;
 		}
 
-		stdinBufferLua = new Int32Array(buffer);
 		const runtime = await loadRuntime(moduleUrl);
 		const compileCacheKey = JSON.stringify({
 			activePath,
@@ -209,8 +246,20 @@ self.onmessage = async (event: { data: any }) => {
 			return;
 		}
 
-		const hasInitialStdin = typeof stdin === 'string';
-		let initialStdin: string | null = hasInitialStdin ? stdin : null;
+		const direct = runtime.messageInput && event.data.runId !== undefined;
+		const read = programInput.forRun(stdin, buffer, direct ? event.data.runId : undefined);
+		const debug =
+			direct && event.data.debug ? new LuaDebugCommands(event.data.runId) : undefined;
+		activeDebug = debug;
+		const reportInput = (chunk: string | null) => {
+			if (log)
+				console.log(
+					chunk === null
+						? '[wasm-idle:lua-stdin] read(bytes=0, eof=true)'
+						: `[wasm-idle:lua-stdin] read(bytes=${new TextEncoder().encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
+				);
+			return chunk;
+		};
 		if (event.data.debug && fennelSource)
 			throw new Error('Fennel source debugging is not supported.');
 		const execution = await runtime.executeBrowserLuaArtifact(compiledArtifact, {
@@ -221,10 +270,13 @@ self.onmessage = async (event: { data: any }) => {
 						debug: {
 							breakpoints: event.data.breakpoints ?? [],
 							pauseOnEntry: event.data.pauseOnEntry !== false,
-							readCommand: (blocking: boolean) =>
-								readLuaDebugCommand(event.data.debugBuffer, blocking, () =>
-									postMessage({ debugCommandConsumed: true })
-								),
+							readCommand:
+								debug?.read ??
+								((blocking) =>
+									readLuaDebugCommand(event.data.debugBuffer, blocking, () =>
+										postMessage({ debugCommandConsumed: true })
+									)),
+							waitForCommand: debug?.wait,
 							onEvent: (debugEvent: LuaDebugEvent) =>
 								postMessage({ luaDebug: debugEvent })
 						}
@@ -239,34 +291,9 @@ self.onmessage = async (event: { data: any }) => {
 						label: 'Lua program started'
 					}
 				}),
-			stdin: () => {
-				if (hasInitialStdin) {
-					const chunk = initialStdin;
-					initialStdin = null;
-					if (log) {
-						console.log(
-							chunk == null
-								? '[wasm-idle:lua-stdin] read(bytes=0, eof=true)'
-								: `[wasm-idle:lua-stdin] read(bytes=${new TextEncoder().encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
-						);
-					}
-					return chunk;
-				}
-				const chunk = waitForBufferedStdin(stdinBufferLua!, () =>
-					postMessage({ buffer: true })
-				);
-				if (chunk == null) {
-					if (log) {
-						console.log('[wasm-idle:lua-stdin] read(bytes=0, eof=true)');
-					}
-					return null;
-				}
-				if (log) {
-					console.log(
-						`[wasm-idle:lua-stdin] read(bytes=${new TextEncoder().encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
-					);
-				}
-				return chunk;
+			stdin() {
+				const result = read();
+				return result instanceof Promise ? result.then(reportInput) : reportInput(result);
 			},
 			stdout: (output) => {
 				if (output) postMessage({ output });
@@ -291,5 +318,7 @@ self.onmessage = async (event: { data: any }) => {
 			console.error('[wasm-idle:lua-worker] failed', error);
 		}
 		postMessage({ error: error?.message || String(error) });
+	} finally {
+		activeDebug = undefined;
 	}
 };

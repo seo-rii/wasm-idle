@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const THIS_DIR = path.dirname(THIS_FILE);
@@ -225,14 +225,29 @@ async function writeCompressedAssetManifest(rootDir, compressed, files) {
 	const assets = entries.map((entry) => entry.assetPath);
 	const sizes = Object.fromEntries(entries.map((entry) => [entry.assetPath, entry.originalSize]));
 	const manifestPath = path.join(rootDir, MANIFEST_FILE_NAME);
-	const temporaryManifestPath = `${manifestPath}.tmp-${process.pid}`;
-	await writeFile(
-		temporaryManifestPath,
-		`${JSON.stringify({ assets, sizes }, null, 2)}\n`,
-		'utf8'
-	);
-	await rename(temporaryManifestPath, manifestPath);
+	await writeAtomic(manifestPath, `${JSON.stringify({ assets, sizes }, null, 2)}\n`);
 	return assets;
+}
+
+/** @param {string} filePath @param {Buffer | string} contents */
+async function writeAtomic(filePath, contents) {
+	const temporaryPath = `${filePath}.tmp-${process.pid}`;
+	try {
+		await writeFile(temporaryPath, contents);
+		await rename(temporaryPath, filePath);
+	} finally {
+		await rm(temporaryPath, { force: true });
+	}
+}
+
+/** @param {string} assetPath */
+function needsDirectUrl(assetPath) {
+	// Lean verifies this index directly. Browsers also fetch the bundled Worker
+	// entry modules and their imports before a service worker controls the page.
+	return (
+		assetPath === 'wasm-lean4/lean-init.index.json' ||
+		/^_app\/immutable\/workers\/.+\.m?js$/u.test(assetPath)
+	);
 }
 
 /** @param {{ rootDir?: string }} [options] */
@@ -245,14 +260,26 @@ export async function compressStaticRuntimeAssets({ rootDir = STATIC_DIR } = {})
 	/** @type {CompressedAsset[]} */
 	const compressed = [];
 	const files = await collectFiles(rootDir);
+	const existing = new Set(files);
 	for (const filePath of files) {
+		// A previous release or build cache may contain just the gzip delivery.
+		if (filePath.endsWith('.gz')) {
+			const identityPath = filePath.slice(0, -3);
+			if (
+				!existing.has(identityPath) &&
+				needsDirectUrl(relativeToRoot(rootDir, identityPath))
+			) {
+				await writeAtomic(identityPath, gunzipSync(await readFile(filePath)));
+			}
+		}
 		const fileStats = await stat(filePath);
 		if (!isCompressibleFile(rootDir, filePath, fileStats)) continue;
 		compressed.push(await compressFile(filePath));
 	}
 	const manifestAssets = await writeCompressedAssetManifest(rootDir, compressed, files);
 	for (const entry of compressed) {
-		await rm(entry.originalPath);
+		if (!needsDirectUrl(relativeToRoot(rootDir, entry.originalPath)))
+			await rm(entry.originalPath);
 	}
 	return { compressed, manifestAssets, rootDir };
 }

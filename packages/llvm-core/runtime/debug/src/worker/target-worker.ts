@@ -1,4 +1,9 @@
-import type { DebugWorkerInboundMessage, TargetWorkerInitializeMessage } from '../types.js';
+import { createPrivateWamrTarget } from './private-target.js';
+import type {
+	DebugWorkerInboundMessage,
+	PrivateTargetWorkerInitializeMessage,
+	TargetWorkerInitializeMessage
+} from '../types.js';
 import { assertDistinctSharedByteQueueBuffers, SharedByteQueue } from '../shared-byte-queue.js';
 import { validateWamrDebugModule } from '../wasm-module-preflight.js';
 import {
@@ -18,6 +23,7 @@ const WASI_ERRNO_IO = 29;
 
 let activeGeneration: string | undefined;
 let disposed = false;
+let privateTarget: ReturnType<typeof createPrivateWamrTarget> | undefined;
 let activeStdin: SharedByteQueue | undefined;
 let activeOutputs: SharedByteQueue[] = [];
 let revokeActiveAssetUrls: (() => void) | undefined;
@@ -51,7 +57,9 @@ function closeActiveTargetTransports() {
 	activeOutputs = [];
 }
 
-async function initialize(message: TargetWorkerInitializeMessage) {
+async function initialize(
+	message: TargetWorkerInitializeMessage | PrivateTargetWorkerInitializeMessage
+) {
 	validateDebugSessionGeneration(message.generation);
 	if (activeGeneration) throw new Error('target worker is already initialized');
 	validateWamrDebugModule(message.module);
@@ -92,6 +100,26 @@ async function initialize(message: TargetWorkerInitializeMessage) {
 		}
 		return `--env=${key}=${value}`;
 	});
+	const argv = [
+		...environmentArgs,
+		'-v=0',
+		'--heap-size=1048576',
+		`--dir=${cwd}`,
+		'-g=wasm-messageport:1',
+		'/workspace/program.wasm',
+		...args
+	];
+	if (message.type === 'initialize-target-private') {
+		activeGeneration = message.generation;
+		privateTarget = createPrivateWamrTarget(message, argv);
+		try {
+			await privateTarget.run();
+		} finally {
+			privateTarget.close();
+			privateTarget = undefined;
+		}
+		return;
+	}
 	const transport = createTransportBindings({
 		generation: message.generation,
 		rspInput: message.rspInput,
@@ -242,17 +270,7 @@ async function initialize(message: TargetWorkerInitializeMessage) {
 				worker: 'target',
 				generation: message.generation
 			});
-			void Promise.resolve(
-				module.callMain([
-					...environmentArgs,
-					'-v=0',
-					'--heap-size=1048576',
-					`--dir=${cwd}`,
-					'-g=wasm-messageport:1',
-					'/workspace/program.wasm',
-					...args
-				])
-			).catch((error) =>
+			void Promise.resolve(module.callMain(argv)).catch((error) =>
 				rejectTarget(error instanceof Error ? error : new Error('WAMR main failed'))
 			);
 			await lifecycle;
@@ -266,7 +284,7 @@ async function initialize(message: TargetWorkerInitializeMessage) {
 }
 
 export function handleTargetWorkerMessage(message: DebugWorkerInboundMessage) {
-	if (message.type === 'initialize-target') {
+	if (message.type === 'initialize-target' || message.type === 'initialize-target-private') {
 		if (activeGeneration) {
 			if (message.generation !== activeGeneration) {
 				postWorkerError(
@@ -285,7 +303,9 @@ export function handleTargetWorkerMessage(message: DebugWorkerInboundMessage) {
 		return;
 	}
 	if (!activeGeneration || message.generation !== activeGeneration) return;
+	if (message.type === 'interrupt-target') privateTarget?.interrupt();
 	if (message.type === 'dispose') {
+		privateTarget?.close();
 		disposed = true;
 		revokeActiveTargetAssets();
 		closeActiveTargetTransports();

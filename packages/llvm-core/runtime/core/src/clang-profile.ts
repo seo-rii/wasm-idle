@@ -177,7 +177,7 @@ function resolveCStandardArg(version?: string) {
 }
 
 export function resolveClangLanguageArgs(
-	language: ClangSourceLanguage,
+	language: ClangSourceLanguage | 'OBJCXX',
 	options: { cppVersion?: string; cVersion?: string }
 ) {
 	if (language === 'C') {
@@ -194,7 +194,7 @@ export function resolveClangLanguageArgs(
 	}
 
 	return {
-		languageArg: 'c++',
+		languageArg: language === 'OBJCXX' ? 'objective-c++' : 'c++',
 		standardArg: resolveCppStandardArg(options.cppVersion)
 	};
 }

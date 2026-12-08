@@ -28,9 +28,17 @@ import {
 	RUBY_RUNTIME_WASM_STORAGE_PATH
 } from '@wasm-idle/core';
 // Collection precedes the browser build that creates the SDK output.
-import { WASM_LEAN4_PROFILE } from '../../packages/lsp/src/bundledLean4Runtime';
+import { WASM_LEAN4_PROFILE } from '../../packages/llvm-core/runtime/lean4/src/profile';
 import { WASM_RUST_EXECUTABLE_GRAPH_PROFILE } from '$lib/playground/wasmRustVersion';
 import { JAVA_LANGUAGE_SERVER_ASSETS } from '../../packages/lsp/src/java/assets';
+
+const lean4PrivateAssets = Object.entries({
+	...WASM_LEAN4_PROFILE.assets,
+	...WASM_LEAN4_PROFILE.cooperative.assets
+}).map(([key, receipt]) => ({
+	path: '/wasm-lean4/' + ('path' in receipt ? receipt.path : key),
+	sha256: receipt.sha256
+}));
 
 interface LspBrowserCase {
 	language: string;
@@ -111,6 +119,7 @@ interface MonacoTestGlobal {
 
 const diagnosticSelector = '.squiggly-error, .squiggly-warning, .squiggly-info';
 const browserTimeoutMs = Number(process.env.WASM_IDLE_LSP_BROWSER_TIMEOUT_MS || '180000');
+const isolated = process.env.WASM_IDLE_LSP_BROWSER_ISOLATED !== '0';
 const suiteTimeoutMs = Number(process.env.WASM_IDLE_LSP_BROWSER_SUITE_TIMEOUT_MS || '1800000');
 const rustExecutableGraphModules = Object.entries(WASM_RUST_EXECUTABLE_GRAPH_PROFILE.modules);
 const rustExecutableStoragePathnames = rustExecutableGraphModules.map(
@@ -224,17 +233,12 @@ const lspBrowserCases: LspBrowserCase[] = [
 		errorLine: 1,
 		timeoutMs: 240000,
 		assertNoPreEnableRequests: ['/wasm-lean4/'],
-		expectedResponses: ['/wasm-lean4/lean.mjs?', '/wasm-lean4/lean.wasm.gz.bin?'],
-		expectedRequestPathnames: Object.keys(WASM_LEAN4_PROFILE.assets).map(
-			(name) => '/wasm-lean4/' + name
-		),
+		expectedResponses: ['/wasm-lean4/lean-jspi.mjs?', '/wasm-lean4/lean-jspi.wasm.gz.bin?'],
+		expectedRequestPathnames: lean4PrivateAssets.map((asset) => asset.path),
 		requestPathMarker: '/wasm-lean4/',
 		requireSha256RequestPins: true,
 		expectedRequestSha256Pins: Object.fromEntries(
-			Object.entries(WASM_LEAN4_PROFILE.assets).map(([name, receipt]) => [
-				'/wasm-lean4/' + name,
-				receipt.sha256
-			])
+			lean4PrivateAssets.map((asset) => [asset.path, asset.sha256])
 		)
 	},
 	{
@@ -286,6 +290,18 @@ const lspBrowserCases: LspBrowserCase[] = [
 			'#import <Foundation/Foundation.h>\nint main(void) {\n    NSString *value = @"hello";\n    return [value length] == 5 ? 0 : 1;\n}\n',
 		errorLine: 4,
 		aliases: ['objective-c', 'objectivec', 'objc'],
+		statusKey: 'clangd',
+		timeoutMs: 240_000
+	},
+	{
+		language: 'OBJECTIVECXX',
+		label: 'Objective-C++',
+		fileName: 'main.mm',
+		source: '#import <Foundation/Foundation.h>\nint main() {\n    NSString *value = 42;\n    return [value length];\n}\n',
+		validSource:
+			'#import <Foundation/Foundation.h>\n#include <array>\nint main() {\n    std::array<NSString *, 1> values = {@"hello"};\n    return [values[0] length] == 5 ? 0 : 1;\n}\n',
+		errorLine: 3,
+		aliases: ['objective-c++', 'objc++'],
 		statusKey: 'clangd',
 		timeoutMs: 240_000
 	},
@@ -407,6 +423,9 @@ const lspBrowserCases: LspBrowserCase[] = [
 		label: 'Rust',
 		fileName: 'main.rs',
 		source: 'fn main() {\n    let n: i32 = "nope";\n    println!("{n}");\n}\n',
+		validSource: 'fn main() {\n    let n: i32 = 3;\n    println!("{n}");\n}\n',
+		errorLine: 2,
+		timeoutMs: 240_000,
 		aliases: ['rs'],
 		expectedRequestPathnames: rustExecutableStoragePathnames,
 		forbiddenRequestPathnames: rustExecutableForbiddenPathnames,
@@ -780,6 +799,7 @@ const lspBrowserMatrixGroups = {
 	'runtime-extra': [
 		'V',
 		'OBJC',
+		'OBJECTIVECXX',
 		'D',
 		'ELIXIR',
 		'ERLANG',
@@ -1045,6 +1065,13 @@ async function waitForPreparedPage(page: Page, browserUrl: string) {
 						violation.blockedUri === 'eval' && violation.disposition === 'enforce'
 				)
 			).toBe(true);
+		}
+		if (!isolated) {
+			expect(
+				await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
+			).toEqual([false, 'undefined']);
+			await waitForEditorWorkspace(page);
+			return;
 		}
 		const ready = await page
 			.evaluate(
@@ -1503,7 +1530,7 @@ async function checkCppEditorFeatures(page: Page) {
 }
 
 async function checkClangLanguageSwitches(page: Page) {
-	for (const language of ['C', 'CPP', 'OBJC']) {
+	for (const language of ['C', 'CPP', 'OBJC', 'OBJECTIVECXX']) {
 		const testCase = lspBrowserCases.find((entry) => entry.language === language)!;
 		await selectLanguage(page, testCase);
 		await enableLsp(page);
@@ -1589,7 +1616,7 @@ async function pinnedContainerWorkerUrls(browserUrl: string): Promise<Set<string
 	if (!/^[a-f0-9]{64}$/u.test(release.hostHash))
 		throw new Error('Invalid fixed Container host identity');
 	const host = new URL(`container-app/host/${release.hostHash}/`, browserUrl);
-	return new Set(
+	const workers = new Set(
 		(['sdkWorkerUrl', 'liveWorkerUrl', 'clangWorkerUrl'] as const).map((key) => {
 			const url = new URL(release.config[key], host);
 			if (url.origin !== host.origin || !url.href.startsWith(host.href))
@@ -1597,6 +1624,8 @@ async function pinnedContainerWorkerUrls(browserUrl: string): Promise<Set<string
 			return url.href;
 		})
 	);
+	workers.add(new URL(`wasix-shell-thread-${release.hostHash}.mjs`, browserUrl).href);
+	return workers;
 }
 
 async function runLspCase(
@@ -1800,9 +1829,13 @@ async function runLspCase(
 			)
 		).toBe(false);
 		await replaceEditorSource(page, testCase.validSource);
-		if (lspStatusKeyFor(testCase) === 'clangd')
-			await waitForClangdDiagnosticsForCurrentVersion(page);
-		else
+		if (lspStatusKeyFor(testCase) === 'clangd') {
+			// Restoring the standard-library and SIMD includes also rebuilds the preamble.
+			await waitForClangdDiagnosticsForCurrentVersion(
+				page,
+				testCase.timeoutMs ?? browserTimeoutMs
+			);
+		} else
 			await page.waitForFunction(
 				() => {
 					const api = (globalThis as typeof globalThis & MonacoTestGlobal)
@@ -2210,18 +2243,21 @@ describe('Monaco LSP browser integration', () => {
 	it('recognizes only exact same-origin release-pinned Container background workers', async () => {
 		const root = 'https://preview.example/wasm-idle/';
 		const workers = await pinnedContainerWorkerUrls(root);
-		expect(workers.size).toBe(3);
+		const sdkWorker = [...workers].find((url) => url.endsWith('/sdk/worker.mjs'));
+		const hash = sdkWorker?.match(/\/host\/([a-f0-9]{64})\/sdk\/worker\.mjs$/u)?.[1];
+		if (!hash) throw new Error('Missing release-pinned SDK worker');
+		expect(workers).toEqual(
+			new Set([
+				new URL(`container-app/host/${hash}/sdk/worker.mjs`, root).href,
+				new URL(`container-app/host/${hash}/live-worker.mjs`, root).href,
+				new URL(`container-app/host/${hash}/clang-worker.mjs`, root).href,
+				new URL(`wasix-shell-thread-${hash}.mjs`, root).href
+			])
+		);
 		for (const worker of workers) {
-			const url = new URL(worker);
-			expect(url.origin).toBe(new URL(root).origin);
-			expect(url.pathname).toMatch(
-				/^\/wasm-idle\/container-app\/host\/[a-f0-9]{64}\/(?:sdk\/worker|live-worker|clang-worker)\.mjs$/u
-			);
 			expect(workers.has(worker.replace('preview.example', 'other.example'))).toBe(false);
 			expect(workers.has(`${worker}?untrusted=1`)).toBe(false);
-			expect(
-				workers.has(worker.replace(/\/host\/[^/]+\//u, `/host/${'0'.repeat(64)}/`))
-			).toBe(false);
+			expect(workers.has(worker.replace(hash, '0'.repeat(64)))).toBe(false);
 		}
 		const host = new URL('.', [...workers][0]);
 		expect(workers.has(new URL('untrusted-worker.mjs', host).href)).toBe(false);
@@ -2231,18 +2267,18 @@ describe('Monaco LSP browser integration', () => {
 	});
 
 	it('binds the Rust case to all inert executable graph deliveries', () => {
-		expect(rustExecutableGraphModules).toHaveLength(47);
-		for (const modulePath of ['runtime-asset-cache.js', 'runtime-asset-cache-service.js']) {
+		expect(rustExecutableGraphModules).toHaveLength(48);
+		for (const modulePath of ['runtime-asset-cache.js', 'runtime-asset-cache-service.js', 'cooperative-rustc.js']) {
 			expect(WASM_RUST_EXECUTABLE_GRAPH_PROFILE.modules).toHaveProperty([modulePath]);
 			expect(rustExecutableStoragePathnames).toContain(`/wasm-rust/${modulePath}.bin`);
 		}
-		expect(rustExecutableStoragePathnames).toHaveLength(47);
-		expect(new Set(rustExecutableStoragePathnames).size).toBe(47);
+		expect(rustExecutableStoragePathnames).toHaveLength(48);
+		expect(new Set(rustExecutableStoragePathnames).size).toBe(48);
 		expect(rustExecutableStoragePathnames.every((pathname) => pathname.endsWith('.bin'))).toBe(
 			true
 		);
-		expect(rustExecutableForbiddenPathnames).toHaveLength(94);
-		expect(Object.keys(rustExecutableStoragePins)).toHaveLength(47);
+		expect(rustExecutableForbiddenPathnames).toHaveLength(96);
+		expect(Object.keys(rustExecutableStoragePins)).toHaveLength(48);
 	});
 
 	it('pins Java language-server deliveries separately from Java execution', () => {
@@ -2306,6 +2342,7 @@ describe('Monaco LSP browser integration', () => {
 			expect(selectedCases().map((testCase) => testCase.language)).toEqual([
 				'V',
 				'OBJC',
+				'OBJECTIVECXX',
 				'D',
 				'ELIXIR',
 				'ERLANG',
@@ -2452,9 +2489,10 @@ describe('Monaco LSP browser integration', () => {
 								? {
 										origin: new URL(configuredBrowserUrl).origin,
 										basePath: new URL(configuredBrowserUrl).pathname,
+										isolated,
 										serverMode
 									}
-								: { origin: 'http://localhost:4593', serverMode }
+								: { origin: 'http://127.0.0.1:4593', serverMode, isolated }
 						);
 				const browser = await chromium.launch({
 					headless: true,
@@ -2462,7 +2500,14 @@ describe('Monaco LSP browser integration', () => {
 						process.env.WASM_IDLE_CHROMIUM_EXECUTABLE || ''
 					)
 				});
-				const context = await browser.newContext();
+				const directWorkers =
+					!isolated &&
+					cases.every(
+						(entry) =>
+							lspStatusKeyFor(entry) === 'clangd' ||
+							['ELIXIR', 'ERLANG', 'LEAN4', 'RUST'].includes(entry.language)
+					);
+				const context = await browser.newContext({ serviceWorkers: directWorkers ? 'block' : 'allow' });
 				await prepareBrowserContext(context, previewServer.browserUrl);
 
 				try {

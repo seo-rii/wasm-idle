@@ -94,6 +94,7 @@ const ERLANG_HOVER: Record<string, string> = {
 
 const defaultRunDiagnostics: RunBeamDiagnostics = (request) =>
 	runRuntimeWorkerDiagnostics({
+		workerType: 'module',
 		workerUrl: request.workerUrl,
 		timeoutMessage: `${request.language === 'erlang' ? 'Erlang' : 'Elixir'} diagnostics timed out`,
 		message: {

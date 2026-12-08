@@ -34,15 +34,23 @@ it(
 			route.fulfill({
 				status: 200,
 				contentType: 'text/html',
-				headers: {
-					'Cross-Origin-Opener-Policy': 'same-origin',
-					'Cross-Origin-Embedder-Policy': 'require-corp'
-				},
+				headers:
+					process.env.WASM_IDLE_LLDB_BROWSER_ISOLATED === '1'
+						? {
+								'Cross-Origin-Opener-Policy': 'same-origin',
+								'Cross-Origin-Embedder-Policy': 'require-corp'
+							}
+						: {},
 				body: '<!doctype html><title>Rust LLDB entry regression</title>'
 			})
 		);
 		try {
 			await page.goto(probeUrl);
+			if (process.env.WASM_IDLE_LLDB_BROWSER_ISOLATED !== '1') {
+				expect(
+					await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
+				).toEqual([false, 'undefined']);
+			}
 			const result = await page.evaluate(
 				async ({ browserUrl, source }) => {
 					const moduleUrl = new URL('src/lib/playground/rust.ts', browserUrl).href;

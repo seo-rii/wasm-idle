@@ -86,17 +86,8 @@ export function prepareClangdWorkspace(files?: readonly ClangdWorkspaceFile[]) {
 	for (const { path, content } of validateWorkspaceFiles<ClangdWorkspaceFile>(files, limits)) {
 		if (typeof content !== 'string')
 			throw new TypeError('Clangd workspace files must contain text');
-		// The language server and compiler share a managed compile profile.
-		if (
-			path
-				.split('/')
-				.some(
-					(part) =>
-						part === '.clangd' ||
-						part === 'compile_commands.json' ||
-						part === 'compile_flags.txt'
-				)
-		)
+		// The language server owns .clangd and its default compile flags.
+		if (path.split('/').some((part) => part === '.clangd' || part === 'compile_flags.txt'))
 			continue;
 		registry.register(path);
 		sources.push({ path, content });

@@ -1,7 +1,11 @@
-import { Fd, Inode, PreopenDirectory, WASI, wasi } from '@bjorn3/browser_wasi_shim';
+import { Fd, Inode, PreopenDirectory, WASI, WASIProcExit, wasi } from '@bjorn3/browser_wasi_shim';
 
 import { resolveVersionedAssetUrl } from './asset-url.js';
-import { BufferedExecutionInput, toStandaloneBytes } from './browser-stdin.js';
+import {
+	BufferedExecutionInput,
+	toStandaloneBytes,
+	type BrowserExecutionStdinReader
+} from './browser-stdin.js';
 import {
 	createPreview2ImportObject,
 	transpilePreview2Component
@@ -17,9 +21,12 @@ export interface BrowserExecutionResult {
 export interface BrowserExecutionOptions {
 	args?: string[];
 	env?: Record<string, string>;
-	stdin?: () => string | Uint8Array | ArrayBuffer | null;
+	/** A Promise can supply interactive input on JSPI-capable engines. null signals EOF. */
+	stdin?: BrowserExecutionStdinReader;
 	stdout?: (chunk: string) => void;
 	stderr?: (chunk: string) => void;
+	/** A WASIp1 debugger can suspend after observing a trace record on stderr. */
+	afterStderrWrite?: () => void | Promise<void>;
 	assetDeliveryBudget?: RuntimeAssetDeliveryBudgetDescriptor;
 }
 
@@ -99,14 +106,21 @@ function trimExecutionComponents() {
 async function transpileExecutionComponent(
 	bytes: Uint8Array<ArrayBuffer>,
 	runtimeBaseUrl: string,
-	deliveryBudget?: RuntimeAssetDeliveryBudgetDescriptor
+	deliveryBudget: RuntimeAssetDeliveryBudgetDescriptor | undefined,
+	asynchronousStdin: boolean
 ) {
 	const transpile = () =>
-		transpilePreview2Component(bytes, runtimeBaseUrl, 'wasm-rust-component', deliveryBudget);
+		transpilePreview2Component(
+			bytes,
+			runtimeBaseUrl,
+			'wasm-rust-component',
+			deliveryBudget,
+			asynchronousStdin
+		);
 	if (!globalThis.crypto?.subtle || bytes.byteLength > MAX_EXECUTION_COMPONENT_BYTES)
 		return transpile();
 	const generation = executionCacheGeneration;
-	const key = `${runtimeBaseUrl}\0${await executionContentHash(bytes)}`;
+	const key = `${runtimeBaseUrl}\0${asynchronousStdin}\0${await executionContentHash(bytes)}`;
 	if (generation !== executionCacheGeneration) return transpile();
 	let entry = executionComponents.get(key);
 	if (entry) {
@@ -191,7 +205,10 @@ class StdinFd extends Fd {
 	ino = Inode.issue_ino();
 	private readonly source: BufferedExecutionInput;
 
-	constructor(source: BufferedExecutionInput) {
+	constructor(
+		source: BufferedExecutionInput,
+		private readonly prefilled: boolean
+	) {
 		super();
 		this.source = source;
 	}
@@ -215,8 +232,19 @@ class StdinFd extends Fd {
 	fd_read(size: number) {
 		return {
 			ret: wasi.ERRNO_SUCCESS,
-			data: this.source.read(size)
+			data: this.prefilled ? this.source.readBuffered(size) : this.source.read(size)
 		};
+	}
+}
+
+// JSPI types are absent from some supported versions of the DOM library.
+function getJspi() {
+	const wasm = WebAssembly as typeof WebAssembly & {
+		Suspending?: new (fn: (...args: number[]) => unknown) => WebAssembly.ImportValue;
+		promising?: (fn: () => unknown) => () => Promise<unknown>;
+	};
+	if (typeof wasm.Suspending === 'function' && typeof wasm.promising === 'function') {
+		return { Suspending: wasm.Suspending, promising: wasm.promising };
 	}
 }
 
@@ -226,25 +254,56 @@ async function runPreview1WasiModule(
 ) {
 	const bytes = toStandaloneBytes(wasmArtifact);
 	const stdin = new BufferedExecutionInput(options.stdin);
+	const jspi = (options.stdin || options.afterStderrWrite) && getJspi();
+	const stdinFd = new StdinFd(stdin, Boolean(jspi));
 	const stdout = new CaptureFd(options.stdout);
 	const stderr = new CaptureFd(options.stderr);
 	const wasiInstance = new WASI(
 		['main.wasm', ...(options.args || [])],
 		Object.entries(options.env || {}).map(([key, value]) => `${key}=${value}`),
-		[new StdinFd(stdin), stdout, stderr, new PreopenDirectory('/tmp', new Map())]
+		[stdinFd, stdout, stderr, new PreopenDirectory('/tmp', new Map())]
 	);
 	const module = await compileExecutionModule(bytes);
-	const instance = await WebAssembly.instantiate(module, {
-		wasi_snapshot_preview1: wasiInstance.wasiImport
-	});
-	const exitCode = wasiInstance.start(
-		instance as unknown as {
-			exports: {
-				memory: WebAssembly.Memory;
-				_start: () => unknown;
-			};
+	const imports: WebAssembly.ModuleImports = { ...wasiInstance.wasiImport };
+	if (jspi) {
+		const fdRead = wasiInstance.wasiImport.fd_read!;
+		imports.fd_read = new jspi.Suspending((fd, iovs, count, nread) => {
+			const read = () => fdRead(fd, iovs, count, nread);
+			if (wasiInstance.fds[fd] !== stdinFd) return read();
+			const view = new DataView(wasiInstance.inst.exports.memory.buffer);
+			if (!wasi.Iovec.read_bytes_array(view, iovs, count).some((iov) => iov.buf_len > 0)) {
+				return read();
+			}
+			// A terminal read consumes at most one available chunk across all iovecs.
+			const ready = stdin.fill(true);
+			return ready ? ready.then(read) : read();
+		});
+	}
+	if (jspi && options.afterStderrWrite) {
+		const checkpoint = options.afterStderrWrite;
+		const fdWrite = wasiInstance.wasiImport.fd_write!;
+		imports.fd_write = new jspi.Suspending((fd, iovs, count, nwritten) => {
+			const result = fdWrite(fd, iovs, count, nwritten);
+			if (result !== wasi.ERRNO_SUCCESS || wasiInstance.fds[fd] !== stderr) return result;
+			const pause = checkpoint();
+			return pause ? pause.then(() => result) : result;
+		});
+	}
+
+	const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: imports });
+	const guest = instance as unknown as Parameters<WASI['start']>[0];
+	let exitCode = 0;
+	if (jspi) {
+		wasiInstance.inst = guest;
+		try {
+			await jspi.promising(guest.exports._start)();
+		} catch (error) {
+			if (!(error instanceof WASIProcExit)) throw error;
+			exitCode = error.code;
 		}
-	);
+	} else {
+		exitCode = wasiInstance.start(guest);
+	}
 	return {
 		exitCode,
 		stdout: stdout.getText(),
@@ -260,12 +319,14 @@ async function runPreview2Component(
 	const generation = executionCacheGeneration;
 	const bytes = toStandaloneBytes(componentBytes);
 	const stdin = new BufferedExecutionInput(options.stdin);
+	const asynchronousStdin = Boolean(options.stdin && getJspi());
 	const stdout = new CaptureFd(options.stdout);
 	const stderr = new CaptureFd(options.stderr);
 	const transpiled = await transpileExecutionComponent(
 		bytes,
 		runtimeBaseUrl,
-		options.assetDeliveryBudget
+		options.assetDeliveryBudget,
+		asynchronousStdin
 	);
 	const entryName = Array.from(transpiled.files.keys()).find((name) => name.endsWith('.js'));
 	if (!entryName) {
@@ -285,7 +346,14 @@ async function runPreview2Component(
 		...(options.env ? { env: options.env } : {}),
 		stdin: {
 			blockingRead(length: number) {
-				return stdin.read(length);
+				if (length === 0) return new Uint8Array(0);
+				const take = () => {
+					const bytes = stdin.readBuffered(length);
+					if (bytes.byteLength === 0) throw { tag: 'closed' };
+					return bytes;
+				};
+				const ready = stdin.fill(asynchronousStdin);
+				return ready ? ready.then(take) : take();
 			}
 		},
 		stdout: (chunk) => stdout.append(chunk),

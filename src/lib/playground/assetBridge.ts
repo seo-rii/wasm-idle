@@ -1343,6 +1343,49 @@ export class WorkerAssetBridge {
 		if (!response.ok) {
 			const error = new Error(`Failed to load ${asset}: ${response.status}`);
 			cancelResponseBody(response, error);
+			if (
+				response.status === 404 &&
+				this.runtime === 'java' &&
+				url === asset &&
+				!context.config.loader &&
+				(asset === 'compiler.wasm' || asset === 'runtime-classlib-teavm.bin')
+			) {
+				const expected = context.config.integrity?.[asset];
+				const compressed = asset + '.gz';
+				const physical = await loadRuntimeAssetLockEntry(new URL(compressed, requestUrl), {
+					assetRoot: context.config.baseUrl,
+					assetPrefix: 'teavm',
+					signal
+				});
+				if (
+					typeof expected === 'object' &&
+					expected.bytes !== undefined &&
+					physical?.uncompressedSha256 === expected.sha256 &&
+					physical.uncompressedBytes === expected.bytes
+				) {
+					const delivery = await this.fetchAssetFromNetwork(
+						context,
+						compressed,
+						asset,
+						signal,
+						maxAssetBytes
+					);
+					// The class library is itself a gzip archive. A decoded HTTP body
+					// therefore retains gzip magic; use its pinned length and hash.
+					const decoded = delivery.bytes.length === expected.bytes;
+					await verifyRuntimeAssetIntegrity({
+						asset: compressed,
+						bytes: delivery.bytes,
+						expected: decoded
+							? { bytes: expected.bytes, sha256: expected.sha256 }
+							: { bytes: physical.bytes, sha256: physical.sha256 }
+					});
+					const bytes = decoded
+						? delivery.bytes
+						: await decompressGzip(delivery.bytes, compressed, expected.bytes, signal);
+					return { bytes, mimeType: physical.mediaType, transferOwnership: true };
+				}
+			}
 			throw error;
 		}
 		const originalContentLength = response.headers.get('x-wasm-idle-original-content-length');

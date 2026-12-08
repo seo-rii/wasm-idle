@@ -1,3 +1,4 @@
+import { runPrivateLldb } from './private-lldb.js';
 import type { DebugWorkerInboundMessage, LldbWorkerInitializeMessage } from '../types.js';
 import {
 	createByteOutput,
@@ -14,6 +15,7 @@ import {
 
 let activeGeneration: string | undefined;
 let disposed = false;
+let privateSession: AbortController | undefined;
 let finishActiveLifecycle: (() => void) | undefined;
 let revokeActiveAssetUrls: (() => void) | undefined;
 
@@ -169,7 +171,7 @@ async function initialize(message: LldbWorkerInitializeMessage) {
 }
 
 export function handleLldbWorkerMessage(message: DebugWorkerInboundMessage) {
-	if (message.type === 'initialize-lldb') {
+	if (message.type === 'initialize-lldb' || message.type === 'initialize-lldb-private') {
 		if (activeGeneration) {
 			if (message.generation !== activeGeneration) {
 				postWorkerError(
@@ -180,7 +182,17 @@ export function handleLldbWorkerMessage(message: DebugWorkerInboundMessage) {
 			}
 			return;
 		}
-		void initialize(message).catch((error) => {
+		let start: Promise<void>;
+		if (message.type === 'initialize-lldb-private') {
+			validateDebugSessionGeneration(message.generation);
+			activeGeneration = message.generation;
+			privateSession = new AbortController();
+			start = runPrivateLldb(message, privateSession.signal);
+		} else {
+			start = initialize(message);
+		}
+		void start.catch((error) => {
+			if (disposed) return;
 			closeActiveLldbTransports();
 			if (activeGeneration === message.generation) activeGeneration = undefined;
 			finishActiveLifecycle = undefined;
@@ -191,6 +203,7 @@ export function handleLldbWorkerMessage(message: DebugWorkerInboundMessage) {
 	if (!activeGeneration || message.generation !== activeGeneration) return;
 	if (message.type === 'dispose') {
 		disposed = true;
+		privateSession?.abort();
 		finishActiveLifecycle?.();
 		finishActiveLifecycle = undefined;
 		revokeActiveLldbAssets();

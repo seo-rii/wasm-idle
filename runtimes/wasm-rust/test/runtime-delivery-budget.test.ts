@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
 	assertRuntimeAssetDeliveryBudgetAvailable,
 	consumeRuntimeAssetDeliveryBytes,
+	createLocalRuntimeAssetDeliveryBudget,
 	createRuntimeAssetDeliveryBudget,
 	declareRuntimeAssetDeliveryExpectedBytes,
 	readRuntimeAssetDeliveryBudget,
@@ -38,6 +39,25 @@ describe('runtime asset delivery budget', () => {
 			remainingBytes: 128,
 			sequence: 0
 		});
+	});
+
+	it('meters the same private buffer throughout an ordinary-page activation', () => {
+		const budget = createLocalRuntimeAssetDeliveryBudget(8);
+		expect(budget.schemaVersion).toBe(2);
+		expect(budget.state).toBeInstanceOf(ArrayBuffer);
+		const snapshot = snapshotRuntimeAssetDeliveryBudget(budget);
+		consumeRuntimeAssetDeliveryBytes(snapshot, 6);
+		expect(readRuntimeAssetDeliveryBudget(budget).remainingBytes).toBe(2);
+		expect(() => consumeRuntimeAssetDeliveryBytes(snapshot, 4)).toThrow(/exceeds/);
+		expect(() => snapshotRuntimeAssetDeliveryBudget({ ...budget, schemaVersion: 1 })).toThrow(
+			/invalid/
+		);
+		expect(() =>
+			snapshotRuntimeAssetDeliveryBudget({
+				...createRuntimeAssetDeliveryBudget(8),
+				schemaVersion: 2
+			})
+		).toThrow(/invalid/);
 	});
 
 	it('rejects malformed descriptors and shared state', () => {

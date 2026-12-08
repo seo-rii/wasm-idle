@@ -81,9 +81,11 @@ the previous lock for rollback.
 
 ## Browser profiles and policy
 
-Batch commands use ordinary dedicated module Workers and prebuffered stdin. They do not require
-SharedArrayBuffer. OPFS persistence additionally requires a secure context, IndexedDB, Web
-Crypto and Web Locks; loopback is used for local tests. A second writer fails explicitly.
+Batch commands use dedicated module Workers and prebuffered stdin. For live WASI I/O
+on an ordinary page, serve the wasm-idle service worker within the page's scope.
+The isolated profile uses shared memory. OPFS persistence additionally requires a secure
+context, IndexedDB, Web Crypto and Web Locks. Local tests use loopback.
+A second writer fails explicitly.
 
 The browser smoke serves a same-origin module graph and uses this policy, adding the SHA-256
 hash of its inline import map to `script-src`:

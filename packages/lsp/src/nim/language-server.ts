@@ -1,5 +1,6 @@
 import type { NotificationMessage } from 'vscode-jsonrpc';
-import { SharedByteQueue, createSharedByteQueue } from '@wasm-idle/llvm-core/debug';
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { createLspInput } from '../stdio-input.js';
 import { Emitter, ReadableStreamMessageReader, WriteableStreamMessageWriter } from '../jsonrpc.js';
 import { waitForLanguageServerStartup } from '../lifecycle.js';
 import {
@@ -14,6 +15,24 @@ import type {
 
 export interface NimLanguageServerOptions extends EditorLanguageServerRuntimeOptions {
 	onStatus?: (status: LanguageServerStatus) => void;
+}
+
+function createNimInputStream() {
+	const pipe = new TransformStream<Uint8Array, Uint8Array>();
+	const writer = pipe.writable.getWriter();
+	return {
+		descriptor: { stream: pipe.readable },
+		write: (bytes: Uint8Array, signal?: AbortSignal) => {
+			signal?.throwIfAborted();
+			return writer.write(bytes);
+		},
+		end: () => {
+			void writer.close().catch(() => {});
+		},
+		close: () => {
+			void writer.abort().catch(() => {});
+		}
+	};
 }
 
 export async function getNimLanguageServer(
@@ -35,8 +54,6 @@ export async function getNimLanguageServer(
 		base.search
 	)
 		throw new Error('Nim LSP requires a plain HTTP(S) asset root');
-	if (typeof SharedArrayBuffer !== 'function')
-		throw new Error('Nim LSP requires cross-origin isolation and SharedArrayBuffer');
 	const supplied = config?.nim?.workspaceFiles || [];
 	if (supplied.length > 1000) throw new Error('Nim LSP workspace exceeds 1000 files');
 	let workspaceBytes = 0;
@@ -54,8 +71,7 @@ export async function getNimLanguageServer(
 		if (workspaceBytes > 16 * 1024 * 1024) throw new Error('Nim LSP workspace exceeds 16 MiB');
 		return { path: file.path, content: file.content };
 	});
-	const descriptor = createSharedByteQueue(64 * 1024);
-	const stdin = new SharedByteQueue(descriptor);
+	const stdin = supportsJspi() ? createNimInputStream() : await createLspInput(config);
 	const stdout = new Emitter<Uint8Array>();
 	const errors = new Emitter<Error>();
 	const closed = new Emitter<void>();
@@ -116,14 +132,21 @@ export async function getNimLanguageServer(
 					worker.addEventListener('error', (event) =>
 						failed(event.error || new Error(event.message))
 					);
-					worker.postMessage({
-						type: 'init',
-						options: { baseUrl: base.href, stdin: descriptor, workspaceFiles },
-						persistentAssets: {
-							persistentCache: config?.persistentCache,
-							assetRoot: rootUrl ? new URL(rootUrl, currentUrl).href : undefined
-						}
-					});
+					worker.postMessage(
+						{
+							type: 'init',
+							options: {
+								baseUrl: base.href,
+								stdin: stdin.descriptor,
+								workspaceFiles
+							},
+							persistentAssets: {
+								persistentCache: config?.persistentCache,
+								assetRoot: rootUrl ? new URL(rootUrl, currentUrl).href : undefined
+							}
+						},
+						'stream' in stdin.descriptor ? [stdin.descriptor.stream] : []
+					);
 				}),
 			{ signal: config?.signal, timeoutMs: config?.startupTimeoutMs }
 		);
@@ -142,7 +165,7 @@ export async function getNimLanguageServer(
 					typeof data === 'string' ? new TextEncoder().encode(data) : data,
 					controller.signal
 				),
-			end: () => stdin.close()
+			end: () => stdin.end()
 		});
 		if (config?.nim?.autoSave) {
 			const send = writer.write.bind(writer);

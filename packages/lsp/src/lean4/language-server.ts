@@ -115,8 +115,16 @@ export async function getLean4LanguageServer(
 							error: error.message
 						});
 					};
-				} else if (control.type === 'post') processes.get(id)?.postMessage(control.data);
-				else if (control.type === 'terminate') {
+				} else if (control.type === 'post') {
+					// These library bytes were cloned from the supervisor. Transfer that private
+					// copy to its destination to avoid another 277 MiB clone on each restart.
+					const transfer = new Set<ArrayBuffer>();
+					if (control.data?.privateMemory)
+						for (const bytes of Object.values(control.data.library ?? {}))
+							if (bytes instanceof Uint8Array && bytes.buffer instanceof ArrayBuffer)
+								transfer.add(bytes.buffer);
+					processes.get(id)?.postMessage(control.data, [...transfer]);
+				} else if (control.type === 'terminate') {
 					processes.get(id)?.terminate();
 					processes.delete(id);
 				}

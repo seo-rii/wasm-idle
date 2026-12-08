@@ -41,6 +41,15 @@ interface RustCompilerResult {
 	stderr?: string;
 }
 
+type RustAssetBudget =
+	| RuntimeAssetDeliveryBudgetDescriptor
+	| {
+			readonly schemaVersion: 2;
+			readonly maxBytes: number;
+			readonly state: ArrayBuffer;
+	  };
+type CreateBudget = (maxBytes: number) => RustAssetBudget;
+
 interface RustCompiler {
 	check: (request: {
 		assetCache?: RuntimeAssetCacheBackend;
@@ -50,7 +59,7 @@ interface RustCompiler {
 		targetTriple: RustLanguageServerTargetTriple;
 		extendedTimeout: boolean;
 		log: boolean;
-		assetDeliveryBudget: RuntimeAssetDeliveryBudgetDescriptor;
+		assetDeliveryBudget: RustAssetBudget;
 		onProgress?: (progress: {
 			stage?: string;
 			completed?: number;
@@ -66,6 +75,7 @@ interface RustCompiler {
 }
 
 interface RustCompilerModule {
+	createLocalRuntimeAssetDeliveryBudget?: CreateBudget;
 	createRustCompiler?: (options: {
 		dependencies: { runtimeProfile: RustLanguageServerRuntimeProfile };
 	}) => Promise<RustCompiler>;
@@ -176,7 +186,7 @@ const diagnosticFor = (diagnostic: RustCompilerDiagnostic): LspDiagnostic => {
 async function loadRustCompiler(
 	config: RustWorkerOptions,
 	importModule: (url: string) => Promise<RustCompilerModule>
-): Promise<RustCompiler> {
+): Promise<{ compiler: RustCompiler; createBudget: CreateBudget }> {
 	const compilerUrl = requireCanonicalBlobUrl(config.compilerUrl, 'Rust compiler URL');
 	const expectedNetworkModuleUrls = snapshotExpectedNetworkModuleUrls(
 		config.expectedNetworkModuleUrls
@@ -306,14 +316,20 @@ async function loadRustCompiler(
 	if (typeof compiler.check !== 'function') {
 		throw new Error('wasm-rust module must provide metadata-only compiler.check');
 	}
-	return compiler;
+	return {
+		compiler,
+		createBudget:
+			typeof SharedArrayBuffer === 'undefined' && module.createLocalRuntimeAssetDeliveryBudget
+				? module.createLocalRuntimeAssetDeliveryBudget
+				: createRuntimeAssetDeliveryBudget
+	};
 }
 
 export function createRustWorkerService(
 	importModule: (url: string) => Promise<RustCompilerModule> = (url) =>
 		import(/* @vite-ignore */ url) as Promise<RustCompilerModule>
 ): WorkerLanguageService {
-	let compiler: RustCompiler | null = null;
+	let loaded: Awaited<ReturnType<typeof loadRustCompiler>> | undefined;
 	let assetCache: RuntimeAssetCacheBackend | undefined;
 	let targetTriple: RustLanguageServerTargetTriple = 'wasm32-wasip1';
 	let edition = '2024';
@@ -338,16 +354,17 @@ export function createRustWorkerService(
 			targetTriple = config.targetTriple || targetTriple;
 			edition = config.edition || edition;
 			context.reportProgress('load-rust-compiler');
-			compiler = await loadRustCompiler(config, importModule);
+			loaded = await loadRustCompiler(config, importModule);
 			maxAssetDeliveryBytes = configuredAssetDeliveryBytes;
 		},
 		async diagnostics(document, context: LspDocumentContext) {
-			if (!compiler) return [];
+			if (!loaded) return [];
+			const { compiler, createBudget } = loaded;
 			if (!document.text.trim()) return [];
 			const key = `${targetTriple}\n${edition}\n${document.text}`;
 			if (key === lastKey) return lastDiagnostics;
 			context.reportProgress('rustc-diagnostics');
-			const assetDeliveryBudget = createRuntimeAssetDeliveryBudget(maxAssetDeliveryBytes);
+			const assetDeliveryBudget = createBudget(maxAssetDeliveryBytes);
 			const result = await compiler.check({
 				...(assetCache ? { assetCache } : {}),
 				code: document.text,

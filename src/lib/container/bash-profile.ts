@@ -11,6 +11,7 @@ import {
 	type HostCommandRecord,
 	type HostCommandRoute
 } from '@wasm-idle/container';
+import { waitForRuntimeAssetOperation } from '@wasm-idle/core';
 import { createClangAdapter } from '@wasm-idle/container/adapters/clang';
 import { createLiveClangAdapter } from '@wasm-idle/container/adapters/clang-live';
 import { createLiveWasiAdapter } from '@wasm-idle/container/adapters/wasi-live';
@@ -76,6 +77,8 @@ export interface BashProfileConfiguration {
 	assetURLs: readonly string[];
 	sdkUrl: string;
 	sdkWorkerUrl: string;
+	/** Optional host module that statically imports the pinned SDK and its pthread worker. */
+	sdkThreadEntryUrl?: string;
 	liveWorkerUrl: string;
 	clangWorkerUrl: string;
 	sdkAsset?: WasixAssetReference;
@@ -101,7 +104,8 @@ export interface BashProfileConfiguration {
 
 export interface BashProfileOptions {
 	config: BashProfileConfiguration;
-	sdk: WasixSdk;
+	/** The page resolves the optional SDK only when an interactive WASIX shell starts. */
+	sdk?: WasixSdk | (() => Promise<WasixSdk>);
 	/** The injecting host retains the lifetime of this persistence workspace. */
 	workspace?: ContainerOptions['workspace'];
 	fetch?: typeof globalThis.fetch;
@@ -226,7 +230,13 @@ export async function createBashProfile({
 		| (NonNullable<ContainerOptions['adapters']>[number] & { clearModuleCache?: () => void })
 		| undefined;
 	try {
-		workers = workerGroup ?? installWasixWorkerGroup({ maxWorkers: config.maxWorkers ?? 32 });
+		workers =
+			workerGroup ??
+			installWasixWorkerGroup({
+				maxWorkers: config.maxWorkers ?? 32,
+				// A compiler-only consumer leaves its realm's Worker constructor available on retry.
+				...(sdk ? {} : { scope: { Worker } })
+			});
 		compiler = (filesystem === 'live' ? createLiveClangAdapter : createClangAdapter)({
 			clangSha256: config.clangSha256,
 			linkerSha256: config.linkerSha256,
@@ -430,38 +440,45 @@ export async function createBashProfile({
 				return Promise.reject(
 					new Error('The dedicated Bash owner has already started or retired')
 				);
-			starting = createWasixShellSession({
-				container,
-				sdk,
-				workers,
-				assets: shellAssets,
-				sdkAsset: config.sdkAsset ?? { packageId: 'shell', assetId: 'sdk' },
-				shellAsset: config.shellAsset ?? { packageId: 'shell', assetId: 'bash' },
-				shellWasmSha256: config.bashWasmSha256,
-				sdkUrl: config.sdkUrl,
-				workerUrl: config.sdkWorkerUrl,
-				memory: config.memory,
-				routes,
-				mounts: options.mounts,
-				moduleDirectories: ['/workspace'],
-				timeoutMs: config.commandTimeoutMs,
-				args: options.args ?? ['--noprofile', '--norc'],
-				cwd: options.cwd ?? '/workspace',
-				columns: options.columns,
-				rows: options.rows,
-				env: {
-					PATH: `${BASH_BIN}:/usr/bin:/bin`,
-					HOME: '/workspace',
-					LANG: 'C.UTF-8',
-					...options.env
-				},
-				signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
-				prepareCommand,
-				onRecord
-			}).then((value) => {
-				session = value;
-				return value;
-			});
+			if (!sdk) throw new Error('WASIX shell SDK was not configured');
+			starting = (async () => {
+				const startupSignal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+				startupSignal.throwIfAborted();
+				const loaded =
+					typeof sdk === 'function'
+						? await waitForRuntimeAssetOperation(sdk(), startupSignal)
+						: sdk;
+				session = await createWasixShellSession({
+					container,
+					sdk: loaded,
+					workers,
+					assets: shellAssets,
+					sdkAsset: config.sdkAsset ?? { packageId: 'shell', assetId: 'sdk' },
+					shellAsset: config.shellAsset ?? { packageId: 'shell', assetId: 'bash' },
+					shellWasmSha256: config.bashWasmSha256,
+					sdkUrl: config.sdkUrl,
+					workerUrl: config.sdkWorkerUrl,
+					memory: config.memory,
+					routes,
+					mounts: options.mounts,
+					moduleDirectories: ['/workspace'],
+					timeoutMs: config.commandTimeoutMs,
+					args: options.args ?? ['--noprofile', '--norc'],
+					cwd: options.cwd ?? '/workspace',
+					columns: options.columns,
+					rows: options.rows,
+					env: {
+						PATH: `${BASH_BIN}:/usr/bin:/bin`,
+						HOME: '/workspace',
+						LANG: 'C.UTF-8',
+						...options.env
+					},
+					signal: startupSignal,
+					prepareCommand,
+					onRecord
+				});
+				return session;
+			})();
 			return starting;
 		},
 		dispose() {

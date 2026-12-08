@@ -3,6 +3,7 @@ const smalltalkProfile = {"profileId":"amber-0.32.0-requirejs-2.3.8-v1","assets"
 let smalltalkConsumed = false;
 
 function smalltalkInput(source, channel) {
+	if (channel?.reader) return channel.reader.readByte;
 	if (!channel) {
 		const bytes = new TextEncoder().encode(typeof source === 'string' ? source : '');
 		let offset = 0;

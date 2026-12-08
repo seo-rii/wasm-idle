@@ -26,8 +26,8 @@ export const WASM_PASCAL_RUNTIME_PROFILE = {
 export const WASM_PASCAL_RUNTIME_BUNDLE = Object.freeze({
 	profile: WASM_PASCAL_RUNTIME_PROFILE,
 	workerReceipt: {
-		bytes: 20695,
-		sha256: '438ecf7b8132ced1add0468713c3a56edc3f3b79ab532e4fc84557c204703f9e'
+		bytes: 20749,
+		sha256: 'f70fa139b2e4825c4d588f77f44c0009bbb29b797175fc37ddf1e9a9af609e00'
 	}
 });
 export const WASM_PASCAL_ASSET_VERSION = WASM_PASCAL_RUNTIME_PROFILE.manifestFingerprint;

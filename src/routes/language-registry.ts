@@ -67,6 +67,50 @@ export const playgroundLanguages: PlaygroundLanguage[] = [
 	...editorOnlyLanguageIds
 ];
 
+// Runtimes whose guest input can yield to a worker message without shared memory.
+export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
+	'BASH',
+	'NIM',
+	'GRAIN',
+	'C3',
+	'GO',
+	'RUBY',
+	'GOLFSCRIPT',
+	'LUA',
+	'FENNEL',
+	'JAVA',
+	'LEAN4',
+	'RUST',
+	'ELIXIR',
+	'ERLANG',
+	'D',
+	'COBOL',
+	'V',
+	'ZIG',
+	'C',
+	'CPP',
+	'OBJC',
+	'OBJECTIVECXX',
+	'TINYGO',
+	'PYTHON',
+	'HY',
+	'FORTRAN',
+	'WASM',
+	'WREN',
+	'SQUIRREL',
+	'BRAINFUCK',
+	'BEFUNGE93',
+	'WHITESPACE',
+	'MALBOLGE',
+	'UHMLANG',
+	'LOLCODE',
+	'APL',
+	'BC',
+	'SML',
+	'SED',
+	'UIUA'
+]);
+
 export const playgroundLanguageDescriptors: Readonly<
 	Record<PlaygroundLanguage, PlaygroundLanguageDescriptor>
 > = {
@@ -820,7 +864,10 @@ export function normalizeRequestedLanguage(value: string | null): PlaygroundLang
 }
 
 const compactSearchText = (text: string) =>
-	text.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}#+]/gu, '');
+	text
+		.normalize('NFC')
+		.toLowerCase()
+		.replace(/[^\p{L}\p{N}#+]/gu, '');
 
 /** Search the same names and aliases accepted by workspace URLs, including native labels. */
 export function searchPlaygroundLanguages(value: string) {

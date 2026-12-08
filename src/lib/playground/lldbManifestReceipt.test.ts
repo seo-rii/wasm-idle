@@ -19,6 +19,7 @@ vi.mock('@wasm-idle/llvm-core/debug', async (importOriginal) => ({
 }));
 
 import { loadVerifiedDebugRuntimeManifest } from './lldbManifest';
+import { PRIVATE_DEBUG_MANIFEST_RECEIPT } from './wasmDebugPrivateVersion';
 import { WASM_DEBUG_RUNTIME_PROFILE } from './wasmDebugVersion';
 
 const manifestUrl = 'https://example.com/wasm-debug/runtime-manifest.v2.json';
@@ -34,6 +35,14 @@ function responseFor(bytes: Uint8Array) {
 }
 
 describe('LLDB runtime manifest receipt', () => {
+	it('authenticates the shipped private debug manifest', async () => {
+		const bytes = await readFile(resolve('static/wasm-debug-private/runtime-manifest.v2.json'));
+		expect({
+			bytes: bytes.length,
+			sha256: createHash('sha256').update(bytes).digest('hex')
+		}).toEqual(PRIVATE_DEBUG_MANIFEST_RECEIPT);
+	});
+
 	it.skipIf(!existsSync(staticManifestPath))(
 		'matches the bundled profile receipt to the exact synced manifest bytes',
 		async () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import Memory from '../src/memory.js';
 
@@ -17,6 +17,19 @@ describe('Memory', () => {
 		expect(memory.read32(12)).toBe(0x76543210);
 		expect(memory.readStr(16, 4)).toBe('core');
 		expect(memory.read8(20)).toBe(0);
+	});
+
+	it('writes compiler arguments and bytes in a non-isolated worker', () => {
+		vi.stubGlobal('SharedArrayBuffer', undefined);
+		try {
+			const memory = new Memory(new WebAssembly.Memory({ initial: 1 }));
+			memory.writeStr(0, 'clang');
+			memory.write(6, Uint8Array.of(42));
+			expect(memory.readStr(0, 5)).toBe('clang');
+			expect(memory.read8(6)).toBe(42);
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it('refreshes its views after WebAssembly memory grows', () => {

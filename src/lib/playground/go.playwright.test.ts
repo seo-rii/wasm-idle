@@ -53,7 +53,8 @@ describe('wasm-idle Go browser playwright integration', () => {
 				const expectedGoTargets = Object.keys(runtimeManifest.targets) as Array<
 					'wasip1/wasm' | 'wasip2/wasm' | 'wasip3/wasm' | 'js/wasm'
 				>;
-				const previewServer = shouldReuseProvidedBrowserUrl(configuredBrowserUrl)
+				const useProvidedServer = shouldReuseProvidedBrowserUrl(configuredBrowserUrl);
+				const previewServer = useProvidedServer
 					? {
 							origin: new URL(configuredBrowserUrl).origin,
 							browserUrl: configuredBrowserUrl,
@@ -71,9 +72,10 @@ describe('wasm-idle Go browser playwright integration', () => {
 									? {
 											origin: new URL(configuredBrowserUrl).origin,
 											basePath: new URL(configuredBrowserUrl).pathname,
+											isolated: false,
 											serverMode
 										}
-									: { origin: 'http://127.0.0.1:4373', serverMode }
+									: { origin: 'http://127.0.0.1:4373', serverMode, isolated: false }
 							);
 						})();
 
@@ -90,8 +92,10 @@ describe('wasm-idle Go browser playwright integration', () => {
 							stdinMethod: 'keyboard'
 						});
 
-						expect(summary.activeState.crossOriginIsolated).toBe(true);
-						expect(summary.activeState.sharedArrayBuffer).toBe(true);
+						const isolated =
+							new URL(previewServer.browserUrl).searchParams.get('isolated') === '1';
+						if (!useProvidedServer || isolated) expect(summary.activeState.crossOriginIsolated).toBe(isolated);
+						expect(summary.activeState.sharedArrayBuffer).toBe(summary.activeState.crossOriginIsolated);
 						expect(summary.activeState.serviceWorkerControlled).toBe(true);
 						expect(summary.availableGoTargets).toEqual(expectedGoTargets);
 						expect(summary.selectedGoTarget).toBe(target);

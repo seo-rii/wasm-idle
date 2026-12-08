@@ -43,12 +43,10 @@ export interface BrowserRustCompileProgress {
 	delivery?: RuntimeAssetDeliveryBudgetSnapshot;
 }
 
-/** Structured-clone-safe Core capability used to meter one compiler asset activation. */
-export interface RuntimeAssetDeliveryBudgetDescriptor {
-	readonly schemaVersion: 1;
-	readonly maxBytes: number;
-	readonly state: SharedArrayBuffer;
-}
+/** Shared across workers with schema 1, or owned by the single delivery realm with schema 2. */
+export type RuntimeAssetDeliveryBudgetDescriptor =
+	| { readonly schemaVersion: 1; readonly maxBytes: number; readonly state: SharedArrayBuffer }
+	| { readonly schemaVersion: 2; readonly maxBytes: number; readonly state: ArrayBuffer };
 
 export interface RuntimeAssetDeliveryBudgetSnapshot {
 	readonly maxBytes: number;

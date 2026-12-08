@@ -9,14 +9,15 @@ import { Worker } from 'node:worker_threads';
 import { gunzipSync } from 'node:zlib';
 import { build } from 'esbuild';
 import { chromium } from 'playwright-core';
+import { createCoreSourceAliasMap } from '../../../scripts/core-source-aliases.mjs';
 import { addBrowserTestCookies } from '../../../scripts/browser-test-cookies.mjs';
 import { digest, loadClangBrowserInputs, FULL_SYSROOT_SHA256 } from './clang-browser-inputs.mjs';
 import { PROCESS_SYSROOT, PROCESS_SYSROOT_RECEIPT_SHA256 } from '../../../scripts/probe-container-shell-acceptance-lib.mjs';
 
 const args = process.argv.slice(2);
-assert(args.length === 5 && ['--node', '--browser'].includes(args[0]) && args[1] === '--config' && args[3] === '--output' && isAbsolute(args[2]) && isAbsolute(args[4]),
-  'Use --node|--browser --config PINNED_CONFIGURATION --output FRESH_ABSOLUTE_DIRECTORY');
-const browserMode = args[0] === '--browser', output = args[4];
+assert(args.length === 5 && ['--node', '--browser', '--browser-unisolated'].includes(args[0]) && args[1] === '--config' && args[3] === '--output' && isAbsolute(args[2]) && isAbsolute(args[4]),
+  'Use --node|--browser|--browser-unisolated --config PINNED_CONFIGURATION --output FRESH_ABSOLUTE_DIRECTORY');
+const ordinary = args[0] === '--browser-unisolated', browserMode = args[0] !== '--node', output = args[4];
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const configuration = JSON.parse(await readFile(args[2], 'utf8'));
 const inputs = await loadClangBrowserInputs({
@@ -42,7 +43,7 @@ const input = { clang: new Uint8Array(logical('clang')), linker: new Uint8Array(
   clangSha256: inputs.assets.clang.metadata.logical.sha256, linkerSha256: inputs.assets.lld.metadata.logical.sha256 };
 await mkdir(output, { mode: 0o700 });
 const sourceHashes = {}, evidence = {
-  schemaVersion: 1, passed: false, mode: browserMode ? 'isolated-chromium' : 'node-worker', profile: 'llvm-clang-tool-host-live-v1',
+  schemaVersion: 1, passed: false, mode: ordinary ? 'ordinary-chromium' : browserMode ? 'isolated-chromium' : 'node-worker', profile: 'llvm-clang-tool-host-live-v1',
   applicationCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
   node: process.version, platform: process.platform, arch: process.arch, sourceHashes,
   producerReceiptSha256: inputs.producerSha256, producerSmokeSha256: inputs.producerSmokeSha256,
@@ -57,12 +58,13 @@ try {
   }
   const bundles = await build({
     absWorkingDir: root, entryPoints: {
+      ...(ordinary ? { 'sync-worker-channel': resolve(root, 'packages/core/src/sync-worker-channel.ts') } : {}),
       harness: resolve(root, 'packages/container/test/fixtures/clang-live/fixture.mjs'),
       'clang-worker': resolve(root, 'packages/container/src/adapters/clang-live/worker.ts'),
       'wasi-worker': resolve(root, 'packages/container/src/adapters/wasi-live/worker.ts')
     }, outdir: resolve(output, 'bundle'), bundle: true, format: 'esm', platform: browserMode ? 'browser' : 'node', target: 'es2022',
     outExtension: { '.js': '.mjs' }, write: false,
-    alias: { '@wasm-idle/core': resolve(root, 'packages/core/src/index.ts'), '@wasm-idle/llvm-core/tool-host': resolve(root, 'packages/llvm-core/runtime/clang/src/tool-host.ts') },
+    alias: { ...createCoreSourceAliasMap(root), '@wasm-idle/llvm-core/tool-host': resolve(root, 'packages/llvm-core/runtime/clang/src/tool-host.ts') },
     plugins: [{ name: 'record-consumed-source', setup(builder) {
       builder.onLoad({ filter: /\.(?:ts|mjs|js)$/ }, async ({ path }) => {
         const bytes = await readFile(path); sourceHashes[relative(root, path)] = digest(bytes);
@@ -92,11 +94,22 @@ try {
     const csp = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'";
     evidence.csp = csp;
     const served = new Map(bundles.outputFiles.map(file => [`/${relative(resolve(output, 'bundle'), file.path)}`, { type: 'text/javascript', body: file.contents }]));
+    if (ordinary) {
+      const path = 'static/worker.js', body = await readFile(resolve(root, path));
+      sourceHashes[path] = digest(body);
+      served.set('/worker.js', { type: 'text/javascript', body });
+      served.set('/compressed-runtime-assets.v1.json', { type: 'application/json', body: JSON.stringify({ assets: [], sizes: {} }) });
+      served.set('/layered-runtime-assets.v1.json', { type: 'application/json', body: JSON.stringify({ schemaVersion: 1, assets: {}, layers: {} }) });
+    }
     served.set('/', { type: 'text/html', body: '<!doctype html><meta charset="utf-8"><title>Live LLVM fixture</title>' });
     for (const name of ['clang', 'linker', 'sysroot']) served.set(`/assets/${name}`, { type: name === 'sysroot' ? 'application/x-tar' : 'application/wasm', body: input[name] });
     server = createServer((request, response) => {
-      response.setHeader('Content-Security-Policy', csp); response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-      response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp'); response.setHeader('Cache-Control', 'no-store');
+      response.setHeader('Content-Security-Policy', csp);
+      if (!ordinary) {
+        response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+        response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+      }
+      response.setHeader('Cache-Control', 'no-store');
       response.setHeader('X-Content-Type-Options', 'nosniff');
       const file = served.get(new URL(request.url, 'http://localhost').pathname);
       if (!file) { response.writeHead(404).end(); return; }
@@ -111,10 +124,18 @@ try {
     const page = await context.newPage();
     page.on('pageerror', error => evidence.faults.push(error.message));
     page.on('console', message => { if (message.type() === 'error') evidence.faults.push(message.text()); });
-    context.on('request', request => { const url = new URL(request.url()); if (url.origin !== origin || !served.has(url.pathname)) evidence.faults.push(`Unexpected request: ${url.pathname}`); });
+    context.on('request', request => { const url = new URL(request.url()); if (url.origin !== origin || !(served.has(url.pathname) || (ordinary && url.pathname === '/__wasm_idle_io__'))) evidence.faults.push(`Unexpected request: ${url.pathname}`); });
     await page.goto(origin);
-    evidence.result = await page.evaluate(async ({ clangSha256, linkerSha256, sysrootSha256 }) => {
-      if (!crossOriginIsolated) throw new Error('Live compiler fixture requires isolation');
+    if (ordinary) {
+      await page.evaluate(async () => {
+        await navigator.serviceWorker.register('/worker.js');
+        await navigator.serviceWorker.ready;
+      });
+      await page.waitForFunction(async () => (await import('/sync-worker-channel.mjs')).syncChannelAvailable());
+    }
+    evidence.result = await page.evaluate(async ({ clangSha256, linkerSha256, sysrootSha256, ordinary }) => {
+      if (crossOriginIsolated === ordinary || (typeof SharedArrayBuffer === 'function') === ordinary)
+        throw new Error('Unexpected live compiler isolation profile');
       const input = { clangSha256, linkerSha256 };
       for (const [name, expected] of [['clang', clangSha256], ['linker', linkerSha256], ['sysroot', sysrootSha256]]) {
         const bytes = new Uint8Array(await (await fetch(`/assets/${name}`)).arrayBuffer());
@@ -123,14 +144,14 @@ try {
       }
       const { runLiveClangFixture } = await import('/harness.mjs');
       return runLiveClangFixture(input, name => new Worker(`/${name}.mjs`, { type: 'module' }));
-    }, { clangSha256: input.clangSha256, linkerSha256: input.linkerSha256, sysrootSha256: PROCESS_SYSROOT.sha256 });
+    }, { clangSha256: input.clangSha256, linkerSha256: input.linkerSha256, sysrootSha256: PROCESS_SYSROOT.sha256, ordinary });
     const session = await browser.newBrowserCDPSession();
     // Worker.terminate() is void in browsers; observe engine retirement before
     // closing the context, which would otherwise hide an owned worker leak.
     const retirementStarted = performance.now();
     do {
       const targets = await session.send('Target.getTargets');
-      evidence.workerTargetsAfterDispose = targets.targetInfos.filter(target => ['worker', 'shared_worker', 'service_worker'].includes(target.type));
+      evidence.workerTargetsAfterDispose = targets.targetInfos.filter(target => ['worker', 'shared_worker', 'service_worker'].includes(target.type) && !(ordinary && target.type === 'service_worker' && target.url === origin + '/worker.js'));
       if (!evidence.workerTargetsAfterDispose.length) break;
       await new Promise(resolve => setTimeout(resolve, 20));
     } while (performance.now() - retirementStarted < 10000);

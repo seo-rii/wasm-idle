@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	DEFAULT_GO_BROWSER_EXPECTED_OUTPUT,
 	hasGoExecutionPhaseCompleted,
+	initializeGoBrowserWorkspace,
 	isGoEditorStateReady,
 	waitForStableGoEditorSource
 } from '../../../scripts/go-browser-probe-lib.mjs';
@@ -151,9 +152,32 @@ describe('Go browser probe completion', () => {
 		expect(selectOption).toHaveBeenCalledWith('GO', { timeout: expect.any(Number) });
 	});
 
-	it('selects Go and waits for its editor source before running', async () => {
+	it.each(['GO', 'TINYGO'] as const)(
+		'restores the canonical Go starter for %s',
+		async (language) => {
+			const addInitScript = vi.fn();
+			await initializeGoBrowserWorkspace(
+				{ addInitScript } as unknown as Parameters<typeof initializeGoBrowserWorkspace>[0],
+				language
+			);
+			const [initialize, options] = addInitScript.mock.calls.at(-1)!;
+			initialize(options);
+			expect(
+				JSON.parse(localStorage.getItem('wasm-idle:example-workspace:v3') || 'null')
+			).toEqual({
+				version: 6,
+				language,
+				lspEnabled: false,
+				activePath: 'main.go',
+				files: [{ path: 'main.go', content: editorDefaults.go }]
+			});
+			localStorage.removeItem('wasm-idle:example-workspace:v3');
+		}
+	);
+
+	it('initializes the Go workspace and waits for its editor source before running', async () => {
 		const source = await readFile('scripts/go-browser-probe-lib.mjs', 'utf8');
-		const selectIndex = source.indexOf("page.locator('#language-select').selectOption('GO')");
+		const selectIndex = source.indexOf("await initializeGoBrowserWorkspace(context, 'GO')");
 		const editorReadyIndex = source.indexOf(
 			'await waitForStableGoEditorSource(page, editorReadyTimeoutMs)'
 		);
@@ -165,8 +189,6 @@ describe('Go browser probe completion', () => {
 		expect(selectIndex).toBeGreaterThan(-1);
 		expect(editorReadyIndex).toBeGreaterThan(selectIndex);
 		expect(runIndex).toBeGreaterThan(editorReadyIndex);
-		expect(source).toContain('await page.evaluate(() => localStorage.clear())');
-		expect(source).toContain('const editorReadyTimeoutMs = Math.min(runTimeoutMs, 30_000)');
 		expect(source).not.toMatch(/(?:locator|waitForSelector)\('select'/u);
 	});
 });

@@ -1,15 +1,27 @@
 import { prepareJavaStdinInjection, type PreparedJavaStdinInjection } from './javaStdin';
 
 /** Browser execution input is runtime data. Retain the snapshot API for standalone callers. */
-export function prepareJavaRuntimeStdinInjection(code: string): PreparedJavaStdinInjection {
-	const injection = prepareJavaStdinInjection(code, '', false);
+export function prepareJavaRuntimeStdinInjection(
+	code: string,
+	jspi = false,
+	sharedPackage?: string
+): PreparedJavaStdinInjection {
+	const injection = prepareJavaStdinInjection(
+		code,
+		'',
+		false,
+		sharedPackage ? `${sharedPackage}.WasmIdleStdin` : undefined
+	);
 	if (!injection.usesStdin || !injection.helperSourcePath) return injection;
 	const parts = injection.helperSourcePath.split('/');
 	const className = parts.pop()!.replace(/\.java$/, '');
-	const packageName = parts.join('.');
+	const packageName = sharedPackage ?? parts.join('.');
 	return {
 		...injection,
-		stdinCacheKey: 'host-chunks-v2-jso',
+		helperSourcePath: sharedPackage
+			? sharedPackage + '/' + className + '.java'
+			: injection.helperSourcePath,
+		stdinCacheKey: jspi ? 'host-chunks-v3-jspi' : 'host-chunks-v2-jso',
 		helperSource: `${packageName ? `package ${packageName};\n\n` : ''}import java.io.InputStream;
 import org.teavm.jso.JSObject;
 import org.teavm.jso.browser.Window;
@@ -18,7 +30,7 @@ import org.teavm.jso.core.JSMapLike;
 import org.teavm.jso.core.JSObjects;
 import org.teavm.jso.typedarrays.Int8Array;
 
-final class ${className} extends InputStream {
+${sharedPackage ? 'public ' : ''}final class ${className} extends InputStream {
     private static final ${className} INSTANCE = new ${className}();
     private byte[] chunk = new byte[0];
     private int position = 0;
@@ -26,13 +38,15 @@ final class ${className} extends InputStream {
 
     private ${className}() {}
 
-    static InputStream open() {
+    ${sharedPackage ? 'public ' : ''}static InputStream open() {
         return INSTANCE;
     }
 
     // Use classlib overlay methods: the pinned source compiler cannot compile @JSBody.
     // A host call obtains a block; copying its bytes keeps Java array ownership explicit.
+    ${jspi ? '@org.teavm.interop.Import(module="wasm_idle", name="waitStdin") private static native void waitStdin();' : ''}
     private static byte[] readFromHost() {
+        ${jspi ? 'waitStdin();' : ''}
         Window current = Window.current();
         if (current == null) return null;
         JSMapLike<JSObject> globals = current.cast();
@@ -110,12 +124,14 @@ export function createJavaStdinBridge(
 	let bytes = encoder.encode(initialInput);
 	let offset = 0;
 	let ended = false;
+	function supply(input: string | null) {
+		bytes = input === null ? new Uint8Array(0) : encoder.encode(input);
+		offset = 0;
+		ended = input === null;
+	}
 	function ensureBytes() {
 		while (offset === bytes.length && !ended) {
-			const input = explicit ? null : readInput();
-			bytes = input === null ? new Uint8Array(0) : encoder.encode(input);
-			offset = 0;
-			ended = input === null;
+			supply(explicit ? null : readInput());
 		}
 		return offset < bytes.length;
 	}
@@ -126,6 +142,9 @@ export function createJavaStdinBridge(
 		}
 	}
 	return {
+		async waitForInput(read: () => string | null | Promise<string | null>) {
+			while (!explicit && !ended && offset === bytes.length) supply(await read());
+		},
 		readByte() {
 			if (!ensureBytes()) return -1;
 			const value = bytes[offset++];

@@ -1,4 +1,3 @@
-const RUNTIME_ASSET_DELIVERY_BUDGET_SCHEMA_VERSION = 1;
 const RUNTIME_ASSET_DELIVERY_BUDGET_MAGIC = 0x5741534d49444c45n;
 const RUNTIME_ASSET_DELIVERY_BUDGET_STATE_BYTES = 40;
 const RUNTIME_ASSET_DELIVERY_BUDGET_MAGIC_INDEX = 0;
@@ -42,32 +41,48 @@ function deliveredStateNumber(value) {
     }
     return Number(value);
 }
-function sharedArrayBufferByteLength(value) {
-    if (!sharedArrayBufferByteLengthGetter)
+function budgetBufferByteLength(value, version) {
+    const getter = version === 1
+        ? sharedArrayBufferByteLengthGetter
+        : Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')?.get;
+    if (!getter)
         return undefined;
     try {
-        return sharedArrayBufferByteLengthGetter.call(value);
+        return getter.call(value);
     }
     catch {
         return undefined;
     }
 }
 export function createRuntimeAssetDeliveryBudget(maxBytes) {
+    return initializeBudget(maxBytes, 1);
+}
+export function createLocalRuntimeAssetDeliveryBudget(maxBytes) {
+    return initializeBudget(maxBytes, 2);
+}
+function initializeBudget(maxBytes, schemaVersion) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
         throw new Error('wasm-rust runtime delivery budget has invalid maxBytes');
     }
-    if (typeof SharedArrayBuffer !== 'function') {
+    if (schemaVersion === 1 && typeof SharedArrayBuffer !== 'function') {
         throw new Error('wasm-rust runtime delivery budget requires SharedArrayBuffer');
     }
-    const buffer = new SharedArrayBuffer(RUNTIME_ASSET_DELIVERY_BUDGET_STATE_BYTES);
+    const descriptor = schemaVersion === 1
+        ? {
+            schemaVersion,
+            maxBytes,
+            state: new SharedArrayBuffer(RUNTIME_ASSET_DELIVERY_BUDGET_STATE_BYTES)
+        }
+        : {
+            schemaVersion,
+            maxBytes,
+            state: new ArrayBuffer(RUNTIME_ASSET_DELIVERY_BUDGET_STATE_BYTES)
+        };
+    const buffer = descriptor.state;
     const state = new BigInt64Array(buffer);
     Atomics.store(state, RUNTIME_ASSET_DELIVERY_BUDGET_MAGIC_INDEX, RUNTIME_ASSET_DELIVERY_BUDGET_MAGIC);
     Atomics.store(state, RUNTIME_ASSET_DELIVERY_BUDGET_MAX_INDEX, BigInt(maxBytes));
-    return Object.freeze({
-        schemaVersion: RUNTIME_ASSET_DELIVERY_BUDGET_SCHEMA_VERSION,
-        maxBytes,
-        state: buffer
-    });
+    return Object.freeze(descriptor);
 }
 export function snapshotRuntimeAssetDeliveryBudget(value) {
     if (typeof value !== 'object' ||
@@ -94,17 +109,16 @@ export function snapshotRuntimeAssetDeliveryBudget(value) {
     const schemaVersion = candidate.schemaVersion;
     const maxBytes = candidate.maxBytes;
     const sharedState = candidate.state;
-    if (schemaVersion !== RUNTIME_ASSET_DELIVERY_BUDGET_SCHEMA_VERSION ||
+    if ((schemaVersion !== 1 && schemaVersion !== 2) ||
         !Number.isSafeInteger(maxBytes) ||
         maxBytes <= 0 ||
-        sharedArrayBufferByteLength(sharedState) !== RUNTIME_ASSET_DELIVERY_BUDGET_STATE_BYTES) {
+        budgetBufferByteLength(sharedState, schemaVersion) !==
+            RUNTIME_ASSET_DELIVERY_BUDGET_STATE_BYTES) {
         throw invalidRuntimeAssetDeliveryBudget();
     }
-    const descriptor = Object.freeze({
-        schemaVersion: RUNTIME_ASSET_DELIVERY_BUDGET_SCHEMA_VERSION,
-        maxBytes: maxBytes,
-        state: sharedState
-    });
+    const descriptor = Object.freeze(schemaVersion === 1
+        ? { schemaVersion, maxBytes: maxBytes, state: sharedState }
+        : { schemaVersion, maxBytes: maxBytes, state: sharedState });
     const state = readRuntimeAssetDeliveryBudgetState(descriptor);
     safeStateNumber(Atomics.load(state, RUNTIME_ASSET_DELIVERY_BUDGET_EXPECTED_INDEX));
     deliveredStateNumber(Atomics.load(state, RUNTIME_ASSET_DELIVERY_BUDGET_DELIVERED_INDEX));

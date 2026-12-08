@@ -80,9 +80,8 @@ function uleb(value: number): number[] {
 }
 const name = (value: string) => [...uleb(encoder.encode(value).length), ...encoder.encode(value)];
 const section = (id: number, contents: number[]) => [id, ...uleb(contents.length), ...contents];
-function echoFixture(namespace = 'wasi_snapshot_preview1', shared = false) {
-	const code = [
-		0, // no locals
+function echoFixture(namespace = 'wasi_snapshot_preview1', shared = false, readCount = 1) {
+	const echo = [
 		0x41,
 		0,
 		0x41,
@@ -114,7 +113,24 @@ function echoFixture(namespace = 'wasi_snapshot_preview1', shared = false) {
 		12,
 		0x10,
 		1,
-		0x1a, // fd_write(1, 0, 1, 12)
+		0x1a // fd_write(1, 0, 1, 12)
+	];
+	const code = [
+		0, // no locals
+		...Array.from({ length: readCount }, () =>
+			readCount === 1
+				? echo
+				: [
+						0x41,
+						4,
+						0x41,
+						2,
+						0x36,
+						2,
+						0, // reset iov.len = 2 for each read
+						...echo
+					]
+		).flat(),
 		0x41,
 		7,
 		0x10,
@@ -1466,6 +1482,69 @@ describe('WASI runner and binary validation with hand-encoded Wasm fixtures', ()
 		expect(inspection.imports).toHaveLength(3);
 		expect(inspection.exports.map(({ name }) => name)).toEqual(['memory', '_start']);
 	});
+
+	it('can cap fixed stdin in UTF-8 bytes while allowing zero bytes at EOF', async () => {
+		await expect(
+			runGccWasiArtifact(artifact(), { stdin: '한', maxStdinBytes: 2 })
+		).rejects.toThrow('stdin limit');
+		await expect(
+			runGccWasiArtifact(artifact(), { stdin: '', maxStdinBytes: 0 })
+		).resolves.toMatchObject({ stdout: '', exitCode: 7 });
+	});
+
+	it.skipIf(typeof (WebAssembly as any).Suspending !== 'function')(
+		'resumes delayed UTF-8, preserves short iovec reads, and closes at EOF',
+		async () => {
+			let input!: ReadableStreamDefaultController<Uint8Array>;
+			const stdin = new ReadableStream<Uint8Array>({
+				start(controller) {
+					input = controller;
+				}
+			});
+			const onOutput = vi.fn();
+			const run = runGccWasiArtifact(artifact(echoFixture(undefined, false, 6)), {
+				stdin,
+				onOutput,
+				maxStdinBytes: 5
+			});
+			input.enqueue(encoder.encode('한'));
+			await vi.waitFor(() => expect(onOutput).toHaveBeenCalledWith('stdout', '한'));
+			input.enqueue(encoder.encode('42'));
+			input.close();
+			await expect(run).resolves.toMatchObject({ stdout: '한42', exitCode: 7 });
+			expect(stdin.locked).toBe(false);
+			expect(onOutput.mock.calls.map(([, text]) => text).join('')).toBe('한42');
+		}
+	);
+
+	it.skipIf(typeof (WebAssembly as any).Suspending !== 'function')(
+		'bounds total stream input and propagates stream errors',
+		async () => {
+			const cancelled = vi.fn();
+			const bytes = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(encoder.encode('12'));
+					controller.enqueue(encoder.encode('34'));
+				},
+				cancel: cancelled
+			});
+			await expect(
+				runGccWasiArtifact(artifact(echoFixture(undefined, false, 3)), {
+					stdin: bytes,
+					maxStdinBytes: 3
+				})
+			).rejects.toThrow('stdin limit');
+			expect(cancelled).toHaveBeenCalledOnce();
+			const broken = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.error(new Error('source rejected'));
+				}
+			});
+			await expect(runGccWasiArtifact(artifact(), { stdin: broken })).rejects.toThrow(
+				'source rejected'
+			);
+		}
+	);
 
 	it('snapshots preopen bytes before asynchronous compilation and does not retain mounts', async () => {
 		const contents = new Uint8Array([0, 255]);

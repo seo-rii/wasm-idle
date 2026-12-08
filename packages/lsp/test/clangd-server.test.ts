@@ -248,7 +248,8 @@ describe('getCppLanguageServer', () => {
 		release();
 		const handle = await starting;
 		expect(mockState.workers[0].messages[0].workspaceFiles).toEqual([
-			{ path: 'include/answer.h', content: '#define ANSWER 42' }
+			{ path: 'include/answer.h', content: '#define ANSWER 42' },
+			{ path: 'nested/compile_commands.json', content: '[]' }
 		]);
 		expect(mockState.workers[0].messages[0].compileProfile).toEqual({
 			cppVersion: 'CPP20',

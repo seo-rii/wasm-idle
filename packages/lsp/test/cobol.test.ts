@@ -92,6 +92,65 @@ describe('original COBOL stdio SDK host', () => {
 		expect(worker.terminate).toHaveBeenCalledOnce();
 		expect(statuses.at(-1)).toEqual({ state: 'disabled' });
 	});
+	it('delivers documents opened during initialize after the initialized notification', async () => {
+		const worker = new FakeWorker();
+		const handle = await getCobolLanguageServer(options(worker));
+		try {
+			const queue = new SharedByteQueue(worker.messages[0].options.stdin);
+			const send = handle.transport.writer.write.bind(handle.transport.writer);
+			await send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { rootUri: null } });
+			await send({ jsonrpc: '2.0', method: 'textDocument/didOpen', params: {} });
+			await send({ jsonrpc: '2.0', method: 'initialized', params: {} });
+			await send({ jsonrpc: '2.0', method: 'textDocument/didChange', params: {} });
+			const bytes = new Uint8Array(2048);
+			const frames = new TextDecoder().decode(bytes.subarray(0, queue.readBlocking(bytes)));
+			expect([...frames.matchAll(/"method":"([^"]+)"/g)].map((match) => match[1])).toEqual([
+				'initialize',
+				'initialized',
+				'textDocument/didOpen',
+				'textDocument/didChange'
+			]);
+		} finally {
+			handle.dispose();
+		}
+	});
+	it.each([
+		[{ rootUri: null }, { rootUri: 'file:///workspace' }],
+		[{ rootPath: '/workspace/legacy' }, { rootPath: '/workspace/legacy' }],
+		[{ rootUri: 'file:///workspace/nested' }, { rootUri: 'file:///workspace/nested' }],
+		[
+			{
+				rootUri: null,
+				workspaceFolders: [{ uri: 'file:///workspace/nested', name: 'nested' }]
+			},
+			{
+				rootUri: null,
+				workspaceFolders: [{ uri: 'file:///workspace/nested', name: 'nested' }]
+			}
+		]
+	])(
+		'uses the mounted COBOL workspace when the client supplies no root',
+		async (params, expected) => {
+			const worker = new FakeWorker();
+			const handle = await getCobolLanguageServer(options(worker));
+			try {
+				const queue = new SharedByteQueue(worker.messages[0].options.stdin);
+				await handle.transport.writer.write({
+					jsonrpc: '2.0',
+					id: 1,
+					method: 'initialize',
+					params
+				});
+				const bytes = new Uint8Array(2048);
+				const frame = new TextDecoder().decode(
+					bytes.subarray(0, queue.readBlocking(bytes))
+				);
+				expect(JSON.parse(frame.split('\r\n\r\n')[1]).params).toEqual(expected);
+			} finally {
+				handle.dispose();
+			}
+		}
+	);
 	it('cleans up failed and cancelled startups', async () => {
 		const failed = new FakeWorker('error');
 		await expect(getCobolLanguageServer(options(failed))).rejects.toThrow(

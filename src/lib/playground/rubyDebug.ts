@@ -2,7 +2,12 @@ import { DebugCommandMailbox } from './debugMailbox';
 import type { DebugCommand, DebugScope, DebugSessionEvent, DebugVariable } from './options';
 
 export class RubyDebugSession {
-	readonly mailbox = new DebugCommandMailbox('Ruby');
+	readonly mailbox: {
+		readonly buffer?: ArrayBufferLike;
+		send(command: string): void;
+		flush(): void;
+		close(): void;
+	};
 	private nextRequest = 0;
 	private pending = new Map<
 		number,
@@ -17,8 +22,20 @@ export class RubyDebugSession {
 	private closed = false;
 	constructor(
 		private readonly sourcePath: string,
-		private readonly emit: (event: DebugSessionEvent) => void
-	) {}
+		private readonly emit: (event: DebugSessionEvent) => void,
+		sendMessage?: (command: string) => void
+	) {
+		this.mailbox = sendMessage
+			? {
+					send: (command) => {
+						if (this.closed) throw new Error('Ruby debugger is closed.');
+						sendMessage(command);
+					},
+					flush() {},
+					close() {}
+				}
+			: new DebugCommandMailbox('Ruby');
+	}
 	handle(message: any) {
 		if (this.closed) return;
 		if (message.consumed) this.mailbox.flush();

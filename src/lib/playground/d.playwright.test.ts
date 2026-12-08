@@ -34,7 +34,14 @@ describe('wasm-idle D browser playwright integration', () => {
 			expect.hasAssertions();
 
 			await runWithBrowserProbeSessionLock(async () => {
-				const configuredBrowserUrl = process.env.WASM_IDLE_BROWSER_URL || '';
+				const configuredBrowserUrl =
+					process.env.WASM_IDLE_ORDINARY_BROWSER_URL ||
+					process.env.WASM_IDLE_BROWSER_URL ||
+					'';
+				const isolated = Boolean(
+					configuredBrowserUrl &&
+					new URL(configuredBrowserUrl).searchParams.get('isolated') === '1'
+				);
 				const serverMode =
 					process.env.WASM_IDLE_BROWSER_SERVER_MODE === 'dev' ? 'dev' : 'preview';
 				const reuseProvidedBrowserUrl = shouldReuseProvidedBrowserUrl(configuredBrowserUrl);
@@ -54,9 +61,10 @@ describe('wasm-idle D browser playwright integration', () => {
 								? {
 										origin: new URL(configuredBrowserUrl).origin,
 										basePath: new URL(configuredBrowserUrl).pathname,
+										isolated,
 										serverMode
 									}
-								: { origin: 'http://127.0.0.1:4673', serverMode }
+								: { origin: 'http://127.0.0.1:4673', serverMode, isolated }
 						);
 
 				try {
@@ -64,13 +72,14 @@ describe('wasm-idle D browser playwright integration', () => {
 						browserUrl: previewServer.browserUrl,
 						expectedOutput: 'main=73',
 						language: 'D',
+						requireSharedArrayBuffer: isolated,
 						runTimeoutMs: Number(process.env.WASM_IDLE_D_RUN_TIMEOUT_MS || '420000'),
 						source: dStdinSource,
 						stdinText: '73\n'
 					});
 
-					expect(summary.activeState.crossOriginIsolated).toBe(true);
-					expect(summary.activeState.sharedArrayBuffer).toBe(true);
+					expect(summary.activeState.crossOriginIsolated).toBe(isolated);
+					expect(summary.activeState.sharedArrayBuffer).toBe(isolated);
 					expect(summary.activeState.serviceWorkerControlled).toBe(true);
 					expect(summary.pageErrors).toEqual([]);
 					expect(summary.transcript).toContain('main=73');

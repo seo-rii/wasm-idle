@@ -18,10 +18,12 @@ import {
 import type { SandboxExecutionOptions } from '$lib/playground/options';
 import { resolveSandboxExecutionArgs } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
-import { createWasmIdleSharedBuffer } from '$lib/playground/sharedBuffer';
+import { createWasmIdleSharedBuffer, type WasmIdleSharedBuffer } from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerInputReady } from '$lib/playground/workerProgress';
 import {
+	flushPendingMessageStdin,
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -51,8 +53,12 @@ class Cobol implements Sandbox {
 	language = 'COBOL';
 	output?: (data: string) => void;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(4096);
+	private legacyBuffer?: WasmIdleSharedBuffer;
+	get buffer() {
+		return (this.legacyBuffer ??= createWasmIdleSharedBuffer(4096));
+	}
 	pendingInput: string[] = [];
+	private messageInput = false;
 	begin = 0;
 	elapse = 0;
 	uid = 0;
@@ -252,7 +258,7 @@ class Cobol implements Sandbox {
 		this.pendingEof = false;
 		this.waitingForInput = false;
 		try {
-			resetBufferedStdin(this.buffer);
+			if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		} catch {
 			// Explicit stdin never consumes the shared terminal buffer.
 		}
@@ -393,6 +399,7 @@ class Cobol implements Sandbox {
 								if (!ownsLoad()) return;
 							}
 							if (event.data?.load) {
+								this.messageInput = event.data.jspi === true;
 								this.log = log;
 								this.activeCobolBaseUrl = cobolBaseUrl;
 								resolveOperation();
@@ -464,6 +471,10 @@ class Cobol implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageInput) {
+			flushPendingMessageStdin(this, this.worker, this.uid);
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -620,7 +631,11 @@ class Cobol implements Sandbox {
 							buffer,
 							progress
 						} = event.data;
-						if (buffer && !hasExplicitStdin) {
+						if (
+							buffer &&
+							!hasExplicitStdin &&
+							(!this.messageInput || event.data.runId === runUid)
+						) {
 							this.waitingForInput = true;
 							if (!prepare) {
 								reportWorkerInputReady(prog, 'COBOL runtime ready for input');
@@ -679,7 +694,9 @@ class Cobol implements Sandbox {
 					worker.postMessage({
 						code,
 						prepare,
-						buffer: this.buffer,
+						...(this.messageInput
+							? { runId: runUid }
+							: { buffer: prepareStdinBuffer(this.buffer) }),
 						stdin,
 						log,
 						compileArgs,
@@ -738,7 +755,7 @@ class Cobol implements Sandbox {
 		this.pendingInput = [];
 		this.waitingForInput = false;
 		this.pendingEof = false;
-		resetBufferedStdin(this.buffer);
+		if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		await new Promise((resolve) => setTimeout(resolve, 200));
 	}
 

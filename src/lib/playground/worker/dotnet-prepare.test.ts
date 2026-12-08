@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { createWorkerOutput } from './workerOutput';
 
 const source = readFileSync(new URL('./dotnet.ts', import.meta.url), 'utf8');
 const code = ts.transpileModule(source, {
@@ -13,17 +14,26 @@ function harness(prepare?: (request?: { language?: string }) => Promise<void>) {
 	const compile = vi.fn();
 	const execute = vi.fn();
 	const messages: any[] = [];
-	const create = vi.fn(() => ({ prepare, compile }));
+	const create = vi.fn((_options: { onFatalError: (error: Error) => void }) => ({
+		prepare,
+		compile
+	}));
 	const assetFetch = vi.fn((..._args: unknown[]) => vi.fn());
 	const context: any = {
 		exports: {},
 		postMessage: (message: unknown) => messages.push(message),
 		console,
 		fetch: vi.fn(),
-		require: (id: string) =>
-			id === './moduleAssetCache'
-				? { createModuleAssetFetch: assetFetch }
-				: { createDotnetCompiler: create, executeBrowserDotnetArtifact: execute }
+		require: (id: string) => {
+			if (id === './workerOutput')
+				return {
+					createWorkerOutput: (emit: (text: string) => void) =>
+						createWorkerOutput(emit, { now: () => 0 })
+				};
+			if (id === '../syncWorkerChannel') return { readSyncChannel: () => '입력' };
+			if (id === './moduleAssetCache') return { createModuleAssetFetch: assetFetch };
+			return { createDotnetCompiler: create, executeBrowserDotnetArtifact: execute };
+		}
 	};
 	vm.runInNewContext(code, context);
 	const load = (language = 'csharp', persistentCache?: unknown) =>
@@ -99,3 +109,40 @@ describe('.NET worker load readiness', () => {
 		expect(typeof nativeFetch).toBe('function');
 	});
 });
+
+it.each(['completed', 'error', 'fatal'] as const)(
+	'batches managed console writes and flushes before input and %s',
+	async (outcome) => {
+		const h = harness();
+		await h.load();
+		h.compile.mockResolvedValue({ success: true, artifact: {} });
+		h.execute.mockImplementation(async (_artifact, { stdout, stderr, readStdin }) => {
+			stdout('첫 출력');
+			expect(h.messages.at(-1)).toEqual({ output: '첫 출력' });
+			for (let i = 0; i < 1_000_000; i++) stdout('x');
+			stdout('\uD83D');
+			stdout('\uDE42');
+			stderr('error ');
+			stdout('value?');
+			expect(readStdin()).toBe('입력');
+			expect(h.messages.at(-1)).toEqual({ requestStdin: true });
+			const beforeRead = h.messages.flatMap((message) =>
+				message.output ? [message.output] : []
+			);
+			expect(beforeRead.length).toBeLessThan(70);
+			expect(beforeRead.every((text) => text.length <= 16384)).toBe(true);
+			expect(beforeRead.join('')).toBe('첫 출력' + 'x'.repeat(1_000_000) + '🙂error value?');
+			stdout('last');
+			if (outcome === 'fatal') h.create.mock.calls[0]![0].onFatalError(new Error('fatal'));
+			if (outcome !== 'completed') throw new Error(outcome);
+			return { exitCode: 0 };
+		});
+		await h.context.onmessage({ data: { code: 'main', stdinChannel: 'stdin' } });
+		const read = h.messages.findIndex((message) => message.requestStdin);
+		expect(h.messages.slice(read + 1)).toEqual([
+			{ output: 'last' },
+			...(outcome === 'fatal' ? [{ error: 'fatal', fatal: true }] : []),
+			outcome === 'completed' ? { results: true } : { error: outcome }
+		]);
+	}
+);

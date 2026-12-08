@@ -1,4 +1,7 @@
-import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
+import { WorkerProgramInput } from './programInput';
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { readDebugCommand } from '../debugMailbox';
+import { syncChannelUrl } from '../syncWorkerChannel';
 import { isSharedBufferBackedView } from '$lib/playground/sharedBuffer';
 import { instrumentGoDebugSource } from '$lib/playground/goDebugInstrumentation';
 import type { DebugFrame, DebugPauseReason } from '$lib/playground/options';
@@ -13,7 +16,8 @@ self.document = {
 	}
 };
 
-let stdinBufferGo: Int32Array | null = null;
+const programInput = new WorkerProgramInput();
+let directDebug: { runId: number; command: (value: unknown) => void } | undefined;
 let debugBufferGo: Int32Array | null = null;
 let compilerUrl = '';
 let manifestUrl = '';
@@ -28,13 +32,14 @@ type GoRuntimeLimits = {
 };
 let compilerLimits: GoRuntimeLimits | undefined;
 let compilerPromise: Promise<{
+	messageInput: boolean;
 	compiler: any;
 	executeBrowserGoArtifact: (
 		artifact: any,
 		options?: {
 			args?: string[];
 			env?: Record<string, string>;
-			stdin?: () => string | null;
+			stdin?: () => string | null | Promise<string | null>;
 			stdout?: (chunk: string) => void;
 			stderr?: (chunk: string) => void;
 			runtimeManifestUrl?: string;
@@ -182,6 +187,7 @@ async function loadCompiler(
 			maxWasmMemoryBytes: limits?.maxWasmMemoryBytes
 		});
 		return {
+			messageInput: module.supportsGoMessageStdin === true,
 			compiler,
 			executeBrowserGoArtifact: module.executeBrowserGoArtifact,
 			preloaded: preloadFirstBuild(module, compiler, runtimeManifestUrl, limits, preloadTools)
@@ -244,46 +250,42 @@ function parseGoDebugStack(stackJson: string, fallbackLine: number): DebugFrame[
 	return [{ functionName: 'main', line: fallbackLine }];
 }
 
-function waitForGoDebugCommand(
-	state: GoDebugState,
-	control: Int32Array,
-	depth: number,
-	line: number
-) {
+function waitForGoDebugCommand(control: Int32Array) {
 	let sequence = Atomics.load(control, 0);
-	while (true) {
-		Atomics.wait(control, 0, sequence, 100);
+	for (;;) {
 		const command = Atomics.exchange(control, 1, 0);
-		if (!command) {
-			sequence = Atomics.load(control, 0);
-			continue;
-		}
-		state.resumeSkip = `${depth}:${line}`;
-		state.stepMode = null;
-		state.nextDepth = null;
-		state.nextLine = null;
-		state.stepOutDepth = null;
-		if (command === 2) {
-			state.stepMode = 'step';
-		} else if (command === 3) {
-			state.stepMode = 'next';
-			state.nextDepth = depth;
-			state.nextLine = line;
-		} else if (command === 4) {
-			state.stepMode = 'out';
-			state.stepOutDepth = Math.max(0, depth - 1);
-		}
-		return;
+		if (command) return command;
+		Atomics.wait(control, 0, sequence, 100);
+		sequence = Atomics.load(control, 0);
+	}
+}
+
+function applyGoDebugCommand(state: GoDebugState, command: number, depth: number, line: number) {
+	state.resumeSkip = `${depth}:${line}`;
+	state.stepMode = null;
+	state.nextDepth = null;
+	state.nextLine = null;
+	state.stepOutDepth = null;
+	if (command === 2) {
+		state.stepMode = 'step';
+	} else if (command === 3) {
+		state.stepMode = 'next';
+		state.nextDepth = depth;
+		state.nextLine = line;
+	} else if (command === 4) {
+		state.stepMode = 'out';
+		state.stepOutDepth = Math.max(0, depth - 1);
 	}
 }
 
 function createGoDebugHost(options: {
-	control: Int32Array;
+	control: Int32Array | null;
+	runId?: number;
 	breakpoints: unknown;
 	pauseOnEntry: boolean;
 }) {
 	const state: GoDebugState = {
-		breakpointVersion: Atomics.load(options.control, 2),
+		breakpointVersion: options.control ? Atomics.load(options.control, 2) : 0,
 		breakpoints: normalizedBreakpointSet(options.breakpoints),
 		pauseOnEntry: options.pauseOnEntry,
 		stepMode: null,
@@ -292,10 +294,41 @@ function createGoDebugHost(options: {
 		nextLine: null,
 		stepOutDepth: null
 	};
+	const control = options.control;
+	const shared = control && isSharedBufferBackedView(control);
+	let queuedCommand: number | undefined;
+	const receiveCommand = (blocking: boolean) => {
+		if (!control) return;
+		const value = readDebugCommand(
+			control.buffer,
+			blocking,
+			() => postMessage({ debugCommandConsumed: true }),
+			'Go'
+		);
+		if (value === null) throw new Error('Go debugger closed');
+		if (!value) return;
+		const command: unknown = JSON.parse(value);
+		if (Array.isArray(command)) state.breakpoints = normalizedBreakpointSet(command);
+		else if (typeof command === 'number') queuedCommand = command;
+	};
+	let pause: Promise<void> | undefined;
+	let resume: ((command: number) => void) | undefined;
+	let nextYield = performance.now() + 30;
+	if (!control && options.runId !== undefined) {
+		directDebug = {
+			runId: options.runId,
+			command(value) {
+				if (Array.isArray(value)) state.breakpoints = normalizedBreakpointSet(value);
+				else if (typeof value === 'number') resume?.(value);
+			}
+		};
+	}
 	const previousHook = (globalThis as any).__wasmIdleGoDebugLine;
 	(globalThis as any).__wasmIdleGoDebugLine = (rawLine: unknown, rawStackJson: unknown) => {
+		if (pause) return pause;
 		const line = Math.max(1, Number(rawLine || 1));
-		refreshGoDebugBreakpoints(state, options.control);
+		if (shared) refreshGoDebugBreakpoints(state, control);
+		else if (control && queuedCommand === undefined) receiveCommand(false);
 		const callStack = parseGoDebugStack(String(rawStackJson || '[]'), line);
 		const depth = Math.max(1, callStack.length);
 		const skipKey = `${depth}:${line}`;
@@ -323,7 +356,13 @@ function createGoDebugHost(options: {
 		) {
 			reason = 'stepOut';
 		}
-		if (!reason) return;
+		if (!reason) {
+			if (!control && performance.now() >= nextYield) {
+				nextYield = performance.now() + 30;
+				return new Promise<void>((resolve) => setTimeout(resolve, 0));
+			}
+			return;
+		}
 
 		state.pauseOnEntry = false;
 		state.stepMode = null;
@@ -339,9 +378,26 @@ function createGoDebugHost(options: {
 				callStack
 			}
 		});
-		waitForGoDebugCommand(state, options.control, depth, line);
+		if (!control) {
+			pause = new Promise<void>((resolve) => {
+				resume = (command) => {
+					applyGoDebugCommand(state, command, depth, line);
+					resume = undefined;
+					pause = undefined;
+					resolve();
+				};
+			});
+			return pause;
+		}
+		if (shared) applyGoDebugCommand(state, waitForGoDebugCommand(control), depth, line);
+		else {
+			while (queuedCommand === undefined) receiveCommand(true);
+			applyGoDebugCommand(state, queuedCommand, depth, line);
+			queuedCommand = undefined;
+		}
 	};
 	return () => {
+		if (directDebug?.runId === options.runId) directDebug = undefined;
 		if (previousHook === undefined) {
 			delete (globalThis as any).__wasmIdleGoDebugLine;
 		} else {
@@ -351,6 +407,12 @@ function createGoDebugHost(options: {
 }
 
 self.onmessage = async (event: { data: any }) => {
+	if (programInput.handleMessage(event.data)) return;
+	if (event.data.control === 'go-debug') {
+		if (directDebug && event.data.runId === directDebug.runId)
+			directDebug.command(event.data.command);
+		return;
+	}
 	const {
 		load,
 		compilerUrl: nextCompilerUrl,
@@ -386,20 +448,30 @@ self.onmessage = async (event: { data: any }) => {
 				console.log(`[wasm-idle:go-worker] load compilerUrl=${compilerUrl}`);
 			}
 			// Tools are preloaded only where the persistent cache serves the compile's requests.
-			await loadCompiler(
+			const loaded = await loadCompiler(
 				compilerUrl,
 				manifestUrl,
 				compilerLimits,
 				globalThis.fetch !== networkFetch
 			);
-			postMessage({ load: true });
+			postMessage({
+				load: true,
+				...(loaded.messageInput ? { messageInput: true, jspi: supportsJspi() } : {})
+			});
 			return;
 		}
 
-		stdinBufferGo = new Int32Array(buffer);
+		const runId = event.data.runId;
 		debugBufferGo = debugBuffer ? new Int32Array(debugBuffer) : null;
-		if (debug && (!debugBufferGo || !isSharedBufferBackedView(debugBufferGo))) {
-			postMessage({ error: 'Go debugging requires SharedArrayBuffer.' });
+		if (
+			debug &&
+			runId === undefined &&
+			(!debugBufferGo ||
+				(!isSharedBufferBackedView(debugBufferGo) && !syncChannelUrl(debugBufferGo.buffer)))
+		) {
+			postMessage({
+				error: 'Go debugging requires a terminal service worker or SharedArrayBuffer.'
+			});
 			return;
 		}
 		const runtime = await loadCompiler(compilerUrl, manifestUrl, compilerLimits);
@@ -473,15 +545,15 @@ self.onmessage = async (event: { data: any }) => {
 		}
 		postMessage({ phase: 'execute' });
 		const restoreGoDebugHost =
-			debug && debugBufferGo
+			debug && (debugBufferGo || runId !== undefined)
 				? createGoDebugHost({
+						runId,
 						control: debugBufferGo,
 						breakpoints,
 						pauseOnEntry: !!pauseOnEntry
 					})
 				: null;
-		const hasInitialStdin = typeof stdin === 'string';
-		let initialStdin: string | null = hasInitialStdin ? stdin : null;
+		const read = programInput.forRun(stdin, buffer, runId);
 		let execution: {
 			exitCode: number | null;
 			stdout: string;
@@ -498,35 +570,7 @@ self.onmessage = async (event: { data: any }) => {
 				env: {
 					USER: 'jungol'
 				},
-				stdin: () => {
-					if (hasInitialStdin) {
-						const chunk = initialStdin;
-						initialStdin = null;
-						if (log) {
-							console.log(
-								chunk == null
-									? '[wasm-idle:go-stdin] fd_read(bytes=0, eof=true)'
-									: `[wasm-idle:go-stdin] fd_fill(bytes=${new TextEncoder().encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
-							);
-						}
-						return chunk;
-					}
-					const chunk = waitForBufferedStdin(stdinBufferGo, () =>
-						postMessage({ buffer: true })
-					);
-					if (chunk == null) {
-						if (log) {
-							console.log('[wasm-idle:go-stdin] fd_read(bytes=0, eof=true)');
-						}
-						return null;
-					}
-					if (log) {
-						console.log(
-							`[wasm-idle:go-stdin] fd_fill(bytes=${new TextEncoder().encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
-						);
-					}
-					return chunk;
-				},
+				stdin: read,
 				stdout: (output) => {
 					if (output) {
 						postMessage({ output });

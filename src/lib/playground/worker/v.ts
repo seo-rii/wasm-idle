@@ -1,6 +1,7 @@
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
 import { normalizeLldbWorkspacePath } from '$lib/playground/lldbSourcePath';
-import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { WorkerProgramInput } from './programInput';
 import {
 	configureWorkerRuntimeAssets,
 	handleWorkerAssetMessage,
@@ -20,10 +21,7 @@ self.document = {
 };
 
 let compiler: BrowserVCompiler | null = null;
-let stdinBufferV: Int32Array | null = null;
-let hasInitialStdinV = false;
-let initialStdinV: string | null = null;
-let initialStdinConsumedV = false;
+const programInput = new WorkerProgramInput();
 
 const normalizeWorkspacePath = (value: string) =>
 	value
@@ -38,15 +36,6 @@ function resolveInputPath(activePath?: string) {
 	const normalized = normalizeWorkspacePath(activePath || '');
 	if (!normalized) return 'main.v';
 	return /\.[A-Za-z0-9_-]+$/.test(normalized) ? normalized : `${normalized}.v`;
-}
-
-function readProgramStdin() {
-	if (hasInitialStdinV) {
-		if (initialStdinConsumedV) return null;
-		initialStdinConsumedV = true;
-		return initialStdinV ?? '';
-	}
-	return waitForBufferedStdin(stdinBufferV, () => postMessage({ buffer: true }));
 }
 
 async function loadVRuntime(
@@ -65,7 +54,7 @@ async function loadVRuntime(
 }
 
 self.onmessage = async (event: { data: any }) => {
-	if (handleWorkerAssetMessage(event.data)) return;
+	if (programInput.handleMessage(event.data) || handleWorkerAssetMessage(event.data)) return;
 	const {
 		code,
 		buffer,
@@ -85,7 +74,7 @@ self.onmessage = async (event: { data: any }) => {
 	if (load) {
 		try {
 			await loadVRuntime(clangAssets, vBaseUrl, maxAssetBytes, log);
-			postMessage({ load: true });
+			postMessage({ load: true, ...(supportsJspi() ? { jspi: true } : {}) });
 		} catch (error: any) {
 			postMessage({ error: error?.message || String(error) });
 		}
@@ -97,10 +86,6 @@ self.onmessage = async (event: { data: any }) => {
 			postMessage({ error: 'V runtime is not loaded.' });
 			return;
 		}
-		stdinBufferV = new Int32Array(buffer);
-		hasInitialStdinV = typeof stdin === 'string';
-		initialStdinV = hasInitialStdinV ? stdin : null;
-		initialStdinConsumedV = false;
 
 		try {
 			const lldb = debugMode === 'lldb';
@@ -148,7 +133,7 @@ self.onmessage = async (event: { data: any }) => {
 			if (!prepare) {
 				const execution = await executeBrowserVArtifact(result.artifact, {
 					args: programArgs || [],
-					stdin: readProgramStdin,
+					stdin: programInput.forRun(stdin, buffer, event.data.runId),
 					stdout: (output) => postMessage({ output }),
 					stderr: (output) => postMessage({ output }),
 					files: files.map(({ path, content }) => ({ path, contents: content }))

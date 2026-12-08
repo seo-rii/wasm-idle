@@ -31,6 +31,8 @@ export interface LuaDebugOptions {
 	/** Return a complete protocol chunk, null when closed, or '' for a nonblocking empty read. */
 	readCommand: (blocking: boolean) => string | null;
 	onEvent: (event: LuaDebugEvent) => void;
+	/** Wait for a worker command or yield one event-loop turn while the guest runs. */
+	waitForCommand?: (blocking: boolean) => Promise<void>;
 }
 
 export async function runLuaWithMobDebug(
@@ -40,7 +42,9 @@ export async function runLuaWithMobDebug(
 	},
 	code: string,
 	fileName: string,
-	options: LuaDebugOptions
+	options: LuaDebugOptions,
+	debugPath?: string,
+	setBlocking?: (blocking: boolean) => void
 ) {
 	if (!fileName || /[\r\n\0]/u.test(fileName)) {
 		throw new Error('Lua debugging requires a source filename without control characters.');
@@ -57,6 +61,16 @@ export async function runLuaWithMobDebug(
 			.join(',')
 	);
 	lua.global.set('__wasm_idle_debug_read', options.readCommand);
+	if (debugPath) {
+		lua.global.set('__wasm_idle_debug_device', debugPath);
+		let nextPoll = 0;
+		lua.global.set('__wasm_idle_debug_should_wait', (blocking: boolean) => {
+			if (!blocking && performance.now() < nextPoll) return false;
+			nextPoll = performance.now() + 30;
+			setBlocking!(blocking);
+			return true;
+		});
+	}
 	lua.global.set('__wasm_idle_debug_event', (json: string) => {
 		options.onEvent(JSON.parse(json) as LuaDebugEvent);
 	});

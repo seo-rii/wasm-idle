@@ -43,8 +43,9 @@ The loader also accepts the repository's gzip-only production delivery, with
 bounded decompression and verification of the original bytes. It does not require
 a service worker.
 The compiler requires the WasmGC and JavaScript string built-ins used by the
-official DartPad bundle. Delayed synchronous input requires the playground's
-COOP/COEP headers and `SharedArrayBuffer` support.
+official DartPad bundle. On the default page, the playground service worker delivers
+delayed input to synchronous Dart reads. Isolated pages can use the shared stdin ring.
+Hosts can also pass a fixed input string followed by EOF.
 
 Run `pnpm test:browser:dart` for real Chromium source compilation, standard input,
 arguments, relative imports, original errors, limits and recovery.

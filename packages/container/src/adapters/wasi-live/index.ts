@@ -3,7 +3,7 @@ import type { LiveCommandAdapter } from '../types.js';
 
 export interface LiveWasiAdapterOptions extends LiveWorkerOptions {}
 
-/** Isolated, dedicated-Worker execution with immediate shared filesystem visibility. */
+/** Dedicated-worker execution with immediate shared filesystem visibility. */
 export function createLiveWasiAdapter(options: LiveWasiAdapterOptions = {}): LiveCommandAdapter {
   return createLiveWorkerAdapter({
     ...options, id: 'wasi-preview1-live',

@@ -1,5 +1,17 @@
 # Python standard streams and bounded output delivery
 
+## Interactive stdin without cross-origin isolation
+
+On a JSPI-capable browser, Pyodide suspends a Python or Hy stream read with
+`pyodide.ffi.run_sync`. A dedicated message port supplies each requested chunk. Native
+`input()`, text reads from `sys.stdin`, and byte reads from `sys.stdin.buffer` all use
+the same buffered stream. EOF is retained for subsequent reads.
+
+Direct descriptor reads such as `os.read(0, n)`, `open(0)`, and reads by native extensions
+use Pyodide's Emscripten device. The demo's service worker bridges these synchronous
+reads to the terminal on a non-isolated page. Preloaded input and isolated execution
+use the same device. Python source debugging also supports input while stepping.
+
 ## Preserve language behavior, optimize the transport
 
 Replacing builtins.print with JavaScript makes every call cross the language boundary and risks changing sep, end, file, flush, binary-stream and error behavior. The browser worker instead retains native Python print/input and configures Pyodide's standard streams. stdout/stderr bytes pass through independent streaming UTF-8 decoders; split multibyte sequences must not corrupt output or mix decoder state across streams.

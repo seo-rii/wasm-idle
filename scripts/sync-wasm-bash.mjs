@@ -229,7 +229,10 @@ function runtimeBuildProvenance(runtimeBuild) {
 /** @param {string} lockFilePath */
 async function readInputLock(lockFilePath) {
 	const value = await readJsonFile(lockFilePath, 'wasm-bash asset lock');
-	if (!hasExactKeys(value, EXPECTED_ROOT_LOCK_KEYS) || value.schemaVersion !== 1) {
+	const keys = value?.rawStreamSdk
+		? [...EXPECTED_ROOT_LOCK_KEYS, 'rawStreamSdk']
+		: EXPECTED_ROOT_LOCK_KEYS;
+	if (!hasExactKeys(value, keys) || value.schemaVersion !== 1) {
 		throw new Error('wasm-bash asset lock has an invalid root shape');
 	}
 	if (
@@ -275,6 +278,7 @@ async function readInputLock(lockFilePath) {
 		);
 	}
 	return Object.freeze({
+		rawStreamSdk: value.rawStreamSdk,
 		bashLicense: EXPECTED_BASH_LICENSE,
 		runtimeBuild: Object.freeze({ ...value.bash.runtimeBuild }),
 		sdk: Object.freeze({
@@ -344,6 +348,65 @@ async function readBashSource(sourceDir, inputLock) {
 	return Object.freeze({ licenseBytes, webcBytes, runtimeBuildBytes, runtimeBuild });
 }
 
+/**
+ * Read the released WASIX bindings produced by runtimes/wasm-bash/bridge.
+ * @param {unknown} source
+ */
+async function readRawStreamSdk(source) {
+	if (
+		!isObject(source) ||
+		!hasExactKeys(source, ['revision', 'javascript', 'wasm']) ||
+		!/^[a-f0-9]{40}$/u.test(String(source.revision))
+	)
+		throw new Error('Invalid Bash raw-stream SDK revision');
+	const base = `https://raw.githubusercontent.com/seo-rii/wasm-idle/${source.revision}/container-app/`;
+	const [javascript, wasmBytes] = await Promise.all(
+		['javascript', 'wasm'].map(async (name) => {
+			const item = source[name];
+			const expectedPath =
+				name === 'javascript'
+					? /^host\/[a-f0-9]{64}\/sdk\/index\.mjs$/u
+					: /^objects\/[a-f0-9]{64}\/sdk\.wasm$/u;
+			if (
+				!isObject(item) ||
+				!hasExactKeys(item, ['path', 'bytes', 'sha256']) ||
+				!expectedPath.test(String(item.path))
+			)
+				throw new Error('Invalid Bash raw-stream SDK asset');
+			const expected = validateReceipt(
+				{ bytes: item.bytes, sha256: item.sha256 },
+				'raw-stream SDK'
+			);
+			const local = path.join(REPO_ROOT, 'static/container-app', String(item.path));
+			let bytes;
+			if (await isRegularFile(local)) bytes = await readFile(local);
+			else {
+				const response = await fetch(new URL(String(item.path), base), {
+					redirect: 'error',
+					signal: AbortSignal.timeout(60_000)
+				});
+				if (!response.ok)
+					throw new Error(`Bash raw-stream SDK download failed (${response.status})`);
+				bytes = Buffer.from(await response.arrayBuffer());
+			}
+			if (bytes.length !== expected.bytes || sha256(bytes) !== expected.sha256)
+				throw new Error(`Bash raw-stream SDK ${name} does not match its pinned release`);
+			return bytes;
+		})
+	);
+	// The container entry fixes module URLs relative to an HTTP import. The standalone
+	// worker imports verified Blob URLs and initializes the same bindings with its own URLs.
+	const glue = javascript.toString('utf8');
+	const wrapper = glue.indexOf('// pinned-sdk:entry/index.js');
+	const exports = glue.indexOf('export {', wrapper);
+	if (wrapper < 0 || exports < 0 || !glue.slice(exports).includes('init2 as init,'))
+		throw new Error('Unrecognized Bash raw-stream SDK module');
+	const javascriptBytes = Buffer.from(
+		glue.slice(0, wrapper) + glue.slice(exports).replace('init2 as init,', 'init,')
+	);
+	return { javascriptBytes, wasmBytes };
+}
+
 /** @param {string} sdkPackageDir @param {Awaited<ReturnType<typeof readInputLock>>} inputLock */
 async function readSdkSource(sdkPackageDir, inputLock) {
 	for (const relativePath of ['package.json', ...SDK_SOURCE_FILES]) {
@@ -379,11 +442,15 @@ async function readSdkSource(sdkPackageDir, inputLock) {
 		}
 		bytesByPath.set(relativePath, bytes);
 	}
+	const patched = inputLock.rawStreamSdk
+		? await readRawStreamSdk(inputLock.rawStreamSdk)
+		: undefined;
 	return Object.freeze({
 		licenseBytes: /** @type {Buffer} */ (bytesByPath.get('LICENSE')),
 		javascriptBytes: /** @type {Buffer} */ (bytesByPath.get('dist/index.mjs')),
 		wasmBytes: /** @type {Buffer} */ (bytesByPath.get('dist/wasmer_js_bg.wasm')),
-		workerBytes: /** @type {Buffer} */ (bytesByPath.get('dist/worker.mjs'))
+		workerBytes: /** @type {Buffer} */ (bytesByPath.get('dist/worker.mjs')),
+		...patched
 	});
 }
 
@@ -535,14 +602,22 @@ async function buildGeneration(nextTarget, inputLock, bashSource, sdkSource, leg
 		runtimeModule: 'index.mjs',
 		packages: { [inputLock.sdk.package]: inputLock.sdk.version },
 		files: [
-			{ path: 'index.mjs', ...inputLock.sdk.receipts.get('dist/index.mjs') },
+			{
+				path: 'index.mjs',
+				bytes: sdkSource.javascriptBytes.length,
+				sha256: sha256(sdkSource.javascriptBytes)
+			},
 			{ path: 'LICENSE.txt', ...inputLock.sdk.receipts.get('LICENSE') },
-			{ path: 'wasmer_js_bg.wasm', ...inputLock.sdk.receipts.get('dist/wasmer_js_bg.wasm') },
+			{
+				path: 'wasmer_js_bg.wasm',
+				bytes: sdkSource.wasmBytes.length,
+				sha256: sha256(sdkSource.wasmBytes)
+			},
 			{ path: 'worker.mjs', ...inputLock.sdk.receipts.get('dist/worker.mjs') }
 		]
 	});
 
-	const profileId = `bash-${bashSource.runtimeBuild.packageVersion}-wasmer-sdk-${inputLock.sdk.version}-${bashSource.runtimeBuild.sourceRevision.slice(0, 8)}`;
+	const profileId = `bash-${bashSource.runtimeBuild.packageVersion}-wasmer-sdk-${inputLock.sdk.version}-${bashSource.runtimeBuild.sourceRevision.slice(0, 8)}${inputLock.rawStreamSdk ? '-raw-stdin' : ''}`;
 	const sdkJavaScriptReceipt = Object.freeze({
 		bytes: sdkSource.javascriptBytes.byteLength,
 		sha256: sha256(sdkSource.javascriptBytes)
@@ -588,7 +663,9 @@ async function buildGeneration(nextTarget, inputLock, bashSource, sdkSource, leg
 				packageIntegrity: inputLock.sdk.packageIntegrity,
 				repository: inputLock.sdk.repository,
 				verifiedBuildInput: true,
-				evidence: 'pnpm package integrity and locked npm source receipts'
+				evidence: inputLock.rawStreamSdk
+					? `wasm-idle raw-stream SDK release ${inputLock.rawStreamSdk.revision}; pinned bindings and Wasm based on @wasmer/sdk 0.10.0`
+					: 'pnpm package integrity and locked npm source receipts'
 			}
 		},
 		build: {

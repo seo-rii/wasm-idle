@@ -26,6 +26,10 @@ In particular:
 - PostgreSQL runs the original `@postgres-language-server/wasm/lsp` server in its worker. Deploy
   that release's `dist/lsp.js`, `dist/common.js`, `dist/pgls.wasm`, and `wasm/pgls.js` together;
   pass `postgresql.moduleUrl` pointing to `dist/lsp.js`. The SDK does not ship the upstream WASM.
+- The pinned Nim server uses JSPI and a transferable input stream. The original Grain and
+  COBOL servers use synchronous JavaScript stdin. On non-isolated pages their workers read
+  from the controlling wasm-idle service worker. Standalone hosts can serve the project's
+  `static/worker.js` under their application scope and register it as a service worker.
 - Python and R load their externally deployed Pyodide and WebR trees from `python.baseUrl` and
   `r.baseUrl`.
 - V runs the original v-analyzer in a Worker. Import `getVLanguageServer` from
@@ -35,7 +39,14 @@ In particular:
 - Java uses upstream javacs and the OpenJDK compiler compiled with TeaVM, in a dedicated worker.
   Deploy the verified producer assets separately and pass `java.baseUrl`; `rootUrl` resolves them
   under `wasm-java-lsp/`. The Java execution runtime has a separate asset configuration.
-- Clangd and other compiler-backed language servers use their corresponding runtime asset config.
+- The pinned LLVM 22 clangd runs on ordinary Wasm memory in non-isolated contexts. It runs
+  requests on the worker thread, suspends on JSON-RPC input with JSPI when available, and
+  uses its embedded Asyncify fallback on older engines. Both profiles accept workspace
+  `compile_commands.json` files with `arguments` or a shell-quoted `command`. Use paths
+  relative to the compilation directory or absolute paths under `/workspace`. Explicit
+  commands override the editor's per-language defaults. On the first project-wide navigation
+  or symbol request, single-threaded clangd parses unopened C-family files into its native
+  index. The isolated profile also supports background and whole-standard-library indexing.
 
 Clangd and Python deliberately have no document-relative fallback. Supply their individual asset
 configuration or one explicit deployment root before creating the provider:
@@ -160,7 +171,7 @@ cobol.dispose();
 ```
 
 The provider aliases are `cobol`, `cob` and `cbl`. An explicit `rootUrl` resolves `wasm-cobol-lsp/`
-under that root. Cross-origin isolation and `SharedArrayBuffer` are required. Workspace files
+under that root. The server runs in a private worker on an ordinary page. Workspace files
 are read-only snapshots; recreate the provider when closed files change.
 
 The default dialect stays GnuCOBOL-compatible. Upstream 0.3.0 publishes diagnostics for an
@@ -185,10 +196,9 @@ one active document per handle, completion, hover, local definitions, semantic f
 error diagnostics. Lake/package builds and watchdog project-wide operations are unavailable.
 
 Provide `rootUrl` (assets under `wasm-lean4/`) or `lean4.baseUrl` pointing to the pinned distribution
-prepared by `sync:wasm-lean4`. The first payload is about 143 MB and shares the execution asset
-cache. This provider requires cross-origin isolation, SharedArrayBuffer, nested module workers,
-and WebAssembly exceptions; Chromium is tested. It preallocates a bounded 64-thread pthread pool
-and defaults to a 1 GiB Wasm ceiling per document. See [the host and profile details](../../docs/lean4.md#original-language-server).
+prepared by `sync:wasm-lean4`. The provider shares the verified Init packages with the compiler. A JSPI-capable browser runs
+the watchdog and document worker with private Wasm memory. An isolated browser without JSPI
+uses the 64-thread pthread profile. Both profiles default to a 1 GiB Wasm ceiling per document. See [the host and profile details](../../docs/lean4.md#original-language-server).
 
 ## Nim (original nimlsp and embedded nimsuggest)
 
@@ -209,8 +219,7 @@ const nim = await getNimLanguageServer({
 nim.dispose();
 ```
 
-An explicit `rootUrl` resolves `wasm-nim-lsp/` under that root. Cross-origin isolation
-and `SharedArrayBuffer` are required. Opened/saved editor documents are mirrored into
+An explicit `rootUrl` resolves `wasm-nim-lsp/` under that root. The server runs on an ordinary page. Opened and saved editor documents are mirrored into
 an in-memory project; recreate the provider when other workspace snapshots change.
 `nim.autoSave: true` additionally sends standard `didSave` after `didOpen` and full
 `didChange` notifications for autosaving hosts; the default preserves the client's

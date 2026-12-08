@@ -1,1 +1,1 @@
-export const WASM_GO_ASSET_VERSION = 'e63d378d588d2b64';
+export const WASM_GO_ASSET_VERSION = '108ad5ce7535f7fd';

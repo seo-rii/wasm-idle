@@ -1,3 +1,4 @@
+import { bashPrivateProfile } from './playground/bashPrivateProfile';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 
@@ -7,6 +8,7 @@ import {
 	classifyTerminalRun,
 	installProgramOutputTransport,
 	isExecutionRuntimeAssetPath,
+	privateShellStartupAssetUrls,
 	isStdinEditorReady,
 	observeProgramOutput,
 	withWallClockTimeout
@@ -314,6 +316,20 @@ describe('stdin browser probe language selector', () => {
 });
 
 describe('execution asset request classification', () => {
+	it('matches only receipt-versioned private terminal assets on the page origin and base path', () => {
+		const root = 'https://example.test/tenant/wasm-idle/';
+		const urls = privateShellStartupAssetUrls(root + '?lsp-test=1');
+		expect(urls.size).toBe(2);
+		for (const { filename, sha256 } of [bashPrivateProfile.glue, bashPrivateProfile.wasm]) {
+			const url = new URL('wasm-bash-private/' + filename, root);
+			expect(urls.has(url.href)).toBe(false);
+			url.searchParams.set('v', sha256);
+			expect(urls.has(url.href)).toBe(true);
+			expect(urls.has(url.href + '&unexpected=1')).toBe(false);
+			expect(urls.has(url.href.replace('example.test', 'elsewhere.test'))).toBe(false);
+		}
+	});
+
 	it('ignores shell command metadata loaded while the editor boots', () => {
 		expect(isExecutionRuntimeAssetPath('/wasm-idle/runtimes/wasm-busybox/commands.mjs')).toBe(
 			false

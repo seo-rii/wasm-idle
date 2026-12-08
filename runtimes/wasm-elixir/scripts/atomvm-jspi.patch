@@ -1,0 +1,328 @@
+diff --git a/src/platforms/emscripten/src/CMakeLists.txt b/src/platforms/emscripten/src/CMakeLists.txt
+index 027f474..19e2121 100644
+--- a/src/platforms/emscripten/src/CMakeLists.txt
++++ b/src/platforms/emscripten/src/CMakeLists.txt
+@@ -26,16 +26,16 @@ target_compile_features(AtomVM PUBLIC c_std_11)
+ 
+ add_subdirectory(../../../libAtomVM libAtomVM)
+ target_link_libraries(AtomVM PUBLIC libAtomVM)
+-target_compile_options(libAtomVM PUBLIC -O3 -fno-exceptions -fno-rtti -pthread -sINLINING_LIMIT -sUSE_ZLIB=1)
++target_compile_options(libAtomVM PUBLIC -O3 -fno-exceptions -fno-rtti -sUSE_ZLIB=1)
+ target_compile_definitions(libAtomVM PRIVATE WITH_ZLIB)
+-target_link_options(AtomVM PRIVATE -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,stringToNewUTF8,FS -sEMULATE_FUNCTION_POINTER_CASTS=1 -sEXPORTED_FUNCTIONS=_malloc,_cast,_call,_next_tracked_object_key,_main -sEXPORT_ES6=1 -sUSE_ZLIB=1 -O3 -pthread -sFETCH -lwebsocket.js --pre-js ${CMAKE_CURRENT_SOURCE_DIR}/atomvm.pre.js)
++target_link_options(AtomVM PRIVATE -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,stringToNewUTF8,FS,callMain -sEXPORTED_FUNCTIONS=_malloc,_cast,_call,_next_tracked_object_key,_main -sEXPORT_ES6=1 -sUSE_ZLIB=1 -O1 -sFETCH -lwebsocket.js --pre-js ${CMAKE_CURRENT_SOURCE_DIR}/atomvm.pre.js)
+ set(CMAKE_EXECUTABLE_SUFFIX ".mjs")
+ if (CMAKE_BUILD_TYPE STREQUAL "Debug")
+     target_link_options(AtomVM PRIVATE -sASSERTIONS=2 -sSAFE_HEAP -sSTACK_OVERFLOW_CHECK)
+ endif()
+ 
+ if (AVM_EMSCRIPTEN_ENV STREQUAL "web")
+-    target_link_options(AtomVM PRIVATE -lworkerfs.js -sENVIRONMENT=web,worker -sPROXY_TO_PTHREAD)
++    target_link_options(AtomVM PRIVATE -lworkerfs.js -sENVIRONMENT=web,worker -sINVOKE_RUN=0 --embed-file ${AVM_STDIO_ARCHIVE}@/wasm_idle_stdio.avm -sJSPI=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1MB)
+ else()
+     target_link_options(AtomVM PRIVATE -sNODERAWFS -sENVIRONMENT=node)
+ endif()
+diff --git a/src/platforms/emscripten/src/atomvm.pre.js b/src/platforms/emscripten/src/atomvm.pre.js
+index af0b150..0d18e5a 100644
+--- a/src/platforms/emscripten/src/atomvm.pre.js
++++ b/src/platforms/emscripten/src/atomvm.pre.js
+@@ -17,6 +17,8 @@
+  *
+  * SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
+  */
++// Start the guest after the host installs the Popcorn event and I/O callbacks.
++Module["startScheduler"] = () => callMain([...Module["arguments"], "/wasm_idle_stdio.avm"]);
+ Module["cast"] = function (name, message) {
+   ccall("cast", "void", ["string", "string"], [name, message]);
+ };
+diff --git a/src/platforms/emscripten/src/lib/emscripten_sys.h b/src/platforms/emscripten/src/lib/emscripten_sys.h
+index 8e396e9..266059e 100644
+--- a/src/platforms/emscripten/src/lib/emscripten_sys.h
++++ b/src/platforms/emscripten/src/lib/emscripten_sys.h
+@@ -115,9 +115,8 @@ struct TrackedObjectResource
+ 
+ struct EmscriptenPlatformData
+ {
+-    pthread_mutex_t poll_mutex;
+-    pthread_cond_t poll_cond;
+     struct ListHead messages;
++    double next_browser_yield;
+     atomic_size_t next_tracked_object_key;
+     ErlNifResourceType *promise_resource_type;
+     ErlNifResourceType *htmlevent_user_data_resource_type;
+@@ -143,6 +142,7 @@ void sys_enqueue_emscripten_htmlevent_message(GlobalContext *glb, int32_t target
+ void sys_enqueue_emscripten_unregister_htmlevent_message(GlobalContext *glb, struct HTMLEventUserDataResource *rsrc);
+ size_t sys_get_next_tracked_object_key(GlobalContext *glb);
+ void sys_promise_resolve_int_and_destroy(em_promise_t promise, em_promise_result_t result, int value);
+-void sys_promise_resolve_str_and_destroy(em_promise_t promise, em_promise_result_t result, int value);
++void sys_wake_browser_scheduler(void);
++void sys_promise_resolve_str_and_destroy(em_promise_t promise, em_promise_result_t result, const char *value);
+ 
+ #endif
+diff --git a/src/platforms/emscripten/src/lib/platform_nifs.c b/src/platforms/emscripten/src/lib/platform_nifs.c
+index da2e99a..3c7204c 100644
+--- a/src/platforms/emscripten/src/lib/platform_nifs.c
++++ b/src/platforms/emscripten/src/lib/platform_nifs.c
+@@ -105,14 +105,14 @@ static term nif_emscripten_run_script(Context *ctx, int argc, term argv[])
+     term ret = OK_ATOM;
+     if (main_thread) {
+         if (async) {
+-            // str will be freed as it's passed as satellite
+-            emscripten_dispatch_to_thread(emscripten_main_runtime_thread_id(), EM_FUNC_SIG_VIIII, do_run_script, str, ctx->global, str, false, 0);
++            do_run_script(ctx->global, str, false, 0);
++            free(str);
+         } else {
+             // Trap caller waiting for completion
+             context_update_flags(ctx, ~NoFlags, Trap);
+             ret = term_invalid_term();
+-            // str will be freed as it's passed as satellite
+-            emscripten_dispatch_to_thread(emscripten_main_runtime_thread_id(), EM_FUNC_SIG_VIIII, do_run_script, str, ctx->global, str, true, ctx->process_id);
++            do_run_script(ctx->global, str, true, ctx->process_id);
++            free(str);
+         }
+     } else {
+         emscripten_run_script(str);
+@@ -133,15 +133,15 @@ static term nif_emscripten_promise_resolve_reject(Context *ctx, int argc, term a
+     }
+     if (argc == 0 || term_is_integer(argv[1])) {
+         int value = argc > 0 ? term_to_int(argv[1]) : 0;
+-        emscripten_dispatch_to_thread(emscripten_main_runtime_thread_id(), EM_FUNC_SIG_VIII, sys_promise_resolve_int_and_destroy, NULL, promise_rsrc->promise, result, value);
++        sys_promise_resolve_int_and_destroy(promise_rsrc->promise, result, value);
+     } else {
+         int ok;
+         char *str = interop_term_to_string(argv[1], &ok);
+         if (UNLIKELY(!ok)) {
+             RAISE_ERROR(BADARG_ATOM);
+         }
+-        // str will be freed as it's passed as satellite
+-        emscripten_dispatch_to_thread(emscripten_main_runtime_thread_id(), EM_FUNC_SIG_VIII, sys_promise_resolve_str_and_destroy, str, promise_rsrc->promise, result, str);
++        sys_promise_resolve_str_and_destroy(promise_rsrc->promise, result, str);
++        free(str);
+     }
+     promise_rsrc->resolved = true;
+ 
+@@ -250,8 +250,8 @@ static term nif_emscripten_run_script_tracked(Context *ctx, int argc, term argv[
+     }
+     // Trap caller waiting for completion
+     context_update_flags(ctx, ~NoFlags, Trap);
+-    // script will be freed as it's passed as satellite
+-    emscripten_dispatch_to_thread(emscripten_main_runtime_thread_id(), EM_FUNC_SIG_VIII, do_run_script_tracked, script, script, ctx->process_id, ctx->global);
++    do_run_script_tracked(script, ctx->process_id, ctx->global);
++    free(script);
+     return term_invalid_term();
+ }
+ 
+@@ -437,7 +437,7 @@ static term nif_emscripten_get_tracked(Context *ctx, int argc, term argv[])
+     assert(type == VALUE_ATOM);
+     // Trap caller waiting for completion
+     context_update_flags(ctx, ~NoFlags, Trap);
+-    emscripten_dispatch_to_thread(emscripten_main_runtime_thread_id(), EM_FUNC_SIG_VIIII, do_get_tracked_objects, NULL, ref_keys, n, ctx->process_id, ctx->global);
++    do_get_tracked_objects(ref_keys, n, ctx->process_id, ctx->global);
+     return term_invalid_term();
+ }
+ 
+diff --git a/src/platforms/emscripten/src/lib/sys.c b/src/platforms/emscripten/src/lib/sys.c
+index 661887e..303b934 100644
+--- a/src/platforms/emscripten/src/lib/sys.c
++++ b/src/platforms/emscripten/src/lib/sys.c
+@@ -78,7 +78,7 @@ void sys_promise_resolve_int_and_destroy(em_promise_t promise, em_promise_result
+  * @param result `EM_PROMISE_FULFILL` to resolve or `EM_PROMISE_REJECT` to reject
+  * @param value value to resolve or reject to
+  */
+-void sys_promise_resolve_str_and_destroy(em_promise_t promise, em_promise_result_t result, int value)
++void sys_promise_resolve_str_and_destroy(em_promise_t promise, em_promise_result_t result, const char *value)
+ {
+     if (result == EM_PROMISE_FULFILL) {
+         EM_ASM({ promiseMap.get($0).resolve(UTF8ToString($1)); }, promise, value);
+@@ -94,7 +94,7 @@ static void promise_dtor(ErlNifEnv *caller_env, void *obj)
+ 
+     struct PromiseResource *promise_rsrc = (struct PromiseResource *) obj;
+     if (!promise_rsrc->resolved) {
+-        emscripten_dispatch_to_thread(emscripten_main_runtime_thread_id(), EM_FUNC_SIG_VIII, sys_promise_resolve_str_and_destroy, NULL, promise_rsrc->promise, EM_PROMISE_REJECT, "noproc");
++        sys_promise_resolve_str_and_destroy(promise_rsrc->promise, EM_PROMISE_REJECT, "noproc");
+         promise_rsrc->resolved = true;
+     }
+ }
+@@ -134,7 +134,7 @@ static void tracked_object_dtor(ErlNifEnv *caller_env, void *obj)
+     UNUSED(caller_env);
+ 
+     struct TrackedObjectResource *tracked_object_rsrc = (struct TrackedObjectResource *) obj;
+-    emscripten_dispatch_to_thread(emscripten_main_runtime_thread_id(), EM_FUNC_SIG_VI, do_remove_tracked_object, NULL, tracked_object_rsrc->key);
++    do_remove_tracked_object(tracked_object_rsrc->key);
+ }
+ 
+ static const ErlNifResourceTypeInit promise_resource_type_init = {
+@@ -161,15 +161,8 @@ void sys_init_platform(GlobalContext *glb)
+         fprintf(stderr, "Cannot allocate platform data");
+         AVM_ABORT();
+     }
+-    if (UNLIKELY(pthread_mutex_init(&platform->poll_mutex, NULL))) {
+-        fprintf(stderr, "Cannot initialize pthread_mutex");
+-        AVM_ABORT();
+-    }
+-    if (UNLIKELY(pthread_cond_init(&platform->poll_cond, NULL))) {
+-        fprintf(stderr, "Cannot initialize pthread_cond");
+-        AVM_ABORT();
+-    }
+     list_init(&platform->messages);
++    platform->next_browser_yield = emscripten_get_now() + 16;
+     platform->next_tracked_object_key = 0;
+     ErlNifEnv env;
+     erl_nif_env_partial_init_from_globalcontext(&env, glb);
+@@ -217,8 +210,6 @@ void sys_init_platform(GlobalContext *glb)
+ void sys_free_platform(GlobalContext *glb)
+ {
+     struct EmscriptenPlatformData *platform = glb->platform_data;
+-    pthread_cond_destroy(&platform->poll_cond);
+-    pthread_mutex_destroy(&platform->poll_mutex);
+     if (platform->random_is_initialized) {
+         mbedtls_ctr_drbg_free(&platform->random_ctx);
+     }
+@@ -228,13 +219,16 @@ void sys_free_platform(GlobalContext *glb)
+     free(platform);
+ }
+ 
++void sys_wake_browser_scheduler(void)
++{
++    EM_ASM({ Module["wakeAtomVM"]?.(); });
++}
++
+ static void sys_enqueue_emscripten_message(GlobalContext *glb, struct EmscriptenMessageBase *message)
+ {
+     struct EmscriptenPlatformData *platform = glb->platform_data;
+-    pthread_mutex_lock(&platform->poll_mutex);
+     list_append(&platform->messages, &message->message_head);
+-    pthread_cond_signal(&platform->poll_cond);
+-    pthread_mutex_unlock(&platform->poll_mutex);
++    sys_wake_browser_scheduler();
+ }
+ 
+ #ifndef AVM_NO_SMP
+@@ -521,7 +515,7 @@ static void sys_process_emscripten_message(GlobalContext *glb, struct Emscripten
+             if (local_pid > 0) {
+                 sys_emscripten_send_message(glb, local_pid, message_async_call->message, message_async_call->promise_rsrc);
+             } else {
+-                emscripten_dispatch_to_thread(emscripten_main_runtime_thread_id(), EM_FUNC_SIG_VIII, sys_promise_resolve_str_and_destroy, NULL, message_async_call->promise_rsrc->promise, EM_PROMISE_REJECT, "noproc");
++                sys_promise_resolve_str_and_destroy(message_async_call->promise_rsrc->promise, EM_PROMISE_REJECT, "noproc");
+                 message_async_call->promise_rsrc->resolved = true;
+             }
+             free(message_async_call->target_name);
+@@ -546,7 +540,7 @@ static void sys_process_emscripten_message(GlobalContext *glb, struct Emscripten
+ 
+         case UnregisterHTMLEvent: {
+             struct EmscriptenMessageUnregisterHTMLEvent *message_unregister = (struct EmscriptenMessageUnregisterHTMLEvent *) message;
+-            emscripten_dispatch_to_thread(emscripten_main_runtime_thread_id(), EM_FUNC_SIG_VI, sys_unregister_htmlevent_handler, NULL, message_unregister->rsrc);
++            sys_unregister_htmlevent_handler(message_unregister->rsrc);
+         } break;
+ 
+         case Signal:
+@@ -554,31 +548,26 @@ static void sys_process_emscripten_message(GlobalContext *glb, struct Emscripten
+     }
+ }
+ 
++EM_ASYNC_JS(void, wait_for_event, (int timeout_ms), {
++    await new Promise((resolve) => {
++        let timer;
++        Module["wakeAtomVM"] = () => {
++            clearTimeout(timer);
++            delete Module["wakeAtomVM"];
++            resolve();
++        };
++        if (timeout_ms >= 0) timer = setTimeout(Module["wakeAtomVM"], timeout_ms);
++    });
++})
++
+ void sys_poll_events(GlobalContext *glb, int timeout_ms)
+ {
+     struct EmscriptenPlatformData *platform = glb->platform_data;
+-    if (timeout_ms > 0) {
+-        struct timespec abstime;
+-        sys_monotonic_time(&abstime);
+-        int timeout_secs_part = timeout_ms / 1000;
+-        int timeout_ms_part = timeout_ms - (timeout_secs_part * 1000);
+-        abstime.tv_nsec += timeout_ms_part * 1000000;
+-        if (abstime.tv_nsec > 1000000000) {
+-            timeout_secs_part += 1;
+-            abstime.tv_nsec -= 1000000000;
+-        }
+-        abstime.tv_sec += timeout_secs_part;
+-        pthread_mutex_lock(&platform->poll_mutex);
+-        if (list_is_empty(&platform->messages)) {
+-            pthread_cond_timedwait(&platform->poll_cond, &platform->poll_mutex, &abstime);
+-        }
+-    } else if (timeout_ms < 0) {
+-        pthread_mutex_lock(&platform->poll_mutex);
+-        if (list_is_empty(&platform->messages)) {
+-            pthread_cond_wait(&platform->poll_cond, &platform->poll_mutex);
+-        }
+-    } else {
+-        pthread_mutex_lock(&platform->poll_mutex);
++    // Yield at reduction boundaries even while another BEAM process remains runnable.
++    int wait_ms = list_is_empty(&platform->messages) ? timeout_ms : 0;
++    if (wait_ms != 0 || emscripten_get_now() >= platform->next_browser_yield) {
++        wait_for_event(wait_ms);
++        platform->next_browser_yield = emscripten_get_now() + 16;
+     }
+ 
+     if (!list_is_empty(&platform->messages)) {
+@@ -586,7 +575,6 @@ void sys_poll_events(GlobalContext *glb, int timeout_ms)
+         messages.next->prev = &messages;
+         messages.prev->next = &messages;
+         list_init(&platform->messages);
+-        pthread_mutex_unlock(&platform->poll_mutex);
+ 
+         do {
+             struct EmscriptenMessageBase *message = GET_LIST_ENTRY(list_first(&messages), struct EmscriptenMessageBase, message_head);
+@@ -594,8 +582,6 @@ void sys_poll_events(GlobalContext *glb, int timeout_ms)
+             list_remove(&message->message_head);
+             free(message);
+         } while (!list_is_empty(&messages));
+-    } else {
+-        pthread_mutex_unlock(&platform->poll_mutex);
+     }
+ }
+ 
+diff --git a/src/platforms/emscripten/src/lib/websocket_nifs.c b/src/platforms/emscripten/src/lib/websocket_nifs.c
+index a6d0bc8..63fc6ce 100644
+--- a/src/platforms/emscripten/src/lib/websocket_nifs.c
++++ b/src/platforms/emscripten/src/lib/websocket_nifs.c
+@@ -148,7 +148,8 @@ static bool websocket_open_callback_func(int eventType, const EmscriptenWebSocke
+     term_put_tuple_element(event_term, 0, WEBSOCKET_OPEN_ATOM);
+     term_put_tuple_element(event_term, 1, term_make_websocket_resource(websocket_rsrc, &heap));
+ 
+-    globalcontext_send_message_from_task(global, websocket_rsrc->controlling_process_pid, NormalMessage, event_term);
++    globalcontext_send_message(global, websocket_rsrc->controlling_process_pid, event_term);
++    sys_wake_browser_scheduler();
+ 
+     END_WITH_STACK_HEAP(heap, global)
+ 
+@@ -176,7 +177,8 @@ static bool websocket_message_callback_func(int eventType, const EmscriptenWebSo
+     term_put_tuple_element(event_term, 1, term_make_websocket_resource(websocket_rsrc, &heap));
+     term_put_tuple_element(event_term, 2, term_from_literal_binary(websocketEvent->data, numBytes, &heap, global));
+ 
+-    globalcontext_send_message_from_task(global, websocket_rsrc->controlling_process_pid, NormalMessage, event_term);
++    globalcontext_send_message(global, websocket_rsrc->controlling_process_pid, event_term);
++    sys_wake_browser_scheduler();
+ 
+     memory_destroy_heap(&heap, global);
+ 
+@@ -199,7 +201,8 @@ static bool websocket_error_callback_func(int eventType, const EmscriptenWebSock
+     term_put_tuple_element(event_term, 0, WEBSOCKET_ERROR_ATOM);
+     term_put_tuple_element(event_term, 1, term_make_websocket_resource(websocket_rsrc, &heap));
+ 
+-    globalcontext_send_message_from_task(global, websocket_rsrc->controlling_process_pid, NormalMessage, event_term);
++    globalcontext_send_message(global, websocket_rsrc->controlling_process_pid, event_term);
++    sys_wake_browser_scheduler();
+ 
+     END_WITH_STACK_HEAP(heap, global)
+ 
+@@ -232,7 +235,8 @@ static bool websocket_close_callback_func(int eventType, const EmscriptenWebSock
+     term_put_tuple_element(close_reason_term, 2, term_from_literal_binary(websocketEvent->reason, reason_len, &heap, global));
+     term_put_tuple_element(event_term, 2, close_reason_term);
+ 
+-    globalcontext_send_message_from_task(global, websocket_rsrc->controlling_process_pid, NormalMessage, event_term);
++    globalcontext_send_message(global, websocket_rsrc->controlling_process_pid, event_term);
++    sys_wake_browser_scheduler();
+ 
+     memory_destroy_heap(&heap, global);
+ 

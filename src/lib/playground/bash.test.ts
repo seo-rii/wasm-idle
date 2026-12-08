@@ -1795,7 +1795,7 @@ describe('Bash sandbox', () => {
 		}
 	});
 
-	it('connects write and eof to a running Bash stdin stream', async () => {
+	it('uses the raw Wasmer pipe for live Bash input and EOF', async () => {
 		const writes: Uint8Array[] = [];
 		const close = vi.fn(async () => {});
 		const releaseLock = vi.fn();
@@ -1833,7 +1833,8 @@ describe('Bash sandbox', () => {
 		expect(commandRun).toHaveBeenCalledWith(
 			expect.objectContaining({
 				mount: { '/workspace': { 'main.sh': 'read value; printf "%s\\n" "$value"' } },
-				cwd: '/workspace'
+				cwd: '/workspace',
+				rawStdin: true
 			})
 		);
 		expect(commandRun.mock.calls[0]?.[0]).not.toHaveProperty('stdin');

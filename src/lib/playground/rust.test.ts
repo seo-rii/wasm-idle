@@ -680,6 +680,41 @@ describe('Rust sandbox', () => {
 		expect(workerInstances).toHaveLength(0);
 	});
 
+	it('delivers delayed input and EOF to the active JSPI guest without a shared stdin buffer', async () => {
+		suppressAutoLoadAck = true;
+		const sandbox = new Rust();
+		const loading = sandbox.load(TEST_RUNTIME_ASSETS);
+		await vi.waitFor(() => expect(workerInstances[0]?.onmessage).toBeTypeOf('function'));
+		const worker = workerInstances[0];
+		const reply = (data: unknown) => worker.onmessage?.({ data } as MessageEvent);
+		reply({ load: true, jspi: true });
+		await loading;
+		worker.postMessage.mockImplementation(() => {});
+		const running = sandbox.run('fn main() {}', false);
+		await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledTimes(2));
+		const run = worker.postMessage.mock.calls[1][0];
+		expect(run.buffer).toBeUndefined();
+		expect(run.runId).toBe(sandbox.uid);
+		sandbox.write('한글');
+		reply({ buffer: true, runId: run.runId - 1 });
+		expect(worker.postMessage).toHaveBeenCalledTimes(2);
+		reply({ buffer: true, runId: run.runId });
+		expect(worker.postMessage).toHaveBeenLastCalledWith({
+			control: 'stdin',
+			runId: run.runId,
+			chunk: '한글'
+		});
+		reply({ buffer: true, runId: run.runId });
+		sandbox.eof();
+		expect(worker.postMessage).toHaveBeenLastCalledWith({
+			control: 'stdin',
+			runId: run.runId,
+			chunk: null
+		});
+		reply({ results: true });
+		await running;
+	});
+
 	it('preserves active stdin state when replacement graph verification fails', async () => {
 		const sandbox = new Rust();
 		await sandbox.load({ ...TEST_RUNTIME_ASSETS, rootUrl: '/absproxy/5173' });

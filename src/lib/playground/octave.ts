@@ -15,10 +15,12 @@ import {
 } from '@wasm-idle/core';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
+import { syncChannelAvailable, syncChannelUrl } from '$lib/playground/syncWorkerChannel';
 import { createWasmIdleSharedBuffer } from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerProgress } from '$lib/playground/workerProgress';
@@ -301,6 +303,7 @@ class Octave implements Sandbox {
 		ownsRun: () => boolean,
 		progress?: SandboxProgress
 	) {
+		if (syncChannelAvailable()) return stdinOption;
 		if (
 			typeof stdinOption !== 'string' &&
 			this.pendingInput.length === 0 &&
@@ -727,7 +730,8 @@ class Octave implements Sandbox {
 						run: true,
 						baseUrl,
 						manifestUrl,
-						buffer,
+						buffer: prepareStdinBuffer(buffer),
+						stdinChannel: syncChannelUrl(buffer),
 						code,
 						args: programArgs,
 						stdin,

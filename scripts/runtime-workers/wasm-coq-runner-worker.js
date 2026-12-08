@@ -183,8 +183,11 @@ self.onmessage = async ({ data }) => {
 		publish({ type: 'execution-ready' });
 		loadFile(coqWorkspacePath(activePath));
 		const input = data.stdinChannel
-			? readCoqCommandInput(data.stdinChannel, limits.maxWorkspaceBytes - fs.usage(), () =>
-					publish({ type: 'stdin-request' })
+			? await readCoqCommandInput(
+					data.stdinChannel,
+					limits.maxWorkspaceBytes - fs.usage(),
+					() => publish({ type: 'stdin-request' }),
+					data.runId
 				)
 			: new TextEncoder().encode(data.stdin || '');
 		fs.check(fs.usage() + input.length);

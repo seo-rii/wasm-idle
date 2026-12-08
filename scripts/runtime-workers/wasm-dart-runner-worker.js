@@ -98,7 +98,11 @@ function rpcClient(port) {
 // No document or GUI API is exposed to the Dart text-execution profile.
 function executionRealm() {
 	self.onmessage = async ({ data }) => {
-		const { urls, channel, stdin, args, baseUrl } = data;
+		const { urls, stdin, args, baseUrl } = data;
+		const serviceReader = data.channel?.protocol === 'wasm-idle-service-stdin'
+			? createStaticServiceStdin(data.channel, () => self.postMessage({ inputRequested: true }), self.XMLHttpRequest)
+			: undefined;
+		const channel = serviceReader ? undefined : data.channel;
 		const nativeSetTimeout = self.setTimeout.bind(self);
 		const nativeClearTimeout = self.clearTimeout.bind(self);
 		const nativeSetInterval = self.setInterval.bind(self);
@@ -180,6 +184,7 @@ function executionRealm() {
 		)
 			throw new Error('Invalid Dart stdin channel');
 		self.__wasmIdleDartReadByte = () => {
+			if (serviceReader) return serviceReader.readByte() ?? -1;
 			if (!channel)
 				return inputOffset < initialInput.length ? initialInput[inputOffset++] : -1;
 			while (true) {
@@ -200,6 +205,10 @@ function executionRealm() {
 			}
 		};
 		self.__wasmIdleDartReadChunk = () => {
+			if (serviceReader) {
+				const bytes = serviceReader.read(4096);
+				return bytes.length ? bytes : null;
+			}
 			const first = self.__wasmIdleDartReadByte();
 			if (first < 0) return null;
 			const bytes = [first];
@@ -320,7 +329,8 @@ self.onmessage = async ({ data }) => {
 			'.wasm-idle/entry.dart',
 			hostSource.replace('__WASM_IDLE_USER_ENTRYPOINT__', importPath)
 		);
-		child = new Worker(blob(`(${executionRealm.toString()})();`));
+		const stdinBootstrap = data.stdinChannel?.reader ? createStaticServiceStdin.toString() : '';
+		child = new Worker(blob(`${stdinBootstrap}\n(${executionRealm.toString()})();`));
 		let resolveCompletion;
 		let rejectCompletion;
 		const completion = new Promise((resolve, reject) => {

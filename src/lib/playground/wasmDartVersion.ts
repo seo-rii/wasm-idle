@@ -3,7 +3,7 @@ export const WASM_DART_RUNTIME = Object.freeze({
 	version: '3.14.0',
 	folder: 'wasm-dart',
 	worker: {
-		bytes: 19393,
-		sha256: '87d138e1f1a9e01b0fa3dced642bc49c98b8e7fde73107cf10f06c7c23a98d4c'
+		bytes: 19970,
+		sha256: 'c66b052540ea825d52fa3e5720d3d97535376ed48e5cb101b52c4d1bbabf33f2'
 	}
 } as const);

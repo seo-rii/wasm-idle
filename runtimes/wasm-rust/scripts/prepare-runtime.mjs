@@ -242,6 +242,10 @@ async function isReusablePrebuiltRuntimeBundle(runtimeRootPath) {
 			return false;
 		}
 		referencedAssets.add(manifest.compiler.rustcWasm);
+		if (manifest.compiler.privateRustcWasm !== undefined) {
+			if (typeof manifest.compiler.privateRustcWasm !== 'string' || !manifest.compiler.privateRustcWasm) return false;
+			referencedAssets.add(manifest.compiler.privateRustcWasm);
+		}
 		for (const targetConfig of targets) {
 			const integratedOutput =
 				targetConfig?.compile?.kind === 'integrated-rustc' ||

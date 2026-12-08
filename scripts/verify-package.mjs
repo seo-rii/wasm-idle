@@ -24,6 +24,7 @@ const packages = [
 
 const MiB = 1024 * 1024;
 // Advance this registry date when qualifying a new dependency baseline for the size budgets.
+// The JSPI release caps cover measured pinned clean installs, rounded to KiB with 1 KiB of headroom.
 const INSTALL_BUDGET_REGISTRY_DATE = '2026-11-19T00:30:25Z';
 
 /**
@@ -88,7 +89,8 @@ export const scenarios = [
 		// The packed x86 SDKs bring this install to 7,672,107 bytes.
 		// The worker and WASI fixes measure 7,673,354 bytes in the pinned root install.
 		// SDK 1.6.0 measures 7,730,053 bytes and 887 files in the pinned root install.
-		budget: { maxBytes: 7730176, maxFiles: 887, maxPackages: 6 },
+		// The private debugger flow-control update measures 8,041,780 pinned root bytes.
+		budget: { maxBytes: 8042496, maxFiles: 938, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',
 			'java-parser',
@@ -114,6 +116,8 @@ export const scenarios = [
 			"if (typeof crossClang.createCrossClangCompiler !== 'function' || typeof crossClang.parseCrossClangManifest !== 'function') throw new Error('Missing packaged x86 cross compiler API');",
 			"await (await import('node:assert/strict')).default.rejects(import('@wasm-idle/llvm-core/gcc'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });",
 			"if (!import.meta.resolve('wasm-idle').endsWith('/wasm-idle/dist/index.js')) throw new Error('wasm-idle import export did not resolve');",
+			"const lean = await import(new URL('./playground/lean4Assets.js', import.meta.resolve('wasm-idle')));",
+			"if (typeof lean.preflightLean4RuntimeAssets !== 'function') throw new Error('Packaged Lean runtime asset API is missing');",
 			"const { selectJavaMainInvocation } = await import(new URL('./playground/javaMain.js', import.meta.resolve('wasm-idle')));",
 			"if (typeof selectJavaMainInvocation !== 'function') throw new Error('Packaged Java entry point reader is missing');",
 			"const { instrumentJavaDebugSource } = await import(new URL('./playground/javaDebugSource.js', import.meta.resolve('wasm-idle')));",
@@ -169,7 +173,7 @@ export const scenarios = [
 		// Refreshed core receipts project a 2,895,848-byte GCC install; round to the next KiB.
 		// The shared asset cancellation helper adds one JS/declaration pair.
 		// The shared x86 ELF check adds one JavaScript/declaration pair.
-		budget: { maxBytes: 2895872, maxFiles: 202, maxPackages: 4 },
+		budget: { maxBytes: 2958336, maxFiles: 206, maxPackages: 4 },
 		absentPackageNames: [
 			'wasm-idle',
 			'@wasm-idle/llvm-core',
@@ -329,7 +333,9 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 			'@wasm-idle/core',
 			'@wasm-idle/llvm-core'
 		],
-		budget: { maxBytes: 8388608, maxFiles: 1100, maxPackages: 7 },
+		// The pinned container install with managed output batching is 8,605,732 bytes.
+		// The private debugger flow-control update measures 8,608,585 pinned container bytes.
+		budget: { maxBytes: 8608768, maxFiles: 1100, maxPackages: 7 },
 		absentPackageNames: [
 			'@wasm-idle/terminal',
 			'@wasm-idle/debug',
@@ -344,6 +350,11 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 			"globalThis.fetch = () => { requests++; throw new Error('Unexpected runtime fetch'); };",
 			'const listener = () => {}; globalThis.onmessage = listener;',
 			"const api = await import('wasm-idle/container');",
+			"const containerBase = import.meta.resolve('wasm-idle/container');",
+			"globalThis.self = {}; await import(new URL('./private-shell-worker.js', containerBase));",
+			"if (typeof globalThis.self.onmessage !== 'function') throw new Error('Missing private shell worker entry');",
+			"const { loadPrivateShellClang } = await import(new URL('./private-shell-clang.js', containerBase));",
+			"if (typeof loadPrivateShellClang !== 'function') throw new Error('Missing private shell toolchain adapter');",
 			"for (const name of ['createContainerPlaygroundBinding', 'createContainerWorkerClient', 'serveContainerWorker', 'createBashProfile', 'mergeContainerWorkspace']) if (typeof api[name] !== 'function') throw new Error(`Missing public container API: ${name}`);",
 			"const binding = api.createContainerPlaygroundBinding('', { applicationRootURL: 'https://example.invalid/', workspaceId: 'package-smoke', workerFactory: () => new Worker() });",
 			'await binding.dispose();',
@@ -381,7 +392,7 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		packageNames: ['@wasm-idle/terminal', '@wasm-idle/core'],
 		// Early stdin, tab-stop editing and Readline redraws with Svelte 5.58.0 measure 17,714,131 bytes (1,340 files).
 		// Preserving a foreground input draft through output and resize measures 17,724,322 bytes.
-		budget: { maxBytes: 17724416, maxFiles: 1370, maxPackages: 32 },
+		budget: { maxBytes: 17755136, maxFiles: 1370, maxPackages: 32 },
 		absentPackageNames: [
 			'@wasm-idle/debug',
 			'@wasm-idle/lsp',
@@ -399,7 +410,7 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Shared loader/fflate costs 832 KiB; the existing file/package caps still fit.
 		// Current install verification measures 8,208,067 bytes; round to the next KiB.
 		// Installing the supported Svelte 5.58.0 peer measures 8,218,040 bytes.
-		budget: { maxBytes: 8218624, maxFiles: 1200, maxPackages: 25 },
+		budget: { maxBytes: 8287232, maxFiles: 1201, maxPackages: 25 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/lsp',
@@ -423,7 +434,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Cross Clang directory lookup and read-only tool files bring the LSP install to 5,898,407 bytes.
 		// The x86 working file and ELF changes bring this install to 5,905,321 bytes.
 		// The Ruby outline and language-service fixes measure 5,909,865 bytes in the pinned LSP install.
-		budget: { maxBytes: 5910528, maxFiles: 1050, maxPackages: 10 },
+		// The LSP install includes llvm-core and measures 6,067,289 pinned bytes.
+		budget: { maxBytes: 6068224, maxFiles: 1050, maxPackages: 10 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/debug',
@@ -521,7 +533,9 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Round the 43,452,678-byte aggregate to the next KiB.
 		// The combined worker, WASI, debugger, and language-service fixes measure 43,476,859 bytes.
 		// SDK 1.6.0 measures 43,579,881 bytes and 3,518 files in the pinned aggregate.
-		budget: { maxBytes: 43580416, maxFiles: 3518, maxPackages: 70 },
+		// Managed output batching brings the pinned aggregate to 43,927,792 bytes.
+		// Private debugger flow control brings the pinned aggregate to 43,930,645 bytes.
+		budget: { maxBytes: 43931648, maxFiles: 3581, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
@@ -998,10 +1012,24 @@ async function main() {
 			);
 			const packedPaths = dryRun.files.map(({ path: packedPath }) => packedPath);
 			await assertFrameworkIndependentPackage(packagePath, manifest, packedPaths);
-			const forbiddenAssets = packedPaths.filter((packedPath) =>
-				/(^|\/)(?:assets?|artifacts?|static)(\/|$)|\.(?:a|bc|br|data|gz|o|pack|so|tar|tgz|wasm|zip|zst)$/iu.test(
-					packedPath
-				)
+			// These small Wasm call adapters are part of the Ruby and R worker code.
+			const adapterPaths = new Set();
+			if (manifest.name === 'wasm-idle') {
+				for (const file of ['conditional-fd-read.wasm', 'r-console.wasm']) {
+					const bridge = `dist/playground/worker/${file}`;
+					const actual = await readFile(path.join(packagePath, bridge));
+					const source = await readFile(path.join(packagePath, 'src/lib/playground/worker', file));
+					if (!packedPaths.includes(bridge) || !actual.equals(source))
+						throw new Error(`Missing or changed packaged worker adapter: ${file}`);
+					adapterPaths.add(bridge);
+					}
+			}
+			const forbiddenAssets = packedPaths.filter(
+				(packedPath) =>
+					!adapterPaths.has(packedPath) &&
+					/(^|\/)(?:assets?|artifacts?|static)(\/|$)|\.(?:a|bc|br|data|gz|o|pack|so|tar|tgz|wasm|zip|zst)$/iu.test(
+						packedPath
+						)
 			);
 			if (forbiddenAssets.length > 0) {
 				throw new Error(

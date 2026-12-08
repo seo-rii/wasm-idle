@@ -16,6 +16,6 @@ export const bundledC3Profile = {
 	}
 } as const;
 export const bundledC3WorkerReceipt = {
-	bytes: 17373,
-	sha256: '5a2a5f65bf99e5aec89212a0609749a786b1375e97946bbc19da8387efae349d'
+	bytes: 20118,
+	sha256: '02a32f5c8bf7cef974d7ae723d6316c76f1436655afff9ad579a5cdfbed89464'
 } as const;

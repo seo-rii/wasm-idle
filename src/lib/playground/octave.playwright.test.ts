@@ -14,6 +14,9 @@ const octaveStdinSource = `line = fgetl(stdin);
 value = str2double(line);
 printf("main=%d\\n", value);
 `;
+const octavePromptSource = `line = input("Octave value> ", "s");
+printf("answer=%s\\n", line);
+`;
 
 describe('wasm-idle Octave browser playwright integration', () => {
 	it(
@@ -60,14 +63,16 @@ describe('wasm-idle Octave browser playwright integration', () => {
 								: { origin: 'http://127.0.0.1:4675', serverMode }
 						);
 
+				let ordinaryServer: Awaited<ReturnType<typeof startBrowserPreviewServer>> | undefined;
 				try {
+					const runTimeoutMs = Number(process.env.WASM_IDLE_OCTAVE_RUN_TIMEOUT_MS || '480000');
 					const summary = await runStdinBrowserProbe({
 						browserUrl: previewServer.browserUrl,
 						expectedOutput: 'main=73',
 						language: 'OCTAVE',
-						runTimeoutMs: Number(
-							process.env.WASM_IDLE_OCTAVE_RUN_TIMEOUT_MS || '480000'
-						),
+						runTimeoutMs,
+						// GNU Octave's fgetl looks one byte beyond the final newline.
+						sendEof: true,
 						source: octaveStdinSource,
 						stdinText: '73\n'
 					});
@@ -83,7 +88,30 @@ describe('wasm-idle Octave browser playwright integration', () => {
 							entry.includes('[wasm-idle:octave-worker] run start')
 						)
 					).toBe(true);
+					const ordinaryUrl = process.env.WASM_IDLE_ORDINARY_BROWSER_URL;
+					if (!ordinaryUrl) {
+						ordinaryServer = await startBrowserPreviewServer({
+							origin: 'http://127.0.0.1:4676',
+							serverMode,
+							isolated: false
+						});
+					}
+					const prompted = await runStdinBrowserProbe({
+						browserUrl: ordinaryUrl || ordinaryServer!.browserUrl,
+						expectedOutput: 'answer=한글🙂',
+						language: 'OCTAVE',
+						requireSharedArrayBuffer: false,
+						runTimeoutMs,
+						source: octavePromptSource,
+						stdinText: '한글🙂\n',
+						waitForOutputBeforeStdin: 'Octave value> '
+					});
+					expect(prompted.activeState.crossOriginIsolated).toBe(false);
+					expect(prompted.activeState.sharedArrayBuffer).toBe(false);
+					expect(prompted.pageErrors).toEqual([]);
+					expect(prompted.transcript).toContain('answer=한글🙂');
 				} finally {
+					await ordinaryServer?.close();
 					await previewServer.close();
 				}
 			});

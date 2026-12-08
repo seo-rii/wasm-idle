@@ -6,6 +6,7 @@ export interface JavaDebugEvaluationContext {
 }
 
 export interface JavaDebugSessionOptions {
+	sendMessage?: (command: string) => void;
 	evaluate?: (
 		expression: string,
 		context: JavaDebugEvaluationContext,
@@ -42,7 +43,11 @@ function timeout(value: number | undefined, fallback: number) {
 }
 
 export class JavaDebugSession {
-	readonly mailbox = new DebugCommandMailbox('Java');
+	private sharedMailbox?: DebugCommandMailbox;
+	private sentCommands = 0;
+	get mailbox() {
+		return (this.sharedMailbox ??= new DebugCommandMailbox('Java'));
+	}
 	private closed = false;
 	private stopId?: number;
 	private frameId?: number;
@@ -68,7 +73,10 @@ export class JavaDebugSession {
 
 	handle(message: JavaDebugMessage) {
 		if (this.closed) return;
-		if (message.consumed) this.mailbox.flush();
+		if (message.consumed) {
+			if (this.options.sendMessage) this.sentCommands = Math.max(0, this.sentCommands - 1);
+			else this.mailbox.flush();
+		}
 		if (message.response) {
 			const response = message.response;
 			const pending = this.pending.get(response.id);
@@ -109,19 +117,28 @@ export class JavaDebugSession {
 		this.emit(event);
 	}
 
+	private send(command: string) {
+		if (this.closed) throw new Error('Java debugger is closed.');
+		if (!this.options.sendMessage) return this.mailbox.send(command);
+		if (new TextEncoder().encode(command).length > 65536 || this.sentCommands >= 64)
+			throw new Error('Java debugger command queue limit exceeded.');
+		this.options.sendMessage(command);
+		this.sentCommands++;
+	}
+
 	command(command: DebugCommand) {
-		this.mailbox.send(JSON.stringify({ op: 'control', command }));
+		this.send(JSON.stringify({ op: 'control', command }));
 		this.invalidate(new Error('Java debugger values became stale after a control command'));
 	}
 
 	pause() {
-		this.mailbox.send(JSON.stringify({ op: 'pause' }));
+		this.send(JSON.stringify({ op: 'pause' }));
 	}
 
 	setBreakpoints(lines: number[], sourcePath = this.sourcePath) {
 		if (lines.length > 1024 || lines.some((line) => !Number.isSafeInteger(line) || line < 1))
 			throw new RangeError('Invalid Java breakpoint lines');
-		this.mailbox.send(JSON.stringify({ op: 'breakpoints', lines, sourcePath }));
+		this.send(JSON.stringify({ op: 'breakpoints', lines, sourcePath }));
 	}
 
 	async scopes(frameId: number, select = true): Promise<DebugScope[]> {
@@ -296,7 +313,7 @@ export class JavaDebugSession {
 			});
 			signal?.addEventListener('abort', aborted, { once: true });
 			try {
-				this.mailbox.send(JSON.stringify({ op, id, stopId, ...arguments_ }));
+				this.send(JSON.stringify({ op, id, stopId, ...arguments_ }));
 			} catch (error) {
 				finish(error instanceof Error ? error : new Error(String(error)));
 			}
@@ -350,7 +367,7 @@ export class JavaDebugSession {
 	dispose() {
 		if (this.closed) return;
 		this.closed = true;
-		this.mailbox.close();
+		this.sharedMailbox?.close();
 		this.invalidate(new Error('Java debugger stopped'));
 		try {
 			this.emit({ type: 'stop' });

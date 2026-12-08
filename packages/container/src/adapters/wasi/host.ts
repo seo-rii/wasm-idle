@@ -138,6 +138,7 @@ export function createWasiHost(options: HostOptions) {
       ...(flags & 4 ? { mtimeMs: milliseconds(mtime) } : flags & 8 ? { mtimeMs: 'now' as const } : {})
     };
   };
+  let resumedInput: Uint8Array | undefined;
   const fdRead = (fd: number, ptr: number, count: number, result: number, offset?: bigint) => {
     span(result, 4); const buffers = iovecs(ptr, count);
     const input = fd === 0 && standard.has(fd);
@@ -147,7 +148,7 @@ export function createWasiHost(options: HostOptions) {
     if (!length) { put32(result, 0); return 0; }
     // A stream read must return bytes already available without blocking again on
     // the next iovec. Perform one bounded read, then scatter its partial result.
-    const bytes = input ? stdio.read(length) : offset === undefined
+    const bytes = input ? resumedInput ?? stdio.read(length) : offset === undefined
       ? options.fs.read(h!.fd, length)
       : options.fs.pread(h!.fd, length, safeOffset(offset));
     if (bytes.length > length) throw new WasiFault(29);
@@ -313,6 +314,37 @@ export function createWasiHost(options: HostOptions) {
       memory = instance.exports.memory as WebAssembly.Memory;
       let code = 0;
       try { (instance.exports._start as () => void)(); }
+      catch (error) { if (error instanceof WasiExit) code = error.code; else throw error; }
+      return { code, ...stdio.capture() };
+    },
+    /** Execute an ordinary-memory module with real terminal input in a JSPI realm. */
+    async runInteractive(module: WebAssembly.Module, read: (maximum: number) => Uint8Array | Promise<Uint8Array>) {
+      const jspi = WebAssembly as typeof WebAssembly & {
+        Suspending: new (callback: (...args: number[]) => Promise<number>) => WebAssembly.ImportValue;
+        promising(fn: Function): () => Promise<unknown>;
+      };
+      const fd_read = new jspi.Suspending(async (fd, ptr, count, result) => {
+        if (fd !== 0 || !standard.has(fd)) return imports.fd_read!(fd, ptr, count, result);
+        try {
+          span(result, 4);
+          const length = iovecs(ptr, count).reduce((n, buffer) => Math.min(1024 * 1024, n + buffer.length), 0);
+          resumedInput = length ? await read(length) : new Uint8Array();
+          // fdRead reacquires the wasm memory views after the wait.
+          return fdRead(fd, ptr, count, result);
+        } catch (error) {
+          if (error instanceof WasiFault) return error.errno;
+          if (error instanceof FsError) return errno[error.code] ?? 29;
+          throw error;
+        } finally { resumedInput = undefined; }
+      });
+      const instance = await WebAssembly.instantiate(module, {
+        wasi_snapshot_preview1: { ...imports, fd_read },
+        wasm_idle_fs_v1: this.filesystemImports,
+        wasm_idle_process_v1: this.processImports,
+      });
+      memory = instance.exports.memory as WebAssembly.Memory;
+      let code = 0;
+      try { await jspi.promising(instance.exports._start as Function)(); }
       catch (error) { if (error instanceof WasiExit) code = error.code; else throw error; }
       return { code, ...stdio.capture() };
     },

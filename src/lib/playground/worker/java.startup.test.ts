@@ -1,10 +1,11 @@
 // @vitest-environment node
 
+import { javaWorkerHostModules } from '../../test-fixtures/javaWorkerHostModules';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import * as javaOutput from './javaOutput';
+import * as workerOutput from './workerOutput';
 import { test } from 'vitest';
 
 const assetNames = [
@@ -98,7 +99,8 @@ function worker(
 			postMessage: (message: any) => messages.push(message)
 		},
 		require: (id: string) => {
-			if (id === './javaOutput') return javaOutput;
+			if (Object.hasOwn(javaWorkerHostModules, id)) return javaWorkerHostModules[id];
+			if (id === './workerOutput') return workerOutput;
 			if (id === './javaStreaming')
 				return {
 					acceptCompiledTeaVmModule: (source: string) => source,

@@ -102,40 +102,57 @@ function waitForBufferedStdin(control) {
 	}
 }
 
-function createStdinReader(buffer, initialStdin, log) {
-	const chunks = [];
-	if (typeof initialStdin === 'string') chunks.push(initialStdin);
-	let currentBytes = new Uint8Array();
+function createStdinReader(buffer, initialStdin, log, channel) {
+	let bytes = textEncoder.encode(typeof initialStdin === 'string' ? initialStdin : '');
 	let offset = 0;
-	let initialInputExhausted = false;
 	const control = buffer ? new Int32Array(buffer) : null;
-	return () => {
-		if (offset >= currentBytes.length) {
-			if (chunks.length) {
-				currentBytes = textEncoder.encode(chunks.shift() || '');
-				offset = 0;
-				initialInputExhausted = true;
-			} else if (typeof initialStdin === 'string' && initialInputExhausted) {
-				return null;
-			} else if (control) {
-				currentRun?.terminal.flushPrompt();
-				const chunk = waitForBufferedStdin(control);
-				if (log) {
-					console.log(
-						chunk == null
-							? '[wasm-idle:octave-stdin] read(bytes=0, eof=true)'
-							: `[wasm-idle:octave-stdin] read(bytes=${textEncoder.encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
-					);
+	let eof = typeof initialStdin === 'string' || !control;
+
+	function available() {
+		while (offset === bytes.length && !eof) {
+			currentRun?.terminal.flushPrompt();
+			let chunk;
+			if (channel) {
+				self.postMessage({ buffer: true });
+				for (;;) {
+					const request = new XMLHttpRequest();
+					request.open('POST', channel, false);
+					request.send();
+					if (request.getResponseHeader('X-Wasm-Idle-IO') !== '1') throw new Error('Octave input channel unavailable');
+					if (request.status === 204) continue;
+					if (request.status !== 200 && request.status !== 410) throw new Error('Octave input read failed');
+					chunk = request.status === 410 ? null : JSON.parse(request.responseText);
+					break;
 				}
-				if (chunk == null) return null;
-				currentBytes = textEncoder.encode(chunk);
-				offset = 0;
 			} else {
-				return null;
+				chunk = waitForBufferedStdin(control);
 			}
+			if (log) {
+				console.log(
+					chunk == null
+						? '[wasm-idle:octave-stdin] read(bytes=0, eof=true)'
+						: `[wasm-idle:octave-stdin] read(bytes=${textEncoder.encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
+				);
+			}
+			eof = chunk == null;
+			bytes = textEncoder.encode(chunk ?? '');
+			offset = 0;
 		}
-		if (offset >= currentBytes.length) return null;
-		return currentBytes[offset++];
+		return bytes.length - offset;
+	}
+
+	return {
+		byte() {
+			return available() ? bytes[offset++] : null;
+		},
+		read(stream, target, start, length) {
+			if (!length) return 0;
+			const count = Math.min(length, available());
+			target.set(bytes.subarray(offset, offset + count), start);
+			offset += count;
+			if (count) stream.node.atime = Date.now();
+			return count;
+		}
 	};
 }
 
@@ -315,6 +332,7 @@ self.onmessage = async (event) => {
 			.filter(Boolean);
 		postProgress(8);
 
+		const input = createStdinReader(buffer, stdin, log, event.data.stdinChannel);
 		self.Module = {
 			arguments: [
 				'--no-gui',
@@ -337,8 +355,11 @@ self.onmessage = async (event) => {
 				if (isKnownOctaveShutdownError(message)) return;
 				outputLine(message);
 			},
-			stdin: createStdinReader(buffer, stdin, log),
+			stdin: input.byte,
 			onRuntimeInitialized() {
+				// Emscripten’s default byte callback waits for a full libc buffer. A terminal
+				// read returns the available bytes so the guest can act after one line.
+				self.FS.getStream(0).stream_ops.read = input.read;
 				postMessage({
 					progress: {
 						kind: 'ready',

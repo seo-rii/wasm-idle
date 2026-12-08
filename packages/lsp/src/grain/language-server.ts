@@ -1,4 +1,4 @@
-import { SharedByteQueue, createSharedByteQueue } from '@wasm-idle/llvm-core/debug';
+import { createLspInput } from '../stdio-input.js';
 import { Emitter, ReadableStreamMessageReader, WriteableStreamMessageWriter } from '../jsonrpc.js';
 import { waitForLanguageServerStartup } from '../lifecycle.js';
 import {
@@ -35,8 +35,6 @@ export async function getGrainLanguageServer(
 		base.search
 	)
 		throw new Error('Grain LSP requires a plain HTTP(S) asset root');
-	if (typeof SharedArrayBuffer !== 'function')
-		throw new Error('Grain LSP requires cross-origin isolation and SharedArrayBuffer');
 	const suppliedFiles = config?.grain?.workspaceFiles || [];
 	if (suppliedFiles.length > 1000) throw new Error('Grain LSP workspace exceeds 1000 files');
 	let workspaceBytes = 0;
@@ -55,8 +53,7 @@ export async function getGrainLanguageServer(
 			throw new Error('Grain LSP workspace exceeds 16 MiB');
 		return { path: file.path, content: file.content };
 	});
-	const descriptor = createSharedByteQueue(64 * 1024);
-	const stdin = new SharedByteQueue(descriptor);
+	const stdin = await createLspInput(config);
 	const stdout = new Emitter<Uint8Array>();
 	const errors = new Emitter<Error>();
 	const close = new Emitter<void>();
@@ -123,7 +120,7 @@ export async function getGrainLanguageServer(
 					});
 					worker.postMessage({
 						type: 'init',
-						options: { baseUrl: base.href, stdin: descriptor, workspaceFiles },
+						options: { baseUrl: base.href, stdin: stdin.descriptor, workspaceFiles },
 						persistentAssets: {
 							persistentCache: config?.persistentCache,
 							assetRoot: rootUrl ? new URL(rootUrl, currentUrl).href : undefined
@@ -148,7 +145,7 @@ export async function getGrainLanguageServer(
 					typeof data === 'string' ? new TextEncoder().encode(data) : data,
 					controller.signal
 				),
-			end: () => stdin.close()
+			end: () => stdin.end()
 		});
 		status.ready();
 		return { transport: { reader, writer }, dispose };

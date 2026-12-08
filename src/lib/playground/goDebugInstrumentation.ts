@@ -31,7 +31,17 @@ func __wasmIdleDebugLine(line int) {
 	if len(__wasmIdleDebugStack) > 0 {
 		__wasmIdleDebugStack[len(__wasmIdleDebugStack)-1].Line = line
 	}
-	__wasm_idle_debug_js.Global().Call("__wasmIdleGoDebugLine", line, __wasmIdleDebugStackJSON())
+	wait := __wasm_idle_debug_js.Global().Call("__wasmIdleGoDebugLine", line, __wasmIdleDebugStackJSON())
+	if wait.Type() == __wasm_idle_debug_js.TypeObject {
+		done := make(chan struct{})
+		resume := __wasm_idle_debug_js.FuncOf(func(this __wasm_idle_debug_js.Value, args []__wasm_idle_debug_js.Value) any {
+			close(done)
+			return nil
+		})
+		wait.Call("then", resume)
+		<-done
+		resume.Release()
+	}
 }
 `;
 

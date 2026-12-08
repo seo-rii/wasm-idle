@@ -5,19 +5,24 @@ export async function executeBrowserDotnetArtifact(artifact, options = {}) {
     }
     const runtime = options.runtime ||
         (await loadDotnetCompilerRuntime({ ...options, language: artifact.language }));
+    const terminal = options.readStdin
+        ? { read: options.readStdin, stdout: options.stdout, stderr: options.stderr }
+        : undefined;
     const response = await runtime.run({
         assemblyId: artifact.assemblyId,
         args: options.args || [],
         env: options.env || {},
         stdin: options.stdin || '',
-        ...(options.maxOutputBytes === undefined ? {} : { maxOutputBytes: options.maxOutputBytes })
-    });
+        ...(options.maxOutputBytes === undefined
+            ? {}
+            : { maxOutputBytes: options.maxOutputBytes })
+    }, terminal);
     if (response.error) {
         throw new Error(response.error);
     }
-    if (response.stdout)
+    if (!terminal && response.stdout)
         options.stdout?.(response.stdout);
-    if (response.stderr)
+    if (!terminal && response.stderr)
         options.stderr?.(response.stderr);
     return {
         exitCode: typeof response.exitCode === 'number' ? response.exitCode : 0,

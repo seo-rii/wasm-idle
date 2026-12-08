@@ -58,8 +58,8 @@ export const WASM_NIM_RUNTIME_PROFILE = {
 export const WASM_NIM_RUNTIME_BUNDLE = Object.freeze({
 	profile: WASM_NIM_RUNTIME_PROFILE,
 	workerReceipt: {
-		bytes: 47524,
-		sha256: 'e55bc84b21ab232fdd71a7c8d1bf4f01a975a73587f6e7c3eca7cc3cf1c23116'
+		bytes: 49965,
+		sha256: 'eca407a8a4ba7451bf8bf82e39f8de1d35b1d50f59ddeceb2907b5db13056cac'
 	}
 });
 export const WASM_NIM_ASSET_VERSION = WASM_NIM_RUNTIME_PROFILE.manifestFingerprint;

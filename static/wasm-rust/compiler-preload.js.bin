@@ -3,7 +3,7 @@ import { withRuntimeAssetPersistentCache } from './runtime-asset-cache.js';
 import { fetchRuntimeAssetBytes, hasRegisteredRuntimeAssetReceipt, withRuntimeAssetDeliveryBudget } from './runtime-asset.js';
 import { PREVIEW2_COMPONENT_RUNTIME_ASSETS } from './browser-component-tools.js';
 import { loadBundledRuntimeContext } from './compiler-runtime.js';
-import { hasVerifiedRuntimeExecutableModuleUrls, isIntegratedCompilerOutput, resolveRuntimeAssetUrl } from './runtime-manifest.js';
+import { hasVerifiedRuntimeExecutableModuleUrls, isIntegratedCompilerOutput, selectRustcWasm, resolveRuntimeAssetUrl } from './runtime-manifest.js';
 const rustRuntimePreloadCache = new Map();
 export async function preloadBrowserRustRuntime(options = {}) {
     const defaultImportRuntimeModule = (assetUrl) => import(/* @vite-ignore */ assetUrl);
@@ -29,8 +29,9 @@ export async function preloadBrowserRustRuntime(options = {}) {
                 ? { deliveryBudget: options.assetDeliveryBudget }
                 : {})
         });
+        const rustcPath = selectRustcWasm(manifest.compiler);
         const assetPreloads = [
-            preloadAsset(resolveRuntimeAssetUrl(versionedRuntimeBaseUrl, manifest.compiler.rustcWasm), `wasm-rust runtime asset ${manifest.compiler.rustcWasm}`)
+            preloadAsset(resolveRuntimeAssetUrl(versionedRuntimeBaseUrl, rustcPath), `wasm-rust runtime asset ${rustcPath}`)
         ];
         if (!hasVerifiedRuntimeExecutableModuleUrls()) {
             assetPreloads.push(preloadAsset(resolveVersionedAssetUrl(versionedModuleBaseUrl, './compiler-worker.js').toString(), 'wasm-rust compiler worker'), preloadAsset(resolveVersionedAssetUrl(versionedModuleBaseUrl, './rustc-thread-worker.js').toString(), 'wasm-rust rustc thread worker'));

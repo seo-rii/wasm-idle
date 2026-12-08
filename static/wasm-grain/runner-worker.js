@@ -1,3 +1,5 @@
+(()=>{var y=class{constructor(e){this.readInput=e}readInput;bytes=new Uint8Array(0);offset=0;eof=!1;accept(e){if(e===null){this.eof=!0;return}this.bytes=typeof e=="string"?new TextEncoder().encode(e):new Uint8Array(e),this.offset=0}read(e,i=!0){if(e===0)return new Uint8Array(0);for(;!this.eof&&this.offset>=this.bytes.length;){let t=this.readInput?.()??null;if(t!==null&&typeof t=="object"&&"then"in t){if(!i)throw Promise.resolve(t).catch(()=>{}),new Error("Asynchronous stdin requires WebAssembly JSPI.");return Promise.resolve(t).then(s=>(this.accept(s),this.read(e)))}this.accept(t)}let r=this.bytes.subarray(this.offset,this.offset+e);return this.offset+=r.byteLength,r}readIovecs(e,i,r,t){let s=new DataView(e.buffer),p=[],c=0;for(let o=0;o<r>>>0;++o){let a=(i>>>0)+8*o,u=s.getUint32(a,!0),m=s.getUint32(a+4,!0);m>0&&(p.push({address:u,length:m}),c+=m)}let d=o=>{let a=new Uint8Array(e.buffer),u=0;for(let{address:m,length:w}of p){if(u===o.length)break;let h=o.subarray(u,u+w);a.set(h,m),u+=h.byteLength}return new DataView(a.buffer).setUint32(t>>>0,u,!0),0},f=this.read(c);return f instanceof Promise?f.then(d):d(f)}};function l(){if(typeof WebAssembly>"u")return;let n=WebAssembly;if(typeof n.Suspending=="function"&&typeof n.promising=="function")return n}function b(n,e){return new Promise(i=>{let r=t=>{let s=t.data;!t.isTrusted||s?.type!=="stdin-response"||s.runId!==n||s.chunk!==null&&typeof s.chunk!="string"||(self.removeEventListener("message",r),i(s.chunk))};self.addEventListener("message",r);try{e()}catch(t){throw self.removeEventListener("message",r),t}})}function A(n,e){let i=l();if(!i||typeof n!="string")throw new Error("Message stdin requires WebAssembly JSPI and a run ID.");return{input:new y(()=>b(n,()=>{e?.(),self.postMessage({type:"stdin-request",runId:n})})),jspi:i}}function g(n,e){let{input:i,jspi:r}=A(n,e);return{install(t,s){for(let p of Object.values(t)){let c=p.fd_read;typeof c=="function"&&(p.fd_read=new r.Suspending((d,f,o,a)=>d===0?i.readIovecs(s(),f,o,a):c(d,f,o,a)))}},start:t=>r.promising(t)()}}self.createStaticWasiStdin=g;})();
+
 // Host services for the upstream js_of_ocaml Grain compiler and the WASI programs it emits.
 // scripts/sync-wasm-grain.mjs inlines this file (without `export`) into the runner worker and
 // also uses it in Node to precompile the bundled standard library with the same host.
@@ -517,6 +519,7 @@ async function grainGunzip(bytes, receipt, label) {
 }
 
 function grainStdin(source, channel) {
+	if (channel?.reader) return channel.reader.read;
 	if (!channel) {
 		const input = new TextEncoder().encode(source || '');
 		let offset = 0;
@@ -745,7 +748,10 @@ self.onmessage = async ({ data }) => {
 			pending.push(chunk);
 			if (chunk.includes(10) || pending.length > 64) flush();
 		};
-		const readStdin = grainStdin(data.stdin, data.stdinChannel);
+		const messageStdin = data.stdinChannel?.protocol === 'wasm-idle-message-stdin'
+			? self.createStaticWasiStdin(data.runId, flush)
+			: undefined;
+		const readStdin = messageStdin ? undefined : grainStdin(data.stdin, data.stdinChannel);
 		const wasi = createGrainWasi({
 			args: data.args || [],
 			readStdin(maxLength) {
@@ -759,6 +765,7 @@ self.onmessage = async ({ data }) => {
 			}
 		});
 		const imports = wasi.imports(module);
+		messageStdin?.install(imports, () => instance.exports.memory);
 		phase = 'execute';
 		self.postMessage({ type: 'execution-ready' });
 		const instance = await WebAssembly.instantiate(module, imports);
@@ -767,7 +774,8 @@ self.onmessage = async ({ data }) => {
 		try {
 			if (typeof instance.exports._start !== 'function')
 				throw new Error('Grain program does not export _start');
-			instance.exports._start();
+			if (messageStdin) await messageStdin.start(instance.exports._start);
+			else instance.exports._start();
 		} catch (error) {
 			const exitStatus = wasi.exitStatus(error);
 			if (exitStatus === null) throw error;

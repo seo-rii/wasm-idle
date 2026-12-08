@@ -324,7 +324,7 @@ describe('Bash runtime host preflight contract', () => {
 	it('snapshots the exact immutable profile and rejects partial trust', () => {
 		expect(BASH_PREFLIGHT_PROTOCOL).toBe('wasm-idle-bash-preflight');
 		expect(BASH_PREFLIGHT_PROTOCOL_VERSION).toBe(1);
-		expect(BASH_MAX_ASSET_BYTES).toBe(8 * 1024 * 1024);
+		expect(BASH_MAX_ASSET_BYTES).toBe(10 * 1024 * 1024);
 		expect(snapshotBashRuntimePreflightProfile(profile)).toEqual(profile);
 		expect(() =>
 			snapshotBashRuntimePreflightProfile({ ...profile, webcReceipt: undefined })

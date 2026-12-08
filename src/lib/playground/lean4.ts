@@ -2,6 +2,7 @@ import { StaticWorkerRuntimeSandbox } from './staticWorkerRuntime';
 import type { SandboxExecutionOptions } from './options';
 import {
 	LEAN4_DEFAULT_WASM_MEMORY_BYTES,
+	usesLean4MessageStdin,
 	preflightLean4RuntimeAssets,
 	resolveLean4RuntimeAssetConfig
 } from './lean4Assets';
@@ -39,7 +40,11 @@ export default class Lean4 extends StaticWorkerRuntimeSandbox {
 			onEvidence(value) {
 				evidence.current = value;
 			},
-			stdin: { mode: 'streaming', sourceHintPattern: /\b(?:getStdin|getLine|readToEnd)\b/u },
+			stdin: {
+				mode: 'streaming',
+				useMessageStdin: usesLean4MessageStdin,
+				sourceHintPattern: /\b(?:getStdin|getLine|readToEnd)\b/u
+			},
 			resolveRuntimeAssets: resolveLean4RuntimeAssetConfig,
 			async preflightRuntimeAssets(urls, context) {
 				evidence.current = undefined;

@@ -59,6 +59,10 @@
 				align-items: center;
 				gap: 1rem;
 			}
+			.actions label {
+				display: flex;
+				align-items: center;
+			}
 			button {
 				cursor: pointer;
 			}
@@ -191,7 +195,12 @@ int main() {
 		<section id="execution" aria-label="Run the compiled executable" hidden>
 			<label for="stdin">Standard input</label>
 			<textarea id="stdin" rows="3" spellcheck="false">5 10 20 30 40 50</textarea>
-			<button id="run" type="button" disabled>Run compiled executable</button>
+			<div class="actions">
+				<button id="run" type="button" disabled>Run compiled executable</button>
+				<label><input id="interactive" type="checkbox" /> Enter input while running</label>
+				<button id="send-input" type="button" hidden>Send line</button>
+				<button id="end-input" type="button" hidden>End input</button>
+			</div>
 			<p id="run-status" role="status"></p>
 			<div id="output" hidden>
 				<h2>Standard output</h2>

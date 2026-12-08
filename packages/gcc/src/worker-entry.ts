@@ -27,6 +27,7 @@ scope.onmessage = async ({
 	options?: CreateCrossGccCompilerOptions | CreateGccCompilerOptions | WasiGccRunOptions;
 	request?: CrossGccCompileRequest | WasiGccCompileRequest | CrossGccPrecompileRequest;
 	artifact?: WasiGccArtifact;
+	reportOutput?: boolean;
 }>) => {
 	try {
 		if (data.type === 'initialize') {
@@ -66,9 +67,17 @@ scope.onmessage = async ({
 		} else if (data.type === 'run') {
 			if (!compiler || !('run' in compiler) || !data.artifact)
 				throw new Error('GCC Worker requires a wasm32-wasi executable to run');
+			const runOptions = data.options as WasiGccRunOptions | undefined;
 			const result = await compiler.run(
 				data.artifact,
-				data.options as WasiGccRunOptions | undefined
+				data.reportOutput
+					? {
+							...runOptions,
+							onOutput(stream, text) {
+								scope.postMessage({ id: data.id, type: 'output', stream, text });
+							}
+						}
+					: runOptions
 			);
 			scope.postMessage({ id: data.id, type: 'run-result', result });
 		} else throw new Error('Unknown GCC Worker message');

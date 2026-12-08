@@ -68,7 +68,8 @@ export async function transpilePreview2Component(
 	componentBytes: Uint8Array,
 	runtimeBaseUrl: string,
 	name = 'component',
-	deliveryBudget?: RuntimeAssetDeliveryBudgetDescriptor
+	deliveryBudget?: RuntimeAssetDeliveryBudgetDescriptor,
+	asynchronousStdin = false
 ) {
 	return withRuntimeAssetDeliveryBudget(deliveryBudget, async () => {
 		const browserModule = await importRuntimeModule<{
@@ -80,6 +81,7 @@ export async function transpilePreview2Component(
 					noTypescript: boolean;
 					noNodejsCompat: boolean;
 					map: string[][];
+					asyncMode?: { tag: 'jspi'; val: { imports: string[]; exports: string[] } };
 				}
 			) => Promise<{
 				files: Array<[string, Uint8Array]>;
@@ -92,7 +94,20 @@ export async function transpilePreview2Component(
 			instantiation: { tag: 'async' },
 			noTypescript: true,
 			noNodejsCompat: true,
-			map: []
+			map: [],
+			...(asynchronousStdin
+				? {
+						asyncMode: {
+							tag: 'jspi' as const,
+							val: {
+								imports: ['read', 'blocking-read', 'skip', 'blocking-skip'].map(
+									(method) => `wasi:io/streams#[method]input-stream.${method}`
+								),
+								exports: ['wasi:cli/run#run']
+							}
+						}
+					}
+				: {})
 		});
 		return {
 			files: new Map(generated.files),
@@ -107,28 +122,15 @@ export interface CreatePreview2ImportObjectDependencies {
 }
 
 interface Preview2CliModule {
-	_setStdin: (handler: {
-		blockingRead: (contents: bigint) => Uint8Array;
-		subscribe?: () => unknown;
-		[key: symbol]: () => void;
-	}) => void;
-	_setStdout: (handler: {
-		write: (contents: Uint8Array) => bigint;
-		blockingFlush: () => void;
-	}) => void;
-	_setStderr: (handler: {
-		write: (contents: Uint8Array) => bigint;
-		blockingFlush: () => void;
-	}) => void;
 	environment: {
 		getEnvironment: () => Array<[string, string]>;
 		getArguments: () => string[];
 		initialCwd: () => string;
 	};
 	exit: unknown;
-	stderr: unknown;
-	stdin: unknown;
-	stdout: unknown;
+	stderr: { OutputStream: new (handler: object) => unknown };
+	stdin: { InputStream: new (handler: object) => unknown; getStdin: () => unknown };
+	stdout: { OutputStream: new (handler: object) => unknown };
 	terminalInput: unknown;
 	terminalOutput: unknown;
 	terminalStderr: unknown;
@@ -182,7 +184,7 @@ export async function createPreview2ImportObject(
 		env?: Record<string, string>;
 		requiredImports?: string[];
 		stdin?: {
-			blockingRead: (length: number) => Uint8Array;
+			blockingRead: (length: number) => Uint8Array | Promise<Uint8Array>;
 		};
 		stdout?: (chunk: Uint8Array) => void;
 		stderr?: (chunk: Uint8Array) => void;
@@ -328,32 +330,41 @@ export async function createPreview2ImportObject(
 	const resolvedSocketsModule = socketsModule as Preview2SocketsModule | null;
 	const resolvedHttpModule = httpModule as Preview2HttpModule | null;
 
+	// Each component keeps its own streams, including while suspended inside a read.
+	let stdinImport = resolvedCliModule.stdin;
 	if (options.stdin) {
-		resolvedCliModule._setStdin({
-			blockingRead(contents: bigint) {
-				return options.stdin?.blockingRead(Number(contents)) || new Uint8Array(0);
-			},
+		const input = options.stdin;
+		const read = (length: bigint) => input.blockingRead(Number(length));
+		const skip = (length: bigint) => {
+			const bytes = read(length);
+			return bytes instanceof Promise
+				? bytes.then((value) => BigInt(value.byteLength))
+				: BigInt(bytes.byteLength);
+		};
+		const stream = new stdinImport.InputStream({
+			read,
+			blockingRead: read,
+			skip,
+			blockingSkip: skip,
 			[symbolDispose]() {}
 		});
+		stdinImport = { ...stdinImport, getStdin: () => stream };
 	}
-	if (options.stdout) {
-		resolvedCliModule._setStdout({
+	const outputImport = (name: 'stdout' | 'stderr') => {
+		const original = resolvedCliModule[name];
+		const output = options[name];
+		if (!output) return original;
+		const stream = new original.OutputStream({
 			write(contents: Uint8Array) {
-				options.stdout?.(contents);
+				output(contents);
 				return BigInt(contents.byteLength);
 			},
 			blockingFlush() {}
 		});
-	}
-	if (options.stderr) {
-		resolvedCliModule._setStderr({
-			write(contents: Uint8Array) {
-				options.stderr?.(contents);
-				return BigInt(contents.byteLength);
-			},
-			blockingFlush() {}
-		});
-	}
+		return { ...original, [name === 'stdout' ? 'getStdout' : 'getStderr']: () => stream };
+	};
+	const stdoutImport = outputImport('stdout');
+	const stderrImport = outputImport('stderr');
 
 	const importObject: Record<string, unknown> = {};
 	const environment = {
@@ -384,9 +395,9 @@ export async function createPreview2ImportObject(
 		if (requiredFamilies.has('cli')) {
 			importObject[`wasi:cli/environment${versionSuffix}`] = environment;
 			importObject[`wasi:cli/exit${versionSuffix}`] = resolvedCliModule.exit;
-			importObject[`wasi:cli/stderr${versionSuffix}`] = resolvedCliModule.stderr;
-			importObject[`wasi:cli/stdin${versionSuffix}`] = resolvedCliModule.stdin;
-			importObject[`wasi:cli/stdout${versionSuffix}`] = resolvedCliModule.stdout;
+			importObject[`wasi:cli/stderr${versionSuffix}`] = stderrImport;
+			importObject[`wasi:cli/stdin${versionSuffix}`] = stdinImport;
+			importObject[`wasi:cli/stdout${versionSuffix}`] = stdoutImport;
 			importObject[`wasi:cli/terminal-input${versionSuffix}`] =
 				resolvedCliModule.terminalInput;
 			importObject[`wasi:cli/terminal-output${versionSuffix}`] =

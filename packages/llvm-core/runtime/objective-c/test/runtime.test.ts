@@ -199,6 +199,7 @@ vi.mock('../../clang/src/index.js', () => {
 
 	return {
 		BrowserClangRuntime: MockBrowserClangRuntime,
+		supportsJspi: () => false,
 		executeBrowserClangArtifact: vi.fn(async (artifact, options) => {
 			executedArtifacts.push({ artifact, options });
 			const input = options.stdin?.() ?? '';
@@ -1002,23 +1003,28 @@ describe('Objective-C worker', () => {
 		}
 	);
 
-	it('uses the selected C standard for Objective-C trace compilation', async () => {
+	it.each([
+		['main.m', 'OBJC', '-std=c99'],
+		['main.mm', 'OBJCXX', '-std=c++17']
+	])('preserves the active dialect and standard when tracing %s', async (activePath, language, standard) => {
 		await installWorker();
 		await (globalThis as any).self.onmessage(objectiveCLoadEvent());
 		await (globalThis as any).self.onmessage({
 			data: {
 				code: 'int main(void) { return 0; }',
-				activePath: 'main.m',
+				activePath,
 				buffer: new SharedArrayBuffer(64),
 				debug: true,
 				cVersion: 'C99',
+				cppVersion: 'CPP17',
 				gnuExtensions: false,
 				compileArgs: ['-Wall']
 			}
 		});
 		expect(compileCalls).toEqual([
 			expect.objectContaining({
-				compileArgs: ['-std=c99', '-I', expect.any(String), '-Wall']
+				language,
+				compileArgs: [standard, '-I', expect.any(String), '-Wall']
 			})
 		]);
 	});

@@ -59,6 +59,22 @@ self.onmessage = async ({ data }) => {
 				decoder.decode(Uint8Array.from(values), { stream: true })
 			);
 		};
+		if (data.stdinChannel) {
+			const { readSyncChannel } = await import('../../syncWorkerChannel');
+			globalThis.wasmIdleScalaRead = () => {
+				self.postMessage({
+					id,
+					type: 'stdin-request',
+					progress: {
+						kind: 'ready',
+						state: 'waiting-input',
+						reason: 'stdin-request',
+						label: 'Scala is waiting for input'
+					}
+				});
+				return readSyncChannel(data.stdinChannel);
+			};
+		}
 		url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
 		const module = await import(/* @vite-ignore */ url);
 		if (typeof module.runWasmIdleScala !== 'function')

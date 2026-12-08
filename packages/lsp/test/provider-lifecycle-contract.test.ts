@@ -79,6 +79,7 @@ const mockState = vi.hoisted(() => {
 
 	class MockWriter {
 		disposeCalls = 0;
+		write = vi.fn(async (_message: unknown) => {});
 
 		constructor(public worker: unknown) {
 			writers.push(this);

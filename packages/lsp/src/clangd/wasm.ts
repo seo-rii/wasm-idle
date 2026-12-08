@@ -11,11 +11,17 @@ import {
 } from '../assets.js';
 import { runWithSignalAndTimeout } from '../lifecycle.js';
 import { resolveLanguageToolPersistentOptions } from '../persistent-assets.js';
+import {
+	clangdDigest,
+	hasSingleThreadClangdProfile,
+	usePrivateClangdMemory
+} from './single-thread.js';
 
 export interface PreparedClangdWasm {
 	module: WebAssembly.Module;
 	bytes: number;
 	sha256: string;
+	privateMemory?: boolean;
 }
 
 // Modules are shared within the host realm, including across replaced LSP workers.
@@ -26,11 +32,12 @@ let nextLoaderId = 1;
 const MAX_BYTES = 128 * 1024 * 1024;
 const MODULE_BUDGET = 256 * 1024 * 1024;
 
-function cacheKey(config: ResolvedLanguageToolAssetConfig, digest: string) {
+function cacheKey(config: ResolvedLanguageToolAssetConfig, digest: string, privateMemory: boolean) {
 	if (config.loader && !loaderIds.has(config.loader))
 		loaderIds.set(config.loader, nextLoaderId++);
 	return JSON.stringify([
 		config.baseUrl,
+		privateMemory,
 		config.allowedBaseUrls,
 		config.cache,
 		config.redirect,
@@ -77,6 +84,9 @@ export async function prepareClangdWasm(
 		async (signal) => {
 			const expected = config.integrity?.['clangd.wasm.gz'];
 			const receipt = typeof expected === 'object' ? expected : undefined;
+			const unisolated = globalThis.crossOriginIsolated === false;
+			const receiptPrivate =
+				unisolated && hasSingleThreadClangdProfile(receipt?.uncompressedSha256 ?? '');
 			const fullReceipt =
 				receipt &&
 				[receipt.bytes, receipt.uncompressedBytes].every(
@@ -93,51 +103,53 @@ export async function prepareClangdWasm(
 				typeof DecompressionStream === 'function' &&
 				!receipt.mediaType
 			) {
-				const key = cacheKey(config, receipt.uncompressedSha256!);
+				const key = cacheKey(config, receipt.uncompressedSha256!, receiptPrivate);
 				const cached = modules.get(key);
 				if (cached) {
 					signal.throwIfAborted();
 					reportProgress(cached.bytes, cached.bytes);
 					return remember(key, cached);
 				}
-				const url = requireAllowedAssetUrl('clangd.wasm.gz', 'clangd.wasm.gz', config);
-				const module = await compileVerifiedWasmAsset(
-					url.href,
-					receipt as VerifiedWasmReceipt,
-					{
-						maxAssetBytes: MAX_BYTES,
-						persistentCache:
-							resolveLanguageToolPersistentOptions(config).persistentCache,
-						validationKey: key,
-						signal,
-						onProgress: reportProgress,
-						fetch: (input, init) =>
-							fetch(input, {
-								...init,
-								redirect: config.redirect ?? 'follow',
-								...(config.cache ? { cache: config.cache } : {})
-							}),
-						validateResponse: (response, requested) => {
-							if (
-								config.requireExactResponseUrl &&
-								(!response.url || new URL(response.url).href !== requested.href)
-							)
-								throw new Error(
-									'Runtime asset clangd.wasm.gz returned an unexpected final URL'
+				if (!receiptPrivate) {
+					const url = requireAllowedAssetUrl('clangd.wasm.gz', 'clangd.wasm.gz', config);
+					const module = await compileVerifiedWasmAsset(
+						url.href,
+						receipt as VerifiedWasmReceipt,
+						{
+							maxAssetBytes: MAX_BYTES,
+							persistentCache:
+								resolveLanguageToolPersistentOptions(config).persistentCache,
+							validationKey: key,
+							signal,
+							onProgress: reportProgress,
+							fetch: (input, init) =>
+								fetch(input, {
+									...init,
+									redirect: config.redirect ?? 'follow',
+									...(config.cache ? { cache: config.cache } : {})
+								}),
+							validateResponse: (response, requested) => {
+								if (
+									config.requireExactResponseUrl &&
+									(!response.url || new URL(response.url).href !== requested.href)
+								)
+									throw new Error(
+										'Runtime asset clangd.wasm.gz returned an unexpected final URL'
+									);
+								requireAllowedAssetUrl(
+									'clangd.wasm.gz',
+									response.url || requested.href,
+									config
 								);
-							requireAllowedAssetUrl(
-								'clangd.wasm.gz',
-								response.url || requested.href,
-								config
-							);
+							}
 						}
-					}
-				);
-				return remember(key, {
-					module,
-					bytes: receipt.uncompressedBytes!,
-					sha256: receipt.uncompressedSha256!
-				});
+					);
+					return remember(key, {
+						module,
+						bytes: receipt.uncompressedBytes!,
+						sha256: receipt.uncompressedSha256!
+					});
+				}
 			}
 			const loaded = await loadLanguageToolAsset(
 				'clangd',
@@ -163,15 +175,22 @@ export async function prepareClangdWasm(
 					runtimeId: 'clangd'
 				});
 			signal.throwIfAborted();
-			const sha256 = Array.from(
-				new Uint8Array(await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes))),
-				(b) => b.toString(16).padStart(2, '0')
-			).join('');
-			const key = cacheKey(config, sha256);
-			const cached = modules.get(key);
-			const module = cached?.module ?? (await WebAssembly.compile(Uint8Array.from(bytes)));
+			const owned = Uint8Array.from(bytes);
+			const sha256 = await clangdDigest(owned);
 			signal.throwIfAborted();
-			return remember(key, { module, bytes: bytes.byteLength, sha256 });
+			const privateMemory = unisolated && hasSingleThreadClangdProfile(sha256);
+			const key = cacheKey(config, sha256, privateMemory);
+			const cached = modules.get(key);
+			if (cached) return remember(key, cached);
+			if (privateMemory) usePrivateClangdMemory(owned, sha256);
+			const module = await WebAssembly.compile(owned);
+			signal.throwIfAborted();
+			return remember(key, {
+				module,
+				bytes: owned.byteLength,
+				sha256,
+				...(privateMemory ? { privateMemory } : {})
+			});
 		},
 		{
 			signal: lifecycle.signal,

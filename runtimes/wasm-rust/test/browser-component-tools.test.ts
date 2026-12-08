@@ -6,18 +6,15 @@ describe('createPreview2ImportObject', () => {
 	it('loads only the preview2 browser modules required by the transpiled component imports', async () => {
 		const loadedAssetPaths: string[] = [];
 		const cliModule = {
-			_setStdin: vi.fn(),
-			_setStdout: vi.fn(),
-			_setStderr: vi.fn(),
 			environment: {
 				getEnvironment: () => [['DEFAULT', '1']] as Array<[string, string]>,
 				getArguments: () => ['component.wasm'],
 				initialCwd: () => '/'
 			},
 			exit: { exit: vi.fn() },
-			stderr: { getStderr: vi.fn() },
-			stdin: { getStdin: vi.fn() },
-			stdout: { getStdout: vi.fn() },
+			stderr: { OutputStream: class {}, getStderr: vi.fn() },
+			stdin: { InputStream: class {}, getStdin: vi.fn() },
+			stdout: { OutputStream: class {}, getStdout: vi.fn() },
 			terminalInput: { TerminalInput: class TerminalInput {} },
 			terminalOutput: { TerminalOutput: class TerminalOutput {} },
 			terminalStderr: { getTerminalStderr: vi.fn() },
@@ -93,9 +90,15 @@ describe('createPreview2ImportObject', () => {
 				'../vendor/preview2-shim/lib/browser/random.js'
 			].sort()
 		);
-		expect(cliModule._setStdin).toHaveBeenCalledTimes(1);
-		expect(cliModule._setStdout).toHaveBeenCalledTimes(1);
-		expect(cliModule._setStderr).toHaveBeenCalledTimes(1);
+		expect(
+			(importObject['wasi:cli/stdin'] as typeof cliModule.stdin).getStdin()
+		).toBeInstanceOf(cliModule.stdin.InputStream);
+		expect(
+			(importObject['wasi:cli/stdout'] as typeof cliModule.stdout).getStdout()
+		).toBeInstanceOf(cliModule.stdout.OutputStream);
+		expect(
+			(importObject['wasi:cli/stderr'] as typeof cliModule.stderr).getStderr()
+		).toBeInstanceOf(cliModule.stderr.OutputStream);
 		expect(
 			(
 				importObject['wasi:cli/environment'] as {

@@ -3,6 +3,7 @@ const smalltalkProfile = __WASM_IDLE_SMALLTALK_PROFILE__;
 let smalltalkConsumed = false;
 
 function smalltalkInput(source, channel) {
+	if (channel?.reader) return channel.reader.readByte;
 	if (!channel) {
 		const bytes = new TextEncoder().encode(typeof source === 'string' ? source : '');
 		let offset = 0;

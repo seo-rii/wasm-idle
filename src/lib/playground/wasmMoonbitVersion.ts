@@ -3,7 +3,7 @@ export const WASM_MOONBIT_RUNTIME = Object.freeze({
 	version: '0.10.19+97801ee1b',
 	folder: 'wasm-moonbit',
 	worker: {
-		bytes: 22681,
-		sha256: 'ce50d86d850f2306ba8ae2060c6e771aa4d2498620d72ceb26f5cbd0dd6709e4'
+		bytes: 25544,
+		sha256: '2461d61a25a726a2339e0586d3015b53b74f7961bdde87c3b2d29cd183ee82e0'
 	}
 } as const);

@@ -1,3 +1,7 @@
+import pthreadReceipts from '../../../../runtimes/wasm-elixir/pthread-runtime.json';
+import { WASM_ELIXIR_ASSET_RECEIPTS } from '$lib/playground/wasmElixirVersion';
+import { decompressGzip } from '@wasm-idle/core/runtime-asset-loader';
+import { WorkerProgramInput } from './programInput';
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
 import {
 	ELIXIR_RUNTIME_ASSET_NAMES,
@@ -55,6 +59,9 @@ type AtomVmModule = {
 	deserialize: (value: string) => unknown;
 	cleanupFunctions: Map<number, (() => void) | undefined>;
 	onAbort?: () => void;
+	startScheduler?: () => Promise<number>;
+	writeBeamOutput?: (chunk: string) => void;
+	requestBeamInput?: () => void;
 	onElixirReady?: ((process: string | null) => void) | null;
 	onGetTrackedObjects?: (keys: number[]) => string[];
 	onRunTrackedJs?: (scriptString: string, isDebug: boolean) => number[] | null;
@@ -71,6 +78,8 @@ let bundleReceipts: ElixirRuntimeAssetReceipts | null = null;
 let bundleMaxAssetBytes = MAX_ELIXIR_ASSET_BYTES;
 let loadedRuntimeIdentity = '';
 let runtimePromise: Promise<{ module: AtomVmModule; process: string | null }> | null = null;
+const programInput = new WorkerProgramInput();
+let activeInput: object | undefined;
 let stdinBufferElixir: Int32Array | null = null;
 const elixirStdinCallNames = [
 	'IO.gets',
@@ -346,6 +355,7 @@ function configureMessagingBridge(module: AtomVmModule) {
 async function startVm(
 	assets: Readonly<Record<ElixirRuntimeAssetName, Uint8Array>>,
 	bundleAssetUrl: string,
+	wasmAssetName: string,
 	log: boolean
 ) {
 	let resolveProcess: ((process: string | null) => void) | null = null;
@@ -360,7 +370,7 @@ async function startVm(
 			resolve(process);
 		};
 	});
-	const atomVmWasmUrl = resolveElixirRuntimeAssetUrl('AtomVM.wasm', bundleAssetUrl);
+	const atomVmWasmUrl = resolveElixirRuntimeAssetUrl(wasmAssetName, bundleAssetUrl);
 	const initAtomVm = await resolveAtomVmInitializer(assets['AtomVM.mjs']);
 	const module = (await initAtomVm({
 		mainScriptUrlOrBlob: createAtomVmModuleBlob(assets['AtomVM.mjs']),
@@ -393,6 +403,14 @@ async function startVm(
 	})) as AtomVmModule;
 	configureTrackedObjectBridge(module, (process) => resolveProcess?.(process));
 	configureMessagingBridge(module);
+	if (module.startScheduler) {
+		const failure = module.startScheduler().then((code) => {
+			throw new Error(`AtomVM scheduler exited with status ${code}`);
+		});
+		const call = module.call.bind(module);
+		module.call = (process, args) => Promise.race([call(process, args), failure]);
+		return { module, process: await Promise.race([processPromise, failure]) };
+	}
 	return {
 		module,
 		process: await processPromise
@@ -436,7 +454,21 @@ async function loadRuntime(
 		throw new TypeError('Elixir runtime maxAssetBytes must be a positive safe integer');
 	}
 	const effectiveMaxAssetBytes = Math.min(MAX_ELIXIR_ASSET_BYTES, configuredMaxAssetBytes);
-	const receipts = snapshotElixirRuntimeAssetReceipts(nextAssetReceipts);
+	let receipts = snapshotElixirRuntimeAssetReceipts(nextAssetReceipts);
+	const api = WebAssembly as typeof WebAssembly & { Suspending?: unknown; promising?: unknown };
+	const bundledVm = (['AtomVM.mjs', 'AtomVM.wasm'] as const).every(
+		(name) => receipts[name].sha256 === WASM_ELIXIR_ASSET_RECEIPTS[name].sha256
+	);
+	const hasJspi = typeof api.Suspending === 'function' && typeof api.promising === 'function';
+	const usePthreads = bundledVm && !hasJspi && globalThis.crossOriginIsolated === true;
+	if (bundledVm && !hasJspi && globalThis.crossOriginIsolated === false) {
+		throw new Error(
+			'Elixir and Erlang require WebAssembly JSPI or an isolated page for the pthread runtime'
+		);
+	}
+	if (usePthreads) receipts = { ...receipts, ...pthreadReceipts };
+	const assetPath = (name: ElixirRuntimeAssetName) =>
+		usePthreads && name !== 'bundle.avm' ? `pthread/${name}` : name;
 	for (const asset of ELIXIR_RUNTIME_ASSET_NAMES) {
 		const actual = Math.max(receipts[asset].bytes, receipts[asset].uncompressedBytes);
 		if (actual > effectiveMaxAssetBytes) {
@@ -458,28 +490,54 @@ async function loadRuntime(
 			const assetUrl =
 				asset === 'bundle.avm'
 					? requestUrl.href
-					: resolveElixirRuntimeAssetUrl(asset, requestUrl.href);
+					: resolveElixirRuntimeAssetUrl(assetPath(asset), requestUrl.href);
 			const receipt = receipts[asset];
-			const bytes = await fetchRuntimeAssetBytes({
-				url: assetUrl,
+			const url = new URL(assetUrl);
+			const isPublished =
+				bundledVm &&
+				/\/wasm-elixir\/bundle\.avm(?:\.gz)?$/u.test(requestUrl.pathname) &&
+				(asset !== 'bundle.avm' ||
+					receipt.sha256 === WASM_ELIXIR_ASSET_RECEIPTS[asset].sha256);
+			if (
+				isPublished &&
+				!url.pathname.endsWith('.gz') &&
+				receipt.sha256 !== receipt.uncompressedSha256
+			)
+				url.pathname += '.gz';
+			const gzipDelivery = url.pathname.endsWith('.gz');
+			const verify = (bytes: Uint8Array, stage: 'compressed' | 'uncompressed') =>
+				verifyRuntimeAssetIntegrity({
+					asset,
+					bytes,
+					expected: receipt,
+					stage,
+					runtimeId: 'ELIXIR'
+				});
+			const isCompressed = (bytes: Uint8Array) =>
+				gzipDelivery && bytes[0] === 0x1f && bytes[1] === 0x8b;
+			const downloaded = await fetchRuntimeAssetBytes({
+				url: url.href,
 				label: `Elixir runtime asset ${asset}`,
-				expected: { sha256: receipt.uncompressedSha256, bytes: receipt.uncompressedBytes },
+				expected: gzipDelivery
+					? receipt
+					: { sha256: receipt.uncompressedSha256, bytes: receipt.uncompressedBytes },
 				verify: (bytes) =>
-					verifyRuntimeAssetIntegrity({
-						asset,
-						bytes,
-						expected: receipt,
-						stage: 'uncompressed',
-						runtimeId: 'ELIXIR'
-					}),
-				maxAssetBytes: Math.min(receipt.uncompressedBytes, effectiveMaxAssetBytes)
+					verify(bytes, isCompressed(bytes) ? 'compressed' : 'uncompressed'),
+				maxAssetBytes: gzipDelivery
+					? Math.max(receipt.bytes, receipt.uncompressedBytes)
+					: receipt.uncompressedBytes
 			});
-			loadedAssets.push([asset, bytes]);
+			let logical: Uint8Array = downloaded;
+			if (isCompressed(downloaded)) {
+				logical = await decompressGzip(downloaded, url, receipt.uncompressedBytes);
+				await verify(logical, 'uncompressed');
+			}
+			loadedAssets.push([asset, logical]);
 		}
 		const assets = Object.freeze(Object.fromEntries(loadedAssets)) as Readonly<
 			Record<ElixirRuntimeAssetName, Uint8Array>
 		>;
-		return await startVm(assets, requestUrl.href, log);
+		return await startVm(assets, requestUrl.href, assetPath('AtomVM.wasm'), log);
 	})();
 	loadedRuntimeIdentity = identity;
 	runtimePromise = candidate;
@@ -518,6 +576,71 @@ function normalizeCallError(module: AtomVmModule, error: unknown) {
 	}
 }
 
+async function diagnoseBeamSource(
+	module: AtomVmModule,
+	process: string,
+	code: string,
+	language: 'ELIXIR' | 'ERLANG',
+	erlangModule: boolean
+) {
+	// The Popcorn evaluator returns the inspected term. Raising a parser exception can
+	// leave the evaluator waiting for its group leader while reporting the exception.
+	let action: string;
+	let expression: string;
+	if (language === 'ELIXIR') {
+		action = 'eval_elixir';
+		const literal = JSON.stringify(code).replaceAll('#{', '\\#{');
+		expression = `case Code.string_to_quoted(${literal}, columns: true) do
+  {:ok, _} -> :ok
+  {:error, {location, message, token}} ->
+    line = Keyword.get(location, :line, 1)
+    column = Keyword.get(location, :column, 1)
+    description = case message do {left, right} -> "#{left}#{token}#{right}"; _ -> "#{message}#{token}" end
+    "nofile:#{line}:#{column}: #{description}"
+end`;
+	} else {
+		action = 'eval_erlang';
+		// Use character values so the worker can pass Unicode, quotes and escape sequences
+		// to erl_scan without interpreting a second layer of Erlang string literals.
+		const characters = Array.from(code, (char) => char.codePointAt(0)).join(',');
+		const parse = erlangModule
+			? `Parse = fun Forms([]) -> ok; Forms(Tokens) ->
+                {Body, Tail} = lists:splitwith(fun({dot,_}) -> false; (_) -> true end, Tokens),
+                case Tail of
+                    [Dot|Rest] -> case erl_parse:parse_form(Body ++ [Dot]) of
+                        {ok,_} -> Forms(Rest); {error,E} -> Format(E) end;
+                    [] -> <<"nofile: expected a period at the end of the form">>
+                end
+            end, Parse(Ts)`
+			: 'case erl_parse:parse_exprs(Ts) of {ok,_} -> ok; {error,E} -> Format(E) end';
+		expression = `Format = fun({Where, M, Reason}) ->
+            unicode:characters_to_binary(io_lib:format("nofile:~p: ~ts", [Where,M:format_error(Reason)]))
+        end, case erl_scan:string([${characters}]) of
+            {ok,Ts,_} -> ${parse}; {error,E,_} -> Format(E)
+        end.`;
+	}
+	const parsed = module.deserialize(await module.call(process, [action, expression]));
+	if (parsed !== ':ok') {
+		// Error messages are returned as inspected binaries, including surrounding quotes.
+		let detail = String(parsed);
+		if (detail.startsWith('"')) {
+			try {
+				detail = JSON.parse(detail);
+			} catch {
+				// Render the original diagnostic if it uses BEAM-specific escaping.
+			}
+		}
+		throw new Error(detail);
+	}
+	if (erlangModule) {
+		const compiled = module.deserialize(
+			await module.call(process, ['eval_erlang_module', code])
+		);
+		if (typeof compiled === 'string' && compiled.startsWith('{:error,'))
+			throw new Error(compiled);
+	}
+}
+
 function postExecutionReady(label: string) {
 	postMessage({
 		progress: { kind: 'ready', state: 'running', reason: 'started', label }
@@ -525,6 +648,8 @@ function postExecutionReady(label: string) {
 }
 
 self.onmessage = async (event: { data: any }) => {
+	if (programInput.handleMessage(event.data)) return;
+	let inputOwner: object | undefined;
 	const {
 		load,
 		bundleUrl: nextBundleUrl,
@@ -542,12 +667,19 @@ self.onmessage = async (event: { data: any }) => {
 	try {
 		if (load) {
 			configureRuntimeAssetCache(event.data.persistentCache ?? {});
-			await loadRuntime(nextBundleUrl, nextAssetReceipts, nextMaxAssetBytes, log);
+			const runtime = await loadRuntime(
+				nextBundleUrl,
+				nextAssetReceipts,
+				nextMaxAssetBytes,
+				log
+			);
 			const configuredReceipts = snapshotElixirRuntimeAssetReceipts(nextAssetReceipts);
 			bundleUrl = nextBundleUrl;
 			bundleReceipts = configuredReceipts;
 			bundleMaxAssetBytes = nextMaxAssetBytes ?? MAX_ELIXIR_ASSET_BYTES;
-			postMessage({ load: true });
+			postMessage(
+				runtime.module.startScheduler ? { load: true, messageStdin: true } : { load: true }
+			);
 			return;
 		}
 
@@ -574,8 +706,28 @@ self.onmessage = async (event: { data: any }) => {
 				`[wasm-idle:elixir-worker] ${evalLanguage.toLowerCase()} eval bytes=${code.length}`
 			);
 		}
+		if (runtime.module.startScheduler && !diagnose) {
+			const { module, process } = runtime;
+			const readInput = programInput.forRun(stdin, undefined, event.data.runId);
+			inputOwner = {};
+			activeInput = inputOwner;
+			module.writeBeamOutput = (output) => {
+				if (activeInput === inputOwner) postMessage({ output });
+			};
+			module.requestBeamInput = () => {
+				if (activeInput !== inputOwner) return;
+				void Promise.resolve(readInput()).then((chunk) => {
+					if (activeInput === inputOwner) module.cast('wasm_idle_stdio', chunk);
+				});
+			};
+			// The standard I/O server receives reads from evaluated code and its child processes.
+			await module.call(process, [
+				'eval_erlang',
+				`wasm_idle_stdio:install(${evalLanguage === 'ELIXIR'}).`
+			]);
+		}
 		let evalCode = code;
-		const currentStdinBuffer = stdinBufferElixir;
+		const currentStdinBuffer = runtime.module.startScheduler ? null : stdinBufferElixir;
 		if (evalLanguage === 'ELIXIR' && currentStdinBuffer && /(?:\bIO\.|\:io\.)/.test(code)) {
 			let bufferedInput = typeof stdin === 'string' ? stdin : '';
 			let reachedEof = typeof stdin === 'string';
@@ -899,22 +1051,21 @@ self.onmessage = async (event: { data: any }) => {
 			evalCode = rewritten;
 		}
 		let response: string;
-		if (evalLanguage === 'ERLANG') {
-			const moduleMatch = evalCode.match(
-				/^\s*-module\(\s*([a-z][A-Za-z0-9_@]*|'(?:[^'\\]|\\.)+')\s*\)\s*\./m
+		const moduleMatch =
+			evalLanguage === 'ERLANG' &&
+			evalCode.match(/^\s*-module\(\s*([a-z][A-Za-z0-9_@]*|'(?:[^'\\]|\\.)+')\s*\)\s*\./m);
+		if (diagnose) {
+			await diagnoseBeamSource(
+				runtime.module,
+				runtime.process,
+				code,
+				evalLanguage,
+				Boolean(moduleMatch)
 			);
-			if (diagnose) {
-				if (moduleMatch) {
-					await runtime.module.call(runtime.process, ['eval_erlang_module', evalCode]);
-				} else {
-					await runtime.module.call(runtime.process, [
-						'eval_erlang',
-						`{ok, WasmIdleTokens, _} = erl_scan:string(${JSON.stringify(code)}), erl_parse:parse_exprs(WasmIdleTokens).`
-					]);
-				}
-				postMessage({ results: true });
-				return;
-			}
+			postMessage({ results: true });
+			return;
+		}
+		if (evalLanguage === 'ERLANG') {
 			if (moduleMatch) {
 				await runtime.module.call(runtime.process, ['eval_erlang_module', evalCode]);
 				postExecutionReady('Erlang program started');
@@ -926,13 +1077,6 @@ self.onmessage = async (event: { data: any }) => {
 				postExecutionReady('Erlang expression started');
 				response = await runtime.module.call(runtime.process, ['eval_erlang', evalCode]);
 			}
-		} else if (diagnose) {
-			await runtime.module.call(runtime.process, [
-				'eval_elixir',
-				`Code.string_to_quoted!(${JSON.stringify(code)})`
-			]);
-			postMessage({ results: true });
-			return;
 		} else {
 			postExecutionReady('Elixir program started');
 			response = await runtime.module.call(runtime.process, ['eval_elixir', evalCode]);
@@ -963,5 +1107,7 @@ self.onmessage = async (event: { data: any }) => {
 		postMessage({
 			error: error instanceof Error ? error.message : String(error)
 		});
+	} finally {
+		if (activeInput === inputOwner) activeInput = undefined;
 	}
 };

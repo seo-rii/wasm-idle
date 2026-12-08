@@ -1,7 +1,7 @@
 {
   "format": "wasm-bash-runtime-manifest-v2",
   "runtime": "wasmer-bash-wasix",
-  "profileId": "bash-1.0.25-wasmer-sdk-0.10.0-fc809648",
+  "profileId": "bash-1.0.25-wasmer-sdk-0.10.0-fc809648-raw-stdin",
   "licenseExpression": "GPL-3.0-or-later AND MIT",
   "artifact": {
     "kind": "wasmer-package-webc",
@@ -27,7 +27,7 @@
       "packageIntegrity": "sha512-YQ+s5tGag6P/I8kp9BTH+XhjoS9UFvWiZJvnWEEovClHffhYToKhprWr4UJG7wLP7c/2HQpGkF7ZrjoUvKjdmA==",
       "repository": "https://github.com/wasmerio/wasmer-js",
       "verifiedBuildInput": true,
-      "evidence": "pnpm package integrity and locked npm source receipts"
+      "evidence": "wasm-idle raw-stream SDK release 8b4491d73cdda45c336c5b139a698ba96345e18d; pinned bindings and Wasm based on @wasmer/sdk 0.10.0"
     }
   },
   "build": {
@@ -90,14 +90,14 @@
     {
       "path": "sdk/index.mjs",
       "mediaType": "text/javascript",
-      "size": 48694,
-      "sha256": "d5e0424d9de8173c0c7bc6a6b704aecde620d3f424050e0e6a079d863a44d58b"
+      "size": 102800,
+      "sha256": "4b650b6e4623306143830fff7855833ae80b72c334caf33e47ae94b69541918a"
     },
     {
       "path": "sdk/wasmer_js_bg.wasm",
       "mediaType": "application/wasm",
-      "size": 6598804,
-      "sha256": "49a6646209f5ab5e7c737eac33407d87d9a9959ac83e5ecaaab9261b2323589e"
+      "size": 9246938,
+      "sha256": "522a8c74c286f6b69256b537a0d3d8a2c17130f4b855ace9605d7434e3414bce"
     },
     {
       "path": "bash.webc",
@@ -111,15 +111,15 @@
       "path": "sdk/index.mjs.bin",
       "logicalPath": "sdk/index.mjs",
       "encoding": "identity",
-      "size": 48694,
-      "sha256": "d5e0424d9de8173c0c7bc6a6b704aecde620d3f424050e0e6a079d863a44d58b"
+      "size": 102800,
+      "sha256": "4b650b6e4623306143830fff7855833ae80b72c334caf33e47ae94b69541918a"
     },
     {
       "path": "sdk/wasmer_js_bg.wasm.gz.bin",
       "logicalPath": "sdk/wasmer_js_bg.wasm",
       "encoding": "gzip",
-      "size": 2383903,
-      "sha256": "f592295111f5140a0afd5c5905e31e3ef1c9126df182d1249c86e7d6d4d260da"
+      "size": 2923314,
+      "sha256": "f00d440f1338167917b35aa4ff35386337bc93ff8d2be05e5c5ace47f8998f8b"
     },
     {
       "path": "bash.webc.gz.bin",
@@ -129,5 +129,5 @@
       "sha256": "6f5be27b3c2e685e3ee823a6ff7380c5143e9c7e353975e39e4dbf297a3ea577"
     }
   ],
-  "fingerprint": "7feb4bf192c1c38e3e129528a5c038405012a4f09bc170719dfb6174cbb63f61"
+  "fingerprint": "ec0a531fc524f9cd15fd62ac8e6102423643ca7380d308b14580ccda1df56860"
 }

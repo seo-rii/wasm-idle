@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { MemoryFileSystem, FsError } from '../../dist/fs/index.js';
 import { createRpcBuffer, createRpcClient, createRpcRevisionPublisher, createRpcServer, Operation, RPC_BYTES } from '../../dist/transport/rpc.js';
 import { createLiveIo, createRemoteFileSystem } from '../../dist/adapters/wasi-live/io.js';
+import { createMessageRpcServer } from '../../dist/transport/message-rpc.js';
 const limits = { maxInputBytes: 1024, maxOutputBytes: 1024 };
 function request(buffer, generation, id, op, args = [], payload = new Uint8Array()) {
   const header = new Int32Array(buffer, 0, 16), encoded = new TextEncoder().encode(JSON.stringify(args));
@@ -26,6 +27,36 @@ test('RPC rejects wrong generation, duplicate requests, invalid lengths and oper
     await assert.rejects(server.accept(notice)); assert.equal(dispatched, false); server.stop();
   }
 });
+test('message RPC enforces the worker generation, byte limit, sequence and lifetime', async () => {
+  const replies = [];
+  const notice = { type: 'io', version: 1, generation: 17, id: 1, operation: Operation.Stdin, args: [1], bytes: new Uint8Array() };
+  let resume;
+  const server = createMessageRpcServer(17, 5000, () => new Promise(resolve => { resume = resolve; }), text => replies.push(JSON.parse(text)));
+  for (const invalid of [{ generation: 16 }, { id: 2 }, { operation: 0 }, { bytes: new Uint8Array(RPC_BYTES + 1) }])
+    await assert.rejects(server.accept({ ...notice, ...invalid }), /Invalid live command I\/O request/);
+  const first = server.accept(notice);
+  await assert.rejects(server.accept(notice));
+  resume({ bytes: new Uint8Array([255]) });
+  await first;
+  assert.deepEqual(replies, [{ id: 1, value: null, bytes: [255] }]);
+  await assert.rejects(server.accept(notice));
+  const second = server.accept({ ...notice, id: 2 });
+  server.stop();
+  resume({});
+  await second;
+  assert.equal(replies.length, 1);
+});
+
+test('message RPC preserves filesystem error codes and limits blocked calls', async () => {
+  const notice = { type: 'io', version: 1, generation: 1, id: 1, operation: Operation.Stat, args: [], bytes: new Uint8Array() };
+  const replies = [];
+  const fsError = createMessageRpcServer(1, 1000, async () => { throw new FsError('ENOENT', 'missing'); }, text => replies.push(JSON.parse(text)));
+  await fsError.accept(notice);
+  assert.deepEqual(replies, [{ id: 1, error: 'ENOENT' }]);
+  const blocked = createMessageRpcServer(1, 10, () => new Promise(() => {}), assert.fail);
+  await assert.rejects(blocked.accept(notice), /deadline exceeded/);
+});
+
 test('I/O namespace never accepts another process descriptor or unrecognized options', async () => {
   const fs = new MemoryFileSystem(); fs.writeFile('/workspace/file', new Uint8Array([42]));
   const a = createLiveIo(fs, limits, 4, assert.fail), b = createLiveIo(fs, limits, 4, assert.fail);

@@ -1,8 +1,11 @@
 // @vitest-environment node
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 import { PYTHON_FLUSH_HOOK_FACTORY } from './pythonStdio';
 import { PYTHON_SNAPSHOT_RESTORE_SOURCE } from './pythonSnapshot';
+
+const readyMessage = { load: true, ...(supportsJspi() ? { jspi: true } : {}) };
 
 const workerAssets = vi.hoisted(() => ({
 	configureWorkerRuntimeAssetAllowlist: vi.fn(),
@@ -341,7 +344,7 @@ describe('Python worker runtime dispatch', () => {
 				});
 			}
 			expect(revokeObjectURL).toHaveBeenCalledTimes(2);
-			expect(postMessage).toHaveBeenCalledWith({ load: true });
+			expect(postMessage).toHaveBeenCalledWith(readyMessage);
 			postMessage.mockClear();
 			await onmessage({ data: {
 				code: '', prepare: false,
@@ -381,7 +384,7 @@ describe('Python preparation output', () => {
 		await onmessage({ data: { load: true, assets: directAssets, log } });
 		expect(postMessage.mock.calls.map(([message]) => message)).toEqual([
 			{ progress: { percent: 2, stage: 'Loading Pyodide module' } },
-			{ progress: { percent: 100, stage: 'Pyodide runtime ready' } }, { load: true }
+			{ progress: { percent: 100, stage: 'Pyodide runtime ready' } }, readyMessage
 		]);
 		postMessage.mockClear();
 		await onmessage({ data: { ...executionData(), prepare: true, log } });
@@ -442,14 +445,14 @@ describe('Python bootstrap scheduling', () => {
 		expect(workerAssets.loadWorkerRuntimeModule).toHaveBeenCalledWith('pyodide.asm.wasm');
 		expect(harness.moduleEvaluations).toEqual([]);
 		expect(harness.runtimeOptions).toHaveLength(0);
-		expect(harness.postMessage).not.toHaveBeenCalledWith({ load: true });
+		expect(harness.postMessage).not.toHaveBeenCalledWith(readyMessage);
 		// Reverse completion order must not change module evaluation dependencies.
 		for (const asset of [...expected].reverse()) pending.get(asset)!();
 		await loading;
 		expect(harness.moduleEvaluations).toEqual(['asm', 'entry']);
 		expect(harness.runtimeOptions).toHaveLength(1);
 		expect(harness.revokeObjectURL).toHaveBeenCalledTimes(2);
-		expect(harness.postMessage).toHaveBeenCalledWith({ load: true });
+		expect(harness.postMessage).toHaveBeenCalledWith(readyMessage);
 	});
 
 	it.each(['pyodide.asm.mjs', 'pyodide.mjs', 'pyodide-lock.json', 'python_stdlib.zip'])('fails closed and can retry when %s cannot be downloaded', async (failedAsset) => {
@@ -461,11 +464,11 @@ describe('Python bootstrap scheduling', () => {
 		expect(harness.moduleEvaluations).toEqual([]);
 		expect(workerAssets.configureWorkerRuntimeAssetAllowlist).not.toHaveBeenCalled();
 		expect(harness.postMessage).toHaveBeenCalledWith({ error: 'asset unavailable' });
-		expect(harness.postMessage).not.toHaveBeenCalledWith({ load: true });
+		expect(harness.postMessage).not.toHaveBeenCalledWith(readyMessage);
 		workerAssets.loadWorkerRuntimeAsset.mockImplementation(loadAsset);
 		await harness.onmessage({ data: { load: true, assets: directAssets } });
 		expect(harness.runtimeOptions).toHaveLength(1);
-		expect(harness.postMessage).toHaveBeenCalledWith({ load: true });
+		expect(harness.postMessage).toHaveBeenCalledWith(readyMessage);
 	});
 
 	it('revokes both module URLs when the entry module throws during evaluation', async () => {
@@ -584,7 +587,7 @@ describe('Python memory snapshots', () => {
 		expect(runtimeOptions[0]).not.toHaveProperty('_loadSnapshot');
 		expect(runtimeOptions[0]).not.toHaveProperty('_makeSnapshot');
 		expect(postMessage).toHaveBeenCalledWith({
-			load: true,
+			...readyMessage,
 			pythonSnapshotKey: expect.stringContaining('wasm-idle-pyodide-memory-snapshot-v1')
 		});
 	});
@@ -595,7 +598,7 @@ describe('Python memory snapshots', () => {
 			const { onmessage, postMessage, runtimeOptions } = await createRuntimeHarness();
 			await onmessage({ data: { load: true, assets: bridged, persistentCache } });
 			expect(runtimeOptions[0]).not.toHaveProperty('_loadSnapshot');
-			expect(postMessage).toHaveBeenCalledWith({ load: true });
+			expect(postMessage).toHaveBeenCalledWith(readyMessage);
 		}
 	);
 
@@ -648,7 +651,7 @@ describe('Python memory snapshots', () => {
 			1,
 			PYTHON_SNAPSHOT_RESTORE_SOURCE
 		);
-		expect(restored.postMessage).toHaveBeenCalledWith({ load: true });
+		expect(restored.postMessage).toHaveBeenCalledWith(readyMessage);
 	});
 
 	it('falls back to a normal boot and requests a rebuild when restoring fails', async () => {
@@ -660,7 +663,7 @@ describe('Python memory snapshots', () => {
 		expect(restored.runtimeOptions).toHaveLength(1);
 		expect(restored.runtimeOptions[0]).not.toHaveProperty('_loadSnapshot');
 		expect(snapshotStore.has(key)).toBe(false);
-		expect(restored.postMessage).toHaveBeenCalledWith({ load: true, pythonSnapshotKey: key });
+		expect(restored.postMessage).toHaveBeenCalledWith({ ...readyMessage, pythonSnapshotKey: key });
 	});
 });
 

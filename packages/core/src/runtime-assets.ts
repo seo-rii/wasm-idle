@@ -213,6 +213,7 @@ export interface RuntimeAssetKeySource {
 		profileId?: string;
 		goVersion?: string;
 		goawkVersion?: string;
+		wasmStoragePath?: import('./awk-runtime.js').AwkRuntimePreflightProfile['wasmStoragePath'];
 		manifestReceipt?: RuntimeAssetIntegrityEntry;
 		workerReceipt?: RuntimeAssetIntegrityEntry;
 		goShimReceipt?: RuntimeAssetIntegrityEntry;
@@ -1060,6 +1061,7 @@ const RUNTIME_ASSET_KEY_FIELDS = [
 	{ runtime: 'awk', property: 'profileId', key: 'awkProfileId' },
 	{ runtime: 'awk', property: 'goVersion', key: 'awkGoVersion' },
 	{ runtime: 'awk', property: 'goawkVersion', key: 'awkGoawkVersion' },
+	{ runtime: 'awk', property: 'wasmStoragePath', key: 'awkWasmStoragePath' },
 	{
 		runtime: 'awk',
 		property: 'manifestReceipt',

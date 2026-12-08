@@ -273,6 +273,7 @@ export interface EditorLanguageServerRuntimeOptions {
 		profileId?: AwkRuntimePreflightProfile['profileId'];
 		goVersion?: AwkRuntimePreflightProfile['goVersion'];
 		goawkVersion?: AwkRuntimePreflightProfile['goawkVersion'];
+		wasmStoragePath?: AwkRuntimePreflightProfile['wasmStoragePath'];
 		manifestReceipt?: AwkRuntimePreflightProfile['manifestReceipt'];
 		workerReceipt?: AwkRuntimePreflightProfile['workerReceipt'];
 		goShimReceipt?: AwkRuntimePreflightProfile['goShimReceipt'];

@@ -70,6 +70,7 @@ function capVerilogWasmMemory(bytes, maxBytes) {
 }
 
 function createVerilogStdin(source, channel, notify) {
+	if (channel?.reader) return channel.reader.readByte;
 	if (!channel) {
 		const bytes = new TextEncoder().encode(source || '');
 		let offset = 0;

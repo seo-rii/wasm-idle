@@ -14,6 +14,7 @@ import {
 	hasVerifiedRuntimeExecutableModuleUrls,
 	isIntegratedCompilerOutput,
 	loadRuntimeManifest,
+	selectRustcWasm,
 	resolveRuntimeAssetUrl
 } from './runtime-manifest.js';
 import type { WasmRustRuntimeProfile } from './runtime-manifest.js';
@@ -79,10 +80,11 @@ export async function preloadBrowserRustRuntime(options: PreloadBrowserRustRunti
 						: {})
 				}
 			);
+		const rustcPath = selectRustcWasm(manifest.compiler);
 		const assetPreloads = [
 			preloadAsset(
-				resolveRuntimeAssetUrl(versionedRuntimeBaseUrl, manifest.compiler.rustcWasm),
-				`wasm-rust runtime asset ${manifest.compiler.rustcWasm}`
+				resolveRuntimeAssetUrl(versionedRuntimeBaseUrl, rustcPath),
+				`wasm-rust runtime asset ${rustcPath}`
 			)
 		];
 		if (!hasVerifiedRuntimeExecutableModuleUrls()) {

@@ -1,3 +1,5 @@
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { WASM_NIM_RUNNER_RECEIPT } from './wasmNimVersion';
 import { resolveNimRuntimeAssetConfig, type PlaygroundRuntimeAssets } from '$lib/playground/assets';
 import { StaticWorkerRuntimeSandbox } from '$lib/playground/staticWorkerRuntime';
 import {
@@ -31,6 +33,9 @@ class Nim extends StaticWorkerRuntimeSandbox {
 			runtimePreflightDelivery: 'transfer-owned',
 			stdin: {
 				mode: 'streaming',
+				useMessageStdin: (receipt) =>
+					supportsJspi() &&
+					(!receipt || receipt.sha256 === WASM_NIM_RUNNER_RECEIPT.sha256),
 				sourceHintPattern: /\b(?:stdin|readLine|readAll|lines)\b/i
 			},
 			inlineVerifiedWorker: true,

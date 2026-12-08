@@ -446,15 +446,15 @@ describe('all-language browser test runner', () => {
 		expect(invocation.env).not.toHaveProperty('WASM_IDLE_RUN_REAL_BROWSER_STDIN');
 	});
 
-	it('prepares and starts once, preserves the Vitest exit code, and closes the server', async () => {
+	it('serves the same build on ordinary and isolated origins and closes both on test failure', async () => {
 		const prepare = vi.fn().mockResolvedValue(undefined);
 		const prepareAssets = vi.fn().mockResolvedValue({});
 		const verifyAssets = vi.fn().mockResolvedValue({});
 		const close = vi.fn().mockResolvedValue(undefined);
-		const startPreview = vi.fn().mockResolvedValue({
-			browserUrl: 'http://127.0.0.1:4573/wasm-idle/',
-			close
-		});
+		const startPreview = vi
+			.fn()
+			.mockResolvedValueOnce({ browserUrl: 'http://127.0.0.1:4573/wasm-idle/', close })
+			.mockResolvedValueOnce({ browserUrl: 'http://127.0.0.1:4574/wasm-idle/', close });
 		const spawnProcess = vi.fn(
 			(_command: string, _args: readonly string[], _options: unknown) => {
 				const child = new EventEmitter();
@@ -493,13 +493,17 @@ describe('all-language browser test runner', () => {
 				timeoutMs: 900_000
 			}
 		);
-		expect(startPreview).toHaveBeenCalledTimes(1);
+		expect(startPreview.mock.calls.map(([, isolated]) => isolated)).toEqual([true, false]);
 		expect(spawnProcess).toHaveBeenCalledTimes(1);
 		expect(spawnProcess.mock.calls[0]?.[2]).toMatchObject({
 			cwd: repositoryRoot,
-			stdio: 'inherit'
+			stdio: 'inherit',
+			env: {
+				WASM_IDLE_BROWSER_URL: 'http://127.0.0.1:4573/wasm-idle/',
+				WASM_IDLE_ORDINARY_BROWSER_URL: 'http://127.0.0.1:4574/wasm-idle/'
+			}
 		});
-		expect(close).toHaveBeenCalledTimes(1);
+		expect(close).toHaveBeenCalledTimes(2);
 	});
 
 	it('checks reused builds and fails before starting a browser when assets are missing', async () => {

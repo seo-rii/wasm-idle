@@ -1,5 +1,5 @@
 import { acceptCompiledTeaVmModule, loadStreamingJavaCompiler } from './javaStreaming';
-import { createJavaOutput } from './javaOutput';
+import { createWorkerOutput } from './workerOutput';
 import {
 	createJavaStdinBridge,
 	prepareJavaRuntimeStdinInjection
@@ -7,7 +7,10 @@ import {
 import { resolveJavaSourceIdentity } from '$lib/playground/javaSource';
 import { prepareJavaExceptionBridge } from '$lib/playground/javaRuntimeErrors';
 import { selectJavaMainInvocation } from '$lib/playground/javaMain';
-import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
+import { getJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { WorkerProgramInput } from './programInput';
+import { createJavaPromiseEntry, JavaDebugCommands, teaVmImportAnnotation } from './javaJspi';
+import { shareJavaScannerShim } from '../javaStdin';
 import { createJavaDebugBridge } from '../javaDebugBridge';
 import { readDebugCommand } from '../debugMailbox';
 import { createJavaDebugRuntime, type JavaDebugFile } from './javaDebugRuntime';
@@ -26,6 +29,8 @@ declare const self: {
 	) => void;
 };
 
+const programInput = new WorkerProgramInput();
+let activeDebugCommands: JavaDebugCommands | undefined;
 let compilerLib: any = null;
 let compiler: any = null;
 let runtimeLoad:
@@ -33,7 +38,7 @@ let runtimeLoad:
 	| null = null;
 let exceptionDeobfuscator: Uint8Array | WebAssembly.Module | null = null;
 let loadedBaseUrl = '';
-let output: ReturnType<typeof createJavaOutput> | null = null;
+let output: ReturnType<typeof createWorkerOutput> | null = null;
 let compiledCode = '';
 let compiledStdin = '';
 let compiledMainClass = '';
@@ -74,7 +79,15 @@ const pushStdout = (charCode: number) => output?.write(charCode);
 const pushStderr = pushStdout;
 
 self.addEventListener('message', async (event) => {
-	if (handleWorkerAssetMessage(event.data)) return;
+	if (handleWorkerAssetMessage(event.data) || programInput.handleMessage(event.data)) return;
+	if (event.data.control === 'java-debug') {
+		if (
+			activeDebugCommands?.runId === event.data.runId &&
+			typeof event.data.command === 'string'
+		)
+			activeDebugCommands?.push(event.data.command);
+		return;
+	}
 	const {
 		load,
 		assets,
@@ -188,16 +201,20 @@ self.addEventListener('message', async (event) => {
 				evaluationArtifactBytes = 0;
 				currentSourcePaths = new Set();
 			}
-			self.postMessage({ load: true });
+			self.postMessage({
+				load: true,
+				...(acceptsCompiledModule && getJspi() ? { messageInput: true } : {})
+			});
 			return;
 		}
 
 		if (!compiler || !runtimeLoad || !exceptionDeobfuscator)
 			throw new Error('TeaVM compiler not loaded');
 		output?.close();
-		output = createJavaOutput((text) => self.postMessage({ output: text }));
+		output = createWorkerOutput((text) => self.postMessage({ output: text }));
 		const explicitStdin = hasExplicitStdin === true;
-		const stdinInjection = prepareJavaRuntimeStdinInjection(code);
+		const jspi =
+			acceptsCompiledModule && Number.isSafeInteger(event.data.runId) ? getJspi() : undefined;
 		const sourceIdentity = resolveJavaSourceIdentity(code, activePath);
 		const sourcePath =
 			typeof activePath === 'string' && activePath ? activePath : sourceIdentity.sourcePath;
@@ -223,7 +240,26 @@ self.addEventListener('message', async (event) => {
 						? file.content
 						: sourceDecoder.decode(file.content)
 			}));
+		// All compilation units read the same Java InputStream, including its unread chunk.
+		let inputPackage: string | undefined;
+		if (jspi && sourceFiles.some((file) => file.content.includes('System.in'))) {
+			let candidate = 'wasm_idle_input';
+			const sources = [code, ...sourceFiles.map((file) => file.content)];
+			while (sources.some((text) => text.includes(candidate))) candidate += '_';
+			inputPackage = candidate;
+		}
+		const inject = (source: string) =>
+			prepareJavaRuntimeStdinInjection(source, !!jspi, inputPackage);
+		const primary = inject(code);
+		const otherInjections = inputPackage ? sourceFiles.map((file) => inject(file.content)) : [];
+		const stdinInjection = primary.usesStdin
+			? primary
+			: (otherInjections.find((result) => result.usesStdin) ?? primary);
 		const debugEnabled = debugMode === 'trace';
+		if (jspi && debugEnabled)
+			activeDebugCommands = new JavaDebugCommands(event.data.runId, () =>
+				self.postMessage({ javaDebug: { consumed: true } })
+			);
 		if (debugMode && debugMode !== 'none' && !debugEnabled)
 			throw new Error('Java supports the trace debugger backend');
 		const workspaceChanged =
@@ -286,8 +322,13 @@ self.addEventListener('message', async (event) => {
 					path.split('/').pop() || path
 				])
 			);
-			let mainSource = stdinInjection.transformedCode;
-			let otherSources = sourceFiles;
+			let mainSource = primary.transformedCode;
+			let otherSources = inputPackage
+				? sourceFiles.map((file, index) => ({
+						...file,
+						content: otherInjections[index].transformedCode
+					}))
+				: sourceFiles;
 			let debugBridge: ReturnType<typeof createJavaDebugBridge> | undefined;
 			const debugFiles: JavaDebugFile[] = [];
 			if (debugEnabled) {
@@ -303,7 +344,8 @@ self.addEventListener('message', async (event) => {
 				);
 				debugBridge = createJavaDebugBridge(
 					`WasmIdleJavaDebug_${nonce}`,
-					`wasm_idle_debug_${nonce}`
+					`wasm_idle_debug_${nonce}`,
+					!!jspi
 				);
 				const instrumented: Array<{ path: string; content: string }> = [];
 				for (const file of originals) {
@@ -332,10 +374,22 @@ self.addEventListener('message', async (event) => {
 					});
 					instrumented.push({ path: file.path, content: result.code });
 				}
-				mainSource = prepareJavaRuntimeStdinInjection(
-					instrumented[0].content
-				).transformedCode;
-				otherSources = instrumented.slice(1);
+				mainSource = inject(instrumented[0].content).transformedCode;
+				otherSources = instrumented
+					.slice(1)
+					.map((file) =>
+						inputPackage
+							? { ...file, content: inject(file.content).transformedCode }
+							: file
+					);
+			}
+			if (inputPackage) {
+				const scannerPackages = new Set<string>();
+				mainSource = shareJavaScannerShim(mainSource, scannerPackages);
+				otherSources = otherSources.map((file) => ({
+					...file,
+					content: shareJavaScannerShim(file.content, scannerPackages)
+				}));
 			}
 			const diagnosticLines: string[] = [];
 			const diagnosticMessages: object[] = [];
@@ -380,6 +434,8 @@ self.addEventListener('message', async (event) => {
 			compiler.clearSourceFiles?.();
 			compiler.clearInputClassFiles?.();
 			compiler.clearOutputFiles?.();
+			if (jspi && (stdinInjection.usesStdin || debugEnabled))
+				compiler.addSourceFile('org/teavm/interop/Import.java', teaVmImportAnnotation);
 			compiler.addSourceFile(sourcePath, mainSource);
 			for (const file of otherSources) {
 				compiler.addSourceFile(file.path, file.content);
@@ -391,8 +447,7 @@ self.addEventListener('message', async (event) => {
 				stdinInjection.helperSource
 			) {
 				compiler.addSourceFile(
-					stdinInjection.helperSourcePath.split('/').pop() ||
-						stdinInjection.helperSourcePath,
+					stdinInjection.helperSourcePath,
 					stdinInjection.helperSource
 				);
 				currentSourcePaths.add(stdinInjection.helperSourcePath);
@@ -529,12 +584,19 @@ self.addEventListener('message', async (event) => {
 			return;
 		}
 
-		const stdinBufferJava = new Int32Array(buffer);
+		const readInput = programInput.forRun(
+			explicitStdin ? stdin : undefined,
+			buffer,
+			event.data.runId
+		);
 		const stdinBridge = createJavaStdinBridge(stdin, explicitStdin, () => {
 			// Publish prompts before the host blocks waiting for interactive input.
 			flushStdout();
 			flushStderr();
-			return waitForBufferedStdin(stdinBufferJava, () => self.postMessage({ buffer: true }));
+			const chunk = readInput();
+			if (chunk instanceof Promise)
+				throw new Error('TeaVM read stdin outside its suspension point');
+			return chunk;
 		});
 		const workerGlobal = globalThis as typeof globalThis & {
 			window?: Window & typeof globalThis;
@@ -592,6 +654,7 @@ self.addEventListener('message', async (event) => {
 						// Synchronous Java loops prevent output timers from running. Keep
 						// elapsed batches visible while hooks poll, without flushing every hook.
 						if (!blocking) output?.flushIfDue();
+						if (activeDebugCommands) return activeDebugCommands.read(blocking);
 						return readDebugCommand(
 							javaDebug.buffer,
 							blocking,
@@ -602,10 +665,25 @@ self.addEventListener('message', async (event) => {
 					(response) => self.postMessage({ javaDebug: { response } })
 				);
 			}
+			const entry =
+				jspi && (stdinInjection.usesStdin || debugEnabled)
+					? createJavaPromiseEntry()
+					: undefined;
 			const module = await runtimeLoad(compiledModule ?? compiledWasm!, {
 				installImports(imports: any) {
 					imports.teavmConsole.putcharStdout = pushStdout;
 					imports.teavmConsole.putcharStderr = pushStderr;
+					if (jspi && entry) {
+						entry.install(imports);
+						imports.wasm_idle = {
+							waitStdin: new jspi.Suspending(() => {
+								flushStdout();
+								return stdinBridge.waitForInput(readInput);
+							}),
+							pollDebug: new jspi.Suspending(() => activeDebugCommands?.yieldIfDue()),
+							waitDebug: new jspi.Suspending(() => activeDebugCommands?.wait())
+						};
+					}
 				},
 				stackDeobfuscator: {
 					enabled: true,
@@ -622,7 +700,8 @@ self.addEventListener('message', async (event) => {
 				}
 			});
 			try {
-				module.exports.main(args);
+				if (entry) await entry.run(module.exports.main, args);
+				else module.exports.main(args);
 			} catch (error) {
 				// JSExceptions retrieves the real Java Throwable; its class, causes, and
 				// source stack survive even when getMessage() is null or empty.
@@ -662,6 +741,7 @@ self.addEventListener('message', async (event) => {
 			error: error instanceof Error ? error.message : String(error)
 		});
 	} finally {
+		activeDebugCommands = undefined;
 		output?.close();
 		output = null;
 	}

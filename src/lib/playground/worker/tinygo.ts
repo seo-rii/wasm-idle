@@ -1,4 +1,11 @@
 import { ConsoleStdout, Fd, WASI, WASIProcExit, wasi } from '@bjorn3/browser_wasi_shim';
+import {
+	BufferedExecutionInput,
+	getJspi,
+	supportsJspi,
+	suspendingWasiImports
+} from '@wasm-idle/llvm-core/clang/jspi';
+import { WorkerProgramInput } from './programInput';
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
 
 declare var self: any;
@@ -10,6 +17,7 @@ self.document = {
 };
 
 const encoder = new TextEncoder();
+const programInput = new WorkerProgramInput();
 
 const postExecutionReady = () =>
 	postMessage({
@@ -74,11 +82,12 @@ class TinyGoStdin extends Fd {
 }
 
 self.onmessage = async (event: { data: any }) => {
-	const { load, artifact, buffer, stdin, args = [], log } = event.data;
+	if (programInput.handleMessage(event.data)) return;
+	const { load, artifact, buffer, stdin, runId, args = [], log } = event.data;
 
 	try {
 		if (load) {
-			postMessage({ load: true });
+			postMessage({ load: true, ...(supportsJspi() ? { jspi: true } : {}) });
 			return;
 		}
 
@@ -97,8 +106,8 @@ self.onmessage = async (event: { data: any }) => {
 		if (stdin !== undefined && typeof stdin !== 'string') {
 			throw new Error('TinyGo worker expected stdin to be a string');
 		}
-		stdinBufferTinyGo = stdin === undefined ? new Int32Array(buffer) : null;
-		stdinChunkTinyGo = stdin === undefined ? new Uint8Array(0) : encoder.encode(stdin);
+		stdinBufferTinyGo = buffer && stdin === undefined ? new Int32Array(buffer) : null;
+		stdinChunkTinyGo = stdin === undefined || runId !== undefined ? new Uint8Array(0) : encoder.encode(stdin);
 		stdinChunkOffsetTinyGo = 0;
 
 		const stdoutDecoder = new TextDecoder();
@@ -111,10 +120,20 @@ self.onmessage = async (event: { data: any }) => {
 			const text = stderrDecoder.decode(chunk, { stream: true });
 			if (text) postMessage({ output: text });
 		});
-		const wasiRuntime = new WASI(args, ['USER=jungol'], [new TinyGoStdin(), stdout, stderr]);
+		const stdinFd = new TinyGoStdin();
+		const wasiRuntime = new WASI(args, ['USER=jungol'], [stdinFd, stdout, stderr]);
+		const jspi = runId === undefined ? undefined : getJspi();
+		const imports = jspi
+			? suspendingWasiImports(
+					jspi,
+					wasiRuntime,
+					stdinFd,
+					new BufferedExecutionInput(programInput.forRun(stdin, undefined, runId))
+				)
+			: wasiRuntime.wasiImport;
 		const wasmModule = (await WebAssembly.instantiate(bytes, {
-			wasi_snapshot_preview1: wasiRuntime.wasiImport,
-			wasi_unstable: wasiRuntime.wasiImport
+			wasi_snapshot_preview1: imports,
+			wasi_unstable: imports
 		})) as WebAssembly.Instance | WebAssembly.WebAssemblyInstantiatedSource;
 		const instance =
 			typeof WebAssembly.Instance === 'function' && wasmModule instanceof WebAssembly.Instance
@@ -124,32 +143,35 @@ self.onmessage = async (event: { data: any }) => {
 					: wasmModule;
 		const exportsObject = instance.exports as Record<string, unknown>;
 
+		const invoke = (entry: Function) => {
+			const fn = entry as () => unknown;
+			return jspi ? jspi.promising(fn)() : fn();
+		};
+		if (jspi) wasiRuntime.inst = instance as Parameters<WASI['start']>[0];
 		let exitCode = 0;
 		try {
 			if (typeof exportsObject._start === 'function') {
 				postExecutionReady();
-				exitCode = wasiRuntime.start(
-					instance as { exports: { memory: WebAssembly.Memory; _start: () => unknown } }
-				);
+				if (jspi) await invoke(exportsObject._start);
+				else exitCode = wasiRuntime.start(instance as Parameters<WASI['start']>[0]);
 			} else if (
 				typeof exportsObject.memory === 'object' &&
 				(typeof exportsObject.main === 'function' ||
 					typeof exportsObject._initialize === 'function')
 			) {
-				wasiRuntime.initialize(
-					instance as {
-						exports: { memory: WebAssembly.Memory; _initialize?: () => unknown };
-					}
-				);
+				if (jspi) {
+					if (typeof exportsObject._initialize === 'function')
+						await invoke(exportsObject._initialize);
+				} else wasiRuntime.initialize(instance as Parameters<WASI['initialize']>[0]);
 				if (
 					typeof exportsObject._initialize !== 'function' &&
 					typeof exportsObject.__wasm_call_ctors === 'function'
 				) {
-					(exportsObject.__wasm_call_ctors as () => unknown)();
+					await invoke(exportsObject.__wasm_call_ctors);
 				}
 				if (typeof exportsObject.main === 'function') {
 					postExecutionReady();
-					const mainResult = (exportsObject.main as () => unknown)();
+					const mainResult = await invoke(exportsObject.main);
 					exitCode = typeof mainResult === 'number' ? mainResult : 0;
 				}
 			} else {

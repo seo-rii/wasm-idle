@@ -2,6 +2,10 @@
 const PARIGP_LOCK = __WASM_IDLE_PARIGP_ASSET_LOCK__;
 const INITIAL_MEMORY_BYTES = 393 * 65536;
 function createSharedStdinReader(channel, flush = () => {}) {
+	if (channel?.reader) return withPartialReads((blocking) => {
+		flush();
+		return channel.reader.readByte(blocking);
+	});
 	if (
 		!channel ||
 		channel.protocol !== 'wasm-idle-static-stdin-ring' ||

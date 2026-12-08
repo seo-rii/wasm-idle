@@ -142,7 +142,7 @@ describe('Aheui on the Pyodide worker', { timeout: 30_000 }, () => {
 		const load = { load: true, assets: bridgedAssets, extension: aheuiExtension() };
 		await onmessage({ data: load });
 		await onmessage({ data: load });
-		expect(postMessage).toHaveBeenCalledWith({ load: true });
+		expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 		expect(assetFetch.fetchRuntimeAssetBytes).toHaveBeenCalledTimes(1);
 		expect(assetFetch.fetchRuntimeAssetBytes).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -195,7 +195,7 @@ describe('Aheui on the Pyodide worker', { timeout: 30_000 }, () => {
 		expect(postMessage).toHaveBeenCalledWith({
 			error: `Aheui runtime version mismatch: expected ${WASM_AHEUI_VERSION}, loaded 0.0.1`
 		});
-		expect(postMessage).not.toHaveBeenCalledWith({ load: true });
+		expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 	});
 
 	it('does not scan Aheui as Python and rejects unavailable runtimes or debugging', async () => {

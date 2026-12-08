@@ -24,6 +24,12 @@ import {
 import type { Sandbox, SandboxProgress } from './sandbox';
 import { createScalaCompilerPayload } from './scalaAssets';
 import { parseScalaDiagnostics } from './scalaDiagnostics';
+import {
+	createSyncChannel,
+	closeSyncChannel,
+	syncChannelAvailable,
+	writeSyncChannel
+} from './syncWorkerChannel';
 import { reportWorkerProgress, type WorkerProgressPayload } from './workerProgress';
 
 type Reply = {
@@ -58,6 +64,9 @@ export default class Scala implements Sandbox {
 	private baseUrl?: string;
 	private cache?: RuntimeAssetCacheOptions;
 	private pendingInput = '';
+	private inputChannel?: string;
+	private inputBytes = 0;
+	private inputClosed = false;
 
 	private begin(signal?: AbortSignal): Operation {
 		if (this.disposed)
@@ -98,12 +107,12 @@ export default class Scala implements Sandbox {
 		if (
 			(options.debugMode && options.debugMode !== 'none') ||
 			options.debug ||
-			options.interactive ||
+			(options.interactive && !syncChannelAvailable()) ||
 			options.compileArgs?.length ||
 			Object.keys(options.env ?? {}).length
 		)
 			throw new RuntimeConfigurationError(
-				'Scala.js supports buffered stdin and program arguments; debugging, interactive input, compiler options and environment overrides are unavailable.',
+				'Unsupported Scala.js execution options or unavailable interactive input transport.',
 				{ runtimeId: 'SCALA' }
 			);
 		for (const feature of ['JSTag', 'Suspending', 'promising'] as const) {
@@ -205,7 +214,7 @@ export default class Scala implements Sandbox {
 			worker.onmessage = ({ data }: MessageEvent<Reply>) => {
 				if (data.id !== id) return;
 				try {
-					if (data.type === 'execution-ready') {
+					if (data.type === 'execution-ready' || data.type === 'stdin-request') {
 						reportWorkerProgress(progress, data.progress);
 					} else if (data.type === 'stdout' || data.type === 'stderr') {
 						if (typeof data.data !== 'string')
@@ -381,7 +390,10 @@ export default class Scala implements Sandbox {
 				throw new RuntimeConfigurationError('Scala program arguments exceed 1 MiB', {
 					runtimeId: 'SCALA'
 				});
+			this.inputChannel = options.stdin === undefined ? createSyncChannel() : undefined;
 			const stdin = options.stdin ?? this.pendingInput;
+			this.inputBytes = encoder.encode(stdin).length;
+			if (this.inputClosed && this.inputChannel) writeSyncChannel(this.inputChannel, null);
 			this.pendingInput = '';
 			if (encoder.encode(stdin).length > HARD_SOURCE_BYTES)
 				throw new RuntimeConfigurationError('Scala stdin exceeds 1 MiB', {
@@ -453,6 +465,7 @@ export default class Scala implements Sandbox {
 				{
 					code: compiled.code,
 					stdin,
+					...(this.inputChannel ? { stdinChannel: this.inputChannel } : {}),
 					args: programArgs,
 					maxOutputBytes: limits.maxOutputBytes
 				},
@@ -491,6 +504,9 @@ export default class Scala implements Sandbox {
 			else if (error instanceof TimeoutError) outcome = 'timed-out';
 			throw error;
 		} finally {
+			if (this.inputChannel) closeSyncChannel(this.inputChannel);
+			this.inputChannel = undefined;
+			this.inputClosed = false;
 			if (this.execution) this.retire(this.execution);
 			this.elapse = performance.now() - start;
 			this.end(operation);
@@ -502,14 +518,23 @@ export default class Scala implements Sandbox {
 	}
 
 	write(data: string) {
-		// The terminal may submit late keystrokes; they cannot extend buffered execution.
+		if (this.inputChannel) {
+			if (this.inputClosed) return;
+			const count = encoder.encode(data).length;
+			if (count + this.inputBytes > HARD_SOURCE_BYTES)
+				throw new RuntimeConfigurationError('Scala stdin exceeds 1 MiB');
+			this.inputBytes += count;
+			if (data) writeSyncChannel(this.inputChannel, data);
+			return;
+		}
 		if (this.active || this.disposed) return;
 		if (encoder.encode(this.pendingInput + data).length > HARD_SOURCE_BYTES)
 			throw new RuntimeConfigurationError('Scala stdin exceeds 1 MiB');
 		this.pendingInput += data;
 	}
 	eof() {
-		/* Every supplied input buffer ends in EOF; execution is never replayed. */
+		this.inputClosed = true;
+		if (this.inputChannel) writeSyncChannel(this.inputChannel, null);
 	}
 	terminate() {
 		this.active?.controller.abort(
@@ -520,6 +545,7 @@ export default class Scala implements Sandbox {
 		this.terminate();
 		if (this.compiler) this.retire(this.compiler);
 		this.pendingInput = '';
+		this.inputClosed = false;
 	}
 	async dispose() {
 		this.disposed = true;

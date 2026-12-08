@@ -103,6 +103,36 @@ describe('internal Kotlin WASI Preview 1 console ABI foundation', () => {
 		expect(empty.view().getUint32(RESULT, true)).toBe(0);
 	});
 
+	it('waits for live stdin after validation and accounts for each chunk once', () => {
+		const fixture = setup(undefined, { streaming: true, maxStdinBytes: 3 });
+		subscription(fixture, 0, 0, ABI.fdRead);
+		fixture.view().setUint32(RESULT, 123, true);
+		expect(fixture.calls.poll_oneoff(SUBSCRIPTIONS, EVENTS, 1, RESULT)).toBe(ERRNO.again);
+		vectors(fixture, [{ pointer: DATA, bytes: 1 }]);
+		expect(fixture.calls.fd_read(0, IOVECS, 1, RESULT)).toBe(ERRNO.again);
+		expect(fixture.view().getUint32(RESULT, true)).toBe(123);
+		expect(fixture.calls.fd_read(0, IOVECS, 1, DATA)).toBe(ERRNO.inval);
+		subscription(fixture, 1, 1, ABI.fdWrite);
+		fixture.bytes()[EVENTS + ABI.eventBytes] = 0xaa;
+		expect(fixture.calls.poll_oneoff(SUBSCRIPTIONS, EVENTS, 2, RESULT)).toBe(0);
+		expect(fixture.view().getUint32(RESULT, true)).toBe(1);
+		expect(event(fixture).type).toBe(ABI.fdWrite);
+		expect(fixture.bytes()[EVENTS + ABI.eventBytes]).toBe(0xaa);
+		fixture.console.supplyStdin(encoder.encode('ab'));
+		expect(fixture.calls.fd_read(0, IOVECS, 1, RESULT)).toBe(0);
+		expect(fixture.bytes()[DATA]).toBe(97);
+		expect(fixture.calls.poll_oneoff(SUBSCRIPTIONS, EVENTS, 1, RESULT)).toBe(0);
+		expect(event(fixture).bytes).toBe(1n);
+		expect(fixture.calls.fd_read(0, IOVECS, 1, RESULT)).toBe(0);
+		expect(fixture.bytes()[DATA]).toBe(98);
+		expect(() => fixture.console.supplyStdin(encoder.encode('cd'))).toThrow(/maxStdinBytes/);
+		fixture.console.supplyStdin(null);
+		expect(fixture.calls.poll_oneoff(SUBSCRIPTIONS, EVENTS, 1, RESULT)).toBe(0);
+		expect(event(fixture).flags).toBe(ABI.hangup);
+		expect(fixture.calls.fd_read(0, IOVECS, 1, RESULT)).toBe(0);
+		expect(fixture.view().getUint32(RESULT, true)).toBe(0);
+	});
+
 	it('returns standard events without consuming input, including EOF readiness', () => {
 		const fixture = setup(encoder.encode('abc'));
 		const userdata = 0xfedc_ba98_7654_3210n;

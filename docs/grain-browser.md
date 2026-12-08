@@ -54,9 +54,9 @@ to fds 1/2, `fd_read` from fd 0, plus args, clocks, random, and `proc_exit`. No 
 preopened, so filesystem calls fail. A nonzero exit status finishes the run with result `false`.
 
 Read stdin with `File.fdRead(File.stdin, n)` from `"wasi/file"`. The editor sample reads one line
-byte by byte. On a cross-origin-isolated page, terminal input streams through the shared stdin
-ring, and a blocked read waits for more input or EOF. Without `SharedArrayBuffer`, provide stdin
-before the run starts.
+byte by byte. On browsers with JSPI, a read suspends the guest until the host sends terminal
+input or EOF. Unconsumed UTF-8 bytes carry across reads. Older browsers can use the shared
+stdin ring on isolated pages or the controlling service worker.
 
 ## Validation
 

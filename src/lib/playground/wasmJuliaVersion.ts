@@ -31,8 +31,8 @@ export const WASM_JULIA_RUNTIME_PROFILE = {
 export const WASM_JULIA_RUNTIME_BUNDLE = Object.freeze({
 	profile: WASM_JULIA_RUNTIME_PROFILE,
 	workerReceipt: {
-		bytes: 28707,
-		sha256: 'cb7d148ec69883180390c374f4a36ad55d82bbd0a48cfece2731160e1a820f18'
+		bytes: 28886,
+		sha256: 'fae96d34086d9bc0acce5b70faebef251828563964a5119ee7b68e2cb4c230c9'
 	}
 });
 export const WASM_JULIA_ASSET_VERSION = WASM_JULIA_RUNTIME_PROFILE.manifestFingerprint;

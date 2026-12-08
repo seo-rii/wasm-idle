@@ -6,7 +6,7 @@ import {
 	type DebugSourceBreakpoint,
 	type DebugSteppingOptions
 } from '@wasm-idle/core';
-import { DapClient, resolveDapTimeout } from './dap-client.js';
+import { DapClient, DebugPortStream, resolveDapTimeout } from './dap-client.js';
 import { CompiledDebugModuleCache } from './compiled-module-cache.js';
 import { parseDebugRuntimeManifest, preflightDebugRuntimeAssets, sha256Hex } from './manifest.js';
 import { createSharedByteQueue, SharedByteQueue } from './shared-byte-queue.js';
@@ -278,7 +278,8 @@ export class BrowserLldbSession {
 	private targetWorker?: WorkerLike;
 	private dap?: DapClient;
 	private disposeDapEvents?: () => void;
-	private stdin?: SharedByteQueue;
+	private stdin?: SharedByteQueue | DebugPortStream;
+	private readonly privatePorts: MessagePort[] = [];
 	private stdinWrites: Promise<void> = Promise.resolve();
 	private readonly outputAbortController = new AbortController();
 	private readonly outputQueues: SharedByteQueue[] = [];
@@ -332,12 +333,15 @@ export class BrowserLldbSession {
 	}
 
 	private async initializeOnce(): Promise<DebugCapabilities> {
-		if (typeof SharedArrayBuffer === 'undefined') {
+		const manifest = parseDebugRuntimeManifest(this.options.manifest);
+		const privateTransport = manifest.debugger.transport === 'message-port-jspi-v1';
+		if (!privateTransport && typeof SharedArrayBuffer === 'undefined') {
 			throw new Error(
 				'LLDB debugging requires SharedArrayBuffer and a cross-origin-isolated browser context'
 			);
 		}
 		if (
+			!privateTransport &&
 			typeof crossOriginIsolated === 'boolean' &&
 			!crossOriginIsolated &&
 			typeof window !== 'undefined'
@@ -364,7 +368,6 @@ export class BrowserLldbSession {
 			30_000,
 			'readyTimeoutMs'
 		);
-		const manifest = parseDebugRuntimeManifest(this.options.manifest);
 		const runtimeBaseUrl = this.options.runtimeBaseUrl.toString();
 		const moduleValue: unknown = this.options.module;
 		const normalizedModuleValue = normalizeUint8ArrayObject(moduleValue);
@@ -554,14 +557,18 @@ export class BrowserLldbSession {
 			}
 		}
 
-		const queueGeneration = nextGeneration;
-		const dapInput = createSharedByteQueue(queueCapacity, queueGeneration);
-		const dapOutput = createSharedByteQueue(queueCapacity, queueGeneration);
-		const lldbToTarget = createSharedByteQueue(queueCapacity, queueGeneration);
-		const targetToLldb = createSharedByteQueue(queueCapacity, queueGeneration);
-		const stdin = createSharedByteQueue(queueCapacity, queueGeneration);
-		const stdout = createSharedByteQueue(queueCapacity, queueGeneration);
-		const stderr = createSharedByteQueue(queueCapacity, queueGeneration);
+		const newQueue = () => createSharedByteQueue(queueCapacity, nextGeneration);
+		const shared = privateTransport
+			? undefined
+			: {
+					dapInput: newQueue(),
+					dapOutput: newQueue(),
+					lldbToTarget: newQueue(),
+					targetToLldb: newQueue(),
+					stdin: newQueue(),
+					stdout: newQueue(),
+					stderr: newQueue()
+				};
 		const assets = await this.awaitWhileActive(
 			preflightDebugRuntimeAssets(
 				manifest,
@@ -584,12 +591,6 @@ export class BrowserLldbSession {
 				Promise.all([compileRuntime('lldb'), compileRuntime('targetRuntime')])
 			);
 			this.assertActive();
-			this.dapQueues.push(new SharedByteQueue(dapInput), new SharedByteQueue(dapOutput));
-			this.rspQueues.push(
-				new SharedByteQueue(lldbToTarget),
-				new SharedByteQueue(targetToLldb)
-			);
-			this.stdin = new SharedByteQueue(stdin);
 			const lldbWorker = workerFactory('lldb');
 			if (this.disposed) {
 				lldbWorker.terminate();
@@ -609,102 +610,172 @@ export class BrowserLldbSession {
 			const targetReady = this.waitForReady(targetWorker, 'target', readyTimeoutMs);
 			const workersReady = Promise.all([lldbReady, targetReady]);
 			void workersReady.catch(() => undefined);
-			for (const [descriptor, channel] of [
-				[stdout, 'stdout'],
-				[stderr, 'stderr']
-			] as const) {
-				const queue = new SharedByteQueue(descriptor);
-				const decoder = new TextDecoder();
-				this.outputQueues.push(queue);
-				this.outputReaders.push(
-					(async () => {
-						const buffer = new Uint8Array(16 * 1024);
-						try {
-							while (!this.outputAbortController.signal.aborted) {
-								const length = await queue.read(
-									buffer,
-									this.outputAbortController.signal
-								);
-								if (length === 0) break;
-								const output = decoder.decode(buffer.subarray(0, length), {
-									stream: true
-								});
+			if (shared) {
+				const { dapInput, dapOutput, lldbToTarget, targetToLldb, stdin, stdout, stderr } =
+					shared;
+				this.dapQueues.push(new SharedByteQueue(dapInput), new SharedByteQueue(dapOutput));
+				this.rspQueues.push(
+					new SharedByteQueue(lldbToTarget),
+					new SharedByteQueue(targetToLldb)
+				);
+				this.stdin = new SharedByteQueue(stdin);
+				for (const [descriptor, channel] of [
+					[stdout, 'stdout'],
+					[stderr, 'stderr']
+				] as const) {
+					const queue = new SharedByteQueue(descriptor);
+					const decoder = new TextDecoder();
+					this.outputQueues.push(queue);
+					this.outputReaders.push(
+						(async () => {
+							const buffer = new Uint8Array(16 * 1024);
+							try {
+								while (!this.outputAbortController.signal.aborted) {
+									const length = await queue.read(
+										buffer,
+										this.outputAbortController.signal
+									);
+									if (length === 0) break;
+									const output = decoder.decode(buffer.subarray(0, length), {
+										stream: true
+									});
+									if (output) {
+										this.invokeConsumerCallback('output', () =>
+											this.options.onOutput?.(channel, output)
+										);
+									}
+								}
+								const output = decoder.decode();
 								if (output) {
 									this.invokeConsumerCallback('output', () =>
 										this.options.onOutput?.(channel, output)
 									);
 								}
+							} catch (error) {
+								if (!this.outputAbortController.signal.aborted) {
+									this.invokeConsumerCallback('lifecycle', () =>
+										this.options.onLifecycle?.({
+											type: 'worker-error',
+											worker: 'target',
+											message:
+												error instanceof Error
+													? error.message
+													: 'failed to read target output'
+										})
+									);
+									void this.dispose();
+								}
 							}
-							const output = decoder.decode();
-							if (output) {
-								this.invokeConsumerCallback('output', () =>
-									this.options.onOutput?.(channel, output)
-								);
-							}
-						} catch (error) {
-							if (!this.outputAbortController.signal.aborted) {
-								this.invokeConsumerCallback('lifecycle', () =>
-									this.options.onLifecycle?.({
-										type: 'worker-error',
-										worker: 'target',
-										message:
-											error instanceof Error
-												? error.message
-												: 'failed to read target output'
-									})
-								);
-								void this.dispose();
-							}
-						}
-					})()
+						})()
+					);
+				}
+
+				targetWorker.postMessage(
+					{
+						type: 'initialize-target',
+						...(targetModule ? { compiledModule: targetModule } : {}),
+						generation: this.generation,
+						module,
+						args: launch?.args ?? [],
+						env: launch?.env ?? {},
+						cwd: launch?.cwd ?? '/workspace',
+						workspaceFiles: sources,
+						rspInput: lldbToTarget,
+						rspOutput: targetToLldb,
+						stdout,
+						stderr,
+						stdin,
+						assets: assets.targetRuntime
+					},
+					[
+						assets.targetRuntime.js,
+						assets.targetRuntime.wasm,
+						assets.targetRuntime.worker
+					]
+				);
+				this.assertActive();
+				lldbWorker.postMessage(
+					{
+						type: 'initialize-lldb',
+						...(lldbModule ? { compiledModule: lldbModule } : {}),
+						generation: this.generation,
+						module,
+						sources,
+						dapInput,
+						dapOutput,
+						rspInput: targetToLldb,
+						rspOutput: lldbToTarget,
+						assets: assets.lldb
+					},
+					[assets.lldb.js, assets.lldb.wasm, assets.lldb.worker]
+				);
+				this.assertActive();
+
+				this.dap = new DapClient({
+					input: dapInput,
+					output: dapOutput,
+					requestTimeoutMs,
+					transportWriteTimeoutMs
+				});
+			} else {
+				const dapPorts = new MessageChannel();
+				const rspPorts = new MessageChannel();
+				const stdinPorts = new MessageChannel();
+				// Retain untransferred ends as well, so a failed worker post closes every channel.
+				this.privatePorts.push(
+					dapPorts.port1,
+					dapPorts.port2,
+					rspPorts.port1,
+					rspPorts.port2,
+					stdinPorts.port1,
+					stdinPorts.port2
+				);
+				this.stdin = new DebugPortStream(stdinPorts.port1);
+				this.dap = new DapClient({
+					port: dapPorts.port1,
+					requestTimeoutMs,
+					transportWriteTimeoutMs
+				});
+				const targetAssets = {
+					js: assets.targetRuntime.js,
+					wasm: assets.targetRuntime.wasm
+				};
+				targetWorker.postMessage(
+					{
+						type: 'initialize-target-private',
+						generation: this.generation,
+						module,
+						...(targetModule ? { compiledModule: targetModule } : {}),
+						args: launch?.args ?? [],
+						env: launch?.env ?? {},
+						cwd: launch?.cwd ?? '/workspace',
+						workspaceFiles: sources,
+						rspPort: rspPorts.port1,
+						stdinPort: stdinPorts.port2,
+						assets: targetAssets
+					},
+					[rspPorts.port1, stdinPorts.port2, targetAssets.js, targetAssets.wasm]
+				);
+				this.assertActive();
+				const lldbAssets = { js: assets.lldb.js, wasm: assets.lldb.wasm };
+				lldbWorker.postMessage(
+					{
+						type: 'initialize-lldb-private',
+						generation: this.generation,
+						module,
+						sources,
+						...(lldbModule ? { compiledModule: lldbModule } : {}),
+						dapPort: dapPorts.port2,
+						rspPort: rspPorts.port2,
+						assets: lldbAssets
+					},
+					[dapPorts.port2, rspPorts.port2, lldbAssets.js, lldbAssets.wasm]
 				);
 			}
-
-			targetWorker.postMessage(
-				{
-					type: 'initialize-target',
-					...(targetModule ? { compiledModule: targetModule } : {}),
-					generation: this.generation,
-					module,
-					args: launch?.args ?? [],
-					env: launch?.env ?? {},
-					cwd: launch?.cwd ?? '/workspace',
-					workspaceFiles: sources,
-					rspInput: lldbToTarget,
-					rspOutput: targetToLldb,
-					stdout,
-					stderr,
-					stdin,
-					assets: assets.targetRuntime
-				},
-				[assets.targetRuntime.js, assets.targetRuntime.wasm, assets.targetRuntime.worker]
-			);
 			this.assertActive();
-			lldbWorker.postMessage(
-				{
-					type: 'initialize-lldb',
-					...(lldbModule ? { compiledModule: lldbModule } : {}),
-					generation: this.generation,
-					module,
-					sources,
-					dapInput,
-					dapOutput,
-					rspInput: targetToLldb,
-					rspOutput: lldbToTarget,
-					assets: assets.lldb
-				},
-				[assets.lldb.js, assets.lldb.wasm, assets.lldb.worker]
-			);
-			this.assertActive();
-
 			await this.awaitWhileActive(workersReady);
 			this.assertActive();
-			this.dap = new DapClient({
-				input: dapInput,
-				output: dapOutput,
-				requestTimeoutMs,
-				transportWriteTimeoutMs
-			}).start();
+			this.dap.start();
 			let resolveInitialized!: () => void;
 			const adapterInitialized = new Promise<void>((resolve) => {
 				resolveInitialized = resolve;
@@ -1074,6 +1145,7 @@ export class BrowserLldbSession {
 					// Continue terminating workers even when an output queue is stale.
 				}
 			}
+			for (const port of this.privatePorts.splice(0)) port.close();
 			const workers = [this.lldbWorker, this.targetWorker].filter(
 				(worker): worker is WorkerLike => worker !== undefined
 			);
@@ -1289,7 +1361,9 @@ export class BrowserLldbSession {
 		if (this.disposed) throw this.disposedError();
 	}
 
-	private enqueueStdin(operation: (stdin: SharedByteQueue) => void | Promise<void>) {
+	private enqueueStdin(
+		operation: (stdin: SharedByteQueue | DebugPortStream) => void | Promise<void>
+	) {
 		this.assertActive();
 		const stdin = this.stdin;
 		if (!stdin || !this.initialized) {
@@ -1331,7 +1405,11 @@ export class BrowserLldbSession {
 		if ('message' in event && typeof event.message === 'string' && event.message) {
 			return new Error(`${kind} debug worker failed: ${event.message}`);
 		}
-		return new Error(`${kind} debug worker could not deserialize a message`);
+		return new Error(
+			event.type === 'error'
+				? `${kind} debug worker failed to load or execute its module`
+				: `${kind} debug worker could not deserialize a message`
+		);
 	}
 }
 

@@ -81,7 +81,7 @@ describe('D worker', () => {
 		const messages = (globalThis as any).postMessage.mock.calls.map(
 			([message]: [any]) => message
 		);
-		expect(messages).toContainEqual({ load: true });
+		expect(messages).toContainEqual(expect.objectContaining({ load: true }));
 		expect(messages.filter((message: any) => 'output' in message)).toEqual([
 			{ output: 'core.exception.AssertError@main.d(3): boom\n' }
 		]);

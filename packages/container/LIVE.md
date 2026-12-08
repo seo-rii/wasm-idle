@@ -1,10 +1,11 @@
-# Isolated live WASI commands
+# Live WASI commands
 
-`@wasm-idle/container/adapters/wasi-live` is an optional core Wasm/Preview1 adapter.
-It uses one dedicated Worker per command. Browser execution requires a secure
-context, cross-origin isolation, and SharedArrayBuffer; missing capabilities fail
-before a Worker is allocated. The existing snapshot adapter remains available for
-batch execution without isolation. Neither adapter implements a shell or PTY.
+`@wasm-idle/container/adapters/wasi-live` runs one dedicated worker per command. The
+demo service worker supports live pipes and filesystem operations on ordinary HTTPS pages.
+Embed the same service worker at the application base to enable this profile. Native ESM
+hosts should map `@wasm-idle/core/sync-worker-channel` alongside `@wasm-idle/core`.
+Isolated pages can also use the shared-memory transport. Hosts without either transport
+can use the snapshot adapter for batch jobs.
 
 ```ts
 import { createContainer } from '@wasm-idle/container';
@@ -39,8 +40,10 @@ continues collecting its result. Clients must honor WritableStream backpressure
 and consume both outputs; `exited` does not imply the caller has drained them.
 
 The Supervisor owns the common filesystem and per-process descriptor mappings.
-Guest Workers issue synchronous RPC to that owner; only the guest Worker calls
-`Atomics.wait`. Control headers, metadata and byte payloads have fixed bounds.
+Guest workers send synchronous filesystem and pipe requests to that owner. On ordinary
+pages, the guest posts each request and reads its sequenced reply through the service
+worker. The isolated transport uses `Atomics.wait` in the guest worker. Both transports
+bound metadata and byte payloads.
 Version, process generation, monotonically increasing request ID, operation and
 lengths are checked on both sides. Each request carries at most 64 KiB of data.
 Regular-file reads and writes repeat those requests until the guest's request (at

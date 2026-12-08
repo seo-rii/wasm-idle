@@ -1,3 +1,4 @@
+import { decompressGzip } from '../../core/src/wasm.js';
 import { parseRuntimeManifest } from '../../clang/src/runtime-manifest.js';
 import {
 	readPersistentRuntimeAsset,
@@ -152,19 +153,31 @@ function parseDebugger(value: unknown): RuntimeDebuggerConfig {
 	if (debuggerConfig.protocolVersion !== 1) {
 		throw new Error('invalid root.debugger.protocolVersion in wasm debug runtime manifest');
 	}
-	if (debuggerConfig.transport !== 'shared-ring-v1') {
+	if (
+		debuggerConfig.transport !== 'shared-ring-v1' &&
+		debuggerConfig.transport !== 'message-port-jspi-v1'
+	) {
 		throw new Error('invalid root.debugger.transport in wasm debug runtime manifest');
 	}
 	const lldbObject = expectObject(debuggerConfig.lldb, 'root.debugger.lldb');
 	const targetObject = expectObject(debuggerConfig.targetRuntime, 'root.debugger.targetRuntime');
 	const lldbAsset = parseAsset(lldbObject, 'root.debugger.lldb');
 	const targetAsset = parseAsset(targetObject, 'root.debugger.targetRuntime');
+	if (debuggerConfig.transport === 'message-port-jspi-v1') {
+		// Native pthreads run as separate instances of the same verified module in one worker.
+		for (const asset of [lldbAsset, targetAsset]) {
+			if (asset.worker !== asset.js || asset.workerSha256 !== asset.jsSha256)
+				throw new Error(
+					'private debug runtime helpers must use their verified module factory'
+				);
+		}
+	}
 	if (targetObject.name !== 'wamr') {
 		throw new Error('invalid root.debugger.targetRuntime.name in wasm debug runtime manifest');
 	}
 	return {
 		protocolVersion: 1,
-		transport: 'shared-ring-v1',
+		transport: debuggerConfig.transport,
 		lldb: {
 			...lldbAsset,
 			llvmVersion: expectString(lldbObject.llvmVersion, 'root.debugger.lldb.llvmVersion'),
@@ -282,6 +295,8 @@ export async function preflightDebugRuntimeAssets(
 	signal = controller.signal;
 	const checkAsset = async (index: number) => {
 		const [url, expectedSha256, label] = checks[index]!;
+		const [destination, key] = destinations[index]!;
+		if (manifest.debugger.transport === 'message-port-jspi-v1' && key === 'worker') return;
 		if (signal?.aborted) {
 			throw signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
 		}
@@ -301,7 +316,6 @@ export async function preflightDebugRuntimeAssets(
 			await verifyAssetSha256(cached, expectedSha256, label);
 			if (signal?.aborted)
 				throw signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
-			const [destination, key] = destinations[index]!;
 			destination[key] = Uint8Array.from(cached).buffer;
 			return;
 		}
@@ -430,6 +444,27 @@ export async function preflightDebugRuntimeAssets(
 			}
 			bytes = combined.buffer;
 		}
+		if (
+			manifest.debugger.transport === 'message-port-jspi-v1' &&
+			key === 'wasm' &&
+			url.pathname.endsWith('.gz')
+		) {
+			const decoded = await decompressGzip(
+				new Uint8Array(bytes),
+				url,
+				MAX_DEBUG_RUNTIME_ASSET_BYTES,
+				signal
+			);
+			totalBytes += decoded.byteLength - bytes.byteLength;
+			if (totalBytes > MAX_DEBUG_RUNTIME_ASSET_BYTES)
+				throw new Error(`${label} exceeds the debug runtime byte budget`);
+			bytes =
+				decoded.buffer instanceof ArrayBuffer &&
+				decoded.byteOffset === 0 &&
+				decoded.byteLength === decoded.buffer.byteLength
+					? decoded.buffer
+					: Uint8Array.from(decoded).buffer;
+		}
 		await verifyAssetSha256(bytes, expectedSha256, label);
 		await writePersistentRuntimeAsset({
 			identity,
@@ -437,7 +472,6 @@ export async function preflightDebugRuntimeAssets(
 			signal,
 			bytes: new Uint8Array(bytes)
 		});
-		const [destination, key] = destinations[index]!;
 		destination[key] = bytes;
 	};
 	let next = 0;
@@ -460,6 +494,10 @@ export async function preflightDebugRuntimeAssets(
 		throw error;
 	} finally {
 		parentSignal?.removeEventListener('abort', forwardAbort);
+	}
+	if (manifest.debugger.transport === 'message-port-jspi-v1') {
+		verified.lldb.worker = verified.lldb.js;
+		verified.targetRuntime.worker = verified.targetRuntime.js;
 	}
 	return verified;
 }

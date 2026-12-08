@@ -11,7 +11,7 @@ import {
 	syncWasmLean4Assets,
 	verifyLean4Release
 } from '../../scripts/sync-wasm-lean4.mjs';
-import { WASM_LEAN4_PROFILE } from '../../packages/lsp/src/bundledLean4Runtime';
+import { WASM_LEAN4_PROFILE } from '../../packages/llvm-core/runtime/lean4/src/profile';
 
 const lockUrl = new URL('../../scripts/wasm-lean4-assets.lock.json', import.meta.url);
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');

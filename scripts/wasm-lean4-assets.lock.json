@@ -6,14 +6,14 @@
 	"license": "Apache-2.0 AND MIT",
 	"producer": {
 		"repository": "https://github.com/seo-rii/wasm-llvm",
-		"revision": "14ea5ecbc514b0c87338aebf8f2b567020be5750",
+		"revision": "5c0c250aba14706059471c9fe9fe40c90d602e2f",
 		"path": "artifacts/lean-browser"
 	},
 	"assets": {
 		"producer-receipt.json": {
 			"upstream": "producer-receipt.json",
 			"bytes": 9768,
-			"sha256": "335bd6e1720371fc161859cb7c2858600ec12314c30da1f0e5e503e324a96d42"
+			"sha256": "b0d9768f76777f7f68224862e51a161a642027fb95e3088cb2768aa99b6fd285"
 		},
 		"lean.mjs": {
 			"upstream": "lean.mjs",
@@ -113,6 +113,40 @@
 			"upstream": "LICENSE.libuv",
 			"bytes": 1079,
 			"sha256": "16de0c32b265cb7d46a6d3bd614f259dd4d693a5e26b3407b04aae8d73041f0c"
+		}
+	},
+	"cooperative": {
+		"profileId": "lean4-4.34.1-wasm32-jspi-v1",
+		"producer": {
+			"repository": "https://github.com/seo-rii/wasm-llvm",
+			"revision": "d1aa84dd85fddb25531d01b516c18bd062079444",
+			"path": "artifacts/lean-browser-cooperative"
+		},
+		"assets": {
+			"producer-receipt.json": {
+				"path": "lean-jspi-receipt.json",
+				"upstream": "producer-receipt.json",
+				"bytes": 3022,
+				"sha256": "2c0df6afd5a0734fb26e3bd30c3635e81fc826a330c25ac1b093abb945002795"
+			},
+			"lean.mjs": {
+				"path": "lean-jspi.mjs",
+				"upstream": "lean.mjs",
+				"bytes": 91563,
+				"sha256": "8fdcd0cb5c5658ec9ce424da0f9f65658e4f63e3cc1f1dcc6ce0834296a924e9"
+			},
+			"lean.wasm.gz.bin": {
+				"path": "lean-jspi.wasm.gz.bin",
+				"upstream": "lean.wasm.gz",
+				"logicalName": "lean.wasm",
+				"encoding": "gzip",
+				"bytes": 20486892,
+				"sha256": "dfae16f245959acdaeee1a19f3886cf567181fd417f0ff1456c384f245f94a8f",
+				"uncompressed": {
+					"bytes": 114392373,
+					"sha256": "add956ddcc026705f997fb5fd4f0e374a4f1ee842a7a46cb7cb0105fc3290e3e"
+				}
+			}
 		}
 	}
 }

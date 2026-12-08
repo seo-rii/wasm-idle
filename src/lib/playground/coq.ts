@@ -47,7 +47,7 @@ export const COQ_RUNTIME_MANIFEST: RuntimeRegistryManifest = {
 				streamingOutput: true
 			},
 			workerLifetime: { mode: 'per-run' },
-			requiredBrowserFeatures: ['shared-array-buffer', 'atomics-wait'],
+			requiredBrowserFeatures: [],
 			assetRoot: '.',
 			assets: [
 				...assets,
@@ -106,7 +106,7 @@ export default class Coq extends StaticWorkerRuntimeSandbox {
 			languageId: 'COQ',
 			displayName: 'Coq',
 			defaultActivePath: 'main.v',
-			stdin: { mode: 'streaming', sourceHintPattern: /[\s\S]/u },
+			stdin: { mode: 'streaming', sourceHintPattern: /[\s\S]/u, useMessageStdin: () => true },
 			workerLifetime: { mode: 'per-run' },
 			runtimePreflightDelivery: 'transfer-owned',
 			inlineVerifiedWorker: true,

@@ -42,6 +42,8 @@
 		type DebugSnapshotVariable
 	} from '@wasm-idle/debug';
 	import { page } from '$app/state';
+	import { getServiceWorkerContainer, syncChannelStatus } from '$lib/playground/syncWorkerChannel';
+	import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 	import { browser } from '$app/env';
 	import * as publicEnvironment from '$app/env/public';
 	import { replaceState } from '$app/navigation';
@@ -55,7 +57,7 @@
 		createExecutionObserver,
 		type ExecutionObservation
 	} from '$lib/playground/executionObservation';
-	import { resolveDebugRuntimeUrls } from '$lib/playground/assets';
+	import { isBundledPhpRuntime, resolveDebugRuntimeUrls } from '$lib/playground/assets';
 	import { RUST_NON_DEBUG_RESOURCE_REQUIREMENTS } from '$lib/playground/rustWorkerLimits';
 	import type {
 		CompilerDiagnostic,
@@ -133,6 +135,7 @@
 		argsHelpLanguages,
 		argsLabels,
 		clangdLspLanguages,
+		jspiStdinLanguages,
 		debugLspLanguages,
 		dotnetLspLanguages,
 		editorLanguages,
@@ -240,17 +243,18 @@
 		'V',
 		'ZIG'
 	]);
-	const traceFallbackLanguages = new Set<PlaygroundLanguage>(['C', 'CPP', 'RUST', 'OBJC']);
+	const traceFallbackLanguages = new Set<PlaygroundLanguage>([
+		'C', 'CPP', 'RUST', 'OBJC', 'OBJECTIVECXX'
+	]);
 	// Runtimes that consume stdin once at start, even when terminal streaming is available.
 	const preloadedStdinLanguages = new Set<PlaygroundLanguage>([
 		'GRAPHQL',
-		'BASH',
 		'DUCKDB',
-		'POSTGRESQL',
-		'SCALA',
-		'CSHARP',
-		'FSHARP',
-		'VBNET'
+		'POSTGRESQL'
+	]);
+	// These adapters can stream only through the terminal service worker.
+	const serviceWorkerStdinLanguages = new Set<PlaygroundLanguage>([
+		'SCALA', 'CSHARP', 'FSHARP', 'VBNET'
 	]);
 	const debugLanguageAdapters: Partial<Record<PlaygroundLanguage, DebugLanguageAdapter>> = {
 		C: cppDebugLanguageAdapter,
@@ -281,26 +285,21 @@
 		PYTHON: 'Pyodide Trace'
 	};
 
-	let path = $derived(
-		page.url.pathname.endsWith('/') ? page.url.pathname.slice(0, -1) : page.url.pathname
-	);
 	const applicationRootUrl = resolve('');
 	const resolveApplicationAsset = createApplicationAssetResolver(applicationRootUrl);
 	let clangdBaseUrl = $derived(resolveApplicationAsset('clangd/'));
-	let runtimeAssets = $derived.by(() =>
-		applyExampleRuntimeEnvironment(
-			{
-				...createApplicationRuntimeAssets(applicationRootUrl),
-				debug: {
-					baseUrl: path ? `${path}/wasm-debug/` : '/wasm-debug/',
-					manifestUrl: path
-						? `${path}/wasm-debug/runtime-manifest.v2.json`
-						: '/wasm-debug/runtime-manifest.v2.json'
-				}
-			},
+	const sharedBufferAvailable = $derived(!browser || isSharedArrayBufferAvailable());
+	const shellAvailable = $derived(sharedBufferAvailable || supportsJspi());
+	let runtimeAssets = $derived.by(() => {
+		const assets = applyExampleRuntimeEnvironment(
+			createApplicationRuntimeAssets(applicationRootUrl),
 			publicEnvironment
-		)
-	);
+		);
+		if (!assets.debug && browser && sharedBufferAvailable && page.url.searchParams.get('isolated') === '1') {
+			assets.debug = { baseUrl: resolveApplicationAsset('wasm-debug/') };
+		}
+		return assets;
+	});
 	let savedDirectories = $state.raw<SavedWorkspaceDirectory[]>([]);
 	const playground = $derived.by(() =>
 		createContainerPlaygroundBinding(runtimeAssets, {
@@ -491,7 +490,25 @@
 	let executionAbortController: AbortController | undefined;
 	let fileInput = $state<HTMLInputElement | null>(null);
 	let dragActive = $state(false);
-	const sharedBufferAvailable = $derived(!browser || isSharedArrayBufferAvailable());
+	const clangJspiAvailable = $derived(
+		['C', 'CPP', 'OBJC', 'OBJECTIVECXX'].includes(language) && supportsJspi()
+	);
+	const bundledPhpStdin = $derived(
+		language === 'PHP' && browser && isBundledPhpRuntime(runtimeAssets, page.url.href)
+	);
+	const liveStdinAvailable = $derived(
+		!preloadedStdinLanguages.has(language) &&
+		($syncChannelStatus ||
+			(sharedBufferAvailable && !serviceWorkerStdinLanguages.has(language)) ||
+			(jspiStdinLanguages.has(language) && supportsJspi()) ||
+			['COQ', 'R', 'AWK'].includes(language) || bundledPhpStdin)
+	);
+
+	function isolationUrl() {
+		const url = new URL(page.url.href);
+		url.searchParams.set('isolated', '1');
+		return url.href;
+	}
 
 	const executionOptionResolvers: Partial<
 		Record<PlaygroundLanguage, () => Partial<SandboxExecutionOptions>>
@@ -550,8 +567,17 @@
 			: {})
 	}));
 	const editorLanguage = $derived(editorLanguages[language]);
+	const executionNeedsIsolation = $derived(
+		!sharedBufferAvailable &&
+			!supportsJspi() &&
+			['ELIXIR', 'ERLANG', 'RUST', 'LEAN4'].includes(language)
+	);
 	const executionUnavailableReason = $derived(
-		language === 'MOONBIT' ? MOONBIT_SERVICE_POLICY.message : ''
+		language === 'MOONBIT'
+			? MOONBIT_SERVICE_POLICY.message
+			: executionNeedsIsolation
+				? `This browser needs isolated mode to run ${languageLabels[language]} because WebAssembly JSPI is unavailable.`
+				: ''
 	);
 	const executionAvailable = $derived(
 		!editorOnlyLanguages.has(language) && !executionUnavailableReason
@@ -864,8 +890,13 @@
 	const executionObserver = createExecutionObserver();
 
 	const debugLanguage = $derived(debugLanguageAdapters[language] ?? null);
+	const debugTransportAvailable = $derived(
+		sharedBufferAvailable ||
+		((lldbDebugLanguages.has(language) || ['PYTHON', 'RUBY', 'GO', 'LUA', 'JAVA'].includes(language)) && supportsJspi()) ||
+		($syncChannelStatus && ['LUA', 'RUBY', 'JAVA', 'GO'].includes(language))
+	);
 	const selectedDebugMode = $derived(
-		lldbDebugLanguages.has(language)
+		lldbDebugLanguages.has(language) && (supportsJspi() || sharedBufferAvailable)
 			? ('lldb' as const)
 			: language === 'LUA'
 				? ('mobdebug' as const)
@@ -877,8 +908,8 @@
 		language !== 'RUST' || rustTargetTriple === 'wasm32-wasip1'
 	);
 	const debugUnavailableReason = $derived(
-		!sharedBufferAvailable
-			? 'Debugging requires SharedArrayBuffer'
+		!debugTransportAvailable
+			? 'This debugger requires cross-origin isolation'
 			: !debugTargetAvailable
 				? 'Rust LLDB debugging currently supports wasm32-wasip1 only'
 				: 'Debug'
@@ -997,7 +1028,7 @@
 	const debugStatusLabel = $derived(
 		debug.paused
 			? 'Paused'
-			: activeDebugBackend === 'trace' && lldbDebugLanguages.has(language)
+			: activeDebugBackend === 'trace' && selectedDebugMode === 'lldb'
 				? 'Trace fallback'
 				: debug.active
 					? 'Running'
@@ -1010,7 +1041,7 @@
 	const knownGoTargets = ['wasip1/wasm', 'wasip2/wasm', 'wasip3/wasm', 'js/wasm'] as const;
 	const debugTitle = $derived(
 		activeDebugBackend === 'trace' && lldbDebugLanguages.has(language)
-			? `${languageLabels[language] ?? language} · Trace fallback`
+			? `${languageLabels[language] ?? language} · ${selectedDebugMode === 'trace' ? 'Trace' : 'Trace fallback'}`
 			: (debugTitles[language] ?? 'Pyodide Trace')
 	);
 	const loading = $derived(progressVisible);
@@ -3210,7 +3241,7 @@
 		if (!editor || !terminal || !activeFile) return Promise.resolve();
 		if (!executionAvailable) return Promise.resolve();
 		if (enableDebug && !debugLanguage) return Promise.resolve();
-		if (enableDebug && !sharedBufferAvailable) return Promise.resolve();
+		if (enableDebug && !debugTransportAvailable) return Promise.resolve();
 		if (enableDebug && !debugTargetAvailable) return Promise.resolve();
 		if (runningMode) return Promise.resolve();
 		executionErrorMessage = '';
@@ -3337,10 +3368,7 @@
 					progressOutcome = 'cancelled';
 					return;
 				}
-				const preloadedStdin =
-					sharedBufferAvailable && !preloadedStdinLanguages.has(language)
-						? undefined
-						: stdinInput;
+				const preloadedStdin = liveStdinAvailable ? undefined : stdinInput;
 				const result = await executeTerminalRun({
 					terminal,
 					playground,
@@ -3517,6 +3545,10 @@
 		void untrack(() => refreshContainerWorkspace()).catch((error) => {
 			if (binding === playground) saveStatus = `Workspace refresh failed: ${String(error)}`;
 		});
+		if (!shellAvailable) {
+			shellDirectoryPending = false;
+			return;
+		}
 		shellDirectoryPending = true;
 		void binding.setShellDirectory(selectedLanguage).then(
 			() => {
@@ -3678,7 +3710,7 @@
 			getBuildIdentity() {
 				return {
 					...__WASM_IDLE_BUILD__,
-					serviceWorkerUrl: navigator.serviceWorker?.controller?.scriptURL ?? null
+					serviceWorkerUrl: getServiceWorkerContainer()?.controller?.scriptURL ?? null
 				};
 			},
 			async writeTerminalInput(text: string, eof = false) {
@@ -4128,7 +4160,7 @@
 							class="action-button debug-control"
 							onclick={() => debug.pause()}
 							disabled={(activeDebugBackend !== 'lldb' &&
-								!(language === 'JAVA' && activeDebugBackend === 'trace')) ||
+								!((language === 'JAVA' || clangJspiAvailable || (language === 'RUST' && supportsJspi())) && activeDebugBackend === 'trace')) ||
 								!debug.active ||
 								debug.paused}
 							title={language === 'JAVA'
@@ -4807,7 +4839,7 @@
 			<Terminal
 				bind:terminal
 				{playground}
-				shell={playground.shell}
+				shell={shellAvailable ? playground.shell : undefined}
 				font={terminalFont}
 				dark={darkMode}
 				ondebug={onDebugEvent}
@@ -5159,7 +5191,7 @@
 						onclick={() => exec(true)}
 						disabled={!!runningMode ||
 							!debugLanguage ||
-							!sharedBufferAvailable ||
+							!debugTransportAvailable ||
 							!debugTargetAvailable}
 						title={debugUnavailableReason}
 					>
@@ -5193,7 +5225,12 @@
 	<div class="workspace-configuration">
 		{#if executionUnavailableReason}
 			<p role="status" data-testid="runtime-unavailable">
-				{executionUnavailableReason} Editing and saving source remain available.
+				{executionUnavailableReason}
+				{#if executionNeedsIsolation}
+					<a href={isolationUrl()} data-sveltekit-reload>Open isolated mode to run this program</a>
+				{:else}
+					Editing and saving source remain available.
+				{/if}
 			</p>
 		{/if}
 		{#if language === 'PYTHON'}
@@ -5766,7 +5803,7 @@
 							<button onclick={downloadWorkspaceBackup}>Export workspace</button>
 						</div>
 					{/if}
-					{#if !sharedBufferAvailable || preloadedStdinLanguages.has(language)}
+					{#if !liveStdinAvailable}
 						<div class="stdin-panel">
 							<div>
 								<strong>Preloaded stdin</strong>
@@ -5774,18 +5811,16 @@
 									{language === 'GRAPHQL'
 										? 'Optional JSON input: rootValue, variables and operationName. Leave empty to use the schema alone. Input is read when you click Run.'
 										: language === 'SCALA'
-											? 'Scala.js accepts buffered stdin only. Enter it before Run; extra reads receive EOF. Interactive terminal input is unavailable.'
-											: language === 'BASH'
-												? 'The Bash WASIX package accepts stdin when the process starts. Enter it before Run; extra reads receive EOF.'
-												: language === 'DUCKDB'
-													? 'DuckDB reads this input from /dev/stdin. Enter it before Run.'
-												: language === 'POSTGRESQL'
-													? "PostgreSQL reads this input as the server file '/dev/blob' (COPY ... FROM '/dev/blob' or pg_read_file('/dev/blob')). Enter it before Run."
-													: language === 'CSHARP' ||
-														  language === 'FSHARP' ||
-														  language === 'VBNET'
-														? 'C#, F#, and VB.NET read all stdin when the program starts. Enter it before Run; extra reads receive EOF. Output appears when the program finishes.'
-														: 'SharedArrayBuffer is unavailable here, so terminal input cannot be sent while the program is running. Enter stdin before Run; extra reads receive EOF.'}
+											? 'Enter Scala stdin before Run when the terminal service worker is unavailable.'
+											: language === 'DUCKDB'
+												? 'DuckDB reads this input from /dev/stdin. Enter it before Run.'
+											: language === 'POSTGRESQL'
+												? "PostgreSQL reads this input as the server file '/dev/blob' (COPY ... FROM '/dev/blob' or pg_read_file('/dev/blob')). Enter it before Run."
+												: language === 'CSHARP' ||
+													  language === 'FSHARP' ||
+													  language === 'VBNET'
+													? 'Enter .NET stdin before Run when the terminal service worker is unavailable.'
+													: 'Enter stdin before Run. The program receives EOF after this input.'}
 								</span>
 							</div>
 							<textarea
@@ -5876,6 +5911,13 @@
 				<input id="prewarm-toggle" type="checkbox" bind:checked={prewarmEnabled} />
 				<span>Prewarm</span>
 			</label>
+			{#if !sharedBufferAvailable && page.url.searchParams.get('isolated') !== '1'}
+				<a
+					href={isolationUrl()}
+					data-sveltekit-reload
+					title="Use the shared-memory runtime profiles">Open isolated mode</a
+				>
+			{/if}
 			<label class="switch" for="lsp-toggle" title="Language server features in the editor">
 				<input id="lsp-toggle" type="checkbox" bind:checked={lspEnabled} />
 				<span>LSP</span>

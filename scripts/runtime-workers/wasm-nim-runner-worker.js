@@ -1015,6 +1015,7 @@ class ProcExit extends Error {
 }
 
 function createStdinReader(stdin, channel) {
+	if (channel?.reader) return channel.reader;
 	if (channel === undefined) {
 		const bytes = textEncoder.encode(stdin);
 		let offset = 0;
@@ -1281,12 +1282,15 @@ function createWasiRunner({
 	async function run(bytes) {
 		postProgress(80, 'Instantiating Nim executable');
 		const module = await WebAssembly.compile(bytes);
-		const instance = await WebAssembly.instantiate(module, importsFor(module));
+		const imports = importsFor(module);
+		stdinReader.install?.(imports, () => memory);
+		const instance = await WebAssembly.instantiate(module, imports);
 		memory = instance.exports.memory;
 		let code = 0;
 		try {
 			postProgress(85, 'Running Nim program');
-			instance.exports._start();
+			if (stdinReader.start) await stdinReader.start(instance.exports._start);
+			else instance.exports._start();
 		} catch (error) {
 			if (error instanceof ProcExit) {
 				code = error.code;
@@ -1352,6 +1356,7 @@ async function runVerifiedNim({
 }
 
 self.onmessage = async (event) => {
+	if (event.data?.type === 'stdin-response') return;
 	if (requestConsumed) {
 		self.postMessage({ error: 'Nim worker accepts exactly one run.' });
 		return;
@@ -1381,7 +1386,9 @@ self.onmessage = async (event) => {
 		) {
 			throw new Error('Nim code, run path, arguments, and buffered stdin are invalid.');
 		}
-		const stdinReader = createStdinReader(stdin || '', stdinChannel);
+		const stdinReader = stdinChannel?.protocol === 'wasm-idle-message-stdin'
+			? self.createStaticWasiStdin(event.data.runId)
+			: createStdinReader(stdin || '', stdinChannel);
 		if (log) console.log('[wasm-idle:nim-worker] run start');
 		const verifiedRuntime = await verifyRuntimePreflight(runtimePreflight, maxAssetBytes);
 		const result = await runVerifiedNim({

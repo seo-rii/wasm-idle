@@ -4,6 +4,7 @@ import {
 	STATIC_STDIN_RING_CONTROL_SLOTS,
 	STATIC_STDIN_RING_WRITE_INDEX
 } from './staticStdinRing';
+import * as serviceStdin from './syncWorkerChannel';
 import { StaticWorkerRuntimeSandbox } from './staticWorkerRuntime';
 
 const workers: FakeWorker[] = [];
@@ -88,6 +89,29 @@ describe('static worker stdin lifecycle', () => {
 		} else {
 			Reflect.deleteProperty(globalThis, 'crossOriginIsolated');
 		}
+	});
+
+	it('recreates a prewarmed worker after the service worker claims the page', async () => {
+		vi.stubGlobal('crossOriginIsolated', false);
+		const container: { controller: object | null } = { controller: null };
+		vi.stubGlobal('navigator', { serviceWorker: container });
+		vi.spyOn(serviceStdin, 'syncChannelAvailable').mockImplementation(
+			() => !!container.controller
+		);
+		vi.spyOn(serviceStdin, 'createSyncChannel').mockReturnValue(
+			'https://example.test/__wasm_idle_io__'
+		);
+		const sandbox = createSandbox('streaming');
+		await sandbox.load();
+		const prewarmed = workers[0];
+		container.controller = {};
+		const run = sandbox.run('read', false);
+		const worker = await waitForDispatchedRun();
+		expect(prewarmed.terminate).toHaveBeenCalledOnce();
+		expect(worker).not.toBe(prewarmed);
+		expect(worker.runs[0].stdinChannel.protocol).toBe('wasm-idle-service-stdin');
+		worker.finishRun();
+		await expect(run).resolves.toBe(true);
 	});
 
 	it('starts a static runtime from a worker realm with no window', async () => {

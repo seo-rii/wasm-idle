@@ -139,6 +139,7 @@ async function execute({
 						'def __wasm_idle_debug_preview(value):\n    return "preview"'
 				};
 			if (id.includes('stdinBuffer')) return { waitForBufferedStdin: () => null };
+			if (id === '@wasm-idle/llvm-core/clang/jspi') return { supportsJspi: () => false };
 			if (id.includes('sharedBuffer')) return { isSharedBufferBackedView: () => true };
 			if (id.endsWith('/assets')) return { handleWorkerAssetMessage: () => false };
 			return {};

@@ -38,9 +38,9 @@ const assets = [
 	},
 	{
 		name: 'qemu-x86_64.apk',
-		url: 'https://dl-cdn.alpinelinux.org/alpine/v3.24/community/aarch64/qemu-x86_64-11.0.3-r0.apk',
-		size: 1408155,
-		sha256: '3ccc698b81da078425115d531c23d328e9dd1c094fb1ac4dc9417d1687f4363f'
+		url: 'https://dl-cdn.alpinelinux.org/alpine/v3.24/community/aarch64/qemu-x86_64-11.0.5-r0.apk',
+		size: 1410591,
+		sha256: 'e8645c19f4ef7719a15786cdf7eacfa8fab1420abd0346fde84727aed7991b0e'
 	}
 ];
 const sdkFiles = [
@@ -88,7 +88,7 @@ async function verifyInstalledFile(name, expected) {
 await mkdir(publicDir, { recursive: true });
 const stage = await mkdtemp(path.join(exampleDir, '.unkernel-'));
 const directoryMode = 0o777 & ~process.umask();
-let qemuApk;
+const executable = 'qemu-x86_64-11.0.5';
 try {
 	for (const asset of assets) {
 		const bytes = await readAsset(asset);
@@ -108,12 +108,12 @@ try {
 				{ input: bytes }
 			);
 		} else if (asset.name === 'qemu-x86_64.apk') {
-			qemuApk = bytes;
 			execFileSync(
 				'tar',
 				['-xzf', '-', '-C', stage, '--strip-components=2', 'usr/bin/qemu-x86_64'],
 				{ input: bytes }
 			);
+			await rename(path.join(stage, 'qemu-x86_64'), path.join(stage, executable));
 		} else {
 			await writeFile(path.join(stage, asset.name), bytes);
 		}
@@ -128,20 +128,14 @@ try {
 		for (const name of [...sdkFiles.map((file) => `sdk/${file}`), 'alpine.erofs']) {
 			await verifyInstalledFile(name, await readFile(path.join(stage, name)));
 		}
-		const qemu = path.join(stage, 'qemu-x86_64');
-		// An older installation has the verified APK. Keep it for older Workers, and
-		// publish the new executable atomically without replacing an existing file.
+		// Existing Workers may still use the previous emulator. Install the verified update beside it.
+		const qemu = path.join(stage, executable);
 		try {
-			await verifyInstalledFile('qemu-x86_64.apk', qemuApk);
-			try {
-				await link(qemu, path.join(destination, 'qemu-x86_64'));
-			} catch (error) {
-				if (error.code !== 'EEXIST') throw error;
-			}
+			await link(qemu, path.join(destination, executable));
 		} catch (error) {
-			if (error.code !== 'ENOENT') throw error;
+			if (error.code !== 'EEXIST') throw error;
 		}
-		await verifyInstalledFile('qemu-x86_64', await readFile(qemu));
+		await verifyInstalledFile(executable, await readFile(qemu));
 		// Older installations published mkdtemp's owner-only mode.
 		const installed = await lstat(destination);
 		if (installed.isDirectory() && (installed.mode & 0o7777) === 0o700) {

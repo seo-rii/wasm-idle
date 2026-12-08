@@ -100,3 +100,67 @@ export class LeanStdin {
 		Atomics.notify(this.control, 0);
 	}
 }
+
+/** The JSPI process requests bytes when libc reads fd 0. Keep incomplete frames and EOF ordered. */
+export class LeanMessageStdin {
+	private chunks: Uint8Array[] = [];
+	private offset = 0;
+	private queued = 0;
+	private requested = 0;
+	private opened = false;
+	private closed = false;
+	private timer?: ReturnType<typeof setTimeout>;
+
+	constructor(private deliver: (chunk: Uint8Array) => void) {}
+
+	write(message: Message & { method?: string }) {
+		if (this.closed) throw new Error('Lean process stdin is closed.');
+		const bytes = frameMessage(message);
+		if (this.queued + bytes.length > MAX_MESSAGE_BYTES + 8192)
+			throw new Error('Lean process stdin buffer is full.');
+		if (message.method === 'textDocument/didOpen') this.opened = true;
+		this.chunks.push(bytes);
+		this.queued += bytes.length;
+		this.flush();
+	}
+
+	pull(capacity: number) {
+		if (!Number.isSafeInteger(capacity) || capacity <= 0 || this.requested)
+			throw new Error('Invalid Lean process stdin request.');
+		this.requested = capacity;
+		this.flush();
+	}
+
+	close() {
+		clearTimeout(this.timer);
+		this.closed = true;
+		this.chunks.length = 0;
+		this.queued = this.offset = 0;
+		this.flush();
+	}
+
+	private flush() {
+		if (!this.requested) return;
+		const first = this.chunks[0];
+		if (!first && !this.closed) {
+			// Upstream's periodic refresh handlers share the document event loop.
+			if (this.opened && !this.timer)
+				this.timer = setTimeout(() => {
+					this.timer = undefined;
+					this.write({ jsonrpc: '2.0', method: '$/lean/browserTick' });
+				}, 1000);
+			return;
+		}
+		clearTimeout(this.timer);
+		this.timer = undefined;
+		const bytes = first?.slice(this.offset, this.offset + this.requested) ?? new Uint8Array();
+		this.requested = 0;
+		this.offset += bytes.length;
+		this.queued -= bytes.length;
+		if (first && this.offset === first.length) {
+			this.chunks.shift();
+			this.offset = 0;
+		}
+		this.deliver(bytes);
+	}
+}

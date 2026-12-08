@@ -17,11 +17,17 @@ import {
 } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
+	flushPendingMessageStdin,
 	flushQueuedStdin,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
-import { createWasmIdleSharedBuffer, requireSharedArrayBuffer } from '$lib/playground/sharedBuffer';
+import {
+	createWasmIdleSharedBuffer,
+	requireSharedArrayBuffer,
+	type WasmIdleSharedBuffer
+} from '$lib/playground/sharedBuffer';
 import {
 	loadVerifiedRustExecutableGraph,
 	type LoadedRustExecutableGraph
@@ -88,10 +94,16 @@ class Rust implements Sandbox {
 	output: any = null;
 	ondebug?: (event: DebugSessionEvent) => void;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(1024);
-	debugBuffer = createWasmIdleSharedBuffer(
-		Int32Array.BYTES_PER_ELEMENT * debugBreakpointBufferInts
-	);
+	private legacyBuffer?: WasmIdleSharedBuffer;
+	get buffer() {
+		return (this.legacyBuffer ??= createWasmIdleSharedBuffer(1024));
+	}
+	private legacyDebugBuffer?: WasmIdleSharedBuffer;
+	get debugBuffer() {
+		return (this.legacyDebugBuffer ??= createWasmIdleSharedBuffer(
+			Int32Array.BYTES_PER_ELEMENT * debugBreakpointBufferInts
+		));
+	}
 	pendingInput: string[] = [];
 	begin = 0;
 	elapse = 0;
@@ -109,6 +121,7 @@ class Rust implements Sandbox {
 	private ownsRuntimeAssetCache = true;
 	private persistentCacheBaseline?: ResolvedRuntimeAssetCacheOptions;
 	oncompilerdiagnostic?: (diagnostic: CompilerDiagnostic) => void;
+	private messageInput = false;
 	waitingForInput = false;
 	pendingEof = false;
 	private readonly workerSession = new WorkerSession({
@@ -183,6 +196,7 @@ class Rust implements Sandbox {
 		return (async () => {
 			let nextExecutableGraph: LoadedRustExecutableGraph | null = null;
 			let candidateWorker: Worker | null = null;
+			let candidateMessageInput = false;
 			let candidateLoadReject: ((reason?: unknown) => void) | null = null;
 			let clearCandidateWait = () => {};
 			try {
@@ -345,6 +359,7 @@ class Rust implements Sandbox {
 					this.pendingLoadReject = rejectCandidate;
 					candidateWorker!.onmessage = (event: MessageEvent<any>) => {
 						if (event.data?.load) {
+							candidateMessageInput = event.data.jspi === true;
 							settle(resolveCandidate);
 							return;
 						}
@@ -399,6 +414,7 @@ class Rust implements Sandbox {
 					this.workerSession.terminate('Rust runtime worker replaced');
 				}
 				this.worker = candidateWorker;
+				this.messageInput = candidateMessageInput;
 				this.workerExecutableGraphs.set(candidateWorker, nextExecutableGraph);
 				nextExecutableGraph = null;
 				this.pendingLoadGraph = null;
@@ -445,6 +461,10 @@ class Rust implements Sandbox {
 	}
 
 	private flushPendingInput() {
+		if (this.messageInput) {
+			flushPendingMessageStdin(this, this.worker, this.uid);
+			return;
+		}
 		if (!this.waitingForInput) return;
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
@@ -470,7 +490,9 @@ class Rust implements Sandbox {
 			return Promise.reject(new Error(`Rust does not support ${debugMode} debugging.`));
 		}
 		this.debugMode = debugMode;
-		if (debugMode !== 'none') requireSharedArrayBuffer('Rust debugging');
+		if (debugMode === 'trace' && !this.messageInput) {
+			requireSharedArrayBuffer('Rust debugging');
+		}
 		return new Promise<boolean | string>((resolve, reject) => {
 			if (!this.worker) return reject('Worker not loaded');
 			if (this.runActive) return reject('Rust runtime already has an active run');
@@ -702,7 +724,7 @@ class Rust implements Sandbox {
 						initialBreakpointSpecifications
 					);
 				this.lldbBreakpoints.set(rustLldbSourcePath, lldbBreakpointLines);
-			} else {
+			} else if (debugMode === 'trace' && !this.messageInput) {
 				this.setBreakpoints([...(options.breakpoints || [])], editorSourcePath);
 			}
 			const handler = (event: Event & { data: any }) => {
@@ -722,7 +744,7 @@ class Rust implements Sandbox {
 				if (runtimePhase === 'run') {
 					startPhaseTimeout('run', limits.runTimeoutMs);
 				}
-				if (buffer) {
+				if (buffer && (!this.messageInput || event.data.runId === _uid)) {
 					if (!prepare) {
 						reportWorkerInputReady(_prog, 'Rust program is waiting for input');
 					}
@@ -922,7 +944,9 @@ class Rust implements Sandbox {
 						try {
 							const receipt =
 								WASM_RUST_RUNTIME_PROFILE.assetReceipts[
-									'wasm-rust/runtime/rustc/rustc.wasm.gz'
+									this.messageInput
+										? 'wasm-rust/runtime/rustc/rustc-private.wasm.gz'
+										: 'wasm-rust/runtime/rustc/rustc.wasm.gz'
 								];
 							moduleServices.add(
 								serveRuntimeWasmModuleWithLookup(message.port, {
@@ -953,8 +977,12 @@ class Rust implements Sandbox {
 						...(moduleBroker ? { rustcModuleBroker: moduleBroker.port2 } : {}),
 						code,
 						prepare,
-						buffer: this.buffer,
-						debugBuffer: this.debugBuffer,
+						...(this.messageInput
+							? { runId: _uid }
+							: { buffer: prepareStdinBuffer(this.buffer) }),
+						...(!this.messageInput && debugMode === 'trace'
+							? { debugBuffer: this.debugBuffer }
+							: {}),
 						stdin: options.stdin,
 						args: programArgs,
 						targetTriple,
@@ -989,6 +1017,12 @@ class Rust implements Sandbox {
 
 	debugCommand(command: DebugCommand) {
 		if (this.lldbSession) return this.lldbSession.debugCommand(command);
+		if (this.messageInput && this.debugMode === 'trace') {
+			this.worker?.postMessage({ control: 'resume', runId: this.uid, command });
+			this.activeDebugPhaseTimeout?.resume();
+			this.ondebug?.({ type: 'resume', command });
+			return;
+		}
 		const control = new Int32Array(this.debugBuffer);
 		Atomics.store(
 			control,
@@ -1002,7 +1036,9 @@ class Rust implements Sandbox {
 	}
 
 	debugPause() {
-		return this.lldbSession?.pause();
+		if (this.lldbSession) return this.lldbSession.pause();
+		if (this.messageInput && this.debugMode === 'trace')
+			this.worker?.postMessage({ control: 'pause', runId: this.uid });
 	}
 
 	setBreakpoints(lines: number[], sourcePath?: string) {
@@ -1029,8 +1065,12 @@ class Rust implements Sandbox {
 			this.lldbBreakpoints.set(rustLldbSourcePath, normalizeRustBreakpointLines(lines));
 			return;
 		}
+		const next = normalizeRustBreakpointLines(lines).slice(0, debugBreakpointBufferInts - 4);
+		if (this.messageInput && this.debugMode === 'trace') {
+			this.worker?.postMessage({ control: 'breakpoints', runId: this.uid, lines: next });
+			return;
+		}
 		const control = new Int32Array(this.debugBuffer);
-		const next = normalizeRustBreakpointLines(lines).slice(0, Math.max(0, control.length - 4));
 		for (let index = 4; index < control.length; index += 1) {
 			Atomics.store(control, index, next[index - 4] || 0);
 		}
@@ -1164,9 +1204,11 @@ class Rust implements Sandbox {
 		this.waitingForInput = false;
 		this.pendingEof = false;
 		this.uid += 1;
-		const control = new Int32Array(this.debugBuffer);
-		Atomics.add(control, 0, 1);
-		Atomics.notify(control, 0);
+		if (!this.messageInput && this.debugMode === 'trace') {
+			const control = new Int32Array(this.debugBuffer);
+			Atomics.add(control, 0, 1);
+			Atomics.notify(control, 0);
+		}
 		this.workerSession.terminate();
 		this.exit = true;
 		await disconnecting;
@@ -1177,8 +1219,8 @@ class Rust implements Sandbox {
 		this.waitingForInput = false;
 		this.pendingEof = false;
 		if (this.worker) this.worker.onmessage = null;
-		resetBufferedStdin(this.buffer);
-		new Int32Array(this.debugBuffer).fill(0);
+		if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
+		if (this.legacyDebugBuffer) new Int32Array(this.legacyDebugBuffer).fill(0);
 		if (!this.exit) {
 			await this.terminate();
 		}

@@ -24,6 +24,7 @@ export const AWK_RUNTIME_MANIFEST_PATH = 'runtime-manifest.v2.json' as const;
 export const AWK_RUNTIME_WORKER_PATH = 'runner-worker.v2.js' as const;
 export const AWK_RUNTIME_GO_SHIM_PATH = 'wasm_exec.js' as const;
 export const AWK_RUNTIME_WASM_STORAGE_PATH = 'goawk.wasm.gz.bin' as const;
+const MESSAGE_WASM_STORAGE_PATH = 'goawk-stream.wasm.gz.bin' as const;
 export const AWK_RUNTIME_PREFLIGHT_CAPABILITIES = Object.freeze({
 	stdin: 'streaming' as const,
 	workspace: false,
@@ -105,6 +106,7 @@ interface ParsedAwkRuntimeManifest {
 }
 
 export interface AwkRuntimePreflightProfile {
+	readonly wasmStoragePath?: typeof MESSAGE_WASM_STORAGE_PATH;
 	readonly profileId: string;
 	readonly goVersion: string;
 	readonly goawkVersion: string;
@@ -279,7 +281,14 @@ function snapshotReceipt(
 export function snapshotAwkRuntimePreflightProfile(
 	value: unknown
 ): Readonly<AwkRuntimePreflightProfile> {
-	if (!isPlainRecord(value) || !hasExactKeys(value, PROFILE_KEYS)) {
+	if (
+		!isPlainRecord(value) ||
+		!(
+			hasExactKeys(value, PROFILE_KEYS) ||
+			(hasExactKeys(value, [...PROFILE_KEYS, 'wasmStoragePath']) &&
+				value.wasmStoragePath === MESSAGE_WASM_STORAGE_PATH)
+		)
+	) {
 		throw new RuntimeConfigurationError('AWK runtime preflight profile is invalid', {
 			phase: 'asset',
 			runtimeId: AWK_PREFLIGHT_RUNTIME_ID
@@ -300,6 +309,9 @@ export function snapshotAwkRuntimePreflightProfile(
 		});
 	}
 	return Object.freeze({
+		...(value.wasmStoragePath === MESSAGE_WASM_STORAGE_PATH
+			? { wasmStoragePath: MESSAGE_WASM_STORAGE_PATH }
+			: {}),
 		profileId,
 		goVersion,
 		goawkVersion,
@@ -619,7 +631,7 @@ async function parseAndVerifyManifest(
 			wasm: normalizeManifestAsset(
 				value.assets.wasm,
 				'wasm',
-				AWK_RUNTIME_WASM_STORAGE_PATH,
+				profile.wasmStoragePath ?? AWK_RUNTIME_WASM_STORAGE_PATH,
 				true,
 				profile.profileId
 			) as AwkManifestWasmAsset
@@ -930,7 +942,8 @@ export async function preflightAwkRuntimeAssets(
 	}
 	const goShimUrl = new URL(AWK_RUNTIME_GO_SHIM_PATH, baseUrl);
 	goShimUrl.search = `?v=${profile.goShimReceipt.sha256}`;
-	const wasmUrl = new URL(AWK_RUNTIME_WASM_STORAGE_PATH, baseUrl);
+	const wasmStoragePath = profile.wasmStoragePath ?? AWK_RUNTIME_WASM_STORAGE_PATH;
+	const wasmUrl = new URL(wasmStoragePath, baseUrl);
 	wasmUrl.search = `?v=${profile.wasmReceipt.sha256}`;
 	const fetchImpl = request.fetch ?? globalThis.fetch;
 	const strictFetch =
@@ -994,7 +1007,7 @@ export async function preflightAwkRuntimeAssets(
 						}
 						const contentEncoding = response.headers.get('content-encoding');
 						if (
-							requestedUrl.pathname.endsWith(`/${AWK_RUNTIME_WASM_STORAGE_PATH}`) &&
+							requestedUrl.pathname.endsWith(`/${wasmStoragePath}`) &&
 							contentEncoding &&
 							contentEncoding
 								.toLowerCase()
@@ -1064,7 +1077,7 @@ export async function preflightAwkRuntimeAssets(
 					},
 					{
 						key: 'wasm',
-						path: AWK_RUNTIME_WASM_STORAGE_PATH,
+						path: wasmStoragePath,
 						compressedSha256: profile.wasmReceipt.sha256,
 						uncompressedSha256: profile.wasmReceipt.uncompressedSha256!,
 						compressedBytes: profile.wasmReceipt.bytes!,

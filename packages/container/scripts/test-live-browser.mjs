@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { release } from 'node:os';
 import { chromium } from 'playwright-core';
+import { addBrowserTestCookies } from '../../../scripts/browser-test-cookies.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url)), core = resolve(root, '../core/dist');
-const importMap = '{"imports":{"@wasm-idle/core":"/core/index.js"}}';
+const importMap = '{"imports":{"@wasm-idle/core":"/core/index.js","@wasm-idle/core/sync-worker-channel":"/core/sync-worker-channel.js"}}';
 const csp = `default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-${createHash('sha256').update(importMap).digest('base64')}'; worker-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`;
 const server = createServer(async (request, response) => {
   try {
@@ -17,6 +18,11 @@ const server = createServer(async (request, response) => {
     if (pathname !== '/batch') { response.setHeader('Cross-Origin-Opener-Policy', 'same-origin'); response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp'); }
     if (pathname === '/' || pathname === '/batch') {
       response.setHeader('Content-Type', 'text/html'); response.end(`<!doctype html><meta charset="utf-8"><title>Live WASI contract</title><script type="importmap">${importMap}</script>`); return;
+    }
+    if (pathname === '/worker.js') {
+      response.setHeader('Content-Type', 'text/javascript');
+      response.end(await readFile(resolve(root, '../../static/worker.js')));
+      return;
     }
     const base = pathname.startsWith('/core/') ? core : root;
     const path = resolve(base, '.' + decodeURIComponent(pathname.startsWith('/core/') ? pathname.slice(5) : pathname));
@@ -32,6 +38,7 @@ try {
   page.on('pageerror', error => faults.push(error.message));
   page.on('console', message => { if (message.type() === 'error' && /Content Security Policy|Refused to/u.test(message.text())) faults.push(message.text()); });
   const origin = `http://127.0.0.1:${server.address().port}`;
+  await addBrowserTestCookies(page.context(), origin);
   const document = await page.goto(origin); assert.equal(document.headers()['content-security-policy'], csp);
   const result = await page.evaluate(async () => {
     const { createContainer } = await import('/dist/index.js');
@@ -129,6 +136,42 @@ try {
     } finally { await c.dispose(); }
   });
   assert.deepEqual(batch, { isolated: false, errorCode: 'UNSUPPORTED_PROFILE', workers: 0, processes: 0 });
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register('/worker.js', { scope: '/' });
+    await navigator.serviceWorker.ready;
+  });
+  await page.waitForFunction(async () =>
+    (await import('/core/sync-worker-channel.js')).syncChannelAvailable(), undefined, { timeout: 30000 });
+  const ordinary = await page.evaluate(async () => {
+    const { createContainer } = await import('/dist/index.js');
+    const { createLiveWasiAdapter } = await import('/dist/adapters/wasi-live/index.js');
+    const bytes = new Uint8Array(await (await fetch('/test/fixtures/live.wasm')).arrayBuffer());
+    const adapter = createLiveWasiAdapter({ pipeBytes: 7 });
+    const c = createContainer({ adapters: [adapter], commands: { tool: { adapter: adapter.id, bytes } } });
+    const encode = text => new TextEncoder().encode(text);
+    try {
+      const child = await c.spawn('tool', ['visible']);
+      const stdout = child.stdout.getReader(), stdin = child.stdin.getWriter();
+      const ready = new TextDecoder().decode((await stdout.read()).value);
+      c.fs.writeFile('/workspace/visible', encode('한글🙂'));
+      await stdin.write(new Uint8Array([1]));
+      await stdin.close();
+      stdin.releaseLock();
+      const decoder = new TextDecoder();
+      let changed = '';
+      for (;;) {
+        const { value, done } = await stdout.read();
+        if (done) break;
+        changed += decoder.decode(value, { stream: true });
+      }
+      changed += decoder.decode();
+      stdout.releaseLock();
+      const echoed = await c.run('tool', [], { stdin: new Uint8Array([0, 255, 128, 10]) });
+      return { ready, changed, code: (await child.exited).code, echo: Array.from(echoed.stdout), isolated: crossOriginIsolated,
+        sab: typeof SharedArrayBuffer, processes: (await c.inspect()).processes.length };
+    } finally { await c.dispose(); }
+  });
+  assert.deepEqual(ordinary, { ready: 'ready', changed: '한글🙂', code: 0, echo: [0, 255, 128, 10], isolated: false, sab: 'undefined', processes: 0 });
   assert.deepEqual(faults, []);
   const sourceHashes = {};
   for (const file of (await readdir(resolve(root, 'src'), { recursive: true })).filter(file => file.endsWith('.ts')).sort()) sourceHashes[file] = createHash('sha256').update(await readFile(resolve(root, 'src', file))).digest('hex');
@@ -138,7 +181,7 @@ try {
     schemaVersion: 1, applicationCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(), sourceHashes, testHashes,
     browser: browser.version(), platform: process.platform, kernel: release(), arch: process.arch, image: process.env.ImageVersion,
     contentSecurityPolicy: csp, fixtureSha256: createHash('sha256').update(await readFile(resolve(root, 'test/fixtures/live.wasm'))).digest('hex'),
-    result, batch, faults
+    result, batch, ordinary, faults
   };
   if (process.env.CONTAINER_EVIDENCE) { await mkdir(dirname(process.env.CONTAINER_EVIDENCE), { recursive: true }); await writeFile(process.env.CONTAINER_EVIDENCE, JSON.stringify(evidence, null, 2) + '\n'); }
   console.log(JSON.stringify(evidence));

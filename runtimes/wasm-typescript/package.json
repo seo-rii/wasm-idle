@@ -17,7 +17,7 @@
 	"scripts": {
 		"build": "rm -rf dist && tsc -p tsconfig.json --emitDeclarationOnly && node ./scripts/build.mjs",
 		"check": "tsc -p tsconfig.json --noEmit",
-		"test": "vitest run"
+		"test": "pnpm run build && vitest run"
 	},
 	"dependencies": {
 		"@swc/wasm-typescript": "^1.16.20",

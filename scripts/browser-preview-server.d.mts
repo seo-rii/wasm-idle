@@ -18,13 +18,14 @@ export function runWithBrowserProbeSessionLock<T>(action: () => Promise<T>, { ti
     timeoutMs?: number;
 }): Promise<T>;
 /**
- * @param {{ origin?: string; basePath?: string; timeoutMs?: number; serverMode?: 'dev' | 'preview' }} options
+ * @param {{ origin?: string; basePath?: string; timeoutMs?: number; serverMode?: 'dev' | 'preview'; isolated?: boolean }} options
  */
-export function startBrowserPreviewServer({ origin, basePath, timeoutMs, serverMode }?: {
+export function startBrowserPreviewServer({ origin, basePath, timeoutMs, serverMode, isolated }?: {
     origin?: string;
     basePath?: string;
     timeoutMs?: number;
     serverMode?: 'dev' | 'preview';
+    isolated?: boolean;
 }): Promise<{
     origin: string;
     browserUrl: string;

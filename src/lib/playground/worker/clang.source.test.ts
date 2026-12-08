@@ -10,6 +10,7 @@ const clangState = vi.hoisted(() => ({
 }));
 
 vi.mock('@wasm-idle/llvm-core/clang', () => ({
+	supportsJspi: () => false,
 	normalizeDwarfWorkspacePath(path: string) {
 		const normalized = path
 			.replaceAll('\\', '/')
@@ -77,7 +78,10 @@ describe('Clang worker prefetch', () => {
 				data: { load: true, path: '/clang/', log: false, language }
 			});
 			expect(clangState.prefetch).toHaveBeenCalledExactlyOnceWith(language);
-			expect((globalThis as any).postMessage).toHaveBeenCalledWith({ load: true });
+			expect((globalThis as any).postMessage).toHaveBeenCalledWith({
+				load: true,
+				jspi: false
+			});
 		}
 	);
 

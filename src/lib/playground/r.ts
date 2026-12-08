@@ -17,6 +17,8 @@ import {
 } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	prepareStdinBuffer,
+	flushPendingMessageStdin,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -48,7 +50,11 @@ const abortReason = (signal: AbortSignal, phase: ROperation['phase']) =>
 class R implements Sandbox {
 	output: any = null;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(1024);
+	private legacyBuffer?: ArrayBufferLike;
+	private messageStdin = false;
+	get buffer() {
+		return (this.legacyBuffer ??= createWasmIdleSharedBuffer(1024));
+	}
 	pendingInput: string[] = [];
 	begin = 0;
 	elapse = 0;
@@ -232,7 +238,7 @@ class R implements Sandbox {
 		this.pendingEof = false;
 		this.waitingForInput = false;
 		try {
-			resetBufferedStdin(this.buffer);
+			if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		} catch {
 			// Explicit stdin never consumes the shared terminal buffer.
 		}
@@ -337,6 +343,7 @@ class R implements Sandbox {
 							reportWorkerProgress(progress, event.data?.progress);
 							if (!ownsLoad()) return;
 							if (event.data?.load) {
+								this.messageStdin = event.data.messageStdin === true;
 								progress?.set?.(1);
 								if (!ownsLoad()) return;
 								resolveLoad();
@@ -387,6 +394,10 @@ class R implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageStdin) {
+			flushPendingMessageStdin(this, this.worker, this.uid);
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -515,7 +526,7 @@ class R implements Sandbox {
 				if (!ownsRun()) return;
 				try {
 					const { output, results, error, buffer, diagnostic, progress } = event.data;
-					if (buffer && !hasExplicitStdin) {
+					if (buffer && !hasExplicitStdin && (!this.messageStdin || event.data.runId === _uid)) {
 						if (!prepare) {
 							_prog?.report?.({
 								kind: 'ready',
@@ -590,7 +601,7 @@ class R implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: this.buffer,
+					...(this.messageStdin ? { runId: _uid } : { buffer: prepareStdinBuffer(this.buffer) }),
 					args: programArgs,
 					stdin,
 					activePath: workspace.activePath,
@@ -647,7 +658,7 @@ class R implements Sandbox {
 		this.pendingInput = [];
 		this.waitingForInput = false;
 		this.pendingEof = false;
-		resetBufferedStdin(this.buffer);
+		if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		if (this.activeOperation) {
 			this.terminate();
 			return;

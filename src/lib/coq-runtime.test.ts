@@ -49,7 +49,7 @@ describe('pinned original Coq distribution and host I/O', () => {
 			await cp('package.json', path.join(temp, 'package.json'));
 			const sources = path.join(temp, 'scripts/runtime-workers');
 			await mkdir(sources, { recursive: true });
-			for (const file of ['coq-host.mjs', 'wasm-coq-runner-worker.js'])
+			for (const file of ['coq-host.mjs', 'pull-stdin.mjs', 'wasm-coq-runner-worker.js'])
 				await cp(path.join('scripts/runtime-workers', file), path.join(sources, file));
 			await mkdir(path.join(temp, 'node_modules'));
 			await symlink(
@@ -99,20 +99,20 @@ describe('pinned original Coq distribution and host I/O', () => {
 			])
 		).toBe('a\nb');
 	});
-	it('drains an EOF command stream unchanged across ring backpressure and UTF-8 boundaries', () => {
+	it('drains an EOF command stream unchanged across ring backpressure and UTF-8 boundaries', async () => {
 		const input = '(* 안녕. *)\nCheck nat.\n';
 		const ring = new StaticStdinRingHost({ capacity: 7, maxBufferedBytes: 128 });
 		ring.enqueue(input);
 		ring.close();
 		let notifications = 0;
-		const bytes = readCoqCommandInput(ring.descriptor, 128, () => {
+		const bytes = await readCoqCommandInput(ring.descriptor, 128, () => {
 			notifications++;
 			ring.consumerRequestedInput();
 		});
 		expect(new TextDecoder().decode(bytes)).toBe(input);
 		expect(notifications).toBeLessThan(new TextEncoder().encode(input).length);
 	});
-	it('handles non-power-of-two counter rollover and enforces byte limits before allocation', () => {
+	it('handles non-power-of-two counter rollover and enforces byte limits before allocation', async () => {
 		const buffer = new SharedArrayBuffer(19);
 		new Int32Array(buffer, 0, 4).set([1, 4294967293, 1, 0]);
 		new Uint8Array(buffer, 16).set([99, 97, 98]);
@@ -123,10 +123,16 @@ describe('pinned original Coq distribution and host I/O', () => {
 			capacity: 3,
 			buffer
 		};
-		expect(new TextDecoder().decode(readCoqCommandInput(descriptor, 3, () => {}))).toBe('abc');
+		expect(new TextDecoder().decode(await readCoqCommandInput(descriptor, 3, () => {}))).toBe(
+			'abc'
+		);
 		new Int32Array(buffer, 0, 4).set([1, 4294967293, 1, 0]);
-		expect(() => readCoqCommandInput(descriptor, 2, () => {})).toThrow('workspace limit');
-		expect(() => readCoqCommandInput({}, 3, () => {})).toThrow('Invalid Coq stdin ring');
+		await expect(readCoqCommandInput(descriptor, 2, () => {})).rejects.toThrow(
+			'workspace limit'
+		);
+		await expect(readCoqCommandInput({}, 3, () => {})).rejects.toThrow(
+			'Invalid Coq stdin ring'
+		);
 	});
 	it('bounds native virtual-file writes and retains a violation caught by the kernel', () => {
 		class File {

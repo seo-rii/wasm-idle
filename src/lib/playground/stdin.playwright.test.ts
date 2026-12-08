@@ -115,6 +115,7 @@ $input = trim(require __DIR__ . '/reader.php');
 echo "main=", $input, "\\n";`;
 
 const phpWorkspaceInput = {
+	sendEof: true, // file_get_contents reads the live stream to EOF.
 	workspaceFiles: [
 		{ path: 'reader.php', content: '<?php return file_get_contents("php://input");' },
 		{ path: 'word.txt', content: 'file-only=42' }
@@ -132,6 +133,7 @@ const csharpStdinSource = `using System;
 
 class Program {
     static void Main() {
+        Console.WriteLine("value?");
         var line = Console.ReadLine();
         Console.WriteLine($"main={line}");
     }
@@ -139,6 +141,7 @@ class Program {
 
 const fsharpStdinSource = `open System
 
+printfn "value?"
 let line = Console.ReadLine()
 printfn "main=%s" line`;
 
@@ -146,6 +149,7 @@ const vbnetStdinSource = `Imports System
 
 Module Program
     Sub Main()
+        Console.WriteLine("value?")
         Dim line = Console.ReadLine()
         Console.WriteLine("main={0}", line)
     End Sub
@@ -479,7 +483,7 @@ const sharedStdinBrowserCases = [
 	}
 ] as const;
 // These runtimes pass stdin to the program in one batch, so the program starts at EOF.
-const batchStdinBrowserLanguages = new Set<string>(['R', 'PHP']);
+const batchStdinBrowserLanguages = new Set<string>(['R']);
 const clangStdinBrowserCases = [
 	...(['C', 'CPP'] as const).map((language) => ({
 		name: `${language} Wasm SIMD`,
@@ -619,13 +623,21 @@ describe('wasm-idle browser stdin connection', () => {
 	) {
 		const paths = requests.map((request) => new URL(request).pathname);
 		expect(
-			paths.some((path) => path.includes(`/wasm-dotnet/runtime/${selectedLanguage}/`))
+			paths.some(
+				(path) =>
+					path.includes(`/wasm-dotnet/runtime/${selectedLanguage}-single/`) ||
+					path.includes(`/wasm-dotnet/runtime/layers/${selectedLanguage}-single-`)
+			)
 		).toBe(true);
 		for (const language of ['csharp', 'fsharp', 'vbnet'] as const) {
 			if (language === selectedLanguage) continue;
-			expect(paths.some((path) => path.includes(`/wasm-dotnet/runtime/${language}/`))).toBe(
-				false
-			);
+			expect(
+				paths.some(
+					(path) =>
+						path.includes(`/wasm-dotnet/runtime/${language}`) ||
+						path.includes(`/wasm-dotnet/runtime/layers/${language}-`)
+				)
+			).toBe(false);
 		}
 	}
 
@@ -648,7 +660,8 @@ describe('wasm-idle browser stdin connection', () => {
 					expectedOutput: 'main=73',
 					language: 'CSHARP',
 					runTimeoutMs: Number(process.env.WASM_IDLE_STDIN_RUN_TIMEOUT_MS || '600000'),
-					preloadStdin: true,
+					sendEof: true,
+					waitForOutputBeforeStdin: 'value?',
 					source: csharpStdinSource,
 					stdinText: '73\n'
 				});
@@ -665,13 +678,13 @@ describe('wasm-idle browser stdin connection', () => {
 	it.each([
 		{
 			name: 'Array.ConvertAll method-group delegates without a final input newline',
-			source: `using System; class MainClass { static void Main() { Console.Write("${csharpOutputStart}"); var values = Array.ConvertAll(Console.ReadLine()!.Split(), int.Parse); Console.WriteLine(values[0] + values[1]); Console.Write("${csharpOutputEnd}"); } }`,
+			source: `using System; class MainClass { static void Main() { var values = Array.ConvertAll(Console.ReadLine()!.Split(), int.Parse); Console.Write("${csharpOutputStart}"); Console.WriteLine(values[0] + values[1]); Console.Write("${csharpOutputEnd}"); } }`,
 			stdinText: '19 23',
 			expectedOutput: '42\n'
 		},
 		{
 			name: 'top-level Array and Console with implicit System and no output newline',
-			source: `Console.Write("${csharpOutputStart}"); var values = Array.ConvertAll(Console.ReadLine()!.Split(), int.Parse); Console.Write(values[0] + values[1]); Console.Write("${csharpOutputEnd}");`,
+			source: `var values = Array.ConvertAll(Console.ReadLine()!.Split(), int.Parse); Console.Write("${csharpOutputStart}"); Console.Write(values[0] + values[1]); Console.Write("${csharpOutputEnd}");`,
 			stdinText: '19 23\n',
 			expectedOutput: '42'
 		},
@@ -683,7 +696,7 @@ describe('wasm-idle browser stdin connection', () => {
 		},
 		{
 			name: 'repeated EOF after the final line without an input newline',
-			source: `Console.Write("${csharpOutputStart}"); Console.Write(Console.ReadLine() + ";" + (Console.ReadLine() is null) + ";" + (Console.ReadLine() is null) + ";" + Console.In.Read() + ";" + Console.In.Peek()); Console.Write("${csharpOutputEnd}");`,
+			source: `var result = Console.ReadLine() + ";" + (Console.ReadLine() is null) + ";" + (Console.ReadLine() is null) + ";" + Console.In.Read() + ";" + Console.In.Peek(); Console.Write("${csharpOutputStart}"); Console.Write(result); Console.Write("${csharpOutputEnd}");`,
 			stdinText: '73',
 			expectedOutput: '73;True;True;-1;-1'
 		}
@@ -704,7 +717,7 @@ describe('wasm-idle browser stdin connection', () => {
 					browserUrl,
 					expectedOutput: `${csharpOutputStart}${expectedOutput.replaceAll('\n', '\r\n')}${csharpOutputEnd}`,
 					language: 'CSHARP',
-					preloadStdin: true,
+					sendEof: !!stdinText,
 					runTimeoutMs: Number(process.env.WASM_IDLE_STDIN_RUN_TIMEOUT_MS || '600000'),
 					source,
 					stdinText
@@ -714,9 +727,6 @@ describe('wasm-idle browser stdin connection', () => {
 					status: 'completed',
 					exitCode: 0
 				});
-				expect(summary.execution?.state.events).not.toContainEqual(
-					expect.objectContaining({ kind: 'stdin-request' })
-				);
 				// Program-owned boundaries exclude Bash prompt/redraw traffic while
 				// retaining the exact Console.Write versus Console.WriteLine bytes.
 				const started = summary.transcript.split(csharpOutputStart);
@@ -748,7 +758,8 @@ describe('wasm-idle browser stdin connection', () => {
 					expectedOutput: 'main=73',
 					language: 'FSHARP',
 					runTimeoutMs: Number(process.env.WASM_IDLE_STDIN_RUN_TIMEOUT_MS || '600000'),
-					preloadStdin: true,
+					sendEof: true,
+					waitForOutputBeforeStdin: 'value?',
 					source: fsharpStdinSource,
 					stdinText: '73\n'
 				});
@@ -1369,7 +1380,8 @@ int main() {
 					expectedOutput: 'main=73',
 					language: 'VBNET',
 					runTimeoutMs: Number(process.env.WASM_IDLE_STDIN_RUN_TIMEOUT_MS || '600000'),
-					preloadStdin: true,
+					sendEof: true,
+					waitForOutputBeforeStdin: 'value?',
 					source: vbnetStdinSource,
 					stdinText: '73\n'
 				});

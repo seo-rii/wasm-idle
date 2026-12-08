@@ -141,6 +141,18 @@ async function main() {
 		rustcTargetPath
 	);
 	await patchRustcMemoryMaximum(rustcTargetPath);
+	// The cooperative profile is derived from this exact patched compiler by wasm-llvm.
+	// Keep other producer revisions usable with their original threaded ABI.
+	const privateRustcWasm = (await sha256File(rustcTargetPath)) ===
+		'b7b1dc0687115b3243e4e41b7dc24718178d4e75e1ccc975d4400a407627c493'
+		? 'rustc/rustc-private.wasm.gz' : undefined;
+	if (privateRustcWasm) {
+		const source = path.resolve(projectRoot, '../../static/wasm-rust/runtime', privateRustcWasm);
+		if ((await sha256File(source)) !== '4657e3939ef39e12f2e17d25f7c6f89233264aedf39868a4e42d0ab266e896c2') {
+			throw new Error('private rustc producer receipt mismatch');
+		}
+		await copyFileIfNeeded(source, path.join(runtimeRoot, privateRustcWasm));
+	}
 	const rustcWasm = await maybePrecompressRuntimeAsset(rustcTargetPath, 'rustc');
 
 	const targets = {};
@@ -201,6 +213,7 @@ async function main() {
 				},
 				compiler: {
 					rustcWasm,
+					...(privateRustcWasm ? { privateRustcWasm } : {}),
 					workerBitcodeFile: 'main.wasm',
 					workerSharedOutputBytes: 64 * 1024 * 1024,
 					workerSharedWorkspaceBytes: 128 * 1024 * 1024,

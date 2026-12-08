@@ -258,8 +258,8 @@ const EXPECTED_PRODUCER = Object.freeze({
 	}),
 	script: Object.freeze({
 		path: 'scripts/sync-wasm-ruby.mjs',
-		bytes: 46815,
-		sha256: 'd2c7defde8ad5c9c813edcba9f37fe4f3fd2ebb4c5b7ecf1bf81a41936036bc9'
+		bytes: 48662,
+		sha256: 'e8fd3ffbef3dce5dcd4e84108f8da2a6297a4a737b81a833df0c6d0b611d33e2'
 	}),
 	tool: Object.freeze({
 		name: 'vite',

@@ -7,6 +7,8 @@ import {
 	type AwkRuntimePreflightProfile
 } from '@wasm-idle/core';
 
+import { WASM_AWK_RUNNER_RECEIPT } from './wasmAwkVersion';
+
 class Awk extends StaticWorkerRuntimeSandbox {
 	constructor() {
 		super({
@@ -15,6 +17,8 @@ class Awk extends StaticWorkerRuntimeSandbox {
 			defaultActivePath: 'main.awk',
 			stdin: {
 				mode: 'streaming',
+				useMessageStdin: (receipt) =>
+					!receipt || receipt.sha256 === WASM_AWK_RUNNER_RECEIPT.sha256,
 				sourceHintPattern:
 					/\bgetline\b|\$[0-9]|\b(NR|FNR|NF)\b|(^|\n)\s*(?:\/|[!$({]|[A-Za-z_]\w*\s*(?:\(|==|!=|~|!~|<|>|<=|>=))/
 			},

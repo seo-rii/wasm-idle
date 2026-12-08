@@ -38,8 +38,8 @@
     }
   },
   "worker": {
-    "bytes": 8632,
-    "sha256": "0cb3d4a68ad8f28ae8bcf736649198c777090a1b8e6065fbb911a5d098b345a7"
+    "bytes": 8742,
+    "sha256": "d3e2ef109fde3902ce3a42c753d5eee56df7d620e956f112c37cf84e65d0d075"
   },
   "inputs": {
     "upstream.json": {
@@ -51,8 +51,8 @@
       "sha256": "e44af56b05ea6ad3001eb0458b0b64e208beb5192d48eab3ebc085fb252c9e54"
     },
     "runner-worker.source.js": {
-      "bytes": 8263,
-      "sha256": "534fdd22aee9a545577b237045a636d5b0b77292ae11ac1a23db0c5704a3be78"
+      "bytes": 8373,
+      "sha256": "63df16ab9dfb737596bd64adf810f2b5e2149fa09a175c07a7da6409f5000364"
     }
   }
 }

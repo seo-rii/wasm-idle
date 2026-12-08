@@ -22,6 +22,8 @@ import type {
 } from '@wasm-idle/llvm-core/clang';
 import type { CompilerDiagnostic } from '@wasm-idle/llvm-core/clang';
 import { CompiledArtifactCache, clangCompileKey } from './compiledArtifactCache';
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { isSharedArrayBufferAvailable } from './sharedBuffer';
 import { CLANG_STDIN_DATA, CLANG_STDIN_EOF, CLANG_STDIN_HEADER_BYTES } from './clangWorkerProtocol';
 
 const MAX_BUFFERED_INPUT_BYTES = 128 * 1024;
@@ -62,6 +64,7 @@ export function createCachedClangSandbox(
 	let disposal: Promise<void> | undefined;
 	let inputBuffer: SharedArrayBuffer | undefined;
 	let inputRequested = false;
+	let publishedBytes = 0;
 	let pendingEof = false;
 	let loadedMaxInputBytes = MAX_BUFFERED_INPUT_BYTES;
 	let maxBufferedInputBytes = loadedMaxInputBytes;
@@ -130,14 +133,11 @@ export function createCachedClangSandbox(
 		pendingEof = false;
 		inputRequested = false;
 		inputBuffer = undefined;
+		publishedBytes = 0;
 		maxBufferedInputBytes = loadedMaxInputBytes;
 	}
 
 	function bufferedInputBytes() {
-		const control = inputBuffer && new Int32Array(inputBuffer, 0, 2);
-		// DATA remains owned by the consumer until it requests its next chunk.
-		const publishedBytes =
-			control && Atomics.load(control, 0) === CLANG_STDIN_DATA ? Atomics.load(control, 1) : 0;
 		return pendingInputBytes + publishedBytes;
 	}
 
@@ -148,24 +148,30 @@ export function createCachedClangSandbox(
 	}
 
 	function flushInput() {
-		if (!inputRequested || !inputBuffer) return;
-		const control = new Int32Array(inputBuffer, 0, 2);
-		const payload = new Uint8Array(inputBuffer, CLANG_STDIN_HEADER_BYTES);
+		if (!inputRequested || !activeWorker) return;
 		const next = pendingInput[0];
-		if (next) {
-			const length = Math.min(next.byteLength, payload.byteLength);
-			payload.set(next.subarray(0, length));
-			if (length === next.byteLength) pendingInput.shift();
-			else pendingInput[0] = next.slice(length);
-			pendingInputBytes -= length;
-			Atomics.store(control, 1, length);
-			Atomics.store(control, 0, CLANG_STDIN_DATA);
-		} else if (pendingEof) {
-			Atomics.store(control, 1, 0);
-			Atomics.store(control, 0, CLANG_STDIN_EOF);
-		} else return;
+		if (!next && !pendingEof) return;
+		const chunk = next?.subarray(0, Math.min(65536, maxBufferedInputBytes));
+		publishedBytes = chunk?.byteLength ?? 0;
+		if (chunk) {
+			if (publishedBytes === next.byteLength) pendingInput.shift();
+			else pendingInput[0] = next.subarray(publishedBytes);
+			pendingInputBytes -= publishedBytes;
+		}
 		inputRequested = false;
-		Atomics.notify(control, 0);
+		if (inputBuffer) {
+			const control = new Int32Array(inputBuffer, 0, 2);
+			if (chunk) new Uint8Array(inputBuffer, CLANG_STDIN_HEADER_BYTES).set(chunk);
+			Atomics.store(control, 1, publishedBytes);
+			Atomics.store(control, 0, chunk ? CLANG_STDIN_DATA : CLANG_STDIN_EOF);
+			Atomics.notify(control, 0);
+		} else {
+			const bytes = chunk?.slice() ?? null;
+			activeWorker.postMessage(
+				{ type: 'stdin-response', bytes },
+				bytes ? [bytes.buffer] : []
+			);
+		}
 	}
 
 	function stop() {
@@ -245,6 +251,7 @@ export function createCachedClangSandbox(
 							label: data.progress.message
 						});
 					} else if (data.type === 'stdin') {
+						publishedBytes = 0;
 						inputRequested = true;
 						progress?.report?.({
 							kind: 'ready',
@@ -323,7 +330,9 @@ export function createCachedClangSandbox(
 				shouldStreamBundledClang(assetConfig) &&
 				!options.workspaceFiles?.some((file) => typeof file.content !== 'string') &&
 				(options.stdin === undefined || typeof options.stdin === 'string') &&
-				typeof SharedArrayBuffer !== 'undefined';
+				(supportsJspi() ||
+					isSharedArrayBufferAvailable() ||
+					typeof options.stdin === 'string');
 			if (!cached) await legacy.clear();
 			if (disposed) throw new Error('C/C++ sandbox was disposed');
 			stop();
@@ -482,9 +491,15 @@ export function createCachedClangSandbox(
 				}
 				progress?.set?.(1);
 				if (prepare) return true;
-				inputBuffer = new SharedArrayBuffer(
-					Math.min(65536, maxBufferedInputBytes) + CLANG_STDIN_HEADER_BYTES
-				);
+				if (
+					typeof stdin !== 'string' &&
+					!supportsJspi() &&
+					isSharedArrayBufferAvailable()
+				) {
+					inputBuffer = new SharedArrayBuffer(
+						Math.min(65536, maxBufferedInputBytes) + CLANG_STDIN_HEADER_BYTES
+					);
+				}
 				return await workerOperation<boolean>(
 					() => factories.execute(),
 					{

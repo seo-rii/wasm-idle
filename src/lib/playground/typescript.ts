@@ -17,6 +17,7 @@ import {
 import { type CompilerDiagnostic, type SandboxExecutionOptions } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -956,7 +957,7 @@ class TypeScriptSandbox implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer,
+					buffer: prepareStdinBuffer(buffer),
 					args: executionArgs.programArgs,
 					stdin,
 					language: this.compileLanguage,

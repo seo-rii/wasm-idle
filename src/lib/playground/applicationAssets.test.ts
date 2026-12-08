@@ -7,6 +7,7 @@ import {
 	createRuntimeAssetsKey
 } from '@wasm-idle/core';
 import { describe, expect, it } from 'vitest';
+import { resolveAwkRuntimeAssetConfig } from './assets';
 import {
 	createApplicationAssetResolver,
 	createApplicationRuntimeAssets,
@@ -211,6 +212,9 @@ describe('application runtime asset root', () => {
 			compilerUrl: `/foo/bar/wasm-go/index.js?v=${WASM_GO_ASSET_VERSION}`,
 			manifestUrl: `/foo/bar/wasm-go/runtime/runtime-manifest.v1.json?v=${WASM_GO_ASSET_VERSION}`
 		});
+		expect(
+			resolveAwkRuntimeAssetConfig(assets, 'https://example.com/foo/bar/').preflightProfile
+		).toEqual(WASM_AWK_RUNTIME_PROFILE);
 		expect(assets.awk).toEqual({
 			baseUrl: '/foo/bar/wasm-awk/',
 			workerUrl: `/foo/bar/wasm-awk/runner-worker.v2.js?v=${WASM_AWK_RUNNER_RECEIPT.sha256}`,
@@ -338,7 +342,7 @@ describe('application runtime asset root', () => {
 			integrity: WASM_FORTRAN_EXECUTION_ASSET_RECEIPTS
 		});
 		expect(assets.zig).toEqual({
-			compilerUrl: `/foo/bar/wasm-zig/zig_small.wasm?v=${WASM_ZIG_ASSET_VERSION}`,
+			compilerUrl: `/foo/bar/wasm-zig/zig_small.wasm.gz?v=${WASM_ZIG_ASSET_VERSION}`,
 			stdlibUrl: `/foo/bar/wasm-zig/std.tar.gz?v=${WASM_ZIG_ASSET_VERSION}`,
 			integrity: WASM_ZIG_ASSET_RECEIPTS
 		});
@@ -346,7 +350,7 @@ describe('application runtime asset root', () => {
 			/^\/foo\/bar\/lsp\/typescript-libs\.json\.gz\?v=/u
 		);
 		expect(assets.objectivec?.foundationHeadersUrl).toMatch(
-			/^\/foo\/bar\/wasm-objectivec\/foundation-headers\.json\?v=/u
+			/^\/foo\/bar\/wasm-objectivec\/foundation-headers\.json\.gz\?v=/u
 		);
 		expect(assets.objectivec?.integrity).toBe(WASM_OBJECTIVEC_ASSET_RECEIPTS);
 		expect(assets.r?.baseUrl).toBe(`/foo/bar/webr/${WASM_R_ASSET_VERSION}/`);
@@ -500,6 +504,7 @@ describe('application runtime asset root', () => {
 			awkProfileId: WASM_AWK_RUNTIME_PROFILE.profileId,
 			awkGoVersion: WASM_AWK_RUNTIME_PROFILE.goVersion,
 			awkGoawkVersion: WASM_AWK_RUNTIME_PROFILE.goawkVersion,
+			awkWasmStoragePath: WASM_AWK_RUNTIME_PROFILE.wasmStoragePath,
 			awkManifestReceipt: expect.any(String),
 			awkWorkerReceipt: expect.any(String),
 			awkGoShimReceipt: expect.any(String),

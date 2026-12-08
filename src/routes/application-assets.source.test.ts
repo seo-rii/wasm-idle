@@ -10,7 +10,7 @@ describe('page application asset root', () => {
 		expect(source).toMatch(
 			/const resolveApplicationAsset = createApplicationAssetResolver\(applicationRootUrl\);/
 		);
-		expect(source).toMatch(/\.\.\.createApplicationRuntimeAssets\(applicationRootUrl\),/);
+		expect(source).toMatch(/applyExampleRuntimeEnvironment\(\s*createApplicationRuntimeAssets\(applicationRootUrl\),/);
 		expect(source).toMatch(
 			/let clangdBaseUrl = \$derived\(resolveApplicationAsset\('clangd\/'\)\);/
 		);
@@ -32,7 +32,7 @@ describe('page application asset root', () => {
 			"import { applyExampleRuntimeEnvironment } from './runtimeEnvironment';"
 		);
 		expect(source).toMatch(
-			/let runtimeAssets = \$derived\.by\(\(\) =>\s+applyExampleRuntimeEnvironment\(\s+\{[\s\S]*?\},\s+publicEnvironment\s+\)\s+\);/s
+			/const assets = applyExampleRuntimeEnvironment\(\s*createApplicationRuntimeAssets\(applicationRootUrl\),\s*publicEnvironment\s*\);/
 		);
 	});
 });

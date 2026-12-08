@@ -1,4 +1,5 @@
 import type {
+	DebugCommand,
 	DebugFrame,
 	DebugPauseReason,
 	DebugVariable,
@@ -14,6 +15,8 @@ import {
 	parseStoredDebugValue,
 	type DebugExpressionValue
 } from './debug/expression.js';
+import { getJspi } from './jspi.js';
+import { BufferedExecutionInput, type ReadExecutionInput } from './execution-input.js';
 import { flushQueuedStdin, readBufferedStdin } from './stdin-buffer.js';
 
 const ESUCCESS = 0;
@@ -37,6 +40,7 @@ const WASI_SEEK_END = 2;
 const RAF_PROC_EXIT_CODE = 0xc0c0a;
 
 interface DebugSession {
+	commands?: import('./debug/trace-commands.js').BrowserClangTraceCommands;
 	buffer?: Int32Array;
 	interruptBuffer?: Uint8Array;
 	watchBuffer?: Int32Array;
@@ -77,12 +81,15 @@ interface DebugSession {
 }
 
 interface AppInstantiationOptions {
+	stdinAsync?: ReadExecutionInput;
+	suspendDebug?: boolean;
 	extraImports?: WebAssembly.Imports;
 	instanceRef?: { current: WebAssembly.Instance | null };
 }
 
 export default class App {
 	ready: Promise<void>;
+	private readonly jspi?: ReturnType<typeof getJspi>;
 
 	mem: Memory = <any>null;
 	memfs: MemFS;
@@ -178,6 +185,35 @@ export default class App {
 			)
 		};
 
+		// The bundled MemFS does not export fd_renumber. Honor it when supplied by another host.
+		if (typeof this.memfs.exports.fd_renumber === 'function') {
+			wasi.fd_renumber = (from: number, to: number) => {
+				const result = this.memfs.exports.fd_renumber(from, to);
+				if (result === ESUCCESS) {
+					if (this.memfs.stdinDescriptor === from) this.memfs.stdinDescriptor = to;
+					else if (this.memfs.stdinDescriptor === to) this.memfs.stdinDescriptor = null;
+				}
+				return result;
+			};
+		}
+		if (options.stdinAsync || options.suspendDebug) {
+			this.jspi = getJspi();
+			if (!this.jspi)
+				throw new Error('Asynchronous Clang execution requires WebAssembly JSPI.');
+			if (options.stdinAsync) {
+				const input = new BufferedExecutionInput(options.stdinAsync);
+				wasi.fd_read = new this.jspi.Suspending((fd, iovs, count, nread) =>
+					fd === this.memfs.stdinDescriptor
+						? input.readIovecs(this.exports.memory, iovs, count, nread)
+						: this.fd_read(fd, iovs, count, nread)
+				);
+			}
+			if (options.suspendDebug) {
+				env.__wasm_idle_debug_enter = new this.jspi.Suspending(env.__wasm_idle_debug_enter);
+				env.__wasm_idle_debug_line = new this.jspi.Suspending(env.__wasm_idle_debug_line);
+			}
+		}
+
 		// Rust/WASI modules import `wasi_snapshot_preview1`, while older toolchains here still use
 		// `wasi_unstable`. Expose the same host under both names so either artifact shape runs.
 		const extraEnv = (options.extraImports?.env || {}) as WebAssembly.ModuleImports;
@@ -204,7 +240,8 @@ export default class App {
 				)})`
 			);
 		try {
-			this.exports._start();
+			if (this.jspi) await this.jspi.promising(this.exports._start)();
+			else this.exports._start();
 		} catch (exn: any) {
 			let writeStack = true;
 			if (exn instanceof ProcExit) {
@@ -691,9 +728,11 @@ export default class App {
 
 	fd_close(fd: number) {
 		const synthetic = this.syntheticFileHandles.delete(fd);
+		const closeResult = synthetic ? ESUCCESS : this.memfs.exports.fd_close(fd);
+		if (!synthetic && closeResult === ESUCCESS && fd === this.memfs.stdinDescriptor)
+			this.memfs.stdinDescriptor = null;
 		if (this.readFileHandles.has(fd)) {
 			this.readFileHandles.delete(fd);
-			const closeResult = synthetic ? ESUCCESS : this.memfs.exports.fd_close(fd);
 			if (this.isTraceEnabled?.() !== false)
 				this.trace(`fd_close_read(fd=${fd}, close=${closeResult})`);
 			return closeResult;
@@ -701,7 +740,6 @@ export default class App {
 		const writeHandle = this.writeFileHandles.get(fd);
 		if (writeHandle) {
 			this.writeFileHandles.delete(fd);
-			const closeResult = synthetic ? ESUCCESS : this.memfs.exports.fd_close(fd);
 			const contents = writeHandle.contents.subarray(0, writeHandle.size);
 			this.storeFileContents(writeHandle.path, contents);
 			const target = this.atomicOutputTarget(writeHandle.path);
@@ -717,10 +755,9 @@ export default class App {
 				);
 			return ESUCCESS;
 		}
-		if (synthetic) return ESUCCESS;
-		const result = this.memfs.exports.fd_close(fd);
-		if (result === ESUCCESS && (fd === 1 || fd === 2)) this.memfs.flushOutput?.(fd);
-		return result;
+		if (!synthetic && closeResult === ESUCCESS && (fd === 1 || fd === 2))
+			this.memfs.flushOutput?.(fd);
+		return closeResult;
 	}
 
 	debugEvaluate(expression: string) {
@@ -862,7 +899,7 @@ export default class App {
 		reason: DebugPauseReason
 	) {
 		const buffer = session.buffer;
-		if (!buffer) return ESUCCESS;
+		if (!buffer && !session.commands) return ESUCCESS;
 		session.currentFunctionId = functionId;
 		session.currentLine = line;
 		const frame = [...session.frames]
@@ -1179,6 +1216,31 @@ export default class App {
 		const effectiveLocals = new Map(locals.map((variable) => [variable.name, variable]));
 		const effectiveGlobals = new Map(globals.map((variable) => [variable.name, variable]));
 		for (const name of effectiveLocals.keys()) effectiveGlobals.delete(name);
+		const evaluate = (expression: string) => {
+			try {
+				return expression ? this.debugEvaluate(expression) : '?';
+			} catch (error) {
+				return error instanceof Error && error.message === 'unavailable' ? '?' : 'error';
+			}
+		};
+		const resume = (command: DebugCommand) => {
+			session.resumeSkipActive = true;
+			session.resumeSkipFunctionId = session.currentFunctionId;
+			session.resumeSkipLine = session.currentLine;
+			if (command === 'stepInto') session.stepArmed = true;
+			if (command === 'nextLine') {
+				session.nextLineArmed = true;
+				session.nextLineFunctionId = session.currentFunctionId;
+				session.nextLineLine = session.currentLine;
+				session.nextLineDepth = session.callDepth;
+			}
+			if (command === 'stepOut') {
+				session.stepOutArmed = true;
+				session.stepOutDepth = Math.max(0, session.callDepth - 1);
+			}
+			return ESUCCESS;
+		};
+		const pendingCommand = session.commands?.waitForResume(evaluate);
 		session.onPause?.({
 			type: 'pause',
 			line,
@@ -1189,63 +1251,31 @@ export default class App {
 				line: stackFrame.line
 			}))
 		});
-		const sequence = Atomics.load(buffer, 0);
+		if (pendingCommand) return pendingCommand.then(resume);
+		if (!buffer) return ESUCCESS;
 		while (true) {
 			if (session.interruptBuffer?.[0] === 2) throw new AbortError();
-			Atomics.wait(buffer, 0, sequence, 100);
+			const sequence = Atomics.load(buffer, 0);
+			if (!Atomics.load(buffer, 1)) Atomics.wait(buffer, 0, sequence, 100);
 			if (session.interruptBuffer?.[0] === 2) throw new AbortError();
 			const command = Atomics.exchange(buffer, 1, 0);
-			if (command === 1) {
-				session.resumeSkipActive = true;
-				session.resumeSkipFunctionId = session.currentFunctionId;
-				session.resumeSkipLine = session.currentLine;
-				return ESUCCESS;
-			}
-			if (command === 2) {
-				session.stepArmed = true;
-				session.resumeSkipActive = true;
-				session.resumeSkipFunctionId = session.currentFunctionId;
-				session.resumeSkipLine = session.currentLine;
-				return ESUCCESS;
-			}
-			if (command === 3) {
-				session.nextLineArmed = true;
-				session.nextLineFunctionId = session.currentFunctionId;
-				session.nextLineLine = session.currentLine;
-				session.nextLineDepth = session.callDepth;
-				session.resumeSkipActive = true;
-				session.resumeSkipFunctionId = session.currentFunctionId;
-				session.resumeSkipLine = session.currentLine;
-				return ESUCCESS;
-			}
-			if (command === 4) {
-				session.stepOutArmed = true;
-				session.stepOutDepth = Math.max(0, session.callDepth - 1);
-				session.resumeSkipActive = true;
-				session.resumeSkipFunctionId = session.currentFunctionId;
-				session.resumeSkipLine = session.currentLine;
-				return ESUCCESS;
-			}
+			if (command === 1) return resume('continue');
+			if (command === 2) return resume('stepInto');
+			if (command === 3) return resume('nextLine');
+			if (command === 4) return resume('stepOut');
 			if (command === 5) {
 				const expression = session.watchBuffer
 					? readBufferedStdin(session.watchBuffer)
 					: '';
-				let result = '?';
-				try {
-					result = expression ? this.debugEvaluate(expression) : '?';
-				} catch (error) {
-					result =
-						error instanceof Error && error.message === 'unavailable' ? '?' : 'error';
-				}
 				if (session.watchResultBuffer)
-					flushQueuedStdin([result], session.watchResultBuffer);
+					flushQueuedStdin([evaluate(expression ?? '')], session.watchResultBuffer);
 			}
 		}
 	}
 
 	__wasm_idle_debug_enter(functionId: number, line: number) {
 		const session = this.debugSession;
-		if (!session?.buffer) return ESUCCESS;
+		if (!session || (!session.buffer && !session.commands)) return ESUCCESS;
 		session.callDepth += 1;
 		session.currentFunctionId = functionId;
 		session.currentLine = line;
@@ -1268,7 +1298,7 @@ export default class App {
 
 	__wasm_idle_debug_leave(functionId: number) {
 		const session = this.debugSession;
-		if (!session?.buffer) return ESUCCESS;
+		if (!session || (!session.buffer && !session.commands)) return ESUCCESS;
 		if (this.isTraceEnabled?.() !== false)
 			this.trace(`leave(function=${functionId}, depth=${session.callDepth})`);
 		if (
@@ -1293,7 +1323,7 @@ export default class App {
 
 	__wasm_idle_debug_value_num(functionId: number, slot: number, value: number) {
 		const session = this.debugSession;
-		if (!session?.buffer) return ESUCCESS;
+		if (!session || (!session.buffer && !session.commands)) return ESUCCESS;
 		if (functionId === 0) {
 			session.globalValues.set(slot, Number.isInteger(value) ? String(value) : `${value}`);
 			return ESUCCESS;
@@ -1309,7 +1339,7 @@ export default class App {
 
 	__wasm_idle_debug_value_bool(functionId: number, slot: number, value: number) {
 		const session = this.debugSession;
-		if (!session?.buffer) return ESUCCESS;
+		if (!session || (!session.buffer && !session.commands)) return ESUCCESS;
 		if (functionId === 0) {
 			session.globalValues.set(slot, value ? 'true' : 'false');
 			return ESUCCESS;
@@ -1325,7 +1355,7 @@ export default class App {
 
 	__wasm_idle_debug_value_addr(functionId: number, slot: number, value: number) {
 		const session = this.debugSession;
-		if (!session?.buffer) return ESUCCESS;
+		if (!session || (!session.buffer && !session.commands)) return ESUCCESS;
 		if (functionId === 0) {
 			session.globalValues.set(slot, String(value >>> 0));
 			return ESUCCESS;
@@ -1341,7 +1371,7 @@ export default class App {
 
 	__wasm_idle_debug_value_text(functionId: number, slot: number, ptr: number, len: number) {
 		const session = this.debugSession;
-		if (!session?.buffer) return ESUCCESS;
+		if (!session || (!session.buffer && !session.commands)) return ESUCCESS;
 		this.mem?.check?.();
 		const text = this.mem?.readStr ? this.mem.readStr(ptr, len) : '?';
 		if (functionId === 0) {
@@ -1359,9 +1389,15 @@ export default class App {
 
 	__wasm_idle_debug_line(functionId: number, line: number) {
 		const session = this.debugSession;
-		if (!session?.buffer) return ESUCCESS;
-		const sharedBreakpointVersion = Atomics.load(session.buffer, 2);
-		if (sharedBreakpointVersion !== session.breakpointVersion) {
+		if (!session || (!session.buffer && !session.commands)) return ESUCCESS;
+		const pendingYield = session.commands?.checkpoint();
+		if (pendingYield) return pendingYield.then(() => this.checkDebugLine(session, functionId, line));
+		return this.checkDebugLine(session, functionId, line);
+	}
+
+	private checkDebugLine(session: DebugSession, functionId: number, line: number) {
+		const sharedBreakpointVersion = session.buffer ? Atomics.load(session.buffer, 2) : 0;
+		if (session.buffer && sharedBreakpointVersion !== session.breakpointVersion) {
 			const count = Math.max(0, Atomics.load(session.buffer, 3));
 			const nextBreakpoints = new Set<number>();
 			for (let index = 0; index < count && index + 4 < session.buffer.length; index += 1) {
@@ -1381,7 +1417,8 @@ export default class App {
 		}
 		let reason: DebugPauseReason | '' = '';
 		if (session.pauseOnEntry) reason = 'entry';
-		else if (session.breakpoints.has(line)) reason = 'breakpoint';
+		else if (session.commands?.pauseRequested) reason = 'pause';
+		else if ((session.commands?.breakpoints ?? session.breakpoints).has(line)) reason = 'breakpoint';
 		else if (session.stepArmed) reason = 'step';
 		else if (
 			session.nextLineArmed &&

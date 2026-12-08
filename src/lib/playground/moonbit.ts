@@ -1,3 +1,4 @@
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 import { RuntimeConfigurationError } from '@wasm-idle/core';
 import { StaticWorkerRuntimeSandbox } from './staticWorkerRuntime';
 import { WASM_MOONBIT_RUNTIME } from './wasmMoonbitVersion';
@@ -17,7 +18,11 @@ export default class Moonbit extends StaticWorkerRuntimeSandbox {
 			includeExecutionLimits: true,
 			enforcePhaseTimeouts: true,
 			workerLifetime: { mode: 'per-run' },
-			stdin: { mode: 'streaming', sourceHintPattern: /\bread_(?:byte|char)\b/ },
+			stdin: {
+				mode: 'streaming',
+				useMessageStdin: supportsJspi,
+				sourceHintPattern: /\bread_(?:byte|char)\b/
+			},
 			resolveRuntimeAssets(runtimeAssets, currentUrl) {
 				const root =
 					typeof runtimeAssets === 'string' ? runtimeAssets : runtimeAssets.rootUrl || '';

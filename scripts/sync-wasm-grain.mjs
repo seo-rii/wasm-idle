@@ -6,6 +6,7 @@
 // sources. This script extracts those files byte-for-byte, verifies their pinned hashes, uses the
 // same in-memory host as the browser worker to precompile the stdlib objects with that compiler,
 // and writes gzip receipts plus the code-pinned profile module.
+import { withStaticWasiStdin } from './bundle-static-wasi-stdin.mjs';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -276,9 +277,11 @@ export async function syncGrain() {
 	if (worker.split('__WASM_IDLE_GRAIN_PROFILE__').length !== 2)
 		throw new Error('Grain worker profile placeholder must occur exactly once');
 	files['runner-worker.js'] = Buffer.from(
-		host.replace(/^export /gm, '') +
-			'\n' +
-			worker.replace('__WASM_IDLE_GRAIN_PROFILE__', JSON.stringify(profile))
+		await withStaticWasiStdin(
+			host.replace(/^export /gm, '') +
+				'\n' +
+				worker.replace('__WASM_IDLE_GRAIN_PROFILE__', JSON.stringify(profile))
+		)
 	);
 	const { format, resolveConfig } = await import('prettier');
 	const versionModulePath = path.join(root, 'src/lib/playground/wasmGrainVersion.ts');

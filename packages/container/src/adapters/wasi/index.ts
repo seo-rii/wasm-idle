@@ -1,3 +1,4 @@
+export { createWasiHost } from './host.js';
 import { createSnapshotWorkerAdapter, type CommandWorker } from '../worker-adapter.js';
 export type { CommandWorker } from '../worker-adapter.js';
 export interface WasiAdapterOptions {

@@ -7,7 +7,7 @@ export const AWK_TEST_ASSET_NAMES = [
 	'runtime-manifest.v2.json',
 	AWK_RUNTIME_WORKER_PATH,
 	'wasm_exec.js',
-	'goawk.wasm.gz.bin'
+	'goawk-stream.wasm.gz.bin'
 ] as const;
 
 export type AwkTestAssetName = (typeof AWK_TEST_ASSET_NAMES)[number];

@@ -19,7 +19,10 @@ import {
 	flushQueuedStdin,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
-import { createWasmIdleSharedBuffer } from '$lib/playground/sharedBuffer';
+import {
+	createWasmIdleSharedBuffer,
+	type WasmIdleSharedBuffer
+} from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerInputReady, reportWorkerProgress } from '$lib/playground/workerProgress';
 import type { WasiInterpreterProfile } from '$lib/playground/wasiInterpreters';
@@ -49,7 +52,8 @@ class Wasm implements Sandbox {
 
 	output: any = null;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(4096);
+	buffer: WasmIdleSharedBuffer = new ArrayBuffer(8);
+	private messageInput = false;
 	pendingInput: string[] = [];
 	begin = 0;
 	elapse = 0;
@@ -359,6 +363,10 @@ class Wasm implements Sandbox {
 							reportWorkerProgress(progress, event.data?.progress);
 							if (!ownsLoad()) return;
 							if (event.data?.load) {
+								this.messageInput = event.data.jspi === true;
+								this.buffer = this.messageInput
+									? new ArrayBuffer(8)
+									: createWasmIdleSharedBuffer(4096);
 								this.interpreterInitialMemoryBytes = event.data.initialMemoryBytes;
 								progress?.set?.(1);
 								if (!ownsLoad()) return;
@@ -425,6 +433,14 @@ class Wasm implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageInput) {
+			if (!this.pendingInput.length && !this.pendingEof) return;
+			const chunk = this.pendingInput.shift() ?? null;
+			this.waitingForInput = false;
+			if (chunk === null) this.pendingEof = false;
+			this.worker?.postMessage({ control: 'stdin', runId: this.uid, chunk });
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -592,7 +608,11 @@ class Wasm implements Sandbox {
 				if (!ownsRun()) return;
 				try {
 					const { output, results, error, buffer, diagnostic, progress } = event.data;
-					if (buffer && !hasExplicitStdin) {
+					if (
+						buffer &&
+						!hasExplicitStdin &&
+						(!this.messageInput || event.data.runId === _uid)
+					) {
 						this.waitingForInput = true;
 						if (!prepare) {
 							reportWorkerInputReady(_prog, 'WASM runtime ready for input');
@@ -663,7 +683,7 @@ class Wasm implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: this.buffer,
+					...(this.messageInput ? { runId: _uid } : { buffer: this.buffer }),
 					stdin,
 					args: _args,
 					activePath: workspace.activePath,

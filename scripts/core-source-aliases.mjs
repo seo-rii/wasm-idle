@@ -7,17 +7,24 @@ const publicSourceModules = {
 	'@wasm-idle/core/runtime-wasm-module-service': 'runtime-wasm-module-service',
 	'@wasm-idle/core/runtime-asset-loader': 'runtime-asset-loader',
 	'@wasm-idle/core/runtime-tar': 'runtime-tar',
+	'@wasm-idle/core/sync-worker-channel': 'sync-worker-channel',
 	'@wasm-idle/core/runtime-encode': 'runtime-encode'
 };
 
 /** @param {string} root */
 export function createCoreSourceAliasMap(root) {
-	return Object.fromEntries(
-		Object.entries(publicSourceModules).map(([specifier, name]) => [
-			specifier,
-			path.join(root, 'packages/core/src', `${name}.ts`)
-		])
-	);
+	return {
+		'@wasm-idle/llvm-core/clang/jspi': path.join(
+			root,
+			'packages/llvm-core/runtime/clang/src/jspi.ts'
+		),
+		...Object.fromEntries(
+			Object.entries(publicSourceModules).map(([specifier, name]) => [
+				specifier,
+				path.join(root, 'packages/core/src', `${name}.ts`)
+			])
+		)
+	};
 }
 
 /** @param {string} root */

@@ -85,7 +85,7 @@ describe('Hy on the Pyodide worker', { timeout: 30_000 }, () => {
 	it('installs only the receipt-verified local wheels into site-packages', async () => {
 		const { onmessage, postMessage, pyodide } = await createRuntimeHarness();
 		await onmessage({ data: { load: true, assets: bridgedAssets, extension: hyExtension() } });
-		expect(postMessage).toHaveBeenCalledWith({ load: true });
+		expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 		expect(assetFetch.fetchRuntimeAssetBytes.mock.calls.map(([options]) => options)).toEqual(
 			WASM_HY_WHEELS.map((wheel) => expect.objectContaining({ url: `https://idle.example.test/wasm-hy/${wheel.fileName}`, expected: { bytes: wheel.bytes, sha256: wheel.sha256 }, maxAssetBytes: wheel.bytes }))
 		);
@@ -113,7 +113,7 @@ describe('Hy on the Pyodide worker', { timeout: 30_000 }, () => {
 		const { onmessage, postMessage } = await createRuntimeHarness('0.0.1');
 		await onmessage({ data: { load: true, assets: bridgedAssets, extension: hyExtension() } });
 		expect(postMessage).toHaveBeenCalledWith({ error: `Hy runtime version mismatch: expected ${WASM_HY_VERSION}, loaded 0.0.1` });
-		expect(postMessage).not.toHaveBeenCalledWith({ load: true });
+		expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 	});
 
 	it('compiles Hy source with the Hy compiler and the shared stdin/stdout bridge', async () => {

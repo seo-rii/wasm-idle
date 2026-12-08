@@ -259,7 +259,7 @@ describe.skipIf(!enabled)('real Amber Smalltalk compiler and kernel in Chromium'
 			try {
 				await page.goto(server.browserUrl, { waitUntil: 'domcontentloaded' });
 				await page.waitForFunction(isStdinEditorReady, '');
-				await page.waitForFunction(() => crossOriginIsolated);
+				await page.waitForFunction(() => !!navigator.serviceWorker?.controller);
 				expect(requests).toEqual([]);
 				await page.locator('#language-select').selectOption('SMALLTALK');
 				await page.waitForFunction(isStdinEditorReady, 'SMALLTALK');

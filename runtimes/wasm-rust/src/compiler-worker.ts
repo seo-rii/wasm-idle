@@ -1,3 +1,4 @@
+import { runCooperativeRustc } from './cooperative-rustc.js';
 import { resolveVersionedAssetUrl } from './asset-url.js';
 import { obtainRustcThroughPort } from './rustc-module-service.js';
 import { compileOwnedRustcModule } from './rustc-module.js';
@@ -5,6 +6,7 @@ import type { CompilerDiagnostic } from './types.js';
 import type {
 	CompileWorkerMessage,
 	CompileWorkerRequest,
+	PrivateCompileWorkerRequest,
 	RustcThreadPoolInitRequest,
 	RustcThreadWorkerLogMessage,
 	SharedRuntimeAssetFile
@@ -22,7 +24,12 @@ import {
 	registerRuntimeManifestAssetReceipts,
 	resolveTargetManifest
 } from './runtime-manifest.js';
-import { buildPreopenedDirectories, instantiateRustcInstance } from './rustc-runtime.js';
+import {
+	buildPreopenedDirectories,
+	instantiateRustcInstance,
+	validateRuntimeAssetBytes,
+	readMirroredBitcode
+} from './rustc-runtime.js';
 import { dispatchThreadPoolSlotAndWait, reserveIdleThreadPoolSlot } from './thread-startup.js';
 import {
 	createBudgetedThreadWorker,
@@ -38,29 +45,14 @@ import {
 	snapshotRuntimeAssetDeliveryBudget
 } from './runtime-delivery-budget.js';
 
-const ARCHIVE_MAGIC = new Uint8Array([0x21, 0x3c, 0x61, 0x72, 0x63, 0x68, 0x3e, 0x0a]);
-
-export function validateRuntimeAssetBytes(assetPath: string, bytes: Uint8Array) {
-	if (!assetPath.endsWith('.rlib') && !assetPath.endsWith('.a')) {
-		return;
-	}
-	if (
-		bytes.length >= ARCHIVE_MAGIC.length &&
-		ARCHIVE_MAGIC.every((byte, index) => bytes[index] === byte)
-	) {
-		return;
-	}
-	const preview = new TextDecoder().decode(bytes.slice(0, 64)).replaceAll(/\s+/g, ' ').trim();
-	throw new Error(
-		`invalid wasm-rust runtime asset ${assetPath}: expected an ar archive but got ${JSON.stringify(preview || 'non-archive bytes')}. This usually means the browser loaded a stale or wrong wasm-rust bundle; hard refresh and resync the runtime assets.`
-	);
-}
+export { validateRuntimeAssetBytes } from './rustc-runtime.js';
 
 export { fetchRuntimeAssetBytes };
 
 export function buildRustcArguments(
 	request: CompileWorkerRequest['request'],
-	manifest: CompileWorkerRequest['manifest']
+	manifest: CompileWorkerRequest['manifest'],
+	privateCompiler = false
 ) {
 	const edition = request.edition || '2024';
 	const debugMode = resolveBrowserRustDebugMode(request);
@@ -97,7 +89,7 @@ export function buildRustcArguments(
 		...(request.checkOnly
 			? ['--emit=metadata', '--error-format=json']
 			: integratedOutput
-				? ['--emit=link']
+				? ['--emit=link', ...(privateCompiler ? ['-Clink-arg=--threads=1'] : [])]
 				: ['-Cno-prepopulate-passes', '-Csave-temps', '--emit=obj']),
 		'-o',
 		request.checkOnly
@@ -138,7 +130,10 @@ export function parseRustcCheckDiagnostics(stderr: string): CompilerDiagnostic[]
 	return diagnostics;
 }
 
-function emitCompileWorkerLog(request: CompileWorkerRequest, message: string) {
+function emitCompileWorkerLog(
+	request: CompileWorkerRequest | PrivateCompileWorkerRequest,
+	message: string
+) {
 	if (!request.request.log) {
 		return;
 	}
@@ -149,7 +144,7 @@ function emitCompileWorkerLog(request: CompileWorkerRequest, message: string) {
 }
 
 function emitCompileWorkerProgress(
-	request: CompileWorkerRequest,
+	request: CompileWorkerRequest | PrivateCompileWorkerRequest,
 	progress: Extract<CompileWorkerMessage, { type: 'progress' }>['progress']
 ) {
 	const delivery = request.request.assetDeliveryBudget
@@ -161,7 +156,10 @@ function emitCompileWorkerProgress(
 	} satisfies CompileWorkerMessage);
 }
 
-async function compileRustInWorker(request: CompileWorkerRequest, fetchImpl: typeof fetch = fetch) {
+async function compileRustInWorker(
+	request: CompileWorkerRequest | PrivateCompileWorkerRequest,
+	fetchImpl: typeof fetch = fetch
+) {
 	let actualWorkerUrl: string;
 	try {
 		actualWorkerUrl = new URL(globalThis.location.href).href;
@@ -188,6 +186,75 @@ async function compileRustInWorker(request: CompileWorkerRequest, fetchImpl: typ
 	}
 	if (request.manifest.assetReceipts) {
 		registerRuntimeManifestAssetReceipts(request.runtimeBaseUrl, request.manifest);
+	}
+	if (request.type === 'compile-private') {
+		const compiler = request.manifest.compiler;
+		const outputBuffer = new ArrayBuffer(
+			16 + (request.request.checkOnly ? 0 : compiler.workerSharedOutputBytes)
+		);
+		const { fds, stdout, stderr } = await buildPreopenedDirectories(
+			request.manifest,
+			request.sysroot,
+			request.request.code,
+			outputBuffer,
+			new ArrayBuffer(compiler.workerSharedWorkspaceBytes)
+		);
+		emitCompileWorkerProgress(request, {
+			stage: 'rustc-main',
+			completed: 0,
+			total: 1,
+			message: 'running private rustc'
+		});
+		const memory = new WebAssembly.Memory({
+			initial: Math.min(256, compiler.rustcMemory.initialPages),
+			maximum: compiler.rustcMemory.maximumPages
+		});
+		let exitCode: number;
+		try {
+			exitCode = await runCooperativeRustc(
+				request.rustcModule,
+				memory,
+				buildRustcArguments(request.request, request.manifest, true),
+				fds,
+				resolveBrowserRustThreadPoolSize(
+					resolveBrowserRustWorkerLimits(request.request.workerLimits)
+				)
+			);
+		} catch (error) {
+			const stderrText = stderr.getText();
+			const message = error instanceof Error ? error.message : String(error);
+			// This rustc aborts after printing JSON diagnostics for rejected metadata.
+			postMessage({
+				type: 'error',
+				message,
+				stderr: [stderrText, message].filter(Boolean).join('\n'),
+				stdout: stdout.getText(),
+				...(request.request.checkOnly
+					? { diagnostics: parseRustcCheckDiagnostics(stderrText) }
+					: {})
+			} satisfies CompileWorkerMessage);
+			return;
+		}
+		const stderrText = stderr.getText();
+		const output = readMirroredBitcode(outputBuffer);
+		if (output.overflowed)
+			throw new Error('rustc output exceeds the configured artifact buffer');
+		const artifactBytes =
+			!request.request.checkOnly && exitCode === 0 ? output.bytes : undefined;
+		postMessage(
+			{
+				type: 'result',
+				exitCode,
+				stdout: stdout.getText(),
+				stderr: stderrText,
+				...(request.request.checkOnly
+					? { diagnostics: parseRustcCheckDiagnostics(stderrText) }
+					: {}),
+				...(artifactBytes ? { artifactBytes } : {})
+			} satisfies CompileWorkerMessage,
+			{ transfer: artifactBytes ? [artifactBytes.buffer] : [] }
+		);
+		return;
 	}
 	const deliveryBudget = request.request.assetDeliveryBudget
 		? snapshotRuntimeAssetDeliveryBudget(request.request.assetDeliveryBudget)
@@ -663,36 +730,40 @@ async function compileRustInWorker(request: CompileWorkerRequest, fetchImpl: typ
 let acceptedCompileRequest = false;
 
 if (typeof globalThis.addEventListener === 'function') {
-	globalThis.addEventListener('message', (event: MessageEvent<CompileWorkerRequest>) => {
-		if (event.data?.type !== 'compile') {
-			return;
-		}
-		if (acceptedCompileRequest) {
-			postMessage({
-				type: 'error',
-				message: 'wasm-rust compiler worker accepts exactly one compile request'
-			} satisfies CompileWorkerMessage);
-			return;
-		}
-		acceptedCompileRequest = true;
-		const assetCache = event.data.assetCachePort
-			? createRuntimeAssetCacheClient(event.data.assetCachePort)
-			: undefined;
-		const fetchImpl = withRuntimeAssetPersistentCache(fetch, assetCache);
-		void compileRustInWorker(event.data, fetchImpl)
-			.catch((error) => {
-				emitCompileWorkerLog(
-					event.data,
-					`[wasm-rust:compiler-worker] unhandled failure ${error instanceof Error ? error.message : String(error)}`
-				);
-				const message = error instanceof Error ? error.message : String(error);
-				const failureKind = classifyRetryableFailureKind(message);
+	globalThis.addEventListener(
+		'message',
+		(event: MessageEvent<CompileWorkerRequest | PrivateCompileWorkerRequest>) => {
+			if (event.data?.type !== 'compile' && event.data?.type !== 'compile-private') {
+				return;
+			}
+			if (acceptedCompileRequest) {
 				postMessage({
 					type: 'error',
-					message,
-					...(failureKind ? { failureKind } : {})
+					message: 'wasm-rust compiler worker accepts exactly one compile request'
 				} satisfies CompileWorkerMessage);
-			})
-			.finally(() => assetCache?.close());
-	});
+				return;
+			}
+			acceptedCompileRequest = true;
+			const assetCache =
+				event.data.type === 'compile' && event.data.assetCachePort
+					? createRuntimeAssetCacheClient(event.data.assetCachePort)
+					: undefined;
+			const fetchImpl = withRuntimeAssetPersistentCache(fetch, assetCache);
+			void compileRustInWorker(event.data, fetchImpl)
+				.catch((error) => {
+					emitCompileWorkerLog(
+						event.data,
+						`[wasm-rust:compiler-worker] unhandled failure ${error instanceof Error ? error.message : String(error)}`
+					);
+					const message = error instanceof Error ? error.message : String(error);
+					const failureKind = classifyRetryableFailureKind(message);
+					postMessage({
+						type: 'error',
+						message,
+						...(failureKind ? { failureKind } : {})
+					} satisfies CompileWorkerMessage);
+				})
+				.finally(() => assetCache?.close());
+		}
+	);
 }

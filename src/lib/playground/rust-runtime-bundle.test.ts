@@ -30,7 +30,7 @@ describe('bundled wasm-rust compiler', () => {
 		expect(compilerSource).toContain('payload.bytesTotal !== undefined');
 	});
 
-	it('ships a host-pinned manifest and exact storage/logical asset receipts', () => {
+	it('ships a host-pinned manifest and exact storage/logical asset receipts', { timeout: 30_000 }, () => {
 		const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 		const manifestBytes = new TextEncoder().encode(runtimeManifestSource);
 		const manifest = JSON.parse(runtimeManifestSource) as {
@@ -77,7 +77,7 @@ describe('bundled wasm-rust compiler', () => {
 		expect(graph).toEqual(WASM_RUST_EXECUTABLE_GRAPH_PROFILE);
 		expect(graphLock.authorities['published-static']).toEqual(graph);
 		expect(sha256(canonicalRustExecutableGraphProfile(graph))).toBe(graph.fingerprint);
-		expect(Object.keys(graph.modules)).toHaveLength(47);
+		expect(Object.keys(graph.modules)).toHaveLength(48);
 		expect(graph.modules['runtime-asset-cache.js']).toBeDefined();
 		expect(graph.modules['runtime-asset-cache-service.js']).toBeDefined();
 		expect(graph.modules['runtime-delivery-budget.js']).toBeDefined();

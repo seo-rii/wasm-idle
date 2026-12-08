@@ -10,8 +10,10 @@ pnpm exec vite --config examples/gcc-cross/vite.config.mjs
 
 Open `/examples/gcc-cross/`, supply the manifest URL and SHA-256, and compile with
 **Static ELF executable** selected. Enter standard input and choose **Run compiled
-executable**. The page displays stdout, stderr, and the exit status or signal.
-**Cancel** stops the run and leaves the ELF available for download. For local development, serve the producer bundle from
+executable**. To answer prompts as they appear, select **Enter input while running**
+before starting. **Send line** submits the text with a newline and **End input**
+closes stdin. Stdout and stderr appear as the guest writes them. The page displays
+the exit status or signal when the program finishes. **Cancel** stops the run and leaves the ELF available for download. For local development, serve the producer bundle from
 `.cache/gcc-bundle/` and enter `/.cache/gcc-bundle/gcc-toolchain.v1.json` on the Vite origin.
 
 The example loads GCC tools on first use and reuses the Worker while the manifest URL
@@ -22,11 +24,17 @@ reuses the header when the compilation settings and source allow it. Selecting a
 bundle or cancelling a compilation disposes the Worker and its prepared header.
 
 Each run boots a fresh [unkernel](https://github.com/pithings/unkernel) guest with one CPU
-and 384 MiB of memory. Alpine 3.24.4 runs the x86-64 ELF using QEMU 11.0.3. The guest has
+and 384 MiB of memory. Alpine 3.24.4 runs the x86-64 ELF using QEMU 11.0.5. The guest has
 no external network, persistent disk, or host directory mounts. Files created by the
 program disappear when its Worker terminates. The runner accepts 64 KiB of UTF-8 stdin,
 captures up to 1 MiB on each output stream, and terminates runs after 60 seconds including
 guest startup.
+
+The example's `runElf(bytes, stdin, options)` accepts preloaded text or a
+`ReadableStream<string | Uint8Array>`. Closing the stream sends EOF.
+The optional `onStdout(text)` and `onStderr(text)` callbacks receive UTF-8
+text incrementally. The completed result includes `stdout`, `stderr`,
+`exitCode`, and `signal`.
 
 ## Hosting and verification
 
@@ -35,9 +43,9 @@ offline, pass `--from DIRECTORY` with files named `sdk.tgz`, `alpine.erofs`, and
 `qemu-x86_64.apk`. For a static build, run the preparation step before building and
 serve the resulting `unkernel/` directory from the example's origin. Preparation extracts
 the QEMU executable from the verified APK. Each guest runs the executable from a
-read-only mount. Enable HTTP compression for the extensionless `unkernel/qemu-x86_64`
-file as well as JavaScript and Wasm for smaller transfers. Use the isolation
-headers in the Vite configuration. Cross-origin compiler bundles must allow CORS.
+read-only mount. Enable HTTP compression for the `unkernel/qemu-x86_64-11.0.5`
+file as well as JavaScript and Wasm for smaller transfers. Serve the example over HTTPS or localhost. The single-CPU kernel runs on an ordinary
+page with JSPI. Cross-origin compiler bundles must allow CORS.
 
 For static hosts that serve the compiler Wasm or sysroot uncompressed, prepare
 gzip representations in the unpacked GCC bundle directory.

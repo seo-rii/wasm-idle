@@ -1,11 +1,10 @@
 # Lean 4 browser execution and language server
 
 `LEAN4` runs programs with the real upstream Lean 4.34.1 (`leanprover/lean4@5045d005`) frontend
-and IR interpreter: each run is `lean -j1 --run Main.lean [args...]`. The compiler is built for
-wasm32 Emscripten (with pthreads) by
-[`wasm-llvm/producer/lean-browser`](https://github.com/seo-rii/wasm-llvm/tree/14ea5ecbc514b0c87338aebf8f2b567020be5750/producer/lean-browser),
-which also compiles the `Init` library with that wasm32 build (`.olean` files are pointer-size
-specific). Lean is Apache-2.0; the statically linked libuv is MIT.
+and IR interpreter. Each run calls `lean -j1 --run Main.lean [args...]`. The wasm-llvm producer
+builds a private-memory JSPI compiler (20,486,892 compressed Wasm bytes) and a pthread compiler for older isolated browsers. Both
+read the same wasm32 `Init` library, built by the upstream compiler for the wasm32 pointer size.
+Lean uses the Apache-2.0 license and the statically linked libuv uses MIT.
 
 Select **Lean 4** or use `?lang=lean4` (`lean` is an alias).
 
@@ -18,31 +17,23 @@ pnpm run prepare:app
 pnpm run test:browser:lean4
 ```
 
-`sync:wasm-lean4` downloads every file from
-`https://raw.githubusercontent.com/seo-rii/wasm-llvm/<revision>/artifacts/lean-browser/` with the
-revision pinned in `scripts/wasm-lean4-assets.lock.json`. It checks each size and SHA-256 hash,
-and the decoded hash of each gzip file with a bounded output size, before replacing
-`static/wasm-lean4/` (ignored by Git). The sync also requires the runtime independently of the
-producer receipt and validates the exact receipt asset set, library chunk/file ranges, complete
-module parts, and combined library digest.
-`--source /path/to/wasm-llvm/artifacts/lean-browser` reads a local checkout instead. The generated
-`packages/lsp/src/bundledLean4Runtime.ts` binds the lock and the execution Worker hash;
-`src/lib/playground/wasmLean4Version.ts` re-exports this shared profile; a different
-release requires a reviewed lock update. `page:build` runs the sync.
+`scripts/wasm-lean4-assets.lock.json` pins the wasm-llvm revision and each file's SHA-256 for
+both profiles. The private compiler comes from `artifacts/lean-browser-cooperative/`. The
+shared library, license files, and fallback compiler come from `artifacts/lean-browser/`.
+The sync verifies the compressed and decoded hashes with bounded output sizes, both producer
+receipts, the library chunk ranges, the complete module parts, and the combined library digest
+before replacing `static/wasm-lean4/`. To use a local wasm-llvm checkout, pass
+`--source /path/to/wasm-llvm/artifacts/lean-browser` with the cooperative directory beside it.
+The generated `packages/llvm-core/runtime/lean4/src/profile.ts` binds the asset lock and execution
+worker digest. `page:build` runs the sync.
 
-The pinned release includes the stricter validation from wasm-llvm PR #43. Its receipt records
-`same-byte-repackage` and retains the original receipt: the compiler and all eleven runtime,
-library, and notice files are byte-identical to the previous release. This update requalifies
-those files without claiming a new compiler build.
+| Static file                                                        | Contents                                                                                                            |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `lean-jspi.mjs`, `lean-jspi.wasm.gz.bin`, `lean-jspi-receipt.json` | Private-memory frontend, interpreter and receipt                                                                    |
+| `lean.mjs`, `lean.wasm.gz.bin`, `producer-receipt.json`            | Pthread frontend, interpreter and receipt                                                                           |
+| `lean-init-00…05.pack.gz.bin`, `lean-init.index.json`              | Six shared library packs totaling 122,381,720 compressed bytes and 276,581,368 decoded bytes, plus their file index |
 
-| Static file                                     |        Bytes |     Decoded |
-| ----------------------------------------------- | -----------: | ----------: |
-| `lean.mjs`                                      |      108,528 |             |
-| `lean.wasm.gz.bin`                              |   20,239,874 | 113,033,667 |
-| `lean-init-00…05.pack.gz.bin` (6 files)         |  122,381,720 | 276,581,368 |
-| `lean-init.index.json`, `producer-receipt.json` | about 326 KB |             |
-
-The first run downloads about 143 MB (cached afterwards by the runtime asset cache). The browser
+The JSPI profile downloads 143,285,063 bytes of compiler, receipt, and library assets on a cold cache. The browser
 verifies every asset before transferring it to a fresh module Worker. The Worker verifies the
 assets again, inflates them, writes the 3,245 `Init` library files into Emscripten MEMFS, and
 then calls `callMain`. `runtimeAssets.lean4.baseUrl` relocates the reviewed bundle.
@@ -58,10 +49,11 @@ then calls `callMain`. `runtimeAssets.lean4.baseUrl` relocates the reviewed bund
   without a newline.
 - Elaboration messages are reported as editor diagnostics and kept in the output with the
   workspace prefix removed (`Main.lean:2:14: error: ...`).
-- The page must be cross-origin isolated (SharedArrayBuffer for pthreads). The default Wasm
-  memory limit is 1 GiB; importing `Init` grows memory to about 370 MiB, so the minimum is
-  256 MiB initial and about 512 MiB in practice. A small program takes about 7-15 s per run in
-  Chromium, mostly verification, inflation, and import.
+- A JSPI-capable browser uses a private `WebAssembly.Memory`. A suspended stdin read lets
+  the worker receive terminal data and EOF by message on an ordinary page. A browser without
+  JSPI can run the pthread compiler on a cross-origin-isolated page.
+- The default Wasm memory limit is 1 GiB. Lean starts with 256 MiB and imports the bundled
+  library into the worker filesystem.
 
 ## Original language server
 
@@ -92,28 +84,22 @@ for Monaco. Native-watchdog
 workspace symbols, references, rename, call hierarchy and experimental project capabilities are
 removed from the original capability response and return a standard unsupported-method error.
 
-Only the Emscripten platform glue is adapted: pthreads receive the shared stdin ring, fd 0 reads
-that ring without blocking other FS/stdout proxies, and completed pthreads return to the pool
-through Emscripten's native proxy queue. The pthread pool is preallocated to 64, and the actual
-WASI process-exit event is forwarded even when Emscripten keepalive suppresses its optional
-`onExit` callback. An SDK supervisor owns every physical process and pthread Worker and explicitly
-terminates them on disposal, startup abort, and process replacement; it does not rely on nested Worker
-termination cascading automatically.
-Lean's original [ServerTask](https://github.com/leanprover/lean4/blob/5045d0056413266e57c625dcd7c365b10e377c52/src/Lean/Server/ServerTask.lean)
-uses dedicated threads. Pools of 16 and 32 exhausted during elaboration; the browser test uses
-45–53 initial thread spawns without a late worker allocation. Subsequent tasks reuse completed
-threads. Exceeding the fixed pool fails explicitly.
-The Wasm bytes, compiler, elaborator and language handlers are unchanged. A document's MEMFS copies
-the shared library source bytes so user evaluation cannot modify another process's library pack.
+In the private profile, the original FileWorker drains queued elaboration and output tasks
+before the next input read. Its refresh deadlines advance on browser timer notifications. JSPI
+suspends the read until the supervisor delivers the next chunk of the original framed protocol.
+Each document process gets ordinary, privately owned library bytes and a bounded Wasm memory.
+
+The isolated fallback uses a shared stdin ring and an Emscripten pool of 64 pthreads for the
+upstream dedicated server tasks. The SDK owns the watchdog and document workers in both
+profiles and explicitly terminates the workers it owns on disposal, abort, or process replacement.
 
 The supported editor profile is one active `.lean` buffer per handle, with `Init` imports. Opening
 another buffer replaces the previous process. No Lake builds, package downloads, Mathlib, `Std`
 or `Lean` library imports, or project-wide reference index are supplied. Changing the import header
 uses the original FileWorker restart signal (exit 2) and relaunches with the current full buffer.
-Cross-origin isolation, module/nested workers, WebAssembly exceptions and pthreads are required;
-Chromium is the tested browser. The default per-process Wasm limit is 1 GiB, configurable through
-`lean4.maxMemoryBytes`. The first download is about 143 MB; verified persistent assets are shared
-with execution. The SDK ships only host code, while `sync:wasm-lean4` prepares the pinned assets.
+Both profiles require module workers and WebAssembly exceptions. The per-process Wasm limit
+defaults to 1 GiB and can be configured through `lean4.maxMemoryBytes`. The execution runtime
+and language server reuse the same verified persistent assets.
 The original Apache-2.0 and libuv MIT notices remain in the distribution.
 
 Verification commands:
@@ -121,6 +107,7 @@ Verification commands:
 ```sh
 pnpm --filter @wasm-idle/lsp build
 WASM_IDLE_LEAN4_LSP_BROWSER=1 node --test scripts/lean4-lsp-browser.test.mjs
+node scripts/test-lean4-lsp-browser.mjs --pthread
 WASM_IDLE_RUN_REAL_BROWSER_LSP=1 WASM_IDLE_LSP_BROWSER_LANGUAGES=LEAN4 \
   pnpm exec vitest run src/routes/monaco-lsp.playwright.test.ts
 ```
@@ -128,6 +115,7 @@ WASM_IDLE_RUN_REAL_BROWSER_LSP=1 WASM_IDLE_LSP_BROWSER_LANGUAGES=LEAN4 \
 The SDK browser test checks original initialize, a request before didOpen, completion, hover,
 local definition, versioned type diagnostics, correction, import restart, repeated edits, UTF-8
 frames and UTF-16 edits, unsupported project requests, cache reuse, timeout/startup abort and
-complete process/pthread disposal. The Monaco matrix checks the production editor path
+complete worker disposal. The default test runs on an ordinary page with service workers blocked.
+The `--pthread` probe exercises the isolated fallback with JSPI hidden. The Monaco matrix checks the production editor path
 and SHA-pinned lazy assets. Browser tests are opt-in; ordinary Node test discovery does not start a
 browser or import browser tooling.
