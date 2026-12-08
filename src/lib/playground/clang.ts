@@ -333,7 +333,7 @@ class Clang implements Sandbox {
 			return Promise.reject(new Error('A Clang execution is already active in this worker'));
 		}
 		this.debugMode = debugMode;
-		if (debugMode === 'lldb' || (debugMode === 'trace' && !this.messageIo))
+		if (debugMode === 'trace' && !this.messageIo)
 			requireSharedArrayBuffer(`${this.language} debugging`);
 		this.exit = false;
 		return new Promise<boolean | string>((resolve, reject) => {

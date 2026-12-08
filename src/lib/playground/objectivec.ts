@@ -247,7 +247,7 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 				new Error(`Objective-C does not support ${debugMode} debugging.`)
 			);
 		}
-		if (debugMode === 'lldb' || (debugMode === 'trace' && !this.workerJspi))
+		if (debugMode === 'trace' && !this.workerJspi)
 			requireSharedArrayBuffer('Objective-C debugging');
 		if (debugMode === 'lldb') {
 			this.prepareLldb(options, this.language === 'OBJECTIVECXX' ? 'main.mm' : 'main.m');

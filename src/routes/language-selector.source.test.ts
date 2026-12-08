@@ -11,13 +11,13 @@ describe('language selector source', () => {
 	});
 });
 
-it('keeps the Scala.js limitations and buffered input visible before execution', () => {
+it('uses the Scala.js terminal channel and explains the fallback before execution', () => {
 	expect(source).toContain("'SCALA'");
 	expect(source).toContain("'.scala': 'SCALA'");
 	expect(source).toContain("SCALA: 'Main.scala'");
 	expect(source).toContain("SCALA: 'scala'");
-	expect(source).toMatch(/preloadedStdinLanguages = new Set<PlaygroundLanguage>\([^;]*'SCALA'/);
-	expect(source).toContain('Scala.js accepts buffered stdin only. Enter it before Run');
+	expect(source).toMatch(/serviceWorkerStdinLanguages = new Set<PlaygroundLanguage>\([^;]*'SCALA'/);
+	expect(source).toContain('Enter Scala stdin before Run when the terminal service worker is unavailable.');
 	expect(source).toContain(
 		'Experimental Scala 3 / Scala.js: requires a browser with WebAssembly JSPI'
 	);

@@ -1245,7 +1245,8 @@ describe('example route debug actions', () => {
 		]) {
 			expect(
 				runInNewContext(selectedMode!, {
-					sharedBufferAvailable: true,
+					sharedBufferAvailable: false,
+					supportsJspi: () => true,
 					language,
 					lldbDebugLanguages: new Set(['C', 'CPP', 'RUST', 'OBJC', 'OBJECTIVECXX', 'V'])
 				})
@@ -1509,6 +1510,13 @@ describe('example route debug actions', () => {
 		'WASM',
 		'WREN',
 		'TINYGO',
+		'D',
+		'COBOL',
+		'V',
+		'ZIG',
+		'ELIXIR',
+		'ERLANG',
+		'BASH',
 		'DUCKDB',
 		'CSHARP',
 		'FSHARP',
@@ -1540,7 +1548,7 @@ describe('example route debug actions', () => {
 						!preloaded &&
 							(bridge ||
 								(!serviceOnly.has(language) &&
-									(sharedBufferAvailable || (jspi && language !== 'JAVA'))))
+									(sharedBufferAvailable || (jspi && language !== 'JAVA' && language !== 'BASH'))))
 					);
 				}
 			}
@@ -2108,7 +2116,7 @@ describe('example route debug actions', () => {
 	});
 
 	it('surfaces Zig through bundled wasm compiler assets and the browser runtime', () => {
-		expect(applicationRuntimeAssets.zig?.compilerUrl).toContain('/wasm-zig/zig_small.wasm?');
+		expect(applicationRuntimeAssets.zig?.compilerUrl).toContain('/wasm-zig/zig_small.wasm.gz?');
 		expect(applicationRuntimeAssets.zig?.stdlibUrl).toContain('/wasm-zig/std.tar.gz?');
 		expectPlaygroundLanguage('ZIG');
 		expect(normalizeRequestedLanguage('zig')).toBe('ZIG');

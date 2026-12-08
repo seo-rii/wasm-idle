@@ -21,7 +21,6 @@ import { resolveSandboxExecutionArgs } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
 	createWasmIdleSharedBuffer,
-	requireSharedArrayBuffer,
 	type WasmIdleSharedBuffer
 } from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
@@ -541,7 +540,6 @@ class VLang extends CompiledLldbSandbox implements Sandbox {
 				);
 			}
 			if (debugMode === 'lldb') {
-				requireSharedArrayBuffer('V debugging');
 				this.prepareLldb(options, 'main.v');
 			}
 			signal = options.signal;

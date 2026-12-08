@@ -249,7 +249,6 @@
 	// Runtimes that consume stdin once at start, even when terminal streaming is available.
 	const preloadedStdinLanguages = new Set<PlaygroundLanguage>([
 		'GRAPHQL',
-		'BASH',
 		'DUCKDB',
 		'POSTGRESQL'
 	]);
@@ -286,23 +285,12 @@
 		PYTHON: 'Pyodide Trace'
 	};
 
-	let path = $derived(
-		page.url.pathname.endsWith('/') ? page.url.pathname.slice(0, -1) : page.url.pathname
-	);
 	const applicationRootUrl = resolve('');
 	const resolveApplicationAsset = createApplicationAssetResolver(applicationRootUrl);
 	let clangdBaseUrl = $derived(resolveApplicationAsset('clangd/'));
 	let runtimeAssets = $derived.by(() =>
 		applyExampleRuntimeEnvironment(
-			{
-				...createApplicationRuntimeAssets(applicationRootUrl),
-				debug: {
-					baseUrl: path ? `${path}/wasm-debug/` : '/wasm-debug/',
-					manifestUrl: path
-						? `${path}/wasm-debug/runtime-manifest.v2.json`
-						: '/wasm-debug/runtime-manifest.v2.json'
-				}
-			},
+			createApplicationRuntimeAssets(applicationRootUrl),
 			publicEnvironment
 		)
 	);
@@ -570,17 +558,20 @@
 			: {})
 	}));
 	const editorLanguage = $derived(editorLanguages[language]);
-	const isolatedExecutionLanguages = new Set<PlaygroundLanguage>([
-		'RUST', 'BASH', 'LEAN4', 'ELIXIR', 'ERLANG'
-	]);
+	const isolatedExecutionLanguages = new Set<PlaygroundLanguage>(['LEAN4']);
+	const jspiRuntimeNeedsThreads = $derived(
+		['BASH', 'ELIXIR', 'ERLANG', 'RUST'].includes(language) && !supportsJspi()
+	);
 	const executionNeedsIsolation = $derived(
-		!sharedBufferAvailable && isolatedExecutionLanguages.has(language)
+		!sharedBufferAvailable && (isolatedExecutionLanguages.has(language) || jspiRuntimeNeedsThreads)
 	);
 	const executionUnavailableReason = $derived(
 		language === 'MOONBIT'
 			? MOONBIT_SERVICE_POLICY.message
 			: executionNeedsIsolation
-				? `The bundled ${languageLabels[language]} runtime uses WebAssembly threads.`
+				? jspiRuntimeNeedsThreads
+					? `This browser needs isolated mode to run ${languageLabels[language]} because WebAssembly JSPI is unavailable.`
+					: `The bundled ${languageLabels[language]} runtime uses WebAssembly threads.`
 				: ''
 	);
 	const executionAvailable = $derived(
@@ -895,11 +886,11 @@
 
 	const debugLanguage = $derived(debugLanguageAdapters[language] ?? null);
 	const debugTransportAvailable = $derived(
-		sharedBufferAvailable || clangJspiAvailable || (language === 'PYTHON' && supportsJspi()) ||
+		sharedBufferAvailable || ((lldbDebugLanguages.has(language) || language === 'PYTHON') && supportsJspi()) ||
 		($syncChannelStatus && ['LUA', 'RUBY', 'JAVA', 'GO'].includes(language))
 	);
 	const selectedDebugMode = $derived(
-		lldbDebugLanguages.has(language) && sharedBufferAvailable
+		lldbDebugLanguages.has(language) && (supportsJspi() || sharedBufferAvailable)
 			? ('lldb' as const)
 			: language === 'LUA'
 				? ('mobdebug' as const)
@@ -4159,7 +4150,7 @@
 							class="action-button debug-control"
 							onclick={() => debug.pause()}
 							disabled={(activeDebugBackend !== 'lldb' &&
-								!((language === 'JAVA' || clangJspiAvailable) && activeDebugBackend === 'trace')) ||
+								!((language === 'JAVA' || clangJspiAvailable || (language === 'RUST' && supportsJspi())) && activeDebugBackend === 'trace')) ||
 								!debug.active ||
 								debug.paused}
 							title={language === 'JAVA'
@@ -5811,17 +5802,15 @@
 										? 'Optional JSON input: rootValue, variables and operationName. Leave empty to use the schema alone. Input is read when you click Run.'
 										: language === 'SCALA'
 											? 'Enter Scala stdin before Run when the terminal service worker is unavailable.'
-											: language === 'BASH'
-												? 'The Bash WASIX package accepts stdin when the process starts. Enter it before Run; extra reads receive EOF.'
-												: language === 'DUCKDB'
-													? 'DuckDB reads this input from /dev/stdin. Enter it before Run.'
-												: language === 'POSTGRESQL'
-													? "PostgreSQL reads this input as the server file '/dev/blob' (COPY ... FROM '/dev/blob' or pg_read_file('/dev/blob')). Enter it before Run."
-													: language === 'CSHARP' ||
-														  language === 'FSHARP' ||
-														  language === 'VBNET'
-														? 'Enter .NET stdin before Run when the terminal service worker is unavailable.'
-														: 'Enter stdin before Run. The program receives EOF after this input.'}
+											: language === 'DUCKDB'
+												? 'DuckDB reads this input from /dev/stdin. Enter it before Run.'
+											: language === 'POSTGRESQL'
+												? "PostgreSQL reads this input as the server file '/dev/blob' (COPY ... FROM '/dev/blob' or pg_read_file('/dev/blob')). Enter it before Run."
+												: language === 'CSHARP' ||
+													  language === 'FSHARP' ||
+													  language === 'VBNET'
+													? 'Enter .NET stdin before Run when the terminal service worker is unavailable.'
+													: 'Enter stdin before Run. The program receives EOF after this input.'}
 								</span>
 							</div>
 							<textarea

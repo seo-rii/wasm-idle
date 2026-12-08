@@ -699,6 +699,9 @@ export async function runStdinBrowserProbe(options) {
 		activeState = await readActiveState(page);
 		const usePreloadedStdin =
 			preloadStdin || (await page.getByLabel('Preloaded stdin', { exact: true }).count()) > 0;
+		if (usePreloadedStdin && waitForOutputBeforeStdin) {
+			throw new Error('Testing input after guest output requires a live terminal');
+		}
 		if (usePreloadedStdin) {
 			const stdinPrepared = await page.evaluate((text) => {
 				const api = /** @type {any} */ (window).__wasmIdleDebug;

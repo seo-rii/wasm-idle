@@ -69,6 +69,14 @@ export const playgroundLanguages: PlaygroundLanguage[] = [
 
 // Runtimes whose guest input can yield to a worker message without shared memory.
 export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
+	'BASH',
+	'RUST',
+	'ELIXIR',
+	'ERLANG',
+	'D',
+	'COBOL',
+	'V',
+	'ZIG',
 	'C',
 	'CPP',
 	'OBJC',

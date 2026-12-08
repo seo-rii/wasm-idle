@@ -36,7 +36,6 @@ import {
 } from '$lib/playground/stdinBuffer';
 import {
 	createWasmIdleSharedBuffer,
-	requireSharedArrayBuffer,
 	type WasmIdleSharedBuffer
 } from '$lib/playground/sharedBuffer';
 import { CompiledLldbSandbox } from '$lib/playground/compiledLldb';
@@ -599,7 +598,6 @@ class Zig extends CompiledLldbSandbox implements Sandbox {
 			});
 			targetTriple = options.zigTargetTriple || 'wasm32-wasi';
 			if (debugMode === 'lldb') {
-				requireSharedArrayBuffer('Zig debugging');
 				if (targetTriple !== 'wasm32-wasi') {
 					throw new RuntimeConfigurationError('Zig LLDB debugging requires wasm32-wasi.');
 				}

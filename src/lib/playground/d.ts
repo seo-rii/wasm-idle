@@ -33,7 +33,6 @@ import {
 } from '$lib/playground/stdinBuffer';
 import {
 	createWasmIdleSharedBuffer,
-	requireSharedArrayBuffer,
 	type WasmIdleSharedBuffer
 } from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
@@ -512,7 +511,6 @@ class D extends CompiledLldbSandbox implements Sandbox {
 				throw new Error('D debugging requires debugMode: lldb.');
 			}
 			if (debugMode === 'lldb') {
-				requireSharedArrayBuffer('D debugging');
 				if (options.workspaceFiles?.some((file) => file.path !== options.activePath)) {
 					throw new Error(
 						'The packaged D compiler supports one source file per LLDB session.'
