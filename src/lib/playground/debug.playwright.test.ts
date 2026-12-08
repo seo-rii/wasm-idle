@@ -2140,13 +2140,13 @@ describe('native-source browser debugging in Chromium', () => {
 					});
 					try {
 						// Each fixture verifies a cold download (or injects a missing asset).
-						// Pages share a context, so clear persistent asset bytes and metadata
-						// before navigating. Relaunches within this fixture keep their cache.
+						// Reset workspace preferences and asset caches before opening the actual
+						// application. Reloading during shell startup cancels its pthread imports.
 						const storageSession = await context.newCDPSession(page);
 						try {
 							await storageSession.send('Storage.clearDataForOrigin', {
 								origin: previewServer.origin,
-								storageTypes: 'cache_storage,indexeddb'
+								storageTypes: 'cache_storage,indexeddb,local_storage'
 							});
 						} finally {
 							await storageSession.detach();
@@ -2165,10 +2165,6 @@ describe('native-source browser debugging in Chromium', () => {
 							crossOriginIsolated: true,
 							serviceWorkerControlled: true,
 							sharedArrayBuffer: true
-						});
-						await page.evaluate(() => localStorage.clear());
-						await page.goto(previewServer.browserUrl, {
-							waitUntil: 'domcontentloaded'
 						});
 						await page.waitForFunction(
 							() =>
