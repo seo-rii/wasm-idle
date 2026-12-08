@@ -2,7 +2,7 @@
 
 ## Interactive stdin without cross-origin isolation
 
-On a JSPI-capable unisolated page, Pyodide suspends a Python or Hy stream read with
+On a JSPI-capable browser, Pyodide suspends a Python or Hy stream read with
 `pyodide.ffi.run_sync`. A dedicated message port supplies each requested chunk. Native
 `input()`, text reads from `sys.stdin`, and byte reads from `sys.stdin.buffer` all use
 the same buffered stream. EOF is retained for subsequent reads.

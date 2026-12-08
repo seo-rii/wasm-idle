@@ -5,7 +5,7 @@ import {
 	readBufferedStdin,
 	waitForBufferedStdin
 } from '$lib/playground/stdinBuffer';
-import { isSharedArrayBufferAvailable, isSharedBufferBackedView } from '$lib/playground/sharedBuffer';
+import { isSharedBufferBackedView } from '$lib/playground/sharedBuffer';
 import { parsePythonPackageLock } from '$lib/playground/pythonPackageLock';
 import { WASM_APECODE_VERSION, WASM_APECODE_WHEELS } from '$lib/playground/wasmApecodeVersion';
 import { compileWorkerRuntimeAsset, withCachedPyodideModule } from './runtimeModule';
@@ -810,7 +810,7 @@ self.onmessage = async (event: any) => {
 			postMessage({
 				load: true,
 				...(snapshotKey ? { pythonSnapshotKey: snapshotKey } : {}),
-				...(!isSharedArrayBufferAvailable() && supportsJspi() ? { jspi: true } : {})
+				...(supportsJspi() ? { jspi: true } : {})
 			});
 		} catch (e: any) {
 			self.postMessage({ error: e.message || 'Unknown error' });
@@ -1087,14 +1087,14 @@ self.onmessage = async (event: any) => {
 
 		try {
 			const messageStdin =
-				typeof stdin !== 'string' && !isSharedBufferBackedView(stdinBufferPyodide) && supportsJspi();
+				typeof stdin !== 'string' && supportsJspi();
 			try {
 				if (!installPythonFlushHooks) throw new Error('Python flush hooks are unavailable');
 				restoreStdio = messageStdin
 					? installPythonFlushHooks(stdio.flush, requestPythonInput)
 					: installPythonFlushHooks(stdio.flush);
 			} catch (error) {
-				if (messageStdin) throw error;
+				if (messageStdin && !isSharedBufferBackedView(stdinBufferPyodide)) throw error;
 				// Unusual non-mutable streams can still write directly to the native I/O device.
 				stdio.disableBatching();
 			}

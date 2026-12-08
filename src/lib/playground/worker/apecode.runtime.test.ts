@@ -146,7 +146,7 @@ describe('APECode on the Pyodide worker', { timeout: 30_000 }, () => {
 		const load = { load: true, assets: bridgedAssets, extension: apecodeExtension() };
 		await onmessage({ data: load });
 		await onmessage({ data: load });
-		expect(postMessage).toHaveBeenCalledWith({ load: true });
+		expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 		expect(assetFetch.fetchRuntimeAssetBytes).toHaveBeenCalledTimes(1);
 		expect(assetFetch.fetchRuntimeAssetBytes).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -211,7 +211,7 @@ describe('APECode on the Pyodide worker', { timeout: 30_000 }, () => {
 		expect(postMessage).toHaveBeenCalledWith({
 			error: `APECode runtime version mismatch: expected ${WASM_APECODE_VERSION}, loaded 0.0.1`
 		});
-		expect(postMessage).not.toHaveBeenCalledWith({ load: true });
+		expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 	});
 
 	it('prepares without Python import scanning or source execution and rejects unavailable/debug runs', async () => {

@@ -805,7 +805,7 @@ class Python implements Sandbox {
 				this.worker === worker &&
 				worker.onmessage === handler &&
 				runUid === this.uid;
-			const debugChannel = debug && !isSharedBufferBacked(this.debugBuffer)
+			const debugChannel = debug && this.workerSupportsJspi
 				? new MessageChannel()
 				: undefined;
 			this.debugPort = debugChannel?.port1;
