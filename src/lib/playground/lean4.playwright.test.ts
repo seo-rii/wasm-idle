@@ -56,7 +56,9 @@ describe.skipIf(!enabled)('real Lean 4 runtime in Chromium', () => {
 			page.on('pageerror', (error) => consoleMessages.push(error.message));
 			page.on('response', (response) => {
 				if (response.status() >= 400)
-					consoleMessages.push(`${response.status()} ${new URL(response.url()).pathname}`);
+					consoleMessages.push(
+						`${response.status()} ${new URL(response.url()).pathname}`
+					);
 			});
 			try {
 				const harnessUrl = `${server.browserUrl.replace(/\/$/, '')}/lean4-runtime-harness`;
@@ -293,7 +295,10 @@ describe.skipIf(!enabled)('real Lean 4 runtime in Chromium', () => {
 		{ timeout: 600_000, meta: browserMeta },
 		async () => {
 			expect.hasAssertions();
-			const browserUrl = process.env.WASM_IDLE_BROWSER_URL || server.browserUrl;
+			const browserUrl =
+				process.env.WASM_IDLE_ORDINARY_BROWSER_URL ||
+				process.env.WASM_IDLE_BROWSER_URL ||
+				server.browserUrl;
 			const context = await browser.newContext({ serviceWorkers: 'block' });
 			await disableBrowserPrewarm(context);
 			await addBrowserTestCookies(context, browserUrl);
@@ -356,7 +361,11 @@ describe.skipIf(!enabled)('real Lean 4 runtime in Chromium', () => {
 		'places Lean compiler errors at the editor column after Unicode text',
 		{ timeout: 600_000, meta: browserMeta },
 		async () => {
-			const url = new URL(process.env.WASM_IDLE_BROWSER_URL || server.browserUrl);
+			const url = new URL(
+				process.env.WASM_IDLE_ORDINARY_BROWSER_URL ||
+					process.env.WASM_IDLE_BROWSER_URL ||
+					server.browserUrl
+			);
 			url.searchParams.set('lsp-test', '1');
 			const context = await browser.newContext({ serviceWorkers: 'block' });
 			await disableBrowserPrewarm(context);

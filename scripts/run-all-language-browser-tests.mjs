@@ -344,12 +344,12 @@ async function runChildProcess(command, args, options, spawnProcess) {
 	});
 }
 
-/** @param {string} origin */
-async function startDedicatedPreviewServer(origin) {
+/** @param {string} origin @param {boolean} isolated */
+async function startDedicatedPreviewServer(origin, isolated) {
 	const previousReuseValue = process.env.WASM_IDLE_REUSE_LOCAL_PREVIEW;
 	delete process.env.WASM_IDLE_REUSE_LOCAL_PREVIEW;
 	try {
-		return await startBrowserPreviewServer({ origin, serverMode: 'preview' });
+		return await startBrowserPreviewServer({ origin, serverMode: 'preview', isolated });
 	} finally {
 		if (previousReuseValue === undefined) {
 			delete process.env.WASM_IDLE_REUSE_LOCAL_PREVIEW;
@@ -418,9 +418,20 @@ export async function runAllLanguageBrowserTests(
 	if (assetGroups.length > 0) {
 		await verifyAssets({ groups: assetGroups, staticDir: path.join(REPO_ROOT, 'build') });
 	}
-	const previewServer = await startPreview(origin);
+	const previewServer = await startPreview(origin, true);
+	let ordinaryPreview;
 	try {
 		const invocation = createVitestChildInvocation(plan, previewServer.browserUrl);
+		// These suites also exercise the normal deployment without COOP/COEP. Both
+		// origins serve the same release bytes, including compressed runtime assets.
+		if (
+			['D', 'TINYGO', 'LEAN4', 'DOTNET_SWITCH', 'DOTNET_RECOVERY', 'NIM_RECOVERY'].some(
+				(id) => plan.env[`WASM_IDLE_RUN_REAL_BROWSER_${id}`] === '1'
+			)
+		) {
+			ordinaryPreview = await startPreview(origin, false);
+			invocation.env.WASM_IDLE_ORDINARY_BROWSER_URL = ordinaryPreview.browserUrl;
+		}
 		return await runChildProcess(
 			invocation.command,
 			invocation.args,
@@ -428,7 +439,7 @@ export async function runAllLanguageBrowserTests(
 			spawnProcess
 		);
 	} finally {
-		await previewServer.close();
+		await Promise.all([ordinaryPreview?.close(), previewServer.close()]);
 	}
 }
 

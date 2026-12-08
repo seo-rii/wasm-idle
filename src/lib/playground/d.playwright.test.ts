@@ -34,7 +34,10 @@ describe('wasm-idle D browser playwright integration', () => {
 			expect.hasAssertions();
 
 			await runWithBrowserProbeSessionLock(async () => {
-				const configuredBrowserUrl = process.env.WASM_IDLE_BROWSER_URL || '';
+				const configuredBrowserUrl =
+					process.env.WASM_IDLE_ORDINARY_BROWSER_URL ||
+					process.env.WASM_IDLE_BROWSER_URL ||
+					'';
 				const isolated = Boolean(
 					configuredBrowserUrl &&
 					new URL(configuredBrowserUrl).searchParams.get('isolated') === '1'
