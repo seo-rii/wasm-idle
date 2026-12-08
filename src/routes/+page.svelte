@@ -336,6 +336,7 @@
 		progressStage = $state(''),
 		progressIndeterminate = $state(false),
 		stdinInput = $state(''),
+		programInputMode = $state<'key' | 'line'>('key'),
 		editorLspStatus = $state<EditorLspStatusView | null>(null),
 		splitPane = $state<HTMLDivElement>(),
 		splitPaneWidth = $state(0),
@@ -4839,6 +4840,7 @@
 			<Terminal
 				bind:terminal
 				{playground}
+				{programInputMode}
 				shell={shellAvailable ? playground.shell : undefined}
 				font={terminalFont}
 				dark={darkMode}
@@ -5728,6 +5730,15 @@
 						{/if}
 					</div>
 					<div class="console-controls">
+						{#if liveStdinAvailable}
+							<label class="select-chip">
+								<span class="visually-hidden">Program input mode</span>
+								<select bind:value={programInputMode} disabled={!!runningMode}>
+									<option value="key">Per key</option>
+									<option value="line">Line editing</option>
+								</select>
+							</label>
+						{/if}
 						<button
 							class="action-button action-button--icon"
 							onclick={sendTerminalEof}

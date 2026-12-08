@@ -38,6 +38,8 @@
 		playground: PlaygroundBinding;
 		/** Share this terminal with a real shell while no Run or Debug operation owns stdin. */
 		shell?: TerminalShellBinding;
+		/** How keyboard input is delivered to the foreground program. */
+		programInputMode?: 'key' | 'line';
 		font?: string;
 		/** Load the optional WebGL renderer after the terminal is ready. */
 		webgl?: boolean;
@@ -55,6 +57,7 @@
 		dark = false,
 		playground,
 		shell,
+		programInputMode = 'line',
 		font = "'D2 coding', monospace",
 		webgl = false,
 		onload,
@@ -74,10 +77,11 @@
 		finish = true,
 		input = '',
 		inputCursor = 0,
+		activeInputMode: 'key' | 'line' = 'line',
 		pendingSandboxInput: string[] = [],
 		pendingDebugBreakpoints = new SvelteMap<string, number[]>(),
 		pendingDebugSpecifications = new Map<string, DebugSourceBreakpoint[]>(),
-		pendingSandboxEof = false,
+		sandboxEofRequested = false,
 		sandbox: BoundSandbox,
 		sandboxAcceptingInput = false,
 		tc = 0,
@@ -365,6 +369,7 @@
 		input = '';
 		inputCursor = 0;
 		finish = false;
+		activeInputMode = programInputMode;
 		if (!sandbox || requiresSandboxReset) {
 			sandbox = await currentPlayground.load(language);
 			await sandbox.clear();
@@ -397,24 +402,24 @@
 			}
 			pendingSandboxInput = [];
 		}
-		if (pendingSandboxEof) {
-			sandbox.eof?.();
-			pendingSandboxEof = false;
-		}
+		if (sandboxEofRequested) sandbox.eof?.();
 	}
 
 	function discardPendingSandboxInput() {
 		pendingSandboxInput = [];
-		pendingSandboxEof = false;
+		if (!sandboxAcceptingInput) sandboxEofRequested = false;
 	}
 
 	function submitSandboxEof() {
+		if (sandboxEofRequested) return;
 		if (input.length > 0) submitCurrentInput();
+		sandboxEofRequested = true;
 		if (sandbox && sandboxAcceptingInput) sandbox.eof?.();
-		else pendingSandboxEof = true;
 	}
 
 	function finishSandboxRun() {
+		// A prepare-only pass may still have input and EOF queued for Run.
+		if (sandboxAcceptingInput) sandboxEofRequested = false;
 		sandboxAcceptingInput = false;
 		input = '';
 		inputCursor = 0;
@@ -781,13 +786,28 @@
 		}
 	}
 
+	function sendProgramInput(submittedInput: string) {
+		if (sandbox && sandboxAcceptingInput) sandbox.write?.(submittedInput);
+		else pendingSandboxInput.push(submittedInput);
+	}
+
+	function writeKeyInput(data: string) {
+		const text = data.replace(/\r\n?/g, '\n');
+		// Echo text, including committed IME input and multiline pastes. Escape
+		// sequences are input for the guest, not display commands for xterm.
+		if (/^[\t\n\x20-\x7e\u00a0-\u{10ffff}]+$/u.test(text)) {
+			updateScreen(() =>
+				afterScreenWrite('', (current) => current.write(text.replaceAll('\n', '\r\n')))
+			);
+		}
+		sendProgramInput(text);
+	}
+
 	function submitCurrentInput() {
 		const characters = getInputCharacters(input);
 		moveInputCursor(characters, characters.length);
 		writeScreen('\r\n');
-		const submittedInput = input + '\n';
-		if (sandbox && sandboxAcceptingInput) sandbox.write?.(submittedInput);
-		else pendingSandboxInput.push(submittedInput);
+		sendProgramInput(input + '\n');
 		input = '';
 		inputCursor = 0;
 	}
@@ -806,6 +826,8 @@
 	}
 
 	function writeProgramInput(text: string) {
+		if (sandboxEofRequested) return;
+		if (activeInputMode === 'key') return writeKeyInput(text);
 		applyPastedText(text);
 		if (!text.endsWith('\n') && !text.endsWith('\r')) submitCurrentInput();
 	}
@@ -1273,6 +1295,12 @@
 					}
 					if (finish && executionInputOwners === 0) {
 						if (shell) void sendShellInput(shell, data).catch(reportShellError);
+						return;
+					}
+					if (sandboxEofRequested) return;
+					if (activeInputMode === 'key') {
+						// onKey delivers Ctrl-C and Ctrl-D through the interrupt and EOF paths.
+						if (data && data !== '\x03' && data !== '\x04') writeKeyInput(data);
 						return;
 					}
 					let pendingText = '';

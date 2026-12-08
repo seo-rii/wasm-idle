@@ -45,6 +45,11 @@ breakpoint indefinitely; ordinary Run requests remain time-bounded.
 
 ## Input generations
 
+The demo defaults to **Per key**. Each xterm input event goes directly to the running program,
+including arrow keys and committed text from an IME. Enter sends a newline. Choose **Line editing**
+before Run to edit a draft locally and submit it with Enter. Embedded terminals default to line
+editing and can opt into per-key delivery with `<Terminal {playground} programInputMode="key" />`.
+
 Input submitted while `prepare()` is still running remains queued for the matching `run()` when the
 same language and runtime assets reuse that sandbox. Clearing the screen discards the current draft and pending input while keeping a foreground program connected.
 `stop()`, `destroy()`, runtime

@@ -34,6 +34,7 @@ interface BashFS {
 	readlink(path: string): string;
 	symlink(target: string, path: string): void;
 	getStream(fd: number): Stream | null;
+	lookupPath(path: string): { node: Stream['node'] };
 	isChrdev(mode: number): boolean;
 	read(s: Stream, b: Uint8Array, offset: number, len: number): number;
 	write(s: Stream, b: Uint8Array, offset: number, len: number): number;
@@ -200,6 +201,14 @@ function shellKernel(root: string, commands: readonly string[]) {
 	const exits = new Map<number, number>();
 	let pid = 10000;
 	return {
+		select(read: number[], write: number[], timeoutMs: number) {
+			// Readline polls for typeahead before redisplaying a key. A blocking
+			// read can suspend through JSPI, but this poll must return immediately.
+			if (timeoutMs !== 0 || write.length || read.length !== 1) return null;
+			const fs = shell.FS;
+			if (fs.getStream(read[0])?.node !== fs.lookupPath('/dev/stdin').node) return null;
+			return { read: pendingBytes || eof ? read : [], write: [] };
+		},
 		async spawn(
 			path: string,
 			argv: string[],

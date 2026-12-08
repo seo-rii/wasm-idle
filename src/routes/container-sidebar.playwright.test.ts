@@ -945,6 +945,7 @@ console.log('RESIZED=' + fs.readLineSync(0).trimEnd());`;
 				);
 				if (await page.locator('#lsp-toggle').isChecked())
 					await page.locator('#lsp-toggle').uncheck();
+				await page.getByLabel('Program input mode').selectOption('line');
 				await page.locator('button.action-button--run').first().click();
 				const output = page.locator('[data-testid="terminal-debug-output"]');
 				await expect
@@ -1037,6 +1038,7 @@ it(
 				);
 				if (await page.locator('#lsp-toggle').isChecked())
 					await page.locator('#lsp-toggle').uncheck();
+				await page.getByLabel('Program input mode').selectOption('line');
 				await page.locator('button.action-button--run').first().click();
 				const output = page.locator('[data-testid="terminal-debug-output"]');
 				await expect
