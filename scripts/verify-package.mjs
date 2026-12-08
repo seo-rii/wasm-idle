@@ -335,7 +335,8 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 		],
 		// The pinned container install with managed output batching is 8,605,732 bytes.
 		// The private debugger flow-control update measures 8,608,585 pinned container bytes.
-		budget: { maxBytes: 8608768, maxFiles: 1100, maxPackages: 7 },
+		// Reporting interactive Bash stdin readiness adds 535 bytes to the pinned install.
+		budget: { maxBytes: 8609792, maxFiles: 1100, maxPackages: 7 },
 		absentPackageNames: [
 			'@wasm-idle/terminal',
 			'@wasm-idle/debug',
@@ -392,7 +393,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		packageNames: ['@wasm-idle/terminal', '@wasm-idle/core'],
 		// Early stdin, tab-stop editing and Readline redraws with Svelte 5.58.0 measure 17,714,131 bytes (1,340 files).
 		// Preserving a foreground input draft through output and resize measures 17,724,322 bytes.
-		budget: { maxBytes: 17755136, maxFiles: 1370, maxPackages: 32 },
+		// Per-key input, its public type and documentation bring the pinned install to 17,756,272 bytes.
+		budget: { maxBytes: 17757184, maxFiles: 1370, maxPackages: 32 },
 		absentPackageNames: [
 			'@wasm-idle/debug',
 			'@wasm-idle/lsp',
@@ -535,7 +537,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// SDK 1.6.0 measures 43,579,881 bytes and 3,518 files in the pinned aggregate.
 		// Managed output batching brings the pinned aggregate to 43,927,792 bytes.
 		// Private debugger flow control brings the pinned aggregate to 43,930,645 bytes.
-		budget: { maxBytes: 43931648, maxFiles: 3581, maxPackages: 70 },
+		// Per-key terminal input and Bash readiness bring the pinned install to 43,932,659 bytes.
+		budget: { maxBytes: 43932672, maxFiles: 3581, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
