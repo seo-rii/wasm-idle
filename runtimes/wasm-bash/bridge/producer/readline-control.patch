@@ -1,17 +1,18 @@
 --- a/bashline.c
 +++ b/bashline.c
-@@ -24,6 +24,10 @@
+@@ -24,6 +24,11 @@
  
  #include "bashtypes.h"
  #include "posixstat.h"
 +#include "filecntl.h"
 +#include <errno.h>
 +
++#define WASM_IDLE_CONTROL_REQUEST "/tmp/.wasm-idle-shell-control-request"
 +#define WASM_IDLE_RESIZE_REQUEST "/tmp/.wasm-idle-shell-resize-request"
  
  #if defined (HAVE_UNISTD_H)
  #  include <unistd.h>
-@@ -112,6 +116,8 @@
+@@ -112,6 +117,8 @@
  #else
  extern int tputs PARAMS((const char *string, int nlines, int (*outx)(int)));
  #endif
@@ -20,16 +21,17 @@
  
  /* Forward declarations */
  
-@@ -213,6 +219,8 @@
+@@ -213,6 +220,9 @@
  #endif
  
  static int bash_event_hook PARAMS((void));
++static int wasm_idle_mailbox_control;
 +static int wasm_idle_readline_poll PARAMS((void));
 +static int bash_execute_readline_command PARAMS((char *, int));
  
  #if defined (PROGRAMMABLE_COMPLETION)
  static int find_cmd_start PARAMS((int));
-@@ -635,6 +643,25 @@
+@@ -635,6 +645,27 @@
      posix_readline_initialize (1);
  #endif
  
@@ -49,13 +51,15 @@
 +          function->attributes &= ~att_exported;
 +          array_needs_making = 1;
 +        }
++      wasm_idle_mailbox_control = getenv ("WASM_IDLE_SHELL_CONTROL_MAILBOX") &&
++        strcmp (getenv ("WASM_IDLE_SHELL_CONTROL_MAILBOX"), "1") == 0;
 +      rl_event_hook = wasm_idle_readline_poll;
 +    }
 +
    bash_readline_initialized = 1;
  }
  
-@@ -4419,12 +4446,7 @@
+@@ -4419,12 +4450,7 @@
  )
  {
    int type;
@@ -69,7 +73,7 @@
    Keymap cmd_xmap;
  
    /* First, we need to find the right command to execute.  This is tricky,
-@@ -4444,13 +4466,88 @@
+@@ -4444,13 +4470,88 @@
        return 1;
      }
  
@@ -160,7 +164,7 @@
      rl_crlf ();	/* move to a new line */
  
    v = bind_variable ("READLINE_LINE", rl_line_buffer, 0);
-@@ -4471,9 +4568,19 @@
+@@ -4471,9 +4572,19 @@
    array_needs_making = 1;
  
    save_parser_state (&ps);
@@ -181,7 +185,7 @@
    restore_parser_state (&ps);
  
    v = find_variable ("READLINE_LINE");
-@@ -4496,11 +4603,67 @@
+@@ -4496,11 +4607,113 @@
    /* If we clear the last line of the prompt above, redraw only that last
       line.  If the command returns 124, we redraw unconditionally as in
       previous versions. */
@@ -204,6 +208,40 @@
      rl_forced_update_display ();
  
 +  return r;
++}
++
++/* The host retains the last control record. Inspect its generation before
++   entering the evaluator, which takes WASIX setjmp snapshots. Bash owns the
++   acknowledgement and still validates the session, target and full record. */
++static int
++wasm_idle_request_pending (const char *path, const char *generation_var)
++{
++  char record[64], *end, *applied;
++  unsigned long generation, previous;
++  ssize_t size;
++  int fd;
++
++  fd = open (path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
++  if (fd < 0)
++    return errno != ENOENT;
++  size = read (fd, record, sizeof (record) - 1);
++  close (fd);
++  /* Canonical records start with "version session(32) generation ". Leave
++     unexpected or partial records to the existing Bash validation. */
++  if (size < 37 || record[1] != ' ' || record[34] != ' ' ||
++      record[35] < '0' || record[35] > '9')
++    return 1;
++  record[size] = 0;
++  generation = strtoul (record + 35, &end, 10);
++  if (*end != ' ')
++    return 1;
++  if (generation == 0 || record[0] == '5')
++    return 0;
++  applied = get_string_value (generation_var);
++  if (applied == 0 || *applied < '0' || *applied > '9')
++    return 1;
++  previous = strtoul (applied, &end, 10);
++  return *end != 0 || generation > previous;
 +}
 +
 +/* Called by Readline only when its real input queue has no character ready.
@@ -235,6 +273,18 @@
 +    {
 +      wasm_idle_nested_resize (WASM_IDLE_RESIZE_REQUEST);
 +      return 0;
++    }
++
++  if (wasm_idle_mailbox_control)
++    {
++      int saved_errno = errno;
++      int pending = wasm_idle_request_pending (WASM_IDLE_RESIZE_REQUEST,
++                                               "__wasm_idle_resize_generation") ||
++                    wasm_idle_request_pending (WASM_IDLE_CONTROL_REQUEST,
++                                               "__wasm_idle_control_generation");
++      errno = saved_errno;
++      if (pending == 0)
++        return 0;
 +    }
 +
 +  active = 1;
@@ -274,7 +324,7 @@
  #if defined (ONESHOT)
 --- a/lib/readline/input.c
 +++ b/lib/readline/input.c
-@@ -180,226 +180,250 @@
+@@ -180,226 +180,268 @@
  #if 0
    if (pop_index >= ibuffer_len)
  #else
@@ -302,6 +352,29 @@
    return (0);
  }
  
++#if defined (__wasi__) && defined (HAVE_SELECT)
++#include <poll.h>
++
++/* In the pinned WASIX libc, select clamps a subsecond timeout to 1 ns.
++   poll converts milliseconds directly; round a positive partial millisecond
++   up and keep an explicit zero-time readiness probe nonblocking. */
++static int
++wasm_idle_input_ready (int tty, int usecs)
++{
++  struct pollfd fd = { tty, POLLIN, 0 };
++  int timeout_ms = usecs / 1000 + (usecs % 1000 != 0);
++  int result = poll (&fd, 1, timeout_ms);
++  if (result <= 0)
++    return result;
++  if (fd.revents & POLLNVAL)
++    {
++      errno = EBADF;
++      return -1;
++    }
++  return (fd.revents & (POLLIN | POLLHUP | POLLERR)) != 0;
++}
++#endif
++
  /* If a character is available to be read, then read it and stuff it into
     IBUFFER.  Otherwise, just return.  Returns number of characters read
     (0 if none available) and -1 on error (EIO). */
@@ -312,7 +385,8 @@
    register int tem, result;
    int chars_avail, k;
    char input;
- #if defined(HAVE_SELECT)
+-#if defined(HAVE_SELECT)
++#if defined(HAVE_SELECT) && !defined (__wasi__)
    fd_set readfds, exceptfds;
    struct timeval timeout;
  #endif
@@ -321,19 +395,18 @@
    input = 0;
    tty = fileno (rl_instream);
  
- #if defined (HAVE_SELECT)
+-#if defined (HAVE_SELECT)
++#if defined (HAVE_SELECT) && defined (__wasi__)
++  result = wasm_idle_input_ready (tty, _keyboard_input_timeout);
++#elif defined (HAVE_SELECT)
    FD_ZERO (&readfds);
    FD_ZERO (&exceptfds);
    FD_SET (tty, &readfds);
    FD_SET (tty, &exceptfds);
    USEC_TO_TIMEVAL (_keyboard_input_timeout, timeout);
-+#if defined (__wasi__)
-+  /* WASIX pselect rejects any exception set with ENOSYS before polling.
-+     Only read readiness is needed here; keep the existing bounded timeout. */
-+  result = select (tty + 1, &readfds, (fd_set *)NULL, (fd_set *)NULL, &timeout);
-+#else
    result = select (tty + 1, &readfds, (fd_set *)NULL, &exceptfds, &timeout);
 +#endif
++#if defined (HAVE_SELECT)
    if (result <= 0)
      return 0;	/* Nothing to read. */
  #endif
@@ -447,7 +520,8 @@
  int
  _rl_input_available (void)
  {
- #if defined(HAVE_SELECT)
+-#if defined(HAVE_SELECT)
++#if defined(HAVE_SELECT) && !defined (__wasi__)
    fd_set readfds, exceptfds;
    struct timeval timeout;
  #endif
@@ -461,18 +535,16 @@
  
    tty = fileno (rl_instream);
  
- #if defined (HAVE_SELECT)
+-#if defined (HAVE_SELECT)
++#if defined (HAVE_SELECT) && defined (__wasi__)
++  return (wasm_idle_input_ready (tty, _keyboard_input_timeout) > 0);
++#elif defined (HAVE_SELECT)
    FD_ZERO (&readfds);
    FD_ZERO (&exceptfds);
    FD_SET (tty, &readfds);
    FD_SET (tty, &exceptfds);
    USEC_TO_TIMEVAL (_keyboard_input_timeout, timeout);
-+#if defined (__wasi__)
-+  /* Typeahead, key sequences and search use this second readiness path. */
-+  return (select (tty + 1, &readfds, (fd_set *)NULL, (fd_set *)NULL, &timeout) > 0);
-+#else
    return (select (tty + 1, &readfds, (fd_set *)NULL, &exceptfds, &timeout) > 0);
-+#endif
  #else
  
  #if defined (FIONREAD)
@@ -525,7 +597,7 @@
    int key, t, i;
    char *string;
  
-@@ -447,104 +471,115 @@
+@@ -447,104 +489,115 @@
  
  /* Make C be the next command to be executed. */
  int

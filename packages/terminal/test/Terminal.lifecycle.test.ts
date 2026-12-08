@@ -22,6 +22,9 @@ vi.stubGlobal(
 
 vi.mock('@xterm/xterm', () => ({
 	Terminal: class {
+		cols = 80;
+		rows = 24;
+		buffer = { active: { baseY: 0, cursorY: 0, cursorX: 0, getLine: () => undefined } };
 		options: Record<string, unknown>;
 
 		constructor(options: Record<string, unknown>) {
@@ -45,7 +48,9 @@ vi.mock('@xterm/xterm', () => ({
 		onKey() {}
 		open() {}
 		reset() {}
-		write() {}
+		write(_text: string, callback?: () => void) {
+			callback?.();
+		}
 	}
 }));
 
@@ -103,6 +108,27 @@ afterEach(async () => {
 });
 
 describe('Terminal optional renderer readiness', () => {
+	it('stops startup when disposal discards the pending xterm write callback', async () => {
+		const sandbox = createSandbox();
+		const terminal = await mountTerminal({
+			runtimeAssets: {},
+			load: async () => sandbox
+		});
+		const { Terminal: Xterm } = await import('@xterm/xterm');
+		const queued = deferred<void>();
+		const write = vi.spyOn(Xterm.prototype, 'write').mockImplementationOnce(() => queued.resolve());
+		try {
+			const run = terminal.run('C', 'source');
+			const stopped = expect(run).rejects.toThrow('Terminal has been disposed');
+			await queued.promise;
+			await terminal.destroy();
+			await stopped;
+			expect(sandbox.run).not.toHaveBeenCalled();
+		} finally {
+			write.mockRestore();
+		}
+	});
+
 	it('becomes ready without loading WebGL by default', async () => {
 		vi.mocked(loadWebglPlugin).mockClear();
 		const onload = vi.fn();

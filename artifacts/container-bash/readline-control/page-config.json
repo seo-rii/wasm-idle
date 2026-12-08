@@ -6,6 +6,6 @@
   "containerVersion": "0.3.0",
   "containerSource": "workspace",
   "containerProfile": "virtual-metadata-v1",
-  "manifestSha256": "22762f876fe277c0ef0ea8634e2bfa9696042f38859551faf9b94f4ab0a65e50",
+  "manifestSha256": "c16d74db878fe4eb2ef1cd46b40318033604c58b77b71c8033865b3f9dc53069",
   "baseURL": "https://seo-rii.github.io/wasm-idle/container-app/"
 }

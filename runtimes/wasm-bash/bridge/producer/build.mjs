@@ -15,7 +15,7 @@ const REPOSITORY = path.resolve(HERE, '../../../..');
 const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
 const STARTUP_CWD_LOCK_SHA256 = '6284bd03bb5702c641dbee8ca17afe1848f1b32363dbd28e76029d19f77716c5';
 const READLINE_CONTROL_LOCK_SHA256 =
-	'333809a91155d15ab74e8007edda7ebeca2f1d63f6883fc0fcf4b24b09d52e57';
+	'148b66ea931eb2c72e698f84f0037f6bd264dc9e1128a83062507ea4bcebbf2d';
 const REDIRECT_HOSTS = new Set([
 	'github.com',
 	'codeload.github.com',

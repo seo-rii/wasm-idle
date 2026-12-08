@@ -275,10 +275,10 @@
     },
     {
       "group": "container",
-      "source": "23b7107fa1ac3934d1227cab1ffd445fa13cca1a/artifacts/container-bash/readline-control/distribution.json",
+      "source": "artifacts/container-bash/readline-control/distribution.json",
       "target": "container-app/distribution.json",
       "size": 15958,
-      "sha256": "22762f876fe277c0ef0ea8634e2bfa9696042f38859551faf9b94f4ab0a65e50"
+      "sha256": "c16d74db878fe4eb2ef1cd46b40318033604c58b77b71c8033865b3f9dc53069"
     },
     {
       "group": "container",
@@ -331,10 +331,10 @@
     },
     {
       "group": "container",
-      "source": "23b7107fa1ac3934d1227cab1ffd445fa13cca1a/artifacts/container-bash/readline-control/bash.webc.bin",
-      "target": "container-app/objects/ae7dcc11371244b16273af3f1e11988c9293d1cd86743015f955bb464ad91c91/bash.webc.bin",
-      "size": 1823229,
-      "sha256": "ae7dcc11371244b16273af3f1e11988c9293d1cd86743015f955bb464ad91c91"
+      "source": "artifacts/container-bash/readline-control/bash.webc.bin",
+      "target": "container-app/objects/536594cf23b2cf5564db5fd76e3844e87d883bbb38f86f315f7b42efa126e67c/bash.webc.bin",
+      "size": 1825467,
+      "sha256": "536594cf23b2cf5564db5fd76e3844e87d883bbb38f86f315f7b42efa126e67c"
     },
     {
       "group": "container",
@@ -359,10 +359,10 @@
     },
     {
       "group": "container",
-      "source": "23b7107fa1ac3934d1227cab1ffd445fa13cca1a/artifacts/container-bash/readline-control/page-config.json",
+      "source": "artifacts/container-bash/readline-control/page-config.json",
       "target": "container-app/page-config.json",
       "size": 426,
-      "sha256": "91b5483a16915bd70482d139ead2f6acf2f89b2c6cae15e4696e9823b268e27e"
+      "sha256": "7b37852b4a51b04fe35e527361ade885652aa7723a86dd7caac8e0297aad3290"
     }
   ],
   "groupBaseUrls": {
