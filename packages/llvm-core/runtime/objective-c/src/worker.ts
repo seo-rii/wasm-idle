@@ -1204,7 +1204,7 @@ const handleObjectiveCWorkerMessage = async (event: { data: any }) => {
 	if (load) {
 		try {
 			await loadObjectiveCRuntime(clangAssets, objectivecAssets, log);
-			postMessage({ load: true, jspi: supportsJspi() });
+			postMessage({ load: true, ...(supportsJspi() ? { jspi: true } : {}) });
 		} catch (error: any) {
 			postMessage({ error: error.message });
 		}
