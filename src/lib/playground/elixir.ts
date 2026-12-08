@@ -21,10 +21,14 @@ import {
 import {
 	prepareStdinBuffer,
 	flushBufferedEof,
+	flushPendingMessageStdin,
 	flushQueuedStdin,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
-import { createWasmIdleSharedBuffer } from '$lib/playground/sharedBuffer';
+import {
+	createWasmIdleSharedBuffer,
+	type WasmIdleSharedBuffer
+} from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerProgress } from '$lib/playground/workerProgress';
 import { WASM_ELIXIR_ASSET_RECEIPTS } from '$lib/playground/wasmElixirVersion';
@@ -38,7 +42,11 @@ class Elixir implements Sandbox {
 	language: BeamEvalLanguage;
 	output: any = null;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(1024);
+	private legacyBuffer?: WasmIdleSharedBuffer;
+	private messageStdin = false;
+	get buffer() {
+		return (this.legacyBuffer ??= createWasmIdleSharedBuffer(1024));
+	}
 	pendingInput: string[] = [];
 	begin = 0;
 	elapse = 0;
@@ -342,6 +350,7 @@ class Elixir implements Sandbox {
 						}
 						try {
 							if (event.data?.load) {
+								this.messageStdin = event.data.messageStdin === true;
 								progress?.set?.(1);
 								resolveLoad();
 							}
@@ -403,6 +412,10 @@ class Elixir implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageStdin) {
+			flushPendingMessageStdin(this, this.worker, this.uid);
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -419,7 +432,7 @@ class Elixir implements Sandbox {
 		this.pendingEof = false;
 		this.waitingForInput = false;
 		try {
-			resetBufferedStdin(this.buffer);
+			if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		} catch {
 			// Explicit stdin never consumes the shared terminal buffer.
 		}
@@ -573,7 +586,11 @@ class Elixir implements Sandbox {
 						'results'
 					);
 					const results = hasResults ? event.data.results : undefined;
-					if (buffer && !hasExplicitStdin) {
+					if (
+						buffer &&
+						!hasExplicitStdin &&
+						(!this.messageStdin || event.data.runId === activeUid)
+					) {
 						if (!prepare) {
 							_prog?.report?.({
 								kind: 'ready',
@@ -708,7 +725,9 @@ class Elixir implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: prepareStdinBuffer(this.buffer),
+					...(this.messageStdin
+						? { runId: activeUid }
+						: { buffer: prepareStdinBuffer(this.buffer) }),
 					language: this.language,
 					log,
 					stdin
@@ -749,7 +768,7 @@ class Elixir implements Sandbox {
 		if (this.worker) {
 			this.worker.onmessage = null;
 		}
-		resetBufferedStdin(this.buffer);
+		if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		if (!this.exit || this.hasExecuted || this.activeLoadCleanup || this.activeRunCleanup) {
 			this.terminate();
 		}
@@ -776,7 +795,7 @@ class Elixir implements Sandbox {
 		this.hasExecuted = false;
 		this.exit = true;
 		try {
-			resetBufferedStdin(this.buffer);
+			if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		} catch {
 			// Terminal cleanup is best effort after host state becomes unreachable.
 		}
