@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, type BrowserContext } from 'playwright-core';
 import { createServer } from 'vite';
 import { expect, it } from 'vitest';
+import { installBrowserRuntimeDelivery } from '../../../scripts/browser-runtime-delivery.mjs';
 import { addBrowserTestCookies } from '../../../scripts/browser-test-cookies.mjs';
 import { createCoreSourceAliases } from '../../../scripts/core-source-aliases.mjs';
 import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-lib.mjs';
@@ -493,6 +494,129 @@ object Main:
 			}
 		} finally {
 			await context?.close();
+			await browser.close();
+			await server.close();
+		}
+	}
+);
+
+it(
+	'streams Scala terminal input and EOF on a non-isolated page',
+	{
+		skip: !enabled,
+		meta: { browser: true, requiredBrowser: enabled },
+		timeout: 240_000
+	},
+	async () => {
+		const lock = JSON.parse(
+			await readFile(root + 'runtimes/wasm-scala/assets.lock.json', 'utf8')
+		);
+		const paths = new Set(lock.files.map((entry: { path: string }) => entry.path));
+		const server = await createServer({
+			configFile: false,
+			root,
+			publicDir: 'static',
+			cacheDir: root + '.cache/scala-stdin-vite',
+			optimizeDeps: { noDiscovery: true },
+			resolve: {
+				alias: [
+					{ find: '$lib', replacement: root + 'src/lib' },
+					...createCoreSourceAliases(root)
+				]
+			},
+			plugins: [
+				{
+					name: 'local-verified-scala-assets',
+					configureServer(vite) {
+						vite.middlewares.use(async (req, res, next) => {
+							const path = req.url?.slice('/scala-assets/'.length);
+							if (req.url === '/') {
+								res.setHeader('Content-Type', 'text/html');
+								res.end('<!doctype html><title>Scala stdin</title>');
+							} else if (req.url?.startsWith('/scala-assets/') && paths.has(path)) {
+								res.end(
+									await readFile(root + 'runtimes/wasm-scala/assets/' + path)
+								);
+							} else next();
+						});
+					}
+				}
+			],
+			server: { host: '127.0.0.1', port: 0, watch: null }
+		});
+		await server.listen();
+		const address = server.httpServer!.address();
+		if (!address || typeof address === 'string') throw new Error('Missing Scala fixture port');
+		const base = `http://127.0.0.1:${address.port}/`;
+		const browser = await chromium.launch({
+			executablePath: await resolveChromiumExecutable(
+				process.env.WASM_IDLE_CHROMIUM_EXECUTABLE || ''
+			)
+		});
+		try {
+			const context = await browser.newContext();
+			await addBrowserTestCookies(context, base);
+			const page = await context.newPage();
+			await page.goto(base);
+			expect(await page.evaluate(() => crossOriginIsolated)).toBe(false);
+			await installBrowserRuntimeDelivery(page, base);
+			await page.addScriptTag({
+				type: 'module',
+				content: `
+			import Scala from '/src/lib/playground/scala.ts';
+			import { syncChannelAvailable } from '/src/lib/playground/syncWorkerChannel.ts';
+			window.scalaTerminal = { Scala, syncChannelAvailable };
+		`
+			});
+			await page.waitForFunction(() => (window as any).scalaTerminal?.syncChannelAvailable());
+			const result = await page.evaluate(
+				async ({ base, source }) => {
+					const { Scala } = (window as any).scalaTerminal;
+					const sandbox = new Scala();
+					const chunks = ['한글', '😀\n', 'tail'];
+					const output: string[] = [];
+					sandbox.output = (text: string) => output.push(text);
+					const options = {
+						activePath: 'Main.scala',
+						limits: { compileTimeoutMs: 120_000, runTimeoutMs: 30_000 }
+					};
+					try {
+						await sandbox.load(
+							{ scala: { baseUrl: base + 'scala-assets/' } },
+							'',
+							false,
+							[],
+							options
+						);
+						await sandbox.run(
+							source,
+							false,
+							false,
+							{
+								report(event: { reason?: string }) {
+									if (event.reason !== 'stdin-request') return;
+									const next = chunks.shift();
+									setTimeout(
+										() =>
+											next === undefined
+												? sandbox.eof()
+												: sandbox.write(next),
+										10
+									);
+								}
+							},
+							[],
+							options
+						);
+						return output.join('');
+					} finally {
+						await sandbox.dispose();
+					}
+				},
+				{ base, source: input }
+			);
+			expect(result).toBe('[한글😀]\n[tail]\nEOF\n');
+		} finally {
 			await browser.close();
 			await server.close();
 		}

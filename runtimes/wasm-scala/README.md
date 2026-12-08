@@ -8,9 +8,9 @@ server-side compiler is used. This is Scala.js compatibility, not a browser JVM.
 ## Use
 
 Choose **Scala 3 / Scala.js (experimental)**, use `Main.scala`, and define
-`object Main` with `def main(args: Array[String]): Unit`. Enter any input in
-**Preloaded stdin** before Run. The complete input ends in EOF; interactive
-terminal input is unavailable. Program arguments and multiple relative `.scala`
+`object Main` with `def main(args: Array[String]): Unit`. Programs can read successive lines from the terminal and receive EOF
+on a non-isolated page controlled by the demo service worker. Explicit `options.stdin`
+supplies one complete input ending in EOF. Program arguments and multiple relative `.scala`
 workspace files are supported. Macros, arbitrary Maven dependencies, JVM-only
 libraries, debugging, and a Scala language server are unavailable.
 
@@ -55,7 +55,7 @@ execution, so later runs reinitialize from verified cached bytes. Stop during
 execution preserves any retained compiler; cancelling compilation discards it.
 Every execution has fresh module/global state.
 
-The Scala bridge uses `StringReader` for stdin and UTF-8 `PrintStream`s for
+The Scala bridge uses a chunk-backed `java.io.Reader` for stdin and UTF-8 `PrintStream`s for
 `scala.Console`/Predef stdout and stderr. It preserves blank lines, whitespace,
 Unicode, and initial BOM characters. Direct `System.in/out/err`, `System.exit`,
 and asynchronous work after `main` returns are outside this initial profile.
