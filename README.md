@@ -44,9 +44,8 @@ pnpm dev
 The default demo document at `http://localhost:5173/wasm-idle/` is served without COOP or COEP.
 On JSPI-capable browsers, C, C++, Objective-C, Objective-C++, TinyGo, Python, Hy, Fortran (f2c),
 raw Wasm and the bundled WASI interpreters (including Wren) accept terminal input and EOF.
-The four Clang languages and Python
-can pause, evaluate watches, step and resume. Each input request suspends the Wasm guest until
-its Worker receives a reply. Stop terminates the execution Worker, including a compute-bound guest.
+The C-family trace debuggers and the Python debugger can pause, evaluate watches, step and
+resume. Each input request suspends the Wasm guest until its worker receives a reply. Stop terminates the execution Worker, including a compute-bound guest.
 
 The demo service worker connects synchronous terminal reads to the owning sandbox. This covers
 JavaScript prompt callbacks, native Python file descriptors and static language workers that
@@ -55,7 +54,8 @@ and VB.NET run in a single-threaded Mono worker with live Console input and outp
 service worker carries debugger commands and watch replies for Go, Java, Lua and Ruby.
 Clangd uses single-threaded scheduling and compile flags supplied by the editor. Diagnostics,
 hover and navigation work with workspace headers. Background indexing and compile database
-discovery use the isolated profile.
+discovery use the isolated profile. The Nim, Grain and COBOL language servers also run on the
+ordinary page. The .NET language servers use the same single-threaded profiles as their compilers.
 
 Choose **Open isolated mode** (or visit `/wasm-idle/?isolated=1`) for WASIX Bash, rustc,
 Lean 4 (execution and LSP), Elixir/Erlang on AtomVM, and native LLDB/WAMR. On static hosting
@@ -761,7 +761,8 @@ C# and Visual Basic, and FSharp.Compiler.Service runs with sequential compilatio
 service worker active, programs can print a prompt and read terminal input through `Console.In`
 or `Console.ReadLine()`. SDK callers can also supply `programArgs` and a fixed `stdin` string.
 Hosted applications can set `runtimeAssets.dotnet.moduleUrl` or `PUBLIC_WASM_DOTNET_MODULE_URL`.
-The original threaded AOT bundles are available to isolated SDK callers.
+The Monaco language servers load these single-threaded profiles on ordinary pages. The original
+threaded AOT bundles are available to isolated SDK callers.
 
 ## Browser regression commands
 
