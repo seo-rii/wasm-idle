@@ -10,18 +10,29 @@ import { isStdinEditorReady } from '../../../scripts/stdin-browser-probe-lib.mjs
 
 const enabled = process.env.WASM_IDLE_RUN_JSPI_BROWSER === '1';
 it.each([
-	['RUST', 'main.rs', '4'],
-	['C', 'main.c', '4'],
-	['OBJC', 'main.m', "(@encode(int)[0] == 'i' ? 4 : 0)"],
-	['OBJECTIVECXX', 'main.mm', "static_cast<int>(@encode(int)[0] == 'i' ? 4 : 0)"]
+	{ language: 'C', fileName: 'main.c', initializer: '4', backend: 'LLDB' },
+	{ language: 'RUST', fileName: 'main.rs', initializer: '', backend: 'trace' },
+	{ language: 'C', fileName: 'main.c', initializer: '4', backend: 'trace' },
+	{
+		language: 'OBJC',
+		fileName: 'main.m',
+		initializer: "(@encode(int)[0] == 'i' ? 4 : 0)",
+		backend: 'trace'
+	},
+	{
+		language: 'OBJECTIVECXX',
+		fileName: 'main.mm',
+		initializer: "static_cast<int>(@encode(int)[0] == 'i' ? 4 : 0)",
+		backend: 'trace'
+	}
 ])(
-	'debugs %s at a breakpoint, steps, and reads stdin without isolation',
+	'debugs $language with $backend at a breakpoint, steps, and reads stdin without isolation',
 	{
 		skip: !enabled,
 		timeout: 240_000,
 		meta: { browser: true, requiredBrowser: enabled }
 	},
-	async (language, fileName, initializer) => {
+	async ({ language, fileName, initializer, backend }) => {
 		const server = process.env.WASM_IDLE_BROWSER_URL
 			? { browserUrl: process.env.WASM_IDLE_BROWSER_URL, close: async () => {} }
 			: await startBrowserPreviewServer({
@@ -38,9 +49,10 @@ it.each([
 			await addBrowserTestCookies(context, server.browserUrl);
 			await disableBrowserPrewarm(context);
 			// Exercise the trace fallback when the optional native debugger is unavailable.
-			await context.route('**/wasm-debug-private/runtime-manifest.v2.json', (route) =>
-				route.fulfill({ status: 404, body: '' })
-			);
+			if (backend === 'trace')
+				await context.route('**/wasm-debug-private/runtime-manifest.v2.json', (route) =>
+					route.fulfill({ status: 404, body: '' })
+				);
 			const code = (
 				language === 'RUST'
 					? [
@@ -134,12 +146,13 @@ it.each([
 				);
 			} else {
 				const watch = page.locator('.watch-row input');
-				await watch.fill('value + 1');
+				await watch.fill(backend === 'LLDB' ? 'value' : 'value + 1');
 				await watch.press('Enter');
 				await page.waitForFunction(
-					() =>
+					(expected) =>
 						document.querySelector('.debug-entry--watch .debug-value')?.textContent ===
-						'5'
+						expected,
+					backend === 'LLDB' ? '4' : '5'
 				);
 			}
 			await page.getByRole('button', { name: 'Next Line', exact: true }).click();

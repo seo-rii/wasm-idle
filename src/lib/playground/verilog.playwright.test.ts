@@ -256,7 +256,7 @@ describe.skipIf(!enabled)('real Icarus Verilog compiler and simulator in Chromiu
 			try {
 				await page.goto(server.browserUrl, { waitUntil: 'domcontentloaded' });
 				await page.waitForFunction(isStdinEditorReady, '');
-				await page.waitForFunction(() => crossOriginIsolated);
+				await page.waitForFunction(() => !!navigator.serviceWorker?.controller);
 				expect(requests).toEqual([]);
 				await page.locator('#language-select').selectOption('VERILOG');
 				await page.waitForFunction(isStdinEditorReady, 'VERILOG');

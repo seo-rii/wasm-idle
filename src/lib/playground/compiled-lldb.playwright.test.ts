@@ -25,7 +25,15 @@ int main(void) {
     return 0;
 }`;
 
-const cases = [
+const cases: Array<{
+	language: string;
+	module: string;
+	path: string;
+	entrySymbol?: string;
+	expectedError?: string;
+	source: string;
+	expected: string;
+}> = [
 	...['C', 'CPP'].map((language) => ({
 		language,
 		module: 'clang',

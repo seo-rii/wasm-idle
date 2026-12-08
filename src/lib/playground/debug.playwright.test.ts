@@ -1710,7 +1710,11 @@ describe('native-source browser debugging in Chromium', () => {
 						origin: 'http://localhost:4583',
 						serverMode
 					});
-			const previewServer = await previewServerPromise;
+			const server = await previewServerPromise;
+			// This suite exercises ring queues, shared buffer backpressure, and pthread cleanup.
+			const isolatedUrl = new URL(server.browserUrl);
+			isolatedUrl.searchParams.set('isolated', '1');
+			const previewServer = { ...server, browserUrl: isolatedUrl.href };
 			const browser = await chromium.launch({
 				headless: true,
 				executablePath: await resolveChromiumExecutable(

@@ -1,7 +1,7 @@
 /**
  * Start UI probes in the document controlled by the runtime compression service
- * worker. Preview security headers can enable isolation before that worker takes
- * control, while production Pages reaches isolation through its reload.
+ * worker. The document may already be isolated by a host header. Both profiles
+ * need the service worker to control the asset requests.
  * @param {import('playwright-core').Page} page
  * @param {string} browserUrl
  */
@@ -10,7 +10,6 @@ export async function prepareContainerRuntimePage(page, browserUrl) {
 	await page.locator('#language-select[data-workspace-ready="true"]').waitFor();
 	await page.waitForFunction(
 		() =>
-			crossOriginIsolated &&
 			Boolean(navigator.serviceWorker?.controller) &&
 			Boolean(/** @type {any} */ (window).__wasmIdleDebug?.getEditorValue?.())
 	);
@@ -21,7 +20,6 @@ export async function prepareContainerRuntimePage(page, browserUrl) {
 	await page.locator('#language-select[data-workspace-ready="true"]').waitFor();
 	await page.waitForFunction(
 		() =>
-			crossOriginIsolated &&
 			Boolean(navigator.serviceWorker?.controller) &&
 			Boolean(/** @type {any} */ (window).__wasmIdleDebug?.getEditorValue?.())
 	);

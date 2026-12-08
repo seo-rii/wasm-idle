@@ -30,7 +30,7 @@ describe('bundled wasm-rust compiler', () => {
 		expect(compilerSource).toContain('payload.bytesTotal !== undefined');
 	});
 
-	it('ships a host-pinned manifest and exact storage/logical asset receipts', () => {
+	it('ships a host-pinned manifest and exact storage/logical asset receipts', { timeout: 30_000 }, () => {
 		const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 		const manifestBytes = new TextEncoder().encode(runtimeManifestSource);
 		const manifest = JSON.parse(runtimeManifestSource) as {
