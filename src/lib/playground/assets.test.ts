@@ -234,14 +234,40 @@ describe('runtime asset config resolution', () => {
 			manifestUrl: 'https://example.com/debug-runtime/runtime-manifest.v2.json',
 			manifestReceipt: undefined
 		});
-		expect(resolveDebugRuntimeUrls('/absproxy/5173', 'https://example.com/app')).toEqual({
-			baseUrl: 'https://example.com/absproxy/5173/wasm-debug/',
-			manifestUrl: 'https://example.com/absproxy/5173/wasm-debug/runtime-manifest.v2.json',
-			manifestReceipt: {
-				bytes: 2853,
-				sha256: '78e65afcf84ed709c6d166f4ef55bf34e5e3b10c61155a3484547cb8b27bd3a1'
-			}
-		});
+		vi.stubGlobal('WebAssembly', Object.create(null));
+		try {
+			expect(resolveDebugRuntimeUrls('/absproxy/5173', 'https://example.com/app')).toEqual({
+				baseUrl: 'https://example.com/absproxy/5173/wasm-debug/',
+				manifestUrl:
+					'https://example.com/absproxy/5173/wasm-debug/runtime-manifest.v2.json',
+				manifestReceipt: {
+					bytes: 2853,
+					sha256: '78e65afcf84ed709c6d166f4ef55bf34e5e3b10c61155a3484547cb8b27bd3a1'
+				}
+			});
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('selects the private LLDB manifest and its release receipt in a JSPI browser', async () => {
+		const { PRIVATE_DEBUG_MANIFEST_RECEIPT } = await import('./wasmDebugPrivateVersion');
+		vi.stubGlobal(
+			'WebAssembly',
+			Object.assign(Object.create(WebAssembly), {
+				Suspending: class {},
+				promising: () => {}
+			})
+		);
+		try {
+			expect(resolveDebugRuntimeUrls('/app', 'https://example.com/')).toEqual({
+				baseUrl: 'https://example.com/app/wasm-debug-private/',
+				manifestUrl: 'https://example.com/app/wasm-debug-private/runtime-manifest.v2.json',
+				manifestReceipt: PRIVATE_DEBUG_MANIFEST_RECEIPT
+			});
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it('requires an explicit manifest receipt for custom LLDB/WAMR assets', () => {

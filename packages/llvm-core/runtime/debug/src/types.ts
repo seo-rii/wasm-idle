@@ -182,7 +182,7 @@ export interface RuntimeDebugCapabilities {
 
 export interface RuntimeDebuggerConfig {
 	protocolVersion: 1;
-	transport: 'shared-ring-v1';
+	transport: 'shared-ring-v1' | 'message-port-jspi-v1';
 	lldb: RuntimeLldbAsset;
 	targetRuntime: RuntimeWamrAsset;
 	capabilities: RuntimeDebugCapabilities;
@@ -284,7 +284,29 @@ export interface TargetWorkerInitializeMessage {
 	stdin?: SharedByteQueueDescriptor;
 }
 
+export interface PrivateTargetWorkerInitializeMessage extends Pick<
+	TargetWorkerInitializeMessage,
+	'generation' | 'module' | 'args' | 'env' | 'cwd' | 'workspaceFiles' | 'compiledModule'
+> {
+	type: 'initialize-target-private';
+	rspPort: MessagePort;
+	stdinPort?: MessagePort;
+	assets: Pick<VerifiedDebugAssetBytes, 'js' | 'wasm'>;
+}
+
+export interface PrivateLldbWorkerInitializeMessage extends Pick<
+	LldbWorkerInitializeMessage,
+	'generation' | 'module' | 'sources' | 'compiledModule'
+> {
+	type: 'initialize-lldb-private';
+	dapPort: MessagePort;
+	rspPort: MessagePort;
+	assets: Pick<VerifiedDebugAssetBytes, 'js' | 'wasm'>;
+}
+
 export type DebugWorkerInboundMessage =
+	| PrivateLldbWorkerInitializeMessage
+	| PrivateTargetWorkerInitializeMessage
 	| LldbWorkerInitializeMessage
 	| TargetWorkerInitializeMessage
 	| {

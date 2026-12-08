@@ -65,6 +65,8 @@ import { WASM_TCL_RUNTIME_BUNDLE } from '$lib/playground/wasmTclVersion';
 import { WASM_TINYGO_EXECUTABLE_GRAPH_PROFILE } from '$lib/playground/wasmTinyGoVersion';
 import { WASM_GRAPHQL_RUNNER_RECEIPT } from '$lib/playground/wasmGraphqlVersion';
 import { WASM_OBJECTIVEC_ASSET_RECEIPTS } from '$lib/playground/wasmObjectiveCVersion';
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { PRIVATE_DEBUG_MANIFEST_RECEIPT } from './wasmDebugPrivateVersion';
 import { WASM_DEBUG_RUNTIME_PROFILE } from '$lib/playground/wasmDebugVersion';
 import {
 	RUBY_RUNTIME_BUNDLE,
@@ -1023,7 +1025,10 @@ export function resolveDebugRuntimeUrls(
 	const configuredDebug = typeof options === 'object' ? options?.debug : undefined;
 	const configuredBaseUrl = configuredDebug?.baseUrl;
 	const rootUrl = (typeof options === 'string' ? options : options?.rootUrl) || '';
-	const bundledBaseUrl = resolveFolderRuntimeBaseUrl('wasm-debug', rootUrl, currentUrl);
+	const sharedBaseUrl = resolveFolderRuntimeBaseUrl('wasm-debug', rootUrl, currentUrl);
+	const privateBaseUrl = resolveFolderRuntimeBaseUrl('wasm-debug-private', rootUrl, currentUrl);
+	const bundledBaseUrl =
+		!configuredDebug?.manifestUrl && supportsJspi() ? privateBaseUrl : sharedBaseUrl;
 	const baseUrl = configuredBaseUrl
 		? normalizeBaseUrl(configuredBaseUrl, currentUrl)
 		: bundledBaseUrl;
@@ -1031,12 +1036,17 @@ export function resolveDebugRuntimeUrls(
 	const manifestUrl = configuredManifestUrl
 		? resolveConfiguredUrl(configuredManifestUrl, currentUrl)
 		: new URL('runtime-manifest.v2.json', baseUrl).href;
-	const bundledManifestUrl = new URL('runtime-manifest.v2.json', bundledBaseUrl).href;
+	const bundledReceipt =
+		baseUrl === privateBaseUrl
+			? PRIVATE_DEBUG_MANIFEST_RECEIPT
+			: baseUrl === sharedBaseUrl
+				? WASM_DEBUG_RUNTIME_PROFILE.manifestReceipt
+				: undefined;
 	const explicitManifestSha256 = configuredDebug?.manifestSha256?.trim();
 	const manifestReceipt = explicitManifestSha256
 		? Object.freeze({ sha256: explicitManifestSha256 })
-		: baseUrl === bundledBaseUrl && manifestUrl === bundledManifestUrl
-			? WASM_DEBUG_RUNTIME_PROFILE.manifestReceipt
+		: manifestUrl === new URL('runtime-manifest.v2.json', baseUrl).href
+			? bundledReceipt
 			: undefined;
 	return {
 		baseUrl,
