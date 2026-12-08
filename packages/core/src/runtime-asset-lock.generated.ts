@@ -2665,7 +2665,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-typescript/index.js": {"sha256":"42d63f94e5a4f0d76a4bbb2a8e22f6ce8a4cff505b0ce1799fb9047b8e5dfb50","bytes":3906031,"mediaType":"text/javascript","deliveryPath":"wasm-typescript/index.js.gz"},
 		"wasm-typescript/index.js.gz": {"sha256":"ff59fa5b4522adffaf8a66507af3a68f8dfe18bc2e83c5de9e49ea4711505c4a","bytes":1436005,"encoding":"gzip","mediaType":"text/javascript","uncompressedSha256":"42d63f94e5a4f0d76a4bbb2a8e22f6ce8a4cff505b0ce1799fb9047b8e5dfb50","uncompressedBytes":3906031},
 		"wasm-typescript/javascript.js": {"sha256":"e346faba6b5239645cd6777bab93bbc6bc456932309a7d8f1d74851330dcb705","bytes":172602,"mediaType":"text/javascript"},
-		"wasm-typescript/runtime-build.json": {"sha256":"dfe10da329d0291df77b7743fd0c9975b219c48d5f83485b5a0fc70e764dcae4","bytes":3377,"mediaType":"application/json"},
+		"wasm-typescript/runtime-build.json": {"sha256":"ecb8f51d301999ffb2ab5ac5df220a65351c591dd7cfdecac3c658bcd9da096e","bytes":3377,"mediaType":"application/json"},
 		"wasm-uhmlang/runtime-build.json": {"sha256":"5b78fc425d8e72b1298adc1de8bc3c32885df83e41aece5880d8335975ee2a89","bytes":6986,"mediaType":"application/json"},
 		"wasm-uhmlang/uhmlang.wasm": {"sha256":"f55e8a41f59654818af1d119d32d604165da369ce3aa269282b90fc319ed96dd","bytes":3017206,"mediaType":"application/wasm","deliveryPath":"wasm-uhmlang/uhmlang.wasm.gz"},
 		"wasm-uhmlang/uhmlang.wasm.gz": {"sha256":"8e8347463e847ceed218763a24187512f6693c7da7a8b9e56261c75abf8c80ba","bytes":859526,"encoding":"gzip","mediaType":"application/wasm","uncompressedSha256":"f55e8a41f59654818af1d119d32d604165da369ce3aa269282b90fc319ed96dd","uncompressedBytes":3017206},

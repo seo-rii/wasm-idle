@@ -15,12 +15,12 @@
     },
     "source": {
       "format": "wasm-typescript-source-inputs-v1",
-      "sha256": "9fc39b4d9e66d982584e1ad33572d45b2c308eceaec40640abf1b54b3501e479",
+      "sha256": "50d2dc144d2ad3d4c88d658ed293a3ed291d71e1bb41034e2ed3fab02576c9df",
       "files": [
         {
           "path": "package.json",
-          "bytes": 773,
-          "sha256": "60352b4f1e211203c4ec04ab15d71933b2911dfa60f6392890ecfd893f941dbe"
+          "bytes": 791,
+          "sha256": "1b799b9ff69fa877731dd17316532231824db54431b7702f7f4643e99e03b43f"
         },
         {
           "path": "scripts/build.mjs",
