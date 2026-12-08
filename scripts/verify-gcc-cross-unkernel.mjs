@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
+import { addBrowserTestCookies } from './browser-test-cookies.mjs';
 import { resolveChromiumExecutable } from './rust-browser-probe-lib.mjs';
 
 const args = process.argv.slice(2);
@@ -66,12 +67,11 @@ try {
 	browser = await chromium.launch({
 		executablePath: await resolveChromiumExecutable(process.env.WASM_IDLE_CHROMIUM_EXECUTABLE)
 	});
-	const page = await browser.newPage();
+	const context = await browser.newContext({ serviceWorkers: 'block' });
+	await addBrowserTestCookies(context, origin + base);
+	const page = await context.newPage();
 	await page.goto(origin + base + 'examples/gcc-cross/');
-	assert(
-		await page.evaluate(() => crossOriginIsolated),
-		'The example requires cross-origin isolation'
-	);
+	assert.deepEqual(await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer]), [false, 'undefined']);
 	await page.locator('#manifest').fill(origin + base + 'compiler-fixture/' + manifestName);
 	await page.locator('#sha256').fill(digest(manifestBytes));
 	await page.locator('#language').selectOption('c');

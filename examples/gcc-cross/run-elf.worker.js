@@ -39,7 +39,7 @@ async function run({ program, input, assetsUrl }) {
 
 	const [alpine, qemu] = await Promise.all([
 		loadAsset('alpine.erofs', assetsUrl),
-		loadAsset('qemu-x86_64', assetsUrl)
+		loadAsset('qemu-x86_64-11.0.5', assetsUrl)
 	]);
 	// The pinned image is under 4 MiB. A memory-backed read-only disk also works
 	// on static hosts that don't serve byte ranges.
