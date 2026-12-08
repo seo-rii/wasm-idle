@@ -889,9 +889,6 @@ async function compileObjectiveCObject(
 			? gnuStandard.replace(/^-std=gnu/u, '-std=c')
 			: gnuStandard;
 	if (debug) {
-		if (language === 'objective-c++') {
-			throw new Error('Objective-C++ trace debugging is not supported.');
-		}
 		if (code == null) {
 			throw new Error('Objective-C debug compilation requires the active source text.');
 		}
@@ -899,7 +896,7 @@ async function compileObjectiveCObject(
 			input,
 			code,
 			obj,
-			language: language === 'objective-c' ? 'OBJC' : 'C',
+			language: language === 'objective-c++' ? 'OBJCXX' : language === 'objective-c' ? 'OBJC' : 'C',
 			compileArgs: [standardArg, ...compileArgs],
 			debug: true,
 			transformSource

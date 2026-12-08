@@ -565,8 +565,12 @@ class Clang {
 		const input = normalizeWorkspacePath(options.input || 'main.cc') || 'main.cc';
 		let source = options.code;
 		const obj = options.obj;
-		const language: ClangSourceLanguage =
-			options.language === 'C' ? 'C' : options.language === 'OBJC' ? 'OBJC' : 'CPP';
+		const language: ClangSourceLanguage | 'OBJCXX' =
+			options.language === 'C' || options.language === 'OBJC' || options.language === 'OBJCXX'
+				? options.language
+				: 'CPP';
+		const cpp = language === 'CPP' || language === 'OBJCXX';
+		const objectiveC = language === 'OBJC' || language === 'OBJCXX';
 		const compileArgs = options.compileArgs ?? options.args ?? [];
 		const { languageArg, standardArg } = resolveClangLanguageArgs(language, options);
 		const debugMode = resolveDebugMode(options);
@@ -763,7 +767,7 @@ class Clang {
 			this.debugGlobalMetadata = [];
 			this.debugFunctionMetadata = {};
 			const globalInitialization: string[] = [];
-			const debugLinkage = language === 'CPP' ? 'extern "C" ' : '';
+			const debugLinkage = cpp ? 'extern "C" ' : '';
 			const debugDeclarations = [
 				`${debugLinkage}__attribute__((import_module("env"), import_name("__wasm_idle_debug_enter"))) void __wasm_idle_debug_enter(int functionId, int line);`,
 				`${debugLinkage}__attribute__((import_module("env"), import_name("__wasm_idle_debug_leave"))) void __wasm_idle_debug_leave(int functionId);`,
@@ -774,7 +778,7 @@ class Clang {
 				`${debugLinkage}__attribute__((import_module("env"), import_name("__wasm_idle_debug_line"))) void __wasm_idle_debug_line(int functionId, int line);`
 			];
 			const instrumented =
-				language === 'CPP'
+				cpp
 					? [
 							'#include <cstdio>',
 							'#include <iostream>',
@@ -1345,7 +1349,7 @@ class Clang {
 					currentFunctionId = nextFunctionId++;
 					let functionName = 'anonymous';
 					const objectiveCMethod =
-						language === 'OBJC' && startsInlineFunctionBody
+						objectiveC && startsInlineFunctionBody
 							? normalized.match(/^([-+])\s*\([^)]*\)\s*([A-Za-z_]\w*)/)
 							: null;
 					if (startsInlineFunctionBody) {
@@ -1365,11 +1369,11 @@ class Clang {
 						`${indent}    __wasm_idle_debug_enter(${currentFunctionId}, ${index + 1});`
 					);
 					if (functionName === 'main') {
-						if (language === 'CPP') {
+						if (cpp) {
 							instrumented.push(`${indent}    std::cout.setf(std::ios::unitbuf);`);
 							instrumented.push(`${indent}    std::cerr.setf(std::ios::unitbuf);`);
 						}
-						const nullPointer = language === 'CPP' ? 'nullptr' : 'NULL';
+						const nullPointer = cpp ? 'nullptr' : 'NULL';
 						instrumented.push(
 							`${indent}    setvbuf(stdout, ${nullPointer}, _IONBF, 0);`
 						);
@@ -1510,7 +1514,7 @@ class Clang {
 				}
 			}
 			if (globalInitialization.length) {
-				if (language === 'CPP') {
+				if (cpp) {
 					instrumented.push('struct __wasm_idle_debug_globals_init {');
 					instrumented.push('    __wasm_idle_debug_globals_init() {');
 					instrumented.push(...globalInitialization.map((line) => `        ${line}`));
@@ -1570,7 +1574,7 @@ class Clang {
 			// execute through the browser's native WebAssembly SIMD implementation.
 			...(this.simdCompatibility && !lldbDebug ? clangSimdFrontendArgs() : []),
 			...includeArgs,
-			...(language === 'OBJC' ? ['-I.'] : []),
+			...(objectiveC ? ['-I.'] : []),
 			'-ferror-limit',
 			'19',
 			'-fcolor-diagnostics',
@@ -1580,7 +1584,7 @@ class Clang {
 			standardArg,
 			'-x',
 			languageType,
-			...(language === 'OBJC' ? OBJECTIVE_C_RUNTIME_FLAGS : []),
+			...(objectiveC ? OBJECTIVE_C_RUNTIME_FLAGS : []),
 			...includePch,
 			source,
 			...compileArgs,

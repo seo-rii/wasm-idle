@@ -10,9 +10,9 @@ import { isStdinEditorReady } from '../../../scripts/stdin-browser-probe-lib.mjs
 
 const enabled = process.env.WASM_IDLE_RUN_JSPI_BROWSER === '1';
 it.each([
-	['C', 'main.c'],
-	['OBJC', 'main.m'],
-	['OBJECTIVECXX', 'main.mm']
+	['C', 'main.c', '4'],
+	['OBJC', 'main.m', "(@encode(int)[0] == 'i' ? 4 : 0)"],
+	['OBJECTIVECXX', 'main.mm', "static_cast<int>(@encode(int)[0] == 'i' ? 4 : 0)"]
 ])(
 	'debugs %s at a breakpoint, evaluates a watch, steps, and reads stdin without isolation',
 	{
@@ -20,7 +20,7 @@ it.each([
 		timeout: 240_000,
 		meta: { browser: true, requiredBrowser: enabled }
 	},
-	async (language, fileName) => {
+	async (language, fileName, initializer) => {
 		const server = process.env.WASM_IDLE_BROWSER_URL
 			? { browserUrl: process.env.WASM_IDLE_BROWSER_URL, close: async () => {} }
 			: await startBrowserPreviewServer({
@@ -39,7 +39,7 @@ it.each([
 			const code = [
 				'#include <stdio.h>',
 				'int main(void) {',
-				'    int value = 4;',
+				`    int value = ${initializer};`,
 				'    value += 2;',
 				'    scanf("%d", &value);',
 				'    printf("result=%d\\n", value);',
@@ -77,16 +77,23 @@ it.each([
 						(expected) => {
 							const state = (window as any).__wasmIdleDebug?.getDebugState();
 							return (
-								state?.paused &&
-								(expected === undefined || state.pausedLine === expected)
+								(window as any).__wasmIdleDebug?.getExecutionState()?.status ===
+									'failed' ||
+								(state?.paused &&
+									(expected === undefined || state.pausedLine === expected))
 							);
 						},
 						line,
 						{ timeout: 90_000 }
 					);
+					expect(
+						await page.evaluate(
+							() => (window as any).__wasmIdleDebug?.getDebugState()?.paused
+						)
+					).toBe(true);
 				} catch (cause) {
 					const status = await page.evaluate(() => ({
-						execution: (window as any).__wasmIdleDebug?.getExecutionState(),
+						execution: (window as any).__wasmIdleDebug?.getExecutionState()?.status,
 						debug: (window as any).__wasmIdleDebug?.getDebugState(),
 						output: document
 							.querySelector('[data-testid="terminal-debug-output"]')
