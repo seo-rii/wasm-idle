@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import * as javaOutput from './javaOutput';
+import * as workerOutput from './workerOutput';
 import { test } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import * as javaDebugBridge from '../javaDebugBridge';
@@ -178,10 +178,10 @@ function worker(
 			if (id === '$lib/playground/javaRuntimeErrors') return { prepareJavaExceptionBridge };
 			if (id === '$lib/playground/javaMain')
 				return { selectJavaMainInvocation: () => 'static-args' };
-			if (id === './javaOutput')
+			if (id === './workerOutput')
 				return {
-					createJavaOutput: (emit: (text: string) => void) =>
-						javaOutput.createJavaOutput(emit, { now: options.now })
+					createWorkerOutput: (emit: (text: string) => void) =>
+						workerOutput.createWorkerOutput(emit, { now: options.now })
 				};
 			if (id === './javaStreaming')
 				return {

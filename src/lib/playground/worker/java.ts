@@ -1,5 +1,5 @@
 import { acceptCompiledTeaVmModule, loadStreamingJavaCompiler } from './javaStreaming';
-import { createJavaOutput } from './javaOutput';
+import { createWorkerOutput } from './workerOutput';
 import {
 	createJavaStdinBridge,
 	prepareJavaRuntimeStdinInjection
@@ -38,7 +38,7 @@ let runtimeLoad:
 	| null = null;
 let exceptionDeobfuscator: Uint8Array | WebAssembly.Module | null = null;
 let loadedBaseUrl = '';
-let output: ReturnType<typeof createJavaOutput> | null = null;
+let output: ReturnType<typeof createWorkerOutput> | null = null;
 let compiledCode = '';
 let compiledStdin = '';
 let compiledMainClass = '';
@@ -211,7 +211,7 @@ self.addEventListener('message', async (event) => {
 		if (!compiler || !runtimeLoad || !exceptionDeobfuscator)
 			throw new Error('TeaVM compiler not loaded');
 		output?.close();
-		output = createJavaOutput((text) => self.postMessage({ output: text }));
+		output = createWorkerOutput((text) => self.postMessage({ output: text }));
 		const explicitStdin = hasExplicitStdin === true;
 		const jspi =
 			acceptsCompiledModule && Number.isSafeInteger(event.data.runId) ? getJspi() : undefined;

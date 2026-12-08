@@ -1,12 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { createJavaOutput } from './javaOutput';
+import { createWorkerOutput } from './workerOutput';
 
 afterEach(() => vi.useRealTimers());
 
 it('bounds large newline-free output and batches many short lines', () => {
 	vi.useFakeTimers();
 	const messages: string[] = [];
-	const output = createJavaOutput((text) => messages.push(text), { now: () => 0 });
+	const output = createWorkerOutput((text) => messages.push(text), { now: () => 0 });
 	const text = 'x\n'.repeat(10000) + 'a'.repeat(100000);
 	for (let i = 0; i < text.length; i++) output.write(text.charCodeAt(i));
 	output.close();
@@ -18,7 +18,7 @@ it('bounds large newline-free output and batches many short lines', () => {
 it('publishes first output and explicit flush before synchronous work continues', () => {
 	vi.useFakeTimers();
 	const messages: string[] = [];
-	const output = createJavaOutput((text) => messages.push(text), { now: () => 0 });
+	const output = createWorkerOutput((text) => messages.push(text), { now: () => 0 });
 	output.write(65);
 	expect(messages).toEqual(['A']);
 	output.write(66);
@@ -33,7 +33,7 @@ it('checks elapsed time during writes when the event loop cannot run timers', ()
 	vi.useFakeTimers();
 	let time = 0;
 	const messages: string[] = [];
-	const output = createJavaOutput((text) => messages.push(text), { now: () => time });
+	const output = createWorkerOutput((text) => messages.push(text), { now: () => time });
 	output.write(65);
 	output.write(66);
 	time = 17;
@@ -47,7 +47,7 @@ it('polls pending output deadlines without flushing early or checking the clock 
 	let time = 0;
 	const now = vi.fn(() => time);
 	const messages: string[] = [];
-	const output = createJavaOutput((text) => messages.push(text), { now });
+	const output = createWorkerOutput((text) => messages.push(text), { now });
 	for (const char of 'loop-ready\n') output.write(char.charCodeAt(0));
 	for (time = 1; time < 16; time++) output.flushIfDue();
 	expect(messages).toEqual(['l']);
@@ -63,7 +63,7 @@ it('polls pending output deadlines without flushing early or checking the clock 
 it('retains surrogate pairs across chunk boundaries and drains timers on close', () => {
 	vi.useFakeTimers();
 	const messages: string[] = [];
-	const output = createJavaOutput((text) => messages.push(text), { maxChars: 4, now: () => 0 });
+	const output = createWorkerOutput((text) => messages.push(text), { maxChars: 4, now: () => 0 });
 	const text = '한🙂ab🙂🙂끝';
 	for (let i = 0; i < text.length; i++) output.write(text.charCodeAt(i));
 	output.close();
@@ -74,4 +74,19 @@ it('retains surrogate pairs across chunk boundaries and drains timers on close',
 		encoder.encode(text).length
 	);
 	expect(messages.every((value) => value.length <= 4)).toBe(true);
+});
+
+it('publishes a complete first write and keeps a pending surrogate across timer flushes', () => {
+	vi.useFakeTimers();
+	const messages: string[] = [];
+	const output = createWorkerOutput((text) => messages.push(text), { maxChars: 8, now: () => 0 });
+	output.write('ready?');
+	expect(messages).toEqual(['ready?']);
+	output.write('abc\uD83D');
+	vi.advanceTimersByTime(16);
+	expect(messages).toEqual(['ready?', 'abc']);
+	output.write('\uDE42끝');
+	output.close();
+	expect(messages).toEqual(['ready?', 'abc', '🙂끝']);
+	expect(vi.getTimerCount()).toBe(0);
 });

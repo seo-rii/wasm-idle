@@ -33,7 +33,7 @@ function load(relative, dependencies = {}, globals = {}) {
 const snapshot = load('../src/lib/playground/javaStdin.ts');
 const helpers = load('../src/lib/playground/javaRuntimeStdin.ts', { './javaStdin': snapshot });
 const exceptionHelpers = load('../src/lib/playground/javaRuntimeErrors.ts');
-const outputHelpers = load('../src/lib/playground/worker/javaOutput.ts');
+const outputHelpers = load('../src/lib/playground/worker/workerOutput.ts');
 const { prepareJavaRuntimeStdinInjection: prepare, createJavaStdinBridge: bridge } = helpers;
 const source =
 	'public class Main { public static void main(String[] args) throws Exception { System.out.println(System.in.read()); } }';
@@ -188,7 +188,7 @@ function worker() {
 			if (id === './programInput') return programInput;
 			if (id === './javaJspi') return {};
 			if (id === '../javaStdin') return snapshot;
-			if (id === './javaOutput') return outputHelpers;
+			if (id === './workerOutput') return outputHelpers;
 			if (id === '$lib/playground/javaRuntimeStdin') return helpers;
 			if (id === '$lib/playground/javaRuntimeErrors') return exceptionHelpers;
 			// This host fixture supplies fake class bytes; real-worker tests cover metadata selection.

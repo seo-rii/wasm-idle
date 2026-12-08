@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { gunzipSync } from 'node:zlib';
 import ts from 'typescript';
-import * as javaOutput from './javaOutput';
+import * as workerOutput from './workerOutput';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import * as javaDebugBridge from '../javaDebugBridge';
@@ -129,7 +129,7 @@ async function createRealWorker() {
 			if (id === '../debugMailbox') return debugMailbox;
 			if (id === './javaDebugRuntime') return javaDebugRuntime;
 			if (id === 'blob:local-teavm') return runtimeBridge;
-			if (id === './javaOutput') return javaOutput;
+			if (id === './workerOutput') return workerOutput;
 			if (id === './javaStreaming') return javaStreaming;
 			if (id === '$lib/playground/javaRuntimeErrors') return javaRuntimeErrors;
 			if (id === '$lib/playground/javaMain') return javaMain;

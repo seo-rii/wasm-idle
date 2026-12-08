@@ -1,6 +1,7 @@
 import { readSyncChannel } from '../syncWorkerChannel';
 import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
 import { createModuleAssetFetch } from './moduleAssetCache';
+import { createWorkerOutput } from './workerOutput';
 
 // The runtime loader reads the global fetch at call time; each load installs the cached
 // variant over the fetch this Worker started with.
@@ -65,6 +66,7 @@ type DotnetRuntimeModule = {
 	}>;
 };
 
+let flushRunningOutput: (() => void) | undefined;
 let moduleUrl = '';
 let loadedModuleUrl = '';
 let runtimePromise: Promise<DotnetRuntimeModule> | null = null;
@@ -99,6 +101,7 @@ async function loadRuntime(url: string) {
 		compiler = runtimeModule.createDotnetCompiler({
 			...(runtimeModule.supportsInteractiveConsole ? { singleThreaded: true } : {}),
 			onFatalError(error) {
+				flushRunningOutput?.();
 				postMessage({ error: error.message, fatal: true });
 			}
 		});
@@ -201,33 +204,37 @@ workerSelf.onmessage = async (event: { data: any }) => {
 				label: `Running ${languageLabel(compileLanguage)} program`
 			}
 		});
-		const execution = await runtime.executeBrowserDotnetArtifact(compiledArtifact, {
-			...(runtime.supportsInteractiveConsole ? { singleThreaded: true } : {}),
-			...(stdinChannel
-				? {
-						readStdin() {
-							postMessage({ requestStdin: true });
-							return readSyncChannel(stdinChannel);
+		const output = createWorkerOutput((text) => postMessage({ output: text }));
+		flushRunningOutput = output.flush;
+		try {
+			const execution = await runtime.executeBrowserDotnetArtifact(compiledArtifact, {
+				...(runtime.supportsInteractiveConsole ? { singleThreaded: true } : {}),
+				...(stdinChannel
+					? {
+							readStdin() {
+								output.flush();
+								postMessage({ requestStdin: true });
+								return readSyncChannel(stdinChannel);
+							}
 						}
-					}
-				: {}),
-			args,
-			env: {
-				USER: 'jungol'
-			},
-			stdin,
-			maxOutputBytes,
-			stdout: (output) => {
-				if (output) postMessage({ output });
-			},
-			stderr: (output) => {
-				if (output) postMessage({ output });
+					: {}),
+				args,
+				env: {
+					USER: 'jungol'
+				},
+				stdin,
+				maxOutputBytes,
+				stdout: output.write,
+				stderr: output.write
+			});
+			if (execution.exitCode !== 0) {
+				throw new Error(
+					`${languageLabel(compileLanguage)} program exited with code ${execution.exitCode}`
+				);
 			}
-		});
-		if (execution.exitCode !== 0) {
-			throw new Error(
-				`${languageLabel(compileLanguage)} program exited with code ${execution.exitCode}`
-			);
+		} finally {
+			output.close();
+			flushRunningOutput = undefined;
 		}
 		postMessage({ results: true });
 	} catch (error: any) {
