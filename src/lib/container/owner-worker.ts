@@ -134,11 +134,13 @@ export function serveContainerWorker(options: ContainerWorkerOptions): {
 			// Only the fixed SDK thread entry belongs to the SDK's irrevocable lifetime.
 			// Its late allocations keep hitting the closed constructor after shell exit.
 			const RoutedWorker = function (url: string | URL, options?: WorkerOptions) {
-				const Constructor =
-					new URL(String(url), location.href).href === sdkWorkerURL
-						? sdkScope.Worker
-						: ApplicationWorker;
-				return new Constructor(url, options);
+				if (new URL(String(url), location.href).href !== sdkWorkerURL)
+					return new ApplicationWorker(url, options);
+				// Load both pinned modules before the SDK delivers init. A short-lived
+				// pthread can then retire without cancelling an import inside its handler.
+				return config.sdkThreadEntryUrl
+					? new sdkScope.Worker(config.sdkThreadEntryUrl, { ...options, type: 'module' })
+					: new sdkScope.Worker(url, options);
 			} as unknown as typeof Worker;
 			Object.setPrototypeOf(RoutedWorker, NativeWorker);
 			Object.defineProperty(RoutedWorker, 'prototype', { value: NativeWorker.prototype });

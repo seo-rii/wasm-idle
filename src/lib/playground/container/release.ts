@@ -667,6 +667,7 @@ export async function createWebsiteToolchainConfiguration(applicationRootURL: st
   const config = { ...release.config, manifest, manifestSha256,
     assetURLs: distribution.packages.flatMap(pkg => pkg.assets.map(asset => asset.url)),
     sdkUrl: new URL('./sdk/index.mjs', host).href, sdkWorkerUrl: new URL('./sdk/worker.mjs', host).href,
+    sdkThreadEntryUrl: new URL('wasix-shell-thread-' + release.hostHash + '.mjs', application).href,
     liveWorkerUrl: new URL('./live-worker.mjs', host).href, clangWorkerUrl: new URL('./clang-worker.mjs', host).href,
     commandTimeoutMs: undefined
   };

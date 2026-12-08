@@ -17,7 +17,11 @@ import test from 'node:test';
 import { transform } from 'esbuild';
 import ts from 'typescript';
 import { selectPageContainerSource } from './lib/page-container-source.mjs';
-import { prepareWebsiteAssetDelivery, websiteReleaseModule } from './prepare-page-container.mjs';
+import {
+	prepareWebsiteAssetDelivery,
+	websiteReleaseModule,
+	websiteShellThreadModule
+} from './prepare-page-container.mjs';
 
 const packageTemplate = JSON.parse(
 	await readFile(new URL('../packages/container/package.json', import.meta.url), 'utf8')
@@ -28,6 +32,13 @@ test('generated full and layered releases satisfy the canonical owner configurat
 	const releaseSource = await readFile(releaseURL, 'utf8');
 	const release = JSON.parse(
 		releaseSource.match(/const release = ([\s\S]*?\n\})(?: satisfies [^\n]+)?;/)[1]
+	);
+	assert.equal(
+		await readFile(
+			new URL(`../static/wasix-shell-thread-${release.hostHash}.mjs`, import.meta.url),
+			'utf8'
+		),
+		websiteShellThreadModule(release.hostHash)
 	);
 	const {
 		sysrootLayers = {
@@ -139,6 +150,10 @@ for (const capability of [true, false, undefined]) {
 		assert.equal(
 			config.clangWorkerUrl,
 			new URL(`container-app/host/${hostHash}/clang-worker.mjs`, application).href
+		);
+		assert.equal(
+			config.sdkThreadEntryUrl,
+			new URL(`wasix-shell-thread-${hostHash}.mjs`, application).href
 		);
 		assert.equal(sdk.pinned, true);
 	});

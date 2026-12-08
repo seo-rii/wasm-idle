@@ -77,6 +77,8 @@ export interface BashProfileConfiguration {
 	assetURLs: readonly string[];
 	sdkUrl: string;
 	sdkWorkerUrl: string;
+	/** Optional host module that statically imports the pinned SDK and its pthread worker. */
+	sdkThreadEntryUrl?: string;
 	liveWorkerUrl: string;
 	clangWorkerUrl: string;
 	sdkAsset?: WasixAssetReference;
