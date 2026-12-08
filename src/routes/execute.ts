@@ -50,7 +50,19 @@ export async function executeTerminalRun({
 		signal?.throwIfAborted();
 		await terminal.clear();
 		signal?.throwIfAborted();
-		const prepared = await terminal.prepare(language, code, log, progress, args, options);
+		// A cold TinyGo build loads its Go package graph, compiles, links and optimizes in-browser.
+		const prepareOptions =
+			language === 'TINYGO' && options.limits?.compileTimeoutMs === undefined
+				? { ...options, limits: { ...options.limits, compileTimeoutMs: 300_000 } }
+				: options;
+		const prepared = await terminal.prepare(
+			language,
+			code,
+			log,
+			progress,
+			args,
+			prepareOptions
+		);
 		signal?.throwIfAborted();
 		if (!prepared) return prepared;
 		const result = await terminal.run(language, code, log, progress, args, options);

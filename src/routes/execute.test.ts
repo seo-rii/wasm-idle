@@ -31,6 +31,34 @@ describe('executeTerminalRun', () => {
 		expect(playground.endTerminalExecution).toHaveBeenCalledOnce();
 	});
 
+	it.each([undefined, 9_000])(
+		'uses the TinyGo compile budget only during preparation (%s)',
+		async (compileTimeoutMs) => {
+			const terminal = {
+				clear: vi.fn(async () => {}),
+				prepare: vi.fn(async () => true),
+				run: vi.fn(async () => true)
+			};
+			const options = {
+				limits: {
+					runTimeoutMs: 123,
+					...(compileTimeoutMs === undefined ? {} : { compileTimeoutMs })
+				}
+			};
+			await executeTerminalRun({
+				terminal,
+				playground: playgroundBinding(),
+				language: 'TINYGO',
+				code: '',
+				options
+			});
+			expect(terminal.prepare).toHaveBeenCalledWith('TINYGO', '', true, undefined, [], {
+				limits: { runTimeoutMs: 123, compileTimeoutMs: compileTimeoutMs ?? 300_000 }
+			});
+			expect(terminal.run).toHaveBeenCalledWith('TINYGO', '', true, undefined, [], options);
+		}
+	);
+
 	it('leaves a busy shell intact when it cannot yield the display', async () => {
 		const playground = playgroundBinding();
 		playground.beginTerminalExecution.mockRejectedValue(new Error('Shell is busy'));
