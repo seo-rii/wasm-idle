@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const THIS_DIR = path.dirname(THIS_FILE);
@@ -225,14 +225,19 @@ async function writeCompressedAssetManifest(rootDir, compressed, files) {
 	const assets = entries.map((entry) => entry.assetPath);
 	const sizes = Object.fromEntries(entries.map((entry) => [entry.assetPath, entry.originalSize]));
 	const manifestPath = path.join(rootDir, MANIFEST_FILE_NAME);
-	const temporaryManifestPath = `${manifestPath}.tmp-${process.pid}`;
-	await writeFile(
-		temporaryManifestPath,
-		`${JSON.stringify({ assets, sizes }, null, 2)}\n`,
-		'utf8'
-	);
-	await rename(temporaryManifestPath, manifestPath);
+	await writeAtomic(manifestPath, `${JSON.stringify({ assets, sizes }, null, 2)}\n`);
 	return assets;
+}
+
+/** @param {string} filePath @param {Buffer | string} contents */
+async function writeAtomic(filePath, contents) {
+	const temporaryPath = `${filePath}.tmp-${process.pid}`;
+	try {
+		await writeFile(temporaryPath, contents);
+		await rename(temporaryPath, filePath);
+	} finally {
+		await rm(temporaryPath, { force: true });
+	}
 }
 
 /** @param {{ rootDir?: string }} [options] */
@@ -245,6 +250,12 @@ export async function compressStaticRuntimeAssets({ rootDir = STATIC_DIR } = {})
 	/** @type {CompressedAsset[]} */
 	const compressed = [];
 	const files = await collectFiles(rootDir);
+	// Lean verifies this index at its original URL even when service workers are blocked.
+	// A release build can also receive a gzip-only tree from an earlier compression pass.
+	const leanIndex = path.join(rootDir, 'wasm-lean4', 'lean-init.index.json');
+	if (!files.includes(leanIndex) && files.includes(leanIndex + '.gz')) {
+		await writeAtomic(leanIndex, gunzipSync(await readFile(leanIndex + '.gz')));
+	}
 	for (const filePath of files) {
 		const fileStats = await stat(filePath);
 		if (!isCompressibleFile(rootDir, filePath, fileStats)) continue;
@@ -252,7 +263,7 @@ export async function compressStaticRuntimeAssets({ rootDir = STATIC_DIR } = {})
 	}
 	const manifestAssets = await writeCompressedAssetManifest(rootDir, compressed, files);
 	for (const entry of compressed) {
-		await rm(entry.originalPath);
+		if (entry.originalPath !== leanIndex) await rm(entry.originalPath);
 	}
 	return { compressed, manifestAssets, rootDir };
 }

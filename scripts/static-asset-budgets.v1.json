@@ -204,7 +204,7 @@
 		},
 		"wasm-lean4": {
 			"maxBytes": 164000000,
-			"maxFiles": 16,
+			"maxFiles": 17,
 			"optional": true
 		},
 		"wasm-lfortran": {

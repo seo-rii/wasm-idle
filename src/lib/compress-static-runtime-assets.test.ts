@@ -136,6 +136,23 @@ describe('compressStaticRuntimeAssets', () => {
 		}
 	}, 30_000);
 
+	it('serves the verified Lean library index directly and through its gzip alias', async () => {
+		const rootDir = await makeTempDir();
+		const index = 'wasm-lean4/lean-init.index.json';
+		const source = Buffer.from(JSON.stringify({ path: 'a'.repeat(STATIC_RUNTIME_MIN_COMPRESS_BYTES) }));
+		const indexPath = await writeAsset(rootDir, index, source);
+		const gzip = gzipSync(source, { level: 9 });
+
+		// A build may start with a fresh producer index or only a previously compressed asset.
+		for (const gzipOnly of [false, true]) {
+			if (gzipOnly) await rm(indexPath);
+			const { manifestAssets } = await compressStaticRuntimeAssets({ rootDir });
+			expect(manifestAssets).toEqual([index]);
+			expect(await readFile(indexPath)).toEqual(source);
+			expect(await readFile(indexPath + '.gz')).toEqual(gzip);
+		}
+	});
+
 	it('preserves the initial workspace Worker URL before service worker control', async () => {
 		const rootDir = await makeTempDir();
 		const ownerPath = '_app/immutable/workers/owner.worker-coldStart.js';
