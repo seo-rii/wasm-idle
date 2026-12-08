@@ -8,6 +8,9 @@ import {
 export interface KotlinWasiProgramOptions {
 	bytes: Uint8Array;
 	stdin: Uint8Array;
+	/** Called only when a validated stdin read/poll would block. Null signals EOF. */
+	readStdin?: () => Promise<Uint8Array | null>;
+	onOutput?: (stream: 'stdout' | 'stderr', text: string) => void;
 	maxProgramBytes: number;
 	maxStdinBytes: number;
 	maxOutputBytes: number;
@@ -49,6 +52,8 @@ export async function runKotlinWasiProgram(
 			return memory;
 		},
 		stdin: options.stdin,
+		streaming: !!options.readStdin,
+		...(options.onOutput ? { onOutput: options.onOutput } : {}),
 		maxStdinBytes: options.maxStdinBytes,
 		maxOutputBytes: options.maxOutputBytes
 	});
@@ -96,14 +101,43 @@ export async function runKotlinWasiProgram(
 		if (!exports.some((entry) => entry.name === 'memory' && entry.kind === 'memory')) {
 			throw new Error('Kotlin WASI command must export memory');
 		}
-		const instance = await WebAssembly.instantiate(module, {
-			wasi_snapshot_preview1: { ...console.imports.wasi_snapshot_preview1, random_get }
-		});
+		const imports: WebAssembly.ModuleImports = {
+			...console.imports.wasi_snapshot_preview1,
+			random_get
+		};
+		const jspi = WebAssembly as typeof WebAssembly & {
+			Suspending?: new (
+				fn: (...args: number[]) => number | Promise<number>
+			) => WebAssembly.ImportValue;
+			promising?: (fn: Function) => () => Promise<unknown>;
+		};
+		const readStdin = options.readStdin;
+		if (readStdin) {
+			if (typeof jspi.Suspending !== 'function' || typeof jspi.promising !== 'function')
+				throw new Error('Live Kotlin stdin requires WebAssembly JSPI');
+			for (const name of ['fd_read', 'poll_oneoff'] as const) {
+				const call = console.imports.wasi_snapshot_preview1[name];
+				imports[name] = new jspi.Suspending((...args: Parameters<typeof call>) => {
+					const status = call(...args);
+					if (status !== WASI_CONSOLE_ERRNO.again) return status;
+					return (async () => {
+						let next: number;
+						do {
+							console.supplyStdin(await readStdin());
+							next = call(...args);
+						} while (next === WASI_CONSOLE_ERRNO.again);
+						return next;
+					})();
+				});
+			}
+		}
+		const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: imports });
 		memory = instance.exports.memory as WebAssembly.Memory;
 		const start = instance.exports._start as (...args: unknown[]) => unknown;
 		if (start.length !== 0)
 			throw new Error('Kotlin WASI command _start must have no parameters');
-		if (start() !== undefined)
+		const value = readStdin ? await jspi.promising!(start)() : start();
+		if (value !== undefined)
 			throw new Error('Kotlin WASI command _start must not return a value');
 		exitCode = 0;
 	} catch (cause) {

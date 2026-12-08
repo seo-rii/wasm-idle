@@ -107,7 +107,10 @@ it.skipIf(process.env.WASM_IDLE_RUN_KOTLIN_PROGRAMS !== '1')(
 				};
 			})
 		);
-		const browser = await chromium.launch({ headless: true });
+		const browser = await chromium.launch({
+			headless: true,
+			executablePath: process.env.WASM_IDLE_CHROMIUM_EXECUTABLE
+		});
 		try {
 			const context = await browser.newContext();
 			await context.route('https://kotlin-program-probe.invalid/**', (route) =>
@@ -122,6 +125,9 @@ it.skipIf(process.env.WASM_IDLE_RUN_KOTLIN_PROGRAMS !== '1')(
 			await context.setOffline(true);
 			const requests: string[] = [];
 			context.on('request', (request) => requests.push(request.url()));
+			expect(
+				await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
+			).toEqual([false, 'undefined']);
 			const results = await page.evaluate(
 				async ({ sources, programs }) => {
 					const urls: string[] = [];
@@ -150,12 +156,13 @@ it.skipIf(process.env.WASM_IDLE_RUN_KOTLIN_PROGRAMS !== '1')(
 					document.body.style.cssText =
 						'font:16px system-ui;max-width:1000px;margin:32px auto;color:#172033;background:#f7f8fc';
 					try {
-						for (const { id, stdin, maxOutputBytes } of [
+						for (const { id, stdin, maxOutputBytes, live = false } of [
 							{ id: 'hello-world', stdin: '', maxOutputBytes: 1024 },
 							{ id: 'fibonacci', stdin: '10\n', maxOutputBytes: 1024 },
 							{ id: 'fibonacci', stdin: '20\n', maxOutputBytes: 1024 },
 							{ id: 'hello-world', stdin: '', maxOutputBytes: 0 },
-							{ id: 'hello-world', stdin: '', maxOutputBytes: 1024 }
+							{ id: 'hello-world', stdin: '', maxOutputBytes: 1024 },
+							{ id: 'fibonacci', stdin: '12', maxOutputBytes: 1024, live: true }
 						]) {
 							const artifact = programs.find((entry) => entry.id === id)!;
 							const requestId = `program-${results.length}`;
@@ -163,6 +170,8 @@ it.skipIf(process.env.WASM_IDLE_RUN_KOTLIN_PROGRAMS !== '1')(
 							// The external watchdog begins before engine compilation or instantiation.
 							const worker = new Worker(workerUrl, { type: 'module' });
 							let heartbeats = 0;
+							let stdinRequests = 0;
+							let streamedOutput = '';
 							const heartbeat = setInterval(() => heartbeats++, 1);
 							const start = performance.now();
 							let response: Record<string, unknown>;
@@ -187,6 +196,38 @@ it.skipIf(process.env.WASM_IDLE_RUN_KOTLIN_PROGRAMS !== '1')(
 												data.generation !== generation
 											)
 												return;
+											if (data.stdinRequest) {
+												if (!live) {
+													clearTimeout(timeout);
+													reject(
+														new Error('Unexpected live stdin request')
+													);
+													return;
+												}
+												if (stdinRequests === 0) {
+													worker.postMessage({
+														requestId,
+														generation: generation - 1,
+														stdin: null
+													});
+												}
+												const char = stdin[stdinRequests++];
+												const bytes =
+													char === undefined
+														? null
+														: new TextEncoder().encode(char);
+												const reply = {
+													requestId,
+													generation,
+													stdin: bytes
+												};
+												setTimeout(() => worker.postMessage(reply), 10);
+												return;
+											}
+											if (data.stream) {
+												streamedOutput += data.text;
+												return;
+											}
 											clearTimeout(timeout);
 											resolve(data.result);
 										};
@@ -200,7 +241,9 @@ it.skipIf(process.env.WASM_IDLE_RUN_KOTLIN_PROGRAMS !== '1')(
 												requestId,
 												generation,
 												bytes,
-												stdin: new TextEncoder().encode(stdin),
+												...(live
+													? {}
+													: { stdin: new TextEncoder().encode(stdin) }),
 												maxOutputBytes
 											},
 											[bytes]
@@ -216,6 +259,8 @@ it.skipIf(process.env.WASM_IDLE_RUN_KOTLIN_PROGRAMS !== '1')(
 								stdin,
 								maxOutputBytes,
 								...response,
+								stdinRequests,
+								streamedOutput,
 								heartbeats,
 								elapsedMs: performance.now() - start
 							});
@@ -299,8 +344,18 @@ it.skipIf(process.env.WASM_IDLE_RUN_KOTLIN_PROGRAMS !== '1')(
 					stderr: '',
 					exitCode: 0,
 					outputLimitExceeded: false
+				},
+				{
+					id: 'fibonacci',
+					stdin: '12',
+					status: 'completed',
+					stdout: '144\n',
+					stderr: '',
+					exitCode: 0,
+					outputLimitExceeded: false
 				}
 			]);
+			expect(results.at(-1)).toMatchObject({ stdinRequests: 3, streamedOutput: '144\n' });
 			expect(results.every((entry) => Number(entry.heartbeats) > 0)).toBe(true);
 			expect(requests).toEqual([]);
 			if (process.env.KOTLIN_BASELINE_SCREENSHOT) {
@@ -371,5 +426,5 @@ it.skipIf(process.env.WASM_IDLE_RUN_KOTLIN_PROGRAMS !== '1')(
 			await browser.close();
 		}
 	},
-	60_000
+	120_000
 );

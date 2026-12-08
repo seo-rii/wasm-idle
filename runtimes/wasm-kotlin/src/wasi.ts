@@ -25,6 +25,7 @@ export const WASI_CONSOLE_ABI = Object.freeze({
 
 export const WASI_CONSOLE_ERRNO = Object.freeze({
 	success: 0,
+	again: 6,
 	badf: 8,
 	fault: 21,
 	fbig: 22,
@@ -38,8 +39,10 @@ type WasiCall = (first: number, second: number, third: number, fourth: number) =
 export interface KotlinWasiConsoleOptions {
 	/** Use imported memory when imports can execute in the module's start function. */
 	memory: () => WebAssembly.Memory;
-	/** A complete input snapshot. EOF follows its last byte; streaming is unsupported. */
+	/** Initial stdin bytes. Without streaming, EOF follows the last byte. */
 	stdin: Uint8Array;
+	streaming?: boolean;
+	onOutput?: (stream: 'stdout' | 'stderr', text: string) => void;
 	maxStdinBytes: number;
 	/** Combined accepted stdout/stderr bytes, before UTF-8 decoding. */
 	maxOutputBytes: number;
@@ -62,6 +65,8 @@ export interface KotlinWasiConsole {
 			readonly poll_oneoff: WasiCall;
 		};
 	};
+	/** Deliver a chunk after a live read would block, or seal stdin with null. */
+	supplyStdin(chunk: Uint8Array | null): void;
 	/** Flush each decoder once and close the console. Later imports return BADF. */
 	finish(): KotlinWasiConsoleOutput;
 }
@@ -157,7 +162,9 @@ export function createKotlinWasiConsole(options: KotlinWasiConsoleOptions): Kotl
 	if (!(options.stdin instanceof Uint8Array)) throw new TypeError('stdin must be a Uint8Array');
 	if (options.stdin.byteLength > maxStdinBytes)
 		throw new RangeError('stdin exceeds maxStdinBytes');
-	const input = new Uint8Array(options.stdin);
+	let input = new Uint8Array(options.stdin);
+	let inputBytes = input.byteLength;
+	let eof = !options.streaming;
 	const streams = [
 		{ decoder: new TextDecoder('utf-8', { ignoreBOM: true }), chunks: [] as string[] },
 		{ decoder: new TextDecoder('utf-8', { ignoreBOM: true }), chunks: [] as string[] }
@@ -188,6 +195,8 @@ export function createKotlinWasiConsole(options: KotlinWasiConsoleOptions): Kotl
 		) {
 			return WASI_CONSOLE_ERRNO.inval;
 		}
+		if (result.bytes && !eof && inputPosition === input.byteLength)
+			return WASI_CONSOLE_ERRNO.again;
 		const target = new Uint8Array(buffer);
 		let read = 0;
 		for (const vector of result.vectors) {
@@ -220,7 +229,10 @@ export function createKotlinWasiConsole(options: KotlinWasiConsoleOptions): Kotl
 					stream: true
 				}
 			);
-			if (chunk) stream.chunks.push(chunk);
+			if (chunk) {
+				stream.chunks.push(chunk);
+				options.onOutput?.(fd === 1 ? 'stdout' : 'stderr', chunk);
+			}
 		}
 		outputBytes += result.bytes;
 		view.setUint32(result.resultPointer, result.bytes, true);
@@ -279,6 +291,7 @@ export function createKotlinWasiConsole(options: KotlinWasiConsoleOptions): Kotl
 				: writable
 					? maxOutputBytes - outputBytes
 					: 0;
+			if (readable && !available && !eof) continue;
 			const error =
 				readable || writable
 					? writable && available === 0
@@ -293,8 +306,9 @@ export function createKotlinWasiConsole(options: KotlinWasiConsoleOptions): Kotl
 				flags: readable && available === 0 ? WASI_CONSOLE_ABI.hangup : 0
 			});
 		}
+		if (events.length === 0) return WASI_CONSOLE_ERRNO.again;
 		// Zero standard padding too. Canary tests require the entire 32-byte allocation.
-		new Uint8Array(buffer, outputPointer, outputLength).fill(0);
+		new Uint8Array(buffer, outputPointer, events.length * WASI_CONSOLE_ABI.eventBytes).fill(0);
 		for (const [index, event] of events.entries()) {
 			const offset = outputPointer + index * WASI_CONSOLE_ABI.eventBytes;
 			view.setBigUint64(offset, event.userdata, true);
@@ -311,11 +325,28 @@ export function createKotlinWasiConsole(options: KotlinWasiConsoleOptions): Kotl
 		imports: Object.freeze({
 			wasi_snapshot_preview1: Object.freeze({ fd_read, fd_write, poll_oneoff })
 		}),
+		supplyStdin(chunk: Uint8Array | null) {
+			if (finished || eof || inputPosition !== input.length)
+				throw new Error('Kotlin console is not waiting for stdin');
+			if (chunk === null) {
+				eof = true;
+				return;
+			}
+			if (!(chunk instanceof Uint8Array)) throw new TypeError('stdin must be a Uint8Array');
+			if (chunk.byteLength > maxStdinBytes - inputBytes)
+				throw new RangeError('stdin exceeds maxStdinBytes');
+			inputBytes += chunk.byteLength;
+			input = new Uint8Array(chunk);
+			inputPosition = 0;
+		},
 		finish() {
 			if (!finished) {
 				for (const stream of streams) {
 					const trailing = stream.decoder.decode();
-					if (trailing) stream.chunks.push(trailing);
+					if (trailing) {
+						stream.chunks.push(trailing);
+						options.onOutput?.(stream === streams[0] ? 'stdout' : 'stderr', trailing);
+					}
 				}
 				finished = Object.freeze({
 					stdout: streams[0].chunks.join(''),

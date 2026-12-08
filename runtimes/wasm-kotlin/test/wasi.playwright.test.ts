@@ -25,7 +25,10 @@ it.skipIf(process.env.WASM_IDLE_RUN_KOTLIN_WASI_ABI !== '1')(
 		const adapterSource = ts.transpileModule(source, {
 			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 }
 		}).outputText;
-		const browser = await chromium.launch({ headless: true });
+		const browser = await chromium.launch({
+			headless: true,
+			executablePath: process.env.WASM_IDLE_CHROMIUM_EXECUTABLE
+		});
 		try {
 			const context = await browser.newContext();
 			// Give the module Worker a normal origin without contacting a server.

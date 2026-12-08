@@ -34,7 +34,7 @@ permission sets must remain separate.
   diagnostic count/byte overflows. This is data validation, not FIR entry
   discovery, a compiler bridge, or a success-artifact verifier.
 - `src/wasi.ts` implements only `fd_read`, `fd_write`, and `poll_oneoff` against
-  standard Preview 1 layouts: subscription 48 bytes and event 32 bytes, alignment 8. It provides prebuffered stdin plus EOF, non-consuming readiness, separate
+  standard Preview 1 layouts: subscription 48 bytes and event 32 bytes, alignment 8. It provides bounded stdin with EOF, non-consuming readiness, separate
   incremental stdout/stderr UTF-8 decoding, aggregate output-byte limits, and
   bounds/iovec/count/overflow checks before side effects. It supplies no generic
   success stubs or filesystem/network access.
@@ -45,7 +45,14 @@ permission sets must remain separate.
   and instance state. This function does not interpret Kotlin source.
 - `src/program.worker.ts` accepts one request with a request ID/generation,
   program and stdin ceilings of 8 MiB each, and a Worker-owned output ceiling of
-  1 MiB. Output-limit failures and guest exceptions are distinct from completion.
+  1 MiB. Omitting `stdin` selects the JSPI command path. A validated `fd_read`
+  or stdin-only `poll_oneoff` can suspend until the worker receives input.
+  The worker posts `{requestId, generation, stdinRequest: true}`. Reply with
+  `{requestId, generation, stdin: Uint8Array | null}` for that request, using
+  `null` for EOF. Decoded output arrives during the run in
+  `{requestId, generation, stream, text}` messages and in the final result.
+  Passing a complete `Uint8Array` preserves the prebuffered API on engines
+  without JSPI. Both paths enforce the same cumulative input and output limits.
 
 The command runner checks zero parameters before calling `_start` and rejects an
 observed return value afterward. This is not full declared WasmGC type validation;
@@ -57,7 +64,7 @@ and instantiation, then terminate the Worker on timeout or cancellation.
 The console exposes a memory getter so the host can provide imported memory
 before instantiation if the module start function calls imports. With exported
 memory, callers must not assume start imports can wait until instantiation ends.
-Shared memory and streaming stdin are unsupported. `finish()` flushes decoding
+The console accepts single-threaded guest memory. `finish()` flushes decoding
 once and closes the console. Validation/output-limit failures preserve input,
 output streams, and guest result counters.
 
@@ -117,16 +124,17 @@ KOTLIN_BASELINE_DIR=/absolute/path/to/wasm-llvm/out/kotlin-browser-baseline/my-r
 ```
 
 Node 24.1.0 needs the explicit exnref flag to inspect these Kotlin 2.5 artifacts.
-The executed Chromium 153.0.8010.12 browser uses default flags. The test verifies
+The recorded Chromium 149.0.7827.55 runs use JSPI with the default engine flags. The test verifies
 source/program hashes against the build receipt and runs sequential fresh Workers:
 
-| Program                         | stdin  | Actual stdout   | Status       |
-| ------------------------------- | ------ | --------------- | ------------ |
-| Hello World                     | empty  | `Hello World\n` | completed    |
-| Fibonacci                       | `10\n` | `55\n`          | completed    |
-| Fibonacci                       | `20\n` | `6765\n`        | completed    |
-| Hello World, zero output budget | empty  | empty           | output-limit |
-| Hello World after failure       | empty  | `Hello World\n` | completed    |
+| Program                         | stdin                 | Actual stdout   | Status       |
+| ------------------------------- | --------------------- | --------------- | ------------ |
+| Hello World                     | empty                 | `Hello World\n` | completed    |
+| Fibonacci                       | `10\n`                | `55\n`          | completed    |
+| Fibonacci                       | `20\n`                | `6765\n`        | completed    |
+| Hello World, zero output budget | empty                 | empty           | output-limit |
+| Hello World after failure       | empty                 | `Hello World\n` | completed    |
+| Fibonacci, JSPI                 | delayed `1`, `2`, EOF | `144\n`         | completed    |
 
 Networking is disabled for execution; the recorded request count is zero. The
 main-thread heartbeat continues during Worker execution. The console fixture's
@@ -137,7 +145,7 @@ matches the complete Preview 1 structure.
 [`evidence/chromium-kotlin-programs.json`](evidence/chromium-kotlin-programs.json)
 records execution with the official unpatched bootstrap stdlib. The separate
 [`evidence/chromium-kotlin-patched-stdlib.json`](evidence/chromium-kotlin-patched-stdlib.json)
-records all five scenarios with the complete target stdlib built from the selected
+records all six scenarios with the complete target stdlib built from the selected
 Kotlin source pin and ABI patch. Its KLIB is 4,111,645 bytes; its source commit,
 patch, recipe, KLIB and producer receipt identities are recorded and the copied
 library payload is verified before the browser test. The compiler remains the
