@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
-/** Share the WASI input adapter with verified standalone workers served as single scripts. */
+/** Bundle the stdin adapter into a verified standalone worker. @param {string} source */
 export async function withStaticWasiStdin(source, byteImports = false) {
 	const name = byteImports ? 'createStaticByteStdin' : 'createStaticWasiStdin';
 	const { outputFiles } = await build({

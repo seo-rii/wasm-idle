@@ -288,7 +288,7 @@ describe.skipIf(!enabled)('real Coq browser kernel', () => {
 			page.setDefaultTimeout(90000);
 			try {
 				await page.goto(server.browserUrl, { waitUntil: 'domcontentloaded' });
-				await page.waitForFunction(isStdinEditorReady);
+				await page.waitForFunction(isStdinEditorReady, '');
 				expect(
 					await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
 				).toEqual([false, 'undefined']);
