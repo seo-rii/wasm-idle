@@ -142,6 +142,46 @@ export async function getCobolLanguageServer(
 				),
 			end: () => stdin.end()
 		});
+		const write = writer.write.bind(writer);
+		let earlyDocuments: Array<Parameters<typeof write>[0]> | undefined;
+		writer.write = (message) => {
+			const request = message as typeof message & {
+				method?: string;
+				params?: {
+					rootUri?: string | null;
+					rootPath?: string | null;
+					workspaceFolders?: readonly unknown[];
+				};
+			};
+			if (request.method === 'initialize') earlyDocuments = [];
+			if (earlyDocuments && request.method === 'initialized') {
+				// SuperBOL ignores document notifications until its handshake finishes.
+				// Submit these writes together in order before any new document messages.
+				const pending = earlyDocuments;
+				earlyDocuments = undefined;
+				return Promise.all([message, ...pending].map(write)).then(() => {});
+			}
+			if (earlyDocuments && request.method?.startsWith('textDocument/')) {
+				earlyDocuments.push(message);
+				return Promise.resolve();
+			}
+			// Monaco sends a null root. SuperBOL resolves newly opened documents
+			// through the project rooted on the worker's mounted workspace.
+			if (
+				request.method === 'initialize' &&
+				request.params &&
+				request.params.rootUri == null &&
+				!request.params.rootPath &&
+				!request.params.workspaceFolders?.length
+			) {
+				const initialized = {
+					...request,
+					params: { ...request.params, rootUri: 'file:///workspace' }
+				};
+				return write(initialized);
+			}
+			return write(message);
+		};
 		status.ready();
 		return { transport: { reader, writer }, dispose };
 	} catch (error) {
