@@ -12,10 +12,11 @@ function transpile(source) {
 	assert.equal(result.diagnostics.length, 0);
 	return result.outputText;
 }
-function load(relative, dependencies = {}) {
+function load(relative, dependencies = {}, globals = {}) {
 	const exports = {};
 	vm.runInNewContext(transpile(readFileSync(new URL(relative, import.meta.url), 'utf8')), {
 		exports,
+		...globals,
 		performance,
 		setTimeout,
 		clearTimeout,
@@ -149,6 +150,19 @@ function worker() {
 	let handler;
 	const originalWindow = {},
 		originalBridge = {};
+	const jspi = { getJspi: () => undefined };
+	const programInput = load(
+		'../src/lib/playground/worker/programInput.ts',
+		{
+			'../stdinBuffer': {
+				waitForBufferedStdin: (_, notify) => {
+					notify();
+					return queue.shift() ?? null;
+				}
+			}
+		},
+		{ postMessage: (message) => messages.push(message) }
+	);
 	const context = {
 		exports: {},
 		TextDecoder,
@@ -170,6 +184,10 @@ function worker() {
 			}
 		},
 		require(id) {
+			if (id === '@wasm-idle/llvm-core/clang/jspi') return jspi;
+			if (id === './programInput') return programInput;
+			if (id === './javaJspi') return {};
+			if (id === '../javaStdin') return snapshot;
 			if (id === './javaOutput') return outputHelpers;
 			if (id === '$lib/playground/javaRuntimeStdin') return helpers;
 			if (id === '$lib/playground/javaRuntimeErrors') return exceptionHelpers;
@@ -182,13 +200,6 @@ function worker() {
 						mainClass: 'Main',
 						sourcePath: 'Main.java'
 					})
-				};
-			if (id === '$lib/playground/stdinBuffer')
-				return {
-					waitForBufferedStdin: (_, notify) => {
-						notify();
-						return queue.shift() ?? null;
-					}
 				};
 			if (id.endsWith('/assets')) return { handleWorkerAssetMessage: () => false };
 			if (id === './javaStreaming') return {};

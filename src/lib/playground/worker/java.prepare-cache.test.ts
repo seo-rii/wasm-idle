@@ -1,5 +1,6 @@
 // @vitest-environment node
 
+import { javaWorkerHostModules } from '../../test-fixtures/javaWorkerHostModules';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -169,6 +170,7 @@ function worker(
 			}
 		},
 		require: (id: string) => {
+			if (Object.hasOwn(javaWorkerHostModules, id)) return javaWorkerHostModules[id];
 			if (id === '../javaDebugBridge') return javaDebugBridge;
 			if (id === '../javaDebugSource') return javaDebugSource;
 			if (id === '../debugMailbox') return debugMailbox;

@@ -1,5 +1,6 @@
 // @vitest-environment node
 
+import { javaWorkerHostModules } from '../../test-fixtures/javaWorkerHostModules';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { gunzipSync } from 'node:zlib';
@@ -122,6 +123,7 @@ async function createRealWorker() {
 			postMessage: (message: WorkerMessage) => messages.push(structuredClone(message))
 		},
 		require(id: string) {
+			if (Object.hasOwn(javaWorkerHostModules, id)) return javaWorkerHostModules[id];
 			if (id === '../javaDebugBridge') return javaDebugBridge;
 			if (id === '../javaDebugSource') return javaDebugSource;
 			if (id === '../debugMailbox') return debugMailbox;
