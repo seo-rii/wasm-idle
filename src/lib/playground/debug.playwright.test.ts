@@ -248,7 +248,7 @@ int main() {
 		expectedTitle: 'C · LLDB / WAMR',
 		language: 'C',
 		programArgs: [],
-		keyboardStdin: { nextLine: 11 },
+		keyboardStdin: { nextLine: 11, inputMode: 'line' },
 		source: `#include <stdio.h>
 #include <__struct_iovec.h>
 extern unsigned short __wasi_fd_read(unsigned int, const struct iovec *, size_t, size_t *);
@@ -2252,6 +2252,12 @@ describe('native-source browser debugging in Chromium', () => {
 						const debugButton = page.locator('button.action-button--debug');
 						await debugButton.waitFor({ state: 'visible' });
 						expect(await debugButton.isEnabled()).toBe(true);
+						if ('keyboardStdin' in testCase && 'inputMode' in testCase.keyboardStdin) {
+							// This fixture checks a complete submitted line in a single WASI readv.
+							await page
+								.getByLabel('Program input mode')
+								.selectOption(testCase.keyboardStdin.inputMode);
+						}
 						await ownerTransportProbe;
 						const workerMetricsBeforeStart =
 							'expectedNoDebugWorkers' in testCase
