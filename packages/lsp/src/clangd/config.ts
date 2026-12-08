@@ -98,7 +98,8 @@ export const createClangdCompileFlags = (
 };
 
 export const createClangdConfiguration = (
-	options: ClangdCompileProfile & { resourceDir?: string; simd?: boolean } = {}
+	options: ClangdCompileProfile & { resourceDir?: string; simd?: boolean } = {},
+	commandPaths: readonly string[] = []
 ) => {
 	const extensions: Record<ClangdSourceLanguage, string[]> = {
 		C: ['c'],
@@ -107,11 +108,17 @@ export const createClangdConfiguration = (
 		OBJCXX: ['mm']
 	};
 	extensions[options.sourceLanguage ?? 'CPP'].push('h');
+	// Explicit compilation database commands already include the managed defaults.
+	// Paths in a project .clangd file use workspace-relative LLVM regular expressions.
+	const pathExcludes = commandPaths.map((path) =>
+		path.slice(CLANGD_WORKSPACE_PATH.length + 1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+	);
 	return (['C', 'CPP', 'OBJC', 'OBJCXX'] as const)
 		.map((language) =>
 			JSON.stringify({
 				If: {
-					PathMatch: `.*\\.(${extensions[language].join('|')})`
+					PathMatch: `.*\\.(${extensions[language].join('|')})`,
+					...(pathExcludes.length ? { PathExclude: pathExcludes } : {})
 				},
 				CompileFlags: { Add: createClangdCompileFlags(language, options) }
 			})

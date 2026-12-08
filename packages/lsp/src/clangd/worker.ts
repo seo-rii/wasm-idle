@@ -18,6 +18,7 @@ import {
 	CLANGD_CPP_FILE_PATH,
 	CLANGD_WORKSPACE_PATH,
 	createClangdConfiguration,
+	createClangdCompileFlags,
 	normalizeClangdBaseUrl
 } from './config.js';
 import {
@@ -27,6 +28,8 @@ import {
 	singleThreadClangdSource,
 	usePrivateClangdMemory
 } from './single-thread.js';
+import { ClangdWorkspaceIndex, clangdFileLanguage } from './workspace-index.js';
+import { readClangdCompileCommands } from './compilation-database.js';
 import { ClangdStdinQueue } from './stdin-queue.js';
 import { JsonStream } from '@wasm-idle/llvm-core/core/json-stream';
 import type { ClangdWorkerInboundMessage } from './protocol.js';
@@ -78,6 +81,7 @@ const stdin = () => stdinQueue.read();
 const stdinReady = () => stdinQueue.ready();
 
 let writer: BrowserMessageWriterInstance | null = null;
+let workspaceIndex: ClangdWorkspaceIndex | undefined;
 let clangdRuntime: any = null;
 let workspaceFiles = new ClangdWorkspaceFileRegistry();
 
@@ -85,8 +89,18 @@ const stdout = (charCode: number) => {
 	const json = jsonStream.insert(charCode);
 	if (!json || !writer) return;
 	const message = JSON.parse(json);
+	if (workspaceIndex?.hidesNotification(message)) return;
 	debugLog('stdout', describeMessage(message));
 	writer.write(message);
+};
+
+const queueMessage = (data: unknown) => {
+	const body = JSON.stringify(data).replace(/[\u007F-\uFFFF]/g, (character) => {
+		return '\\u' + character.codePointAt(0)?.toString(16).padStart(4, '0');
+	});
+	const bodyByteLength = textEncoder.encode(body).byteLength;
+	stdinQueue.push(textEncoder.encode(`Content-Length: ${bodyByteLength}\r\n\r\n${body}`));
+	debugLog('stdin queued bytes', bodyByteLength);
 };
 
 const stderr = (charCode: number) => {
@@ -273,9 +287,29 @@ self.addEventListener('message', async (event: MessageEvent<ClangdWorkerInboundM
 		if (simd) installClangSimdHeaders(clangdRuntime.FS, '/usr');
 		syncWorkspaceFile(CLANGD_CPP_FILE_PATH);
 		for (const file of workspace.files ?? []) syncWorkspaceFile(file.path, file.content);
+		const profile = { ...event.data.compileProfile, resourceDir, simd };
+		const commands = readClangdCompileCommands(workspace.files ?? []);
+		for (const [path, command] of commands) {
+			const language =
+				clangdFileLanguage(path, profile.sourceLanguage) ?? profile.sourceLanguage;
+			const [driver, ...args] = command.compilationCommand;
+			command.compilationCommand = [
+				driver,
+				...createClangdCompileFlags(language, {
+					...profile,
+					compileArgs: [...(profile.compileArgs ?? []), ...args]
+				})
+			];
+		}
+		if (privateMemory || commands.size)
+			workspaceIndex = new ClangdWorkspaceIndex(
+				privateMemory ? (workspace.files ?? []) : [],
+				Object.fromEntries(commands),
+				profile.sourceLanguage
+			);
 		clangdRuntime.FS.writeFile(
 			`${CLANGD_WORKSPACE_PATH}/.clangd`,
-			createClangdConfiguration({ ...event.data.compileProfile, resourceDir, simd }) +
+			createClangdConfiguration(profile, [...commands.keys()]) +
 				// With --sync clangd would index the entire C++ standard library
 				// inline before publishing the first diagnostics. Headers included
 				// by the translation unit remain available to its AST and completion.
@@ -331,12 +365,8 @@ self.addEventListener('message', async (event: MessageEvent<ClangdWorkerInboundM
 				return;
 			}
 			debugLog('stdin message', describeMessage(data));
-			const body = JSON.stringify(data).replace(/[\u007F-\uFFFF]/g, (character) => {
-				return '\\u' + character.codePointAt(0)?.toString(16).padStart(4, '0');
-			});
-			const bodyByteLength = textEncoder.encode(body).byteLength;
-			stdinQueue.push(textEncoder.encode(`Content-Length: ${bodyByteLength}\r\n\r\n${body}`));
-			debugLog('stdin queued bytes', bodyByteLength);
+			if (workspaceIndex) workspaceIndex.forward(data as { method?: string }, queueMessage);
+			else queueMessage(data);
 		});
 		self.postMessage({
 			type: 'ready',

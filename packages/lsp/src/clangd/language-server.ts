@@ -27,7 +27,7 @@ export interface ClangdLanguageServerOptions extends EditorLanguageServerRuntime
 	currentUrl?: string;
 	onStatus?: (status: ClangdStatus) => void;
 	compileProfile?: ClangdCompileProfile;
-	/** Workspace-relative text files available to includes when the server starts. */
+	/** Workspace-relative sources, headers, and compile_commands.json files available at startup. */
 	workspaceFiles?: readonly ClangdWorkspaceFile[];
 	objectiveC?: {
 		baseUrl: string;

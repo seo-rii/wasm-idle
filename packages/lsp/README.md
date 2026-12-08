@@ -41,9 +41,12 @@ In particular:
   under `wasm-java-lsp/`. The Java execution runtime has a separate asset configuration.
 - The pinned LLVM 22 clangd runs on ordinary Wasm memory in non-isolated contexts. It runs
   requests on the worker thread, suspends on JSON-RPC input with JSPI when available, and
-  uses its embedded Asyncify fallback on older engines. The isolated profile also supports
-  background indexing, whole-standard-library indexing, and filesystem compilation databases. Both profiles use workspace
-  headers and the editor's per-language compile flags.
+  uses its embedded Asyncify fallback on older engines. Both profiles accept workspace
+  `compile_commands.json` files with `arguments` or a shell-quoted `command`. Use paths
+  relative to the compilation directory or absolute paths under `/workspace`. Explicit
+  commands override the editor's per-language defaults. On the first project-wide navigation
+  or symbol request, single-threaded clangd parses unopened C-family files into its native
+  index. The isolated profile also supports background and whole-standard-library indexing.
 
 Clangd and Python deliberately have no document-relative fallback. Supply their individual asset
 configuration or one explicit deployment root before creating the provider:
