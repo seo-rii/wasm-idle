@@ -1,1 +1,1 @@
-export const WASM_OCTAVE_ASSET_VERSION = 'f8b68fa341bdf14f';
+export const WASM_OCTAVE_ASSET_VERSION = '228d1e533c1e32e8';

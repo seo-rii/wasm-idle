@@ -62,6 +62,8 @@ with an Asyncify build available on browsers without JSPI.
 
 GoAWK reads a new line while its interpreter runs and writes output before EOF. The bundled
 WebR uses its native R console for `readline()`, `scan()` and `readLines(stdin())`.
+In GNU Octave, `input('Value: ', 's')` returns as soon as you press Enter.
+Octave’s `fgetl(stdin)` checks one byte past the newline, so a final line needs another byte or terminal EOF (Ctrl+D).
 Coq requests command input directly from the document and evaluates it with the original
 jsCoq kernel after EOF. The demo service worker connects synchronous terminal reads to the owning sandbox. This covers
 JavaScript prompt callbacks, native Python file descriptors and static language workers that
