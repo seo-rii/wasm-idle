@@ -28,7 +28,7 @@ import {
 	RUBY_RUNTIME_WASM_STORAGE_PATH
 } from '@wasm-idle/core';
 // Collection precedes the browser build that creates the SDK output.
-import { WASM_LEAN4_PROFILE } from '../../packages/lsp/src/bundledLean4Runtime';
+import { WASM_LEAN4_PROFILE } from '../../packages/llvm-core/runtime/lean4/src/profile';
 import { WASM_RUST_EXECUTABLE_GRAPH_PROFILE } from '$lib/playground/wasmRustVersion';
 import { JAVA_LANGUAGE_SERVER_ASSETS } from '../../packages/lsp/src/java/assets';
 
