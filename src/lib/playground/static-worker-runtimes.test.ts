@@ -1958,6 +1958,18 @@ describe('static worker backed language sandboxes', () => {
 		}
 	);
 
+	it.each([false, true])(
+		'reports Nim terminal mode on ordinary pages with JSPI available=%s',
+		(available) => {
+			const features = Object.create(WebAssembly, {
+				Suspending: { value: available ? class {} : undefined },
+				promising: { value: available ? (fn: Function) => fn : undefined }
+			});
+			vi.stubGlobal('WebAssembly', features);
+			expect(new Nim().stdinMode).toBe(available ? 'streaming' : 'prebuffered');
+		}
+	);
+
 	it('reports streaming GoAWK stdin and prebuffered stdin for legacy runtimes on ordinary pages', () => {
 		expect(new Julia().stdinMode).toBe('prebuffered');
 		expect(new Awk().stdinMode).toBe('streaming');
@@ -1967,7 +1979,6 @@ describe('static worker backed language sandboxes', () => {
 		expect(new Gleam().stdinMode).toBe('prebuffered');
 		expect(new J().stdinMode).toBe('prebuffered');
 		expect(new Janet().stdinMode).toBe('prebuffered');
-		expect(new Nim().stdinMode).toBe('prebuffered');
 		expect(new Pascal().stdinMode).toBe('prebuffered');
 		expect(new Perl().stdinMode).toBe('prebuffered');
 		expect(new Prolog().stdinMode).toBe('prebuffered');
