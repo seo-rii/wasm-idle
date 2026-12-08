@@ -104,6 +104,9 @@ describe('compiler-worker runtime asset validation', () => {
 		);
 
 		expect(args).toContain('--emit=link');
+		expect(buildRustcArguments({ code: 'fn main() {}' }, manifest, true)).toContain(
+			'-Clink-arg=--threads=1'
+		);
 		expect(args).toContain('/work/main.wasm');
 		expect(args).not.toContain('-Csave-temps');
 		expect(args).not.toContain('--emit=obj');

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import * as runtimePacks from '../src/runtime-asset-store.js';
 import { compileRust } from '../src/compiler.js';
 import {
 	clearVerifiedRuntimeExecutableModuleUrls,
@@ -20,6 +21,8 @@ class TransferCapturingWorker extends FakeWorker {
 }
 
 afterEach(() => {
+	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
 	clearVerifiedRuntimeExecutableModuleUrls();
 });
 
@@ -46,7 +49,11 @@ function configureGraph() {
 }
 
 describe('rustc module service compiler integration', () => {
-	it('activates the private service from the canonical deployed rustc receipt', async () => {
+	it('activates the threaded compiler module service when JSPI is unavailable', async () => {
+		vi.stubGlobal(
+			'WebAssembly',
+			Object.create(WebAssembly, { promising: { value: undefined } })
+		);
 		configureGraph();
 		const worker = new TransferCapturingWorker((_message, currentWorker) => {
 			currentWorker.emitMessage({ type: 'error', message: 'expected test stop' });
@@ -69,7 +76,11 @@ describe('rustc module service compiler integration', () => {
 		expect(worker.lastTransfer).toEqual([posted.rustcModulePort]);
 	});
 
-	it('forwards a host-owned private channel and closes it after compiler failure', async () => {
+	it('forwards a host-owned private channel to the threaded compiler and closes it after failure', async () => {
+		vi.stubGlobal(
+			'WebAssembly',
+			Object.create(WebAssembly, { promising: { value: undefined } })
+		);
 		configureGraph();
 		const manifest = loadDeployedManifest();
 		const channel = new MessageChannel();
@@ -98,6 +109,60 @@ describe('rustc module service compiler integration', () => {
 		expect(worker.lastTransfer).toEqual([channel.port2]);
 		expect(close).toHaveBeenCalledTimes(1);
 		expect(worker.terminated).toBe(true);
+	});
+
+	it('uses the private receipt and transfers the retained compiler with owned sysroot files', async () => {
+		vi.stubGlobal('SharedArrayBuffer', undefined);
+		vi.stubGlobal(
+			'WebAssembly',
+			Object.create(WebAssembly, {
+				promising: { value: Function },
+				Suspending: { value: Function }
+			})
+		);
+		configureGraph();
+		const manifest = loadDeployedManifest();
+		const rustcModule = await WebAssembly.compile(
+			new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
+		);
+		const archive = new TextEncoder().encode('!<arch>\n');
+		vi.spyOn(runtimePacks, 'loadRuntimePackEntries').mockResolvedValue([
+			{ runtimePath: '/lib.rlib', bytes: archive }
+		]);
+		const channel = new MessageChannel();
+		channel.port1.onmessage = (event) => {
+			expect(event.data.type).toBe('lookup');
+			channel.port1.postMessage({ type: 'module', module: rustcModule });
+		};
+		const close = vi.fn(() => {
+			channel.port1.close();
+			channel.port2.close();
+		});
+		const createRustcModuleService = vi.fn(() => ({ port: channel.port2, close }));
+		const worker = new TransferCapturingWorker((_message, currentWorker) =>
+			currentWorker.emitMessage({ type: 'error', message: 'expected test stop' })
+		);
+		const result = await compileRust(
+			{ code: 'fn main() {}' },
+			{
+				loadManifest: async () => manifest,
+				createWorker: () => worker,
+				createRustcModuleService
+			}
+		);
+		expect(result.stderr).toBe('expected test stop');
+		expect(createRustcModuleService).toHaveBeenCalledWith(
+			manifest.assetReceipts['wasm-rust/runtime/rustc/rustc-private.wasm.gz']
+		);
+		expect(worker.lastRequest).toMatchObject({
+			type: 'compile-private',
+			rustcModule: expect.any(WebAssembly.Module),
+			sysroot: [{ runtimePath: '/lib.rlib', buffer: expect.any(ArrayBuffer) }]
+		});
+		expect(worker.lastRequest).not.toHaveProperty('sharedBitcodeBuffer');
+		expect(worker.lastTransfer).toHaveLength(1);
+		expect(worker.lastTransfer![0]).not.toBe(archive.buffer);
+		expect(close).toHaveBeenCalledOnce();
 	});
 
 	it('does not request a host module channel for an unverified executable topology', async () => {

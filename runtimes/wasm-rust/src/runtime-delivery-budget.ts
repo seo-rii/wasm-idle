@@ -8,7 +8,6 @@ export type {
 	RuntimeAssetDeliveryBudgetSnapshot
 } from './types.js';
 
-const RUNTIME_ASSET_DELIVERY_BUDGET_SCHEMA_VERSION = 1;
 const RUNTIME_ASSET_DELIVERY_BUDGET_MAGIC = 0x5741534d49444c45n;
 const RUNTIME_ASSET_DELIVERY_BUDGET_STATE_BYTES = 40;
 const RUNTIME_ASSET_DELIVERY_BUDGET_MAGIC_INDEX = 0;
@@ -62,25 +61,58 @@ function deliveredStateNumber(value: bigint): number {
 	return Number(value);
 }
 
-function sharedArrayBufferByteLength(value: unknown): number | undefined {
-	if (!sharedArrayBufferByteLengthGetter) return undefined;
+function budgetBufferByteLength(value: unknown, version: number): number | undefined {
+	const getter =
+		version === 1
+			? sharedArrayBufferByteLengthGetter
+			: Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')?.get;
+	if (!getter) return undefined;
 	try {
-		return sharedArrayBufferByteLengthGetter.call(value) as number;
+		return getter.call(value) as number;
 	} catch {
 		return undefined;
 	}
 }
 
-export function createRuntimeAssetDeliveryBudget(
-	maxBytes: number
+export function createRuntimeAssetDeliveryBudget(maxBytes: number) {
+	return initializeBudget(maxBytes, 1);
+}
+
+export function createLocalRuntimeAssetDeliveryBudget(maxBytes: number) {
+	return initializeBudget(maxBytes, 2);
+}
+
+function initializeBudget(
+	maxBytes: number,
+	schemaVersion: 1
+): Extract<RuntimeAssetDeliveryBudgetDescriptor, { schemaVersion: 1 }>;
+function initializeBudget(
+	maxBytes: number,
+	schemaVersion: 2
+): Extract<RuntimeAssetDeliveryBudgetDescriptor, { schemaVersion: 2 }>;
+function initializeBudget(
+	maxBytes: number,
+	schemaVersion: 1 | 2
 ): RuntimeAssetDeliveryBudgetDescriptor {
 	if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
 		throw new Error('wasm-rust runtime delivery budget has invalid maxBytes');
 	}
-	if (typeof SharedArrayBuffer !== 'function') {
+	if (schemaVersion === 1 && typeof SharedArrayBuffer !== 'function') {
 		throw new Error('wasm-rust runtime delivery budget requires SharedArrayBuffer');
 	}
-	const buffer = new SharedArrayBuffer(RUNTIME_ASSET_DELIVERY_BUDGET_STATE_BYTES);
+	const descriptor: RuntimeAssetDeliveryBudgetDescriptor =
+		schemaVersion === 1
+			? {
+					schemaVersion,
+					maxBytes,
+					state: new SharedArrayBuffer(RUNTIME_ASSET_DELIVERY_BUDGET_STATE_BYTES)
+				}
+			: {
+					schemaVersion,
+					maxBytes,
+					state: new ArrayBuffer(RUNTIME_ASSET_DELIVERY_BUDGET_STATE_BYTES)
+				};
+	const buffer = descriptor.state;
 	const state = new BigInt64Array(buffer);
 	Atomics.store(
 		state,
@@ -88,11 +120,7 @@ export function createRuntimeAssetDeliveryBudget(
 		RUNTIME_ASSET_DELIVERY_BUDGET_MAGIC
 	);
 	Atomics.store(state, RUNTIME_ASSET_DELIVERY_BUDGET_MAX_INDEX, BigInt(maxBytes));
-	return Object.freeze({
-		schemaVersion: RUNTIME_ASSET_DELIVERY_BUDGET_SCHEMA_VERSION,
-		maxBytes,
-		state: buffer
-	});
+	return Object.freeze(descriptor);
 }
 
 export function snapshotRuntimeAssetDeliveryBudget(
@@ -127,18 +155,19 @@ export function snapshotRuntimeAssetDeliveryBudget(
 	const maxBytes = candidate.maxBytes;
 	const sharedState = candidate.state;
 	if (
-		schemaVersion !== RUNTIME_ASSET_DELIVERY_BUDGET_SCHEMA_VERSION ||
+		(schemaVersion !== 1 && schemaVersion !== 2) ||
 		!Number.isSafeInteger(maxBytes) ||
 		maxBytes! <= 0 ||
-		sharedArrayBufferByteLength(sharedState) !== RUNTIME_ASSET_DELIVERY_BUDGET_STATE_BYTES
+		budgetBufferByteLength(sharedState, schemaVersion) !==
+			RUNTIME_ASSET_DELIVERY_BUDGET_STATE_BYTES
 	) {
 		throw invalidRuntimeAssetDeliveryBudget();
 	}
-	const descriptor = Object.freeze({
-		schemaVersion: RUNTIME_ASSET_DELIVERY_BUDGET_SCHEMA_VERSION,
-		maxBytes: maxBytes!,
-		state: sharedState as SharedArrayBuffer
-	});
+	const descriptor: RuntimeAssetDeliveryBudgetDescriptor = Object.freeze(
+		schemaVersion === 1
+			? { schemaVersion, maxBytes: maxBytes!, state: sharedState as SharedArrayBuffer }
+			: { schemaVersion, maxBytes: maxBytes!, state: sharedState as ArrayBuffer }
+	);
 	const state = readRuntimeAssetDeliveryBudgetState(descriptor);
 	safeStateNumber(Atomics.load(state, RUNTIME_ASSET_DELIVERY_BUDGET_EXPECTED_INDEX));
 	deliveredStateNumber(Atomics.load(state, RUNTIME_ASSET_DELIVERY_BUDGET_DELIVERED_INDEX));

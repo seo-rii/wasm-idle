@@ -35,6 +35,7 @@ import {
 
 describe('runtime manifest edge cases', () => {
 	afterEach(() => {
+		vi.unstubAllGlobals();
 		clearRegisteredRuntimeAssetReceipts();
 		clearVerifiedRuntimeExecutableModuleUrls();
 	});
@@ -57,36 +58,52 @@ describe('runtime manifest edge cases', () => {
 		return { ...source, assetReceipts };
 	};
 
-	it('derives the exact cold delivery baseline for every pinned target closure', async () => {
-		const manifestBytes = await readFile(
-			new URL('../../../static/wasm-rust/runtime/runtime-manifest.v3.json', import.meta.url)
-		);
-		const manifest = normalizeRuntimeManifest(
-			parseRuntimeManifest(JSON.parse(new TextDecoder().decode(manifestBytes)))
-		);
+	it.each([false, true])(
+		'derives the exact pinned target baselines when JSPI is %s',
+		async (jspi) => {
+			vi.stubGlobal(
+				'WebAssembly',
+				Object.create(WebAssembly, {
+					Suspending: { value: jspi ? Function : undefined },
+					promising: { value: jspi ? Function : undefined }
+				})
+			);
+			const manifestBytes = await readFile(
+				new URL(
+					'../../../static/wasm-rust/runtime/runtime-manifest.v3.json',
+					import.meta.url
+				)
+			);
+			const manifest = normalizeRuntimeManifest(
+				parseRuntimeManifest(JSON.parse(new TextDecoder().decode(manifestBytes)))
+			);
 
-		expect(
-			resolveRuntimeAssetDeliveryExpectedBytes(
-				manifest,
-				manifestBytes.byteLength,
-				'wasm32-wasip1'
-			)
-		).toBe(150_648_938);
-		expect(
-			resolveRuntimeAssetDeliveryExpectedBytes(
-				manifest,
-				manifestBytes.byteLength,
-				'wasm32-wasip2'
-			)
-		).toBe(178_479_712);
-		expect(
-			resolveRuntimeAssetDeliveryExpectedBytes(
-				manifest,
-				manifestBytes.byteLength,
-				'wasm32-wasip3'
-			)
-		).toBe(179_123_525);
-	});
+			const compilerBytes = jspi ? 69_442_217 : 75_367_614;
+			const baseBytes = manifestBytes.byteLength + compilerBytes;
+
+			expect(
+				resolveRuntimeAssetDeliveryExpectedBytes(
+					manifest,
+					manifestBytes.byteLength,
+					'wasm32-wasip1'
+				)
+			).toBe(baseBytes + 75_275_139);
+			expect(
+				resolveRuntimeAssetDeliveryExpectedBytes(
+					manifest,
+					manifestBytes.byteLength,
+					'wasm32-wasip2'
+				)
+			).toBe(baseBytes + 103_105_913);
+			expect(
+				resolveRuntimeAssetDeliveryExpectedBytes(
+					manifest,
+					manifestBytes.byteLength,
+					'wasm32-wasip3'
+				)
+			).toBe(baseBytes + 103_749_726);
+		}
+	);
 
 	it('requires an exact receipt graph for every manifest-referenced binary asset', () => {
 		const source = createIntegratedManifestWithReceipts();

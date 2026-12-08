@@ -135,6 +135,11 @@ describe('wasm-rust compiler edge cases', () => {
 	it.each(['undefined', 'replacement'] as const)(
 		'keeps the initial delivery-budget snapshot when the request changes to %s during manifest loading',
 		async (mutation) => {
+			// The threaded worker receives a shared descriptor; private compilation meters its own realm.
+			vi.stubGlobal(
+				'WebAssembly',
+				Object.create(WebAssembly, { promising: { value: undefined } })
+			);
 			const manifestSource = JSON.parse(
 				await readFile(
 					new URL(

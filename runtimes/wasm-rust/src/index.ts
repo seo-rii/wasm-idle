@@ -69,6 +69,7 @@ export type {
 export { createBrowserRustCompileRequestIdentity, resolveBrowserRustDebugMode };
 export { configureVerifiedRuntimeExecutableModuleUrls };
 export { clearBrowserRustExecutionCache };
+export { createLocalRuntimeAssetDeliveryBudget } from './runtime-delivery-budget.js';
 export type {
 	RuntimeAssetPersistentCache,
 	RuntimeAssetPersistentCacheIdentity

@@ -45,11 +45,11 @@ function releaseLock(state: Int32Array, index: number) {
 }
 
 export class SharedWorkspaceStore {
-	private readonly buffer: SharedArrayBuffer;
+	private readonly buffer: ArrayBufferLike;
 	private readonly header: Int32Array;
 	private readonly encoder = new TextEncoder();
 
-	constructor(buffer: SharedArrayBuffer) {
+	constructor(buffer: ArrayBufferLike) {
 		if (buffer.byteLength <= DATA_OFFSET + MIN_FILE_CAPACITY) {
 			throw new Error(
 				`shared rustc workspace is too small: ${buffer.byteLength} bytes; expected more than ${DATA_OFFSET + MIN_FILE_CAPACITY}`

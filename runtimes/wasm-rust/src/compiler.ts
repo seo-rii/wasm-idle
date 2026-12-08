@@ -14,27 +14,35 @@ import {
 	type PreloadBrowserRustRuntimeOptions
 } from './compiler-preload.js';
 import { loadBundledRuntimeContext } from './compiler-runtime.js';
-import { createRustcModuleService } from './rustc-module-service.js';
+import { compileOwnedRustcModule } from './rustc-module.js';
+import { loadRuntimePackEntries } from './runtime-asset-store.js';
+import { createRustcModuleService, obtainRustcThroughPort } from './rustc-module-service.js';
 import { createRuntimeAssetCacheService } from './runtime-asset-cache-service.js';
 import { withRuntimeAssetPersistentCache } from './runtime-asset-cache.js';
-import { isRegisteredRuntimeAssetCacheIdentity } from './runtime-asset.js';
+import { isRegisteredRuntimeAssetCacheIdentity, fetchRuntimeAssetBytes } from './runtime-asset.js';
 import { createModuleWorker } from './module-worker.js';
 import { classifyRetryableFailureKind } from './retryable-failure-kind.js';
 import {
 	getVerifiedRuntimeExecutableGraphConfiguration,
 	isIntegratedCompilerOutput,
 	loadRuntimeManifest,
+	selectRustcWasm,
+	supportsCooperativeRustc,
 	registerRuntimeManifestAssetReceipts,
 	type WasmRustRuntimeProfile
 } from './runtime-manifest.js';
-import { readMirroredBitcode } from './rustc-runtime.js';
+import { readMirroredBitcode, validateRuntimeAssetBytes } from './rustc-runtime.js';
 import { readWorkerFailure, WORKER_STATUS_BUFFER_BYTES } from './worker-status.js';
 import {
 	assertRuntimeAssetDeliveryBudgetAvailable,
 	readRuntimeAssetDeliveryBudget,
 	snapshotRuntimeAssetDeliveryBudget
 } from './runtime-delivery-budget.js';
-import type { CompileWorkerMessage, CompileWorkerRequest } from './worker-protocol.js';
+import type {
+	CompileWorkerMessage,
+	CompileWorkerRequest,
+	PrivateCompileWorkerRequest
+} from './worker-protocol.js';
 import type {
 	BrowserRustArtifact,
 	BrowserRustCheckRequest,
@@ -149,7 +157,7 @@ async function runRustCompiler(
 	const workerLimits = resolveBrowserRustWorkerLimits(request.workerLimits);
 	if (
 		(!dependencies.createWorker && typeof Worker === 'undefined') ||
-		typeof SharedArrayBuffer === 'undefined' ||
+		(typeof SharedArrayBuffer === 'undefined' && !supportsCooperativeRustc()) ||
 		typeof Atomics === 'undefined'
 	) {
 		return makeFailure(
@@ -283,6 +291,17 @@ async function runRustCompiler(
 					}
 				}
 			);
+		const rustcPath = selectRustcWasm(manifest.compiler);
+		const privateCompiler =
+			supportsCooperativeRustc() && rustcPath === manifest.compiler.privateRustcWasm;
+		if (
+			!privateCompiler &&
+			(typeof SharedArrayBuffer !== 'function' || deliveryBudget?.schemaVersion === 2)
+		) {
+			return makeFailure(
+				'this Rust runtime requires a shared-memory compiler; use a runtime with a private JSPI compiler on ordinary pages'
+			);
+		}
 		let dwarfDebugDescriptorBase: Omit<DwarfDebugDescriptor, 'moduleSha256'> | null = null;
 		if (debugMode === 'lldb') {
 			if (!globalThis.crypto?.subtle) {
@@ -347,7 +366,7 @@ async function runRustCompiler(
 			optimizationProfile,
 			...(checkOnly ? { checkOnly: true } : {}),
 			...(workerLimits ? { workerLimits } : {}),
-			...(deliveryBudget ? { assetDeliveryBudget: deliveryBudget } : {})
+			...(!privateCompiler && deliveryBudget ? { assetDeliveryBudget: deliveryBudget } : {})
 		};
 
 		for (let attempt = 1; attempt <= maxBrowserAttempts; attempt += 1) {
@@ -368,7 +387,7 @@ async function runRustCompiler(
 			)(workerUrl);
 			activeWorkerCleanup = () => worker.terminate();
 			// Only the activated, receipt-verified topology gets a private module service.
-			const rustcReceiptPath = `wasm-rust/runtime/${manifest.compiler.rustcWasm}`;
+			const rustcReceiptPath = `wasm-rust/runtime/${rustcPath}`;
 			const moduleService = executableGraph
 				? (dependencies.createRustcModuleService?.(
 						manifest.assetReceipts?.[rustcReceiptPath]
@@ -377,7 +396,10 @@ async function runRustCompiler(
 			if (manifest.assetReceipts)
 				registerRuntimeManifestAssetReceipts(versionedRuntimeBaseUrl, manifest);
 			const assetCacheService =
-				request.assetCache && manifest.assetReceipts && typeof MessageChannel === 'function'
+				!privateCompiler &&
+				request.assetCache &&
+				manifest.assetReceipts &&
+				typeof MessageChannel === 'function'
 					? createRuntimeAssetCacheService(
 							request.assetCache,
 							isRegisteredRuntimeAssetCacheIdentity
@@ -392,13 +414,27 @@ async function runRustCompiler(
 				worker.terminate();
 			};
 			activeWorkerCleanup = stopWorker;
-			const sharedBitcodeBuffer = new SharedArrayBuffer(
-				16 + (checkOnly ? 0 : manifest.compiler.workerSharedOutputBytes)
-			);
-			const sharedWorkspaceBuffer = new SharedArrayBuffer(
-				manifest.compiler.workerSharedWorkspaceBytes
-			);
-			const sharedStatusBuffer = new SharedArrayBuffer(WORKER_STATUS_BUFFER_BYTES);
+			const threaded = privateCompiler
+				? undefined
+				: {
+						sharedBitcodeBuffer: new SharedArrayBuffer(
+							16 + (checkOnly ? 0 : manifest.compiler.workerSharedOutputBytes)
+						),
+						sharedWorkspaceBuffer: new SharedArrayBuffer(
+							manifest.compiler.workerSharedWorkspaceBytes
+						),
+						sharedStatusBuffer: new SharedArrayBuffer(WORKER_STATUS_BUFFER_BYTES)
+					};
+			let privateOutput = new Uint8Array(0);
+			const readOutput = () =>
+				threaded
+					? readMirroredBitcode(threaded.sharedBitcodeBuffer)
+					: {
+							length: privateOutput.length,
+							bytes: privateOutput,
+							writeSequence: 0,
+							overflowed: false
+						};
 			const workerResult = new Promise<SettledCompileWorkerMessage>((resolve, reject) => {
 				const handleMessage = (event: MessageEvent<CompileWorkerMessage>) => {
 					if (event.data.type === 'log') {
@@ -415,6 +451,22 @@ async function runRustCompiler(
 					}
 					worker.removeEventListener('message', handleMessage);
 					worker.removeEventListener('error', handleError);
+					if (
+						privateCompiler &&
+						event.data.type === 'result' &&
+						event.data.artifactBytes !== undefined
+					) {
+						const output = event.data.artifactBytes;
+						if (
+							!(output instanceof Uint8Array) ||
+							output.byteLength > manifest.compiler.workerSharedOutputBytes ||
+							event.data.exitCode !== 0
+						) {
+							reject(new Error('invalid private rustc output'));
+							return;
+						}
+						privateOutput = output;
+					}
 					resolve(event.data);
 				};
 				const handleError = (event: ErrorEvent) => {
@@ -430,30 +482,104 @@ async function runRustCompiler(
 				worker.addEventListener('error', handleError);
 			});
 
-			worker.postMessage(
-				{
-					type: 'compile',
-					...(assetCacheService ? { assetCachePort: assetCacheService.port } : {}),
-					...(moduleService ? { rustcModulePort: moduleService.port } : {}),
-					compilerWorkerUrl: workerUrl.toString(),
-					...(executableGraph
-						? {
-								executableGraphFingerprint: executableGraph.fingerprint,
-								verifiedExecutableModuleUrls: executableGraph.moduleUrls
-							}
-						: {}),
-					runtimeBaseUrl: versionedRuntimeBaseUrl.toString(),
-					manifest,
-					request: workerRequest,
-					sharedBitcodeBuffer,
-					sharedWorkspaceBuffer,
-					sharedStatusBuffer
-				} satisfies CompileWorkerRequest,
-				[
-					...(moduleService ? [moduleService.port] : []),
-					...(assetCacheService ? [assetCacheService.port] : [])
-				]
-			);
+			const common = {
+				compilerWorkerUrl: workerUrl.toString(),
+				...(executableGraph
+					? {
+							executableGraphFingerprint: executableGraph.fingerprint,
+							verifiedExecutableModuleUrls: executableGraph.moduleUrls
+						}
+					: {}),
+				runtimeBaseUrl: versionedRuntimeBaseUrl.toString(),
+				manifest,
+				request: workerRequest
+			};
+			if (threaded) {
+				worker.postMessage(
+					{
+						type: 'compile',
+						...common,
+						...threaded,
+						...(assetCacheService ? { assetCachePort: assetCacheService.port } : {}),
+						...(moduleService ? { rustcModulePort: moduleService.port } : {})
+					} satisfies CompileWorkerRequest,
+					[
+						...(moduleService ? [moduleService.port] : []),
+						...(assetCacheService ? [assetCacheService.port] : [])
+					]
+				);
+			} else {
+				// All deliveries use the coordinator's own cache and budget. Transfer only verified
+				// file bytes and the compiled capability to the private compiler worker.
+				void workerResult.catch(() => undefined);
+				const delivery = {
+					signal: AbortSignal.timeout(compileTimeoutMs),
+					...(deliveryBudget ? { deliveryBudget } : {})
+				};
+				const loadBytes = () =>
+					fetchRuntimeAssetBytes(
+						resolveVersionedAssetUrl(versionedRuntimeBaseUrl, rustcPath),
+						'rustc.wasm',
+						fetchImpl,
+						true,
+						(progress) =>
+							emitCompileProgress('fetch-rustc', attempt, {
+								completed: 0,
+								total: 1,
+								bytesCompleted: progress.loaded,
+								bytesTotal: progress.total ?? progress.loaded
+							}),
+						delivery
+					);
+				const module = moduleService
+					? obtainRustcThroughPort(
+							moduleService.port,
+							loadBytes,
+							Math.max(120_000, compileTimeoutMs)
+						).then((result) => result.module)
+					: loadBytes().then(compileOwnedRustcModule);
+				const files = targetConfig.sysrootPack
+					? loadRuntimePackEntries(
+							versionedRuntimeBaseUrl.toString(),
+							targetConfig.sysrootPack,
+							fetchImpl,
+							(progress) =>
+								emitCompileProgress('fetch-sysroot', attempt, {
+									completed: 0,
+									total: 1,
+									bytesCompleted: progress.loaded,
+									bytesTotal: progress.total ?? progress.loaded
+								}),
+							delivery
+						)
+					: Promise.all(
+							(targetConfig.sysrootFiles ?? []).map(async (file) => ({
+								runtimePath: file.runtimePath,
+								bytes: await fetchRuntimeAssetBytes(
+									resolveVersionedAssetUrl(versionedRuntimeBaseUrl, file.asset),
+									file.asset,
+									fetchImpl,
+									true,
+									undefined,
+									delivery
+								)
+							}))
+						);
+				const [rustcModule, entries] = await Promise.all([module, files]);
+				const sysroot = entries.map(({ runtimePath, bytes }) => {
+					validateRuntimeAssetBytes(runtimePath, bytes);
+					return { runtimePath, buffer: bytes.slice().buffer };
+				});
+				worker.postMessage(
+					{
+						type: 'compile-private',
+						...common,
+						rustcModule,
+						sysroot
+					} satisfies PrivateCompileWorkerRequest,
+					sysroot.map((file) => file.buffer)
+				);
+			}
 			recordAttemptCompileLog(
 				`[wasm-rust] compile worker started attempt=${attempt}/${maxBrowserAttempts}`
 			);
@@ -494,7 +620,7 @@ async function runRustCompiler(
 						settledMessage = raced.message;
 						break;
 					}
-					const mirrored = readMirroredBitcode(sharedBitcodeBuffer);
+					const mirrored = readOutput();
 					if (raced.message.type === 'error') {
 						const workerFailureKind = classifyRetryableFailureKind(
 							[raced.message.message || '', raced.message.stderr || ''].join('\n')
@@ -523,8 +649,10 @@ async function runRustCompiler(
 						raced.error instanceof Error ? raced.error : new Error(String(raced.error));
 					break;
 				}
-				const mirrored = readMirroredBitcode(sharedBitcodeBuffer);
-				const helperThreadFailure = readWorkerFailure(sharedStatusBuffer);
+				if (!threaded) continue;
+				const mirrored = readOutput();
+				const helperThreadFailure =
+					threaded && readWorkerFailure(threaded.sharedStatusBuffer);
 				if (helperThreadFailure && !pendingHelperThreadFailure) {
 					pendingHelperThreadFailure = helperThreadFailure;
 					pendingHelperThreadFailureObservedAt = now();
@@ -547,7 +675,7 @@ async function runRustCompiler(
 						break;
 					}
 					if (checkOnly) {
-						const failure = readWorkerFailure(sharedStatusBuffer);
+						const failure = threaded && readWorkerFailure(threaded.sharedStatusBuffer);
 						if (failure) {
 							attemptResult = makeFailure(failure);
 							break;
@@ -698,7 +826,7 @@ async function runRustCompiler(
 
 			if (!attemptResult && !settledMessage) {
 				stopWorker();
-				const mirrored = readMirroredBitcode(sharedBitcodeBuffer);
+				const mirrored = readOutput();
 				if (mirrored.length > 0 && !mirrored.overflowed) {
 					recordAttemptCompileLog(
 						`[wasm-rust] compile timeout reached after mirrored ${mirroredOutputName} appeared; proceeding to ${outputFinalizationName}`,
@@ -786,7 +914,7 @@ async function runRustCompiler(
 
 			if (!attemptResult && settledMessage) {
 				stopWorker();
-				const mirrored = readMirroredBitcode(sharedBitcodeBuffer);
+				const mirrored = readOutput();
 				if (settledMessage.type === 'error') {
 					if (mirrored.length > 0 && !mirrored.overflowed) {
 						recordAttemptCompileLog(

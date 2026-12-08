@@ -31,7 +31,17 @@ export interface RuntimeAssetPackReference {
 	delta?: RuntimeAssetPackDeltaReference;
 }
 
+export function supportsCooperativeRustc() {
+	const wasm = WebAssembly as typeof WebAssembly & { Suspending?: unknown; promising?: unknown };
+	return typeof wasm.Suspending === 'function' && typeof wasm.promising === 'function';
+}
+
+export function selectRustcWasm(compiler: RuntimeCompilerConfig) {
+	return (supportsCooperativeRustc() && compiler.privateRustcWasm) || compiler.rustcWasm;
+}
+
 export interface RuntimeCompilerConfig {
+	privateRustcWasm?: string;
 	rustcWasm: string;
 	workerBitcodeFile: string;
 	workerSharedOutputBytes: number;
@@ -590,6 +600,7 @@ function parseCompilerConfig(value: unknown, label: string, strict = false): Run
 		label,
 		[
 			'rustcWasm',
+			'privateRustcWasm',
 			'workerBitcodeFile',
 			'workerSharedOutputBytes',
 			'workerSharedWorkspaceBytes',
@@ -600,6 +611,14 @@ function parseCompilerConfig(value: unknown, label: string, strict = false): Run
 		strict
 	);
 	return {
+		...(object.privateRustcWasm === undefined
+			? {}
+			: {
+					privateRustcWasm: expectCanonicalPath(
+						object.privateRustcWasm,
+						`${label}.privateRustcWasm`
+					)
+				}),
 		rustcWasm: strict
 			? expectCanonicalPath(object.rustcWasm, `${label}.rustcWasm`, true)
 			: expectString(object.rustcWasm, `${label}.rustcWasm`),
@@ -1143,7 +1162,7 @@ export function collectRuntimeTargetAssetPaths(
 	targetTriple: SupportedTargetTriple = manifest.defaultTargetTriple
 ) {
 	const target = resolveTargetManifest(manifest, targetTriple);
-	const paths = new Set<string>([runtimeReceiptPath(manifest.compiler.rustcWasm)]);
+	const paths = new Set<string>([runtimeReceiptPath(selectRustcWasm(manifest.compiler))]);
 	if (target.sysrootPack) {
 		collectRuntimePackAssetPaths(target.sysrootPack, paths);
 	} else {
@@ -1202,6 +1221,8 @@ export function resolveRuntimeAssetDeliveryExpectedBytes(
 
 export function collectRuntimeManifestAssetPaths(manifest: NormalizedRuntimeManifest) {
 	const paths = new Set<string>([runtimeReceiptPath(manifest.compiler.rustcWasm)]);
+	if (manifest.compiler.privateRustcWasm)
+		paths.add(runtimeReceiptPath(manifest.compiler.privateRustcWasm));
 	let needsComponentAssets = false;
 	for (const target of Object.values(manifest.targets)) {
 		if (!target) continue;

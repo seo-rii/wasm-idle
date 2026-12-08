@@ -27,7 +27,22 @@ export interface CompileWorkerRequest {
 	sharedStatusBuffer: SharedArrayBuffer;
 }
 
+export interface PrivateCompileWorkerRequest extends Omit<
+	CompileWorkerRequest,
+	| 'type'
+	| 'sharedBitcodeBuffer'
+	| 'sharedWorkspaceBuffer'
+	| 'sharedStatusBuffer'
+	| 'assetCachePort'
+	| 'rustcModulePort'
+> {
+	type: 'compile-private';
+	rustcModule: WebAssembly.Module;
+	sysroot: { runtimePath: string; buffer: ArrayBuffer }[];
+}
+
 export interface CompileWorkerSuccessMessage {
+	artifactBytes?: Uint8Array<ArrayBuffer>;
 	type: 'result';
 	stdout: string;
 	stderr: string;
