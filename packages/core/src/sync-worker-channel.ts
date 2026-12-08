@@ -26,6 +26,15 @@ const realm = globalThis as typeof globalThis & { [stateKey]?: ReturnType<typeof
 const state = (realm[stateKey] ??= createState());
 const { channels, bufferOwners, ownerPorts, listeners, NativeXHR } = state;
 
+export function getServiceWorkerContainer(): ServiceWorkerContainer | undefined {
+	try {
+		return globalThis.navigator?.serviceWorker;
+	} catch {
+		// Reading Navigator.serviceWorker itself throws in an origin-sandboxed iframe.
+		return undefined;
+	}
+}
+
 function setEndpoint(next?: string) {
 	if (next === state.endpoint) return;
 	state.endpoint = next;
@@ -47,7 +56,7 @@ export const syncChannelStatus = {
 };
 
 function receiveRead(event: MessageEvent) {
-	if (event.data?.type !== readRequest || event.source !== navigator.serviceWorker.controller)
+	if (event.data?.type !== readRequest || event.source !== getServiceWorkerContainer()?.controller)
 		return;
 	const port = event.ports[0];
 	if (!port) return;
@@ -82,14 +91,9 @@ function answerRead(data: { url: string; poll: boolean }, port: MessagePort) {
 	};
 }
 
-if (
-	!state.connected &&
-	typeof window !== 'undefined' &&
-	typeof navigator !== 'undefined' &&
-	navigator.serviceWorker
-) {
+const container = typeof window === 'undefined' ? undefined : getServiceWorkerContainer();
+if (!state.connected && container) {
 	state.connected = true;
-	const container = navigator.serviceWorker;
 	container.addEventListener('message', receiveRead);
 	const connect = () => {
 		setEndpoint();
@@ -117,7 +121,7 @@ if (
 export type SyncWorkerRelay = { port: MessagePort; endpoint?: string };
 
 export function createSyncWorkerRelay() {
-	if (typeof window === 'undefined' || !navigator.serviceWorker) return;
+	if (typeof window === 'undefined' || !getServiceWorkerContainer()) return;
 	const owner = crypto.randomUUID();
 	const { port1, port2 } = new MessageChannel();
 	ownerPorts.set(owner, port1);

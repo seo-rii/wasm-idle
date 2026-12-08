@@ -1,7 +1,8 @@
 // @vitest-environment node
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
 	acceptSyncWorkerRelay,
+	getServiceWorkerContainer,
 	closeSyncChannel,
 	resetSyncChannel,
 	syncChannelUrl,
@@ -51,5 +52,18 @@ it('keeps queued input and EOF with their run when a container reuses its buffer
 		closeSyncChannel(b);
 		port1.close();
 		port2.close();
+	}
+});
+
+it('uses the service-worker-unavailable path in an origin-sandboxed frame', () => {
+	vi.stubGlobal('navigator', {
+		get serviceWorker() {
+			throw new DOMException('Opaque origin', 'SecurityError');
+		}
+	});
+	try {
+		expect(getServiceWorkerContainer()).toBeUndefined();
+	} finally {
+		vi.unstubAllGlobals();
 	}
 });

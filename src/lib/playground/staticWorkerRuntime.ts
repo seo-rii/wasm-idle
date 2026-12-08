@@ -38,7 +38,7 @@ import {
 	type SandboxExecutionOptions
 } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
-import { createSyncChannel, syncChannelAvailable } from '$lib/playground/syncWorkerChannel';
+import { createSyncChannel, getServiceWorkerContainer, syncChannelAvailable } from '$lib/playground/syncWorkerChannel';
 import { StaticServiceStdinHost } from './staticServiceStdin';
 import staticServiceStdinSource from './staticServiceStdin.worker.js?raw';
 import { isSharedArrayBufferAvailable } from './sharedBuffer';
@@ -1765,10 +1765,8 @@ self.postMessage = (message, transferOrOptions) => {
 					? new Worker(this.bootstrapUrl, { type: 'module' })
 					: new Worker(this.bootstrapUrl);
 				workerCreated = true;
-				if (
-					globalThis.navigator?.serviceWorker &&
-					!globalThis.navigator.serviceWorker.controller
-				) {
+				const serviceWorkers = getServiceWorkerContainer();
+				if (serviceWorkers && !serviceWorkers.controller) {
 					this.workersCreatedBeforeControl.add(worker);
 				}
 			} catch (error) {
@@ -2502,7 +2500,7 @@ self.postMessage = (message, transferOrOptions) => {
 					if (
 						activeRun.stdinRing instanceof StaticServiceStdinHost &&
 						this.workersCreatedBeforeControl.has(worker) &&
-						globalThis.navigator?.serviceWorker?.controller
+						getServiceWorkerContainer()?.controller
 					) {
 						this.releaseWorkerLease(false);
 						worker = await this.ensureWorkerStarted(progress, controls);

@@ -1,4 +1,5 @@
 import { asset, resolve } from '$app/paths';
+import { getServiceWorkerContainer } from '$lib/playground/syncWorkerChannel';
 
 function reloadIsolatedDocument() {
 	if (new URL(window.location.href).searchParams.get('isolated') !== '1') return;
@@ -15,7 +16,7 @@ function reloadIsolatedDocument() {
 }
 
 export async function init() {
-	const container = navigator.serviceWorker;
+	const container = getServiceWorkerContainer();
 	if (!container) return;
 	const workerPath = `${asset('worker.js')}?build=${encodeURIComponent(__WASM_IDLE_BUILD__.builtAt)}`;
 	const registration = container.register(workerPath, { scope: resolve('') });

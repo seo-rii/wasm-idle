@@ -42,7 +42,7 @@
 		type DebugSnapshotVariable
 	} from '@wasm-idle/debug';
 	import { page } from '$app/state';
-	import { syncChannelStatus } from '$lib/playground/syncWorkerChannel';
+	import { getServiceWorkerContainer, syncChannelStatus } from '$lib/playground/syncWorkerChannel';
 	import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
 	import { browser } from '$app/env';
 	import * as publicEnvironment from '$app/env/public';
@@ -3709,7 +3709,7 @@
 			getBuildIdentity() {
 				return {
 					...__WASM_IDLE_BUILD__,
-					serviceWorkerUrl: navigator.serviceWorker?.controller?.scriptURL ?? null
+					serviceWorkerUrl: getServiceWorkerContainer()?.controller?.scriptURL ?? null
 				};
 			},
 			async writeTerminalInput(text: string, eof = false) {
