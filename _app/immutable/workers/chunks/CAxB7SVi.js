@@ -1,0 +1,1 @@
+import{T as e}from"./Ci934aJ8.js";import{t}from"./kPft2W6e.js";var n=class extends t{constructor(){super({languageId:`GRAPHQL`,displayName:`GraphQL`,defaultActivePath:`main.graphql`,workerLifetime:{mode:`per-run`},inlineVerifiedWorker:!0,enforcePhaseTimeouts:!0,stdin:{mode:`prebuffered`,sourceHintPattern:/[\s\S]*/u},resolveRuntimeAssets:e})}};export{n as default};

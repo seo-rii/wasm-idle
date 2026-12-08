@@ -2,7 +2,7 @@
   "assets": [
     "_app/immutable/workers/chunks/3b1hZ1Ow.js",
     "_app/immutable/workers/chunks/BgzVXPYY.js",
-    "_app/immutable/workers/chunks/DC72hYzH.js",
+    "_app/immutable/workers/chunks/CZG1CHJc.js",
     "_app/immutable/workers/clang-BYtOosmh.js",
     "_app/immutable/workers/cobol-CdECxs5g.js",
     "_app/immutable/workers/css.worker-17SbzYCL.js",
@@ -251,7 +251,7 @@
   "sizes": {
     "_app/immutable/workers/chunks/3b1hZ1Ow.js": 630490,
     "_app/immutable/workers/chunks/BgzVXPYY.js": 627993,
-    "_app/immutable/workers/chunks/DC72hYzH.js": 445832,
+    "_app/immutable/workers/chunks/CZG1CHJc.js": 445832,
     "_app/immutable/workers/clang-BYtOosmh.js": 684125,
     "_app/immutable/workers/cobol-CdECxs5g.js": 704394,
     "_app/immutable/workers/css.worker-17SbzYCL.js": 1055228,
