@@ -1,3 +1,4 @@
+import { requireDebugCommandTransport } from './debugMailbox';
 import { ScriptExitError } from './executionObservation';
 import type { WorkspaceFile } from '@wasm-idle/core';
 import {
@@ -22,6 +23,7 @@ import {
 } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -712,6 +714,9 @@ class Ruby implements Sandbox {
 				args,
 				options
 			).programArgs;
+			if (!prepare && this.workerLanguage === 'ruby' && options.debugMode === 'tracepoint') {
+				requireDebugCommandTransport('Ruby');
+			}
 			const stdin = options.stdin;
 			if (stdin !== undefined && typeof stdin !== 'string') {
 				throw new RuntimeConfigurationError(`${this.runtimeLabel} stdin must be a string`, {
@@ -914,7 +919,7 @@ class Ruby implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: this.buffer,
+					buffer: prepareStdinBuffer(this.buffer),
 					args: request.programArgs,
 					stdin: request.stdin,
 					activePath: request.activePath,

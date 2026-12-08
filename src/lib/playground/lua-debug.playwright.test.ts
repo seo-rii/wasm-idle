@@ -1,17 +1,18 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { openWorkerBrowserPage } from '../../../scripts/worker-browser-page';
 import { chromium } from 'playwright-core';
 import { addBrowserTestCookies } from '../../../scripts/browser-test-cookies.mjs';
 import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-lib.mjs';
 
 describe('Lua MobDebug in Chromium', () => {
-	it(
-		'uses the Lua VM for breakpoints, evaluation, stepping, stdin/stdout and restart',
+	it.each([false, true])(
+		'uses the Lua VM for breakpoints, evaluation, stepping, stdin/stdout and restart (isolated=%s)',
 		{
 			skip: process.env.WASM_IDLE_RUN_LUA_DEBUG !== '1',
 			timeout: 120_000
 		},
-		async () => {
+		async (isolated) => {
 			const browserUrl = process.env.WASM_IDLE_BROWSER_URL;
 			if (!browserUrl) throw new Error('Set WASM_IDLE_BROWSER_URL to the Vite server.');
 			const browser = await chromium.launch({
@@ -22,19 +23,7 @@ describe('Lua MobDebug in Chromium', () => {
 				const context = await browser.newContext();
 				await addBrowserTestCookies(context, browserUrl);
 				const page = await context.newPage();
-				const probeUrl = new URL('__lua_debug_probe__', browserUrl).href;
-				await page.route(probeUrl, (route) =>
-					route.fulfill({
-						status: 200,
-						contentType: 'text/html',
-						headers: {
-							'Cross-Origin-Opener-Policy': 'same-origin',
-							'Cross-Origin-Embedder-Policy': 'require-corp'
-						},
-						body: '<!doctype html><title>Lua MobDebug integration</title>'
-					})
-				);
-				await page.goto(probeUrl);
+				await openWorkerBrowserPage(page, browserUrl, isolated);
 				const result = await page.evaluate(
 					async ({ browserUrl }) => {
 						const { default: Lua } = await new Function('url', 'return import(url)')(

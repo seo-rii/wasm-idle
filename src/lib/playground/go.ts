@@ -10,9 +10,13 @@ import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
 	flushBufferedEof,
 	flushQueuedStdin,
+	prepareStdinBuffer,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
-import { createWasmIdleSharedBuffer, requireSharedArrayBuffer } from '$lib/playground/sharedBuffer';
+import {
+	createWasmIdleSharedBuffer,
+	isSharedArrayBufferAvailable
+} from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerInputReady, reportWorkerProgress } from '$lib/playground/workerProgress';
 import {
@@ -21,6 +25,8 @@ import {
 	resolveExecutionLimits,
 	resolveRuntimeAssetCacheOptions
 } from '@wasm-idle/core';
+
+import { DebugCommandMailbox, requireDebugCommandTransport } from './debugMailbox';
 
 const debugBreakpointBufferInts = 1028;
 
@@ -52,6 +58,7 @@ function compilerRuntimeLimitsKey(limits: ReturnType<typeof resolveExecutionLimi
 class Go implements Sandbox {
 	output: any = null;
 	ondebug?: (event: DebugSessionEvent) => void;
+	private debugMailbox?: DebugCommandMailbox;
 	worker?: Worker = <any>null;
 	buffer = createWasmIdleSharedBuffer(1024);
 	debugBuffer = createWasmIdleSharedBuffer(
@@ -289,7 +296,7 @@ class Go implements Sandbox {
 			);
 		}
 		const debugEnabled = debugMode === 'trace';
-		if (debugEnabled) requireSharedArrayBuffer('Go debugging');
+		if (debugEnabled) requireDebugCommandTransport('Go');
 		if (!this.exit) {
 			const error = new BusyError('Go runtime already has an active execution', {
 				runtimeId: 'GO',
@@ -317,7 +324,12 @@ class Go implements Sandbox {
 			const { programArgs } = resolveSandboxExecutionArgs('GO', args, options);
 			const target = options.goTarget || 'wasip1/wasm';
 			const _uid = ++this.uid;
-			this.setBreakpoints(debugEnabled ? [...(options.breakpoints || [])] : []);
+			const mailbox =
+				debugEnabled && !isSharedArrayBufferAvailable()
+					? new DebugCommandMailbox('Go')
+					: undefined;
+			this.debugMailbox = mailbox;
+			if (!mailbox) this.setBreakpoints(debugEnabled ? [...(options.breakpoints || [])] : []);
 			const hasExplicitStdin = !debugEnabled && options.stdin !== undefined;
 			this.activeExplicitStdinCleanup?.();
 			let explicitStdinCleaned = false;
@@ -375,6 +387,8 @@ class Go implements Sandbox {
 				}
 			};
 			const cleanup = () => {
+				mailbox?.close();
+				if (this.debugMailbox === mailbox) this.debugMailbox = undefined;
 				cleanupSignal();
 				cleanupExplicitStdin();
 			};
@@ -402,6 +416,7 @@ class Go implements Sandbox {
 					debugEvent,
 					phase
 				} = event.data;
+				if (event.data.debugCommandConsumed) mailbox?.flush();
 				if (phase === 'compile' || phase === 'execute') {
 					if (phase !== activePhase) armTimeout(phase);
 				}
@@ -479,8 +494,8 @@ class Go implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: this.buffer,
-					debugBuffer: this.debugBuffer,
+					buffer: prepareStdinBuffer(this.buffer),
+					debugBuffer: mailbox?.buffer ?? this.debugBuffer,
 					stdin: options.stdin,
 					args: programArgs,
 					target,
@@ -501,14 +516,15 @@ class Go implements Sandbox {
 	}
 
 	debugCommand(command: DebugCommand) {
-		const control = new Int32Array(this.debugBuffer);
-		Atomics.store(
-			control,
-			1,
-			command === 'stepInto' ? 2 : command === 'nextLine' ? 3 : command === 'stepOut' ? 4 : 1
-		);
-		Atomics.add(control, 0, 1);
-		Atomics.notify(control, 0);
+		const value =
+			command === 'stepInto' ? 2 : command === 'nextLine' ? 3 : command === 'stepOut' ? 4 : 1;
+		if (this.debugMailbox) this.debugMailbox.send(JSON.stringify(value));
+		else {
+			const control = new Int32Array(this.debugBuffer);
+			Atomics.store(control, 1, value);
+			Atomics.add(control, 0, 1);
+			Atomics.notify(control, 0);
+		}
 		this.ondebug?.({ type: 'resume', command });
 	}
 
@@ -517,6 +533,10 @@ class Go implements Sandbox {
 		const next = [...new Set(lines.filter((line) => Number.isInteger(line) && line > 0))]
 			.sort((left, right) => left - right)
 			.slice(0, Math.max(0, control.length - 4));
+		if (this.debugMailbox) {
+			this.debugMailbox.send(JSON.stringify(next));
+			return;
+		}
 		for (let index = 4; index < control.length; index += 1) {
 			Atomics.store(control, index, next[index - 4] || 0);
 		}

@@ -1,4 +1,6 @@
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
+import { readDebugCommand } from '../debugMailbox';
+import { syncChannelUrl } from '../syncWorkerChannel';
 import { isSharedBufferBackedView } from '$lib/playground/sharedBuffer';
 import { instrumentGoDebugSource } from '$lib/playground/goDebugInstrumentation';
 import type { DebugFrame, DebugPauseReason } from '$lib/playground/options';
@@ -244,36 +246,31 @@ function parseGoDebugStack(stackJson: string, fallbackLine: number): DebugFrame[
 	return [{ functionName: 'main', line: fallbackLine }];
 }
 
-function waitForGoDebugCommand(
-	state: GoDebugState,
-	control: Int32Array,
-	depth: number,
-	line: number
-) {
+function waitForGoDebugCommand(control: Int32Array) {
 	let sequence = Atomics.load(control, 0);
-	while (true) {
-		Atomics.wait(control, 0, sequence, 100);
+	for (;;) {
 		const command = Atomics.exchange(control, 1, 0);
-		if (!command) {
-			sequence = Atomics.load(control, 0);
-			continue;
-		}
-		state.resumeSkip = `${depth}:${line}`;
-		state.stepMode = null;
-		state.nextDepth = null;
-		state.nextLine = null;
-		state.stepOutDepth = null;
-		if (command === 2) {
-			state.stepMode = 'step';
-		} else if (command === 3) {
-			state.stepMode = 'next';
-			state.nextDepth = depth;
-			state.nextLine = line;
-		} else if (command === 4) {
-			state.stepMode = 'out';
-			state.stepOutDepth = Math.max(0, depth - 1);
-		}
-		return;
+		if (command) return command;
+		Atomics.wait(control, 0, sequence, 100);
+		sequence = Atomics.load(control, 0);
+	}
+}
+
+function applyGoDebugCommand(state: GoDebugState, command: number, depth: number, line: number) {
+	state.resumeSkip = `${depth}:${line}`;
+	state.stepMode = null;
+	state.nextDepth = null;
+	state.nextLine = null;
+	state.stepOutDepth = null;
+	if (command === 2) {
+		state.stepMode = 'step';
+	} else if (command === 3) {
+		state.stepMode = 'next';
+		state.nextDepth = depth;
+		state.nextLine = line;
+	} else if (command === 4) {
+		state.stepMode = 'out';
+		state.stepOutDepth = Math.max(0, depth - 1);
 	}
 }
 
@@ -292,10 +289,26 @@ function createGoDebugHost(options: {
 		nextLine: null,
 		stepOutDepth: null
 	};
+	const shared = isSharedBufferBackedView(options.control);
+	let queuedCommand: number | undefined;
+	const receiveCommand = (blocking: boolean) => {
+		const value = readDebugCommand(
+			options.control.buffer,
+			blocking,
+			() => postMessage({ debugCommandConsumed: true }),
+			'Go'
+		);
+		if (value === null) throw new Error('Go debugger closed');
+		if (!value) return;
+		const command: unknown = JSON.parse(value);
+		if (Array.isArray(command)) state.breakpoints = normalizedBreakpointSet(command);
+		else if (typeof command === 'number') queuedCommand = command;
+	};
 	const previousHook = (globalThis as any).__wasmIdleGoDebugLine;
 	(globalThis as any).__wasmIdleGoDebugLine = (rawLine: unknown, rawStackJson: unknown) => {
 		const line = Math.max(1, Number(rawLine || 1));
-		refreshGoDebugBreakpoints(state, options.control);
+		if (shared) refreshGoDebugBreakpoints(state, options.control);
+		else if (queuedCommand === undefined) receiveCommand(false);
 		const callStack = parseGoDebugStack(String(rawStackJson || '[]'), line);
 		const depth = Math.max(1, callStack.length);
 		const skipKey = `${depth}:${line}`;
@@ -339,7 +352,12 @@ function createGoDebugHost(options: {
 				callStack
 			}
 		});
-		waitForGoDebugCommand(state, options.control, depth, line);
+		if (shared) applyGoDebugCommand(state, waitForGoDebugCommand(options.control), depth, line);
+		else {
+			while (queuedCommand === undefined) receiveCommand(true);
+			applyGoDebugCommand(state, queuedCommand, depth, line);
+			queuedCommand = undefined;
+		}
 	};
 	return () => {
 		if (previousHook === undefined) {
@@ -398,8 +416,14 @@ self.onmessage = async (event: { data: any }) => {
 
 		stdinBufferGo = new Int32Array(buffer);
 		debugBufferGo = debugBuffer ? new Int32Array(debugBuffer) : null;
-		if (debug && (!debugBufferGo || !isSharedBufferBackedView(debugBufferGo))) {
-			postMessage({ error: 'Go debugging requires SharedArrayBuffer.' });
+		if (
+			debug &&
+			(!debugBufferGo ||
+				(!isSharedBufferBackedView(debugBufferGo) && !syncChannelUrl(debugBufferGo.buffer)))
+		) {
+			postMessage({
+				error: 'Go debugging requires a terminal service worker or SharedArrayBuffer.'
+			});
 			return;
 		}
 		const runtime = await loadCompiler(compilerUrl, manifestUrl, compilerLimits);

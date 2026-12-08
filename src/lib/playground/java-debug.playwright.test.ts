@@ -1,16 +1,17 @@
 // @vitest-environment node
 import { expect, it } from 'vitest';
+import { openWorkerBrowserPage } from '../../../scripts/worker-browser-page';
 import { chromium } from 'playwright-core';
 import { addBrowserTestCookies } from '../../../scripts/browser-test-cookies.mjs';
 import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-lib.mjs';
 
-it(
-	'runs extension-free Java hooks through the container with genuine stacks, stepping, I/O and cancellation',
+it.each([false, true])(
+	'runs extension-free Java hooks through the container with genuine stacks, stepping, I/O and cancellation (isolated=%s)',
 	{
 		skip: process.env.WASM_IDLE_RUN_JAVA_HOOKS !== '1',
 		timeout: 180_000
 	},
-	async () => {
+	async (isolated) => {
 		const base = process.env.WASM_IDLE_BROWSER_URL;
 		if (!base) throw new Error('Set WASM_IDLE_BROWSER_URL to the local Vite application root.');
 		const browser = await chromium.launch({
@@ -21,19 +22,7 @@ it(
 			const context = await browser.newContext();
 			await addBrowserTestCookies(context, base);
 			const page = await context.newPage();
-			const probe = new URL('__java_hooks_probe__', base).href;
-			await page.route(probe, (route) =>
-				route.fulfill({
-					status: 200,
-					contentType: 'text/html',
-					headers: {
-						'Cross-Origin-Opener-Policy': 'same-origin',
-						'Cross-Origin-Embedder-Policy': 'require-corp'
-					},
-					body: '<!doctype html><title>Java hooks integration</title>'
-				})
-			);
-			await page.goto(probe);
+			await openWorkerBrowserPage(page, base, isolated);
 			const result = await page.evaluate(async (base) => {
 				const { createContainerPlaygroundBinding } = await new Function(
 					'url',

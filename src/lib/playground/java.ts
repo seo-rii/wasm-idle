@@ -1,3 +1,4 @@
+import { requireDebugCommandTransport } from './debugMailbox';
 import {
 	resolveSandboxExecutionArgs,
 	type DebugCommand,
@@ -31,9 +32,10 @@ import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
 	flushBufferedEof,
 	flushQueuedStdin,
+	prepareStdinBuffer,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
-import { createWasmIdleSharedBuffer, requireSharedArrayBuffer } from '$lib/playground/sharedBuffer';
+import { createWasmIdleSharedBuffer } from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerProgress } from '$lib/playground/workerProgress';
 import { JavaDebugSession, type JavaDebugEvaluationContext } from './javaDebug';
@@ -641,7 +643,7 @@ class Java implements Sandbox {
 				throw new Error(`Unsupported Java debugger backend: ${requestedDebugMode}`);
 			}
 			debugMode = requestedDebugMode;
-			if (debugMode === 'trace' && !prepare) requireSharedArrayBuffer('Java debugging');
+			if (debugMode === 'trace' && !prepare) requireDebugCommandTransport('Java');
 			const persistentCache = options.persistentCache;
 			if (!this.isOperationActive(activeOperation) || signal?.aborted) {
 				return Promise.reject(
@@ -839,7 +841,7 @@ class Java implements Sandbox {
 								pauseOnEntry: options.pauseOnEntry !== false
 							}
 						: undefined,
-					buffer: this.buffer,
+					buffer: prepareStdinBuffer(this.buffer),
 					args: programArgs,
 					stdin: stdin ?? '',
 					hasExplicitStdin,

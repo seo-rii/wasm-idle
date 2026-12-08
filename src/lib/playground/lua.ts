@@ -1,3 +1,4 @@
+import { requireDebugCommandTransport } from './debugMailbox';
 import { resolveLuaModuleUrl, type PlaygroundRuntimeAssets } from '$lib/playground/assets';
 import {
 	BusyError,
@@ -22,6 +23,7 @@ import {
 } from '$lib/playground/options';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -30,7 +32,6 @@ import { createWasmIdleSharedBuffer } from '$lib/playground/sharedBuffer';
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerInputReady, reportWorkerProgress } from '$lib/playground/workerProgress';
 import { LuaDebugMailbox } from '$lib/playground/luaDebug';
-import { requireSharedArrayBuffer } from '$lib/playground/sharedBuffer';
 import type { LuaDebugEvent } from '../../../runtimes/wasm-lua/src/mobdebug';
 
 type LuaOperation = {
@@ -689,7 +690,7 @@ class Lua implements Sandbox {
 					throw new RuntimeConfigurationError(
 						`${this.label} source debugging is not supported.`
 					);
-				requireSharedArrayBuffer('Lua debugging');
+				requireDebugCommandTransport('Lua');
 				this.debugEnabled = true;
 				this.debugPaused = false;
 				this.debugPath = workspace.activePath ?? this.dialect.defaultActivePath;
@@ -846,7 +847,7 @@ class Lua implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: this.buffer,
+					buffer: prepareStdinBuffer(this.buffer),
 					args: executionArgs.programArgs,
 					stdin,
 					activePath: workspace.activePath,
