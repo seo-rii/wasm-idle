@@ -208,7 +208,7 @@ async function withPythonBrowser(
 			const wheels = await verifyServedWheelAssets(context, browserUrl, wheelPackages);
 			await page.goto(url.href, { waitUntil: 'domcontentloaded' });
 			await page.waitForFunction(() => !!navigator.serviceWorker?.controller);
-			await page.waitForFunction(isStdinEditorReady);
+			await page.waitForFunction(isStdinEditorReady, '');
 			await page.locator('#language-select').selectOption('PYTHON');
 			await page.waitForFunction(
 				() =>
