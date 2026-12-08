@@ -350,7 +350,7 @@ async function download(url, expectedBytes, fetchImpl) {
 export async function syncWasmLean4Assets({
 	sourceDir,
 	targetDir = path.join(root, 'static/wasm-lean4'),
-	versionModulePath = path.join(root, 'packages/lsp/src/bundledLean4Runtime.ts'),
+	versionModulePath = path.join(root, 'packages/llvm-core/runtime/lean4/src/profile.ts'),
 	fetchImpl = globalThis.fetch
 } = {}) {
 	const lock = JSON.parse(await readFile(LOCK_URL, 'utf8'));

@@ -24,7 +24,7 @@ The sync verifies the compressed and decoded hashes with bounded output sizes, b
 receipts, the library chunk ranges, the complete module parts, and the combined library digest
 before replacing `static/wasm-lean4/`. To use a local wasm-llvm checkout, pass
 `--source /path/to/wasm-llvm/artifacts/lean-browser` with the cooperative directory beside it.
-The generated `packages/lsp/src/bundledLean4Runtime.ts` binds the asset lock and execution
+The generated `packages/llvm-core/runtime/lean4/src/profile.ts` binds the asset lock and execution
 worker digest. `page:build` runs the sync.
 
 | Static file                                                        | Contents                                                                                                            |

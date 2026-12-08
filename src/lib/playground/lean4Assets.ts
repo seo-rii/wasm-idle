@@ -6,4 +6,4 @@ export {
 	LEAN4_DEFAULT_WASM_MEMORY_BYTES,
 	resolveLean4RuntimeAssetConfig,
 	preflightLean4RuntimeAssets
-} from '@wasm-idle/lsp/lean4';
+} from '@wasm-idle/llvm-core/lean4';

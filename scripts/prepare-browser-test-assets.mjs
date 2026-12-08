@@ -570,7 +570,7 @@ export async function verifyBrowserTestAssets({
 		const exports = await loadBundledProfile(
 			new URL(
 				group === 'lean4'
-					? '../packages/lsp/src/bundledLean4Runtime.ts'
+					? '../packages/llvm-core/runtime/lean4/src/profile.ts'
 					: '../src/lib/playground/wasmCommonLispVersion.ts',
 				import.meta.url
 			)
@@ -582,6 +582,9 @@ export async function verifyBrowserTestAssets({
 		);
 		for (const [name, receipt] of Object.entries({
 			...profile.assets,
+			...Object.fromEntries(
+				Object.values(lock.cooperative?.assets ?? {}).map((asset) => [asset.path, asset])
+			),
 			...lock.notices,
 			'runner-worker.js': profile.workerReceipt
 		})) {
