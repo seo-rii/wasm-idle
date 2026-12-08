@@ -178,7 +178,11 @@ self.addEventListener('message', async (event: MessageEvent<ClangdWorkerInboundM
 		const privateMemory = wasmBytes
 			? globalThis.crossOriginIsolated === false && hasSingleThreadClangdProfile(wasmDigest!)
 			: event.data.assets.clangdPrivateMemory === true;
-		if (privateMemory && wasmBytes) usePrivateClangdMemory(wasmBytes, wasmDigest!);
+		if (privateMemory) {
+			if (!wasmDigest || !hasSingleThreadClangdProfile(wasmDigest))
+				throw new Error('Unrecognized private-memory clangd module');
+			if (wasmBytes) usePrivateClangdMemory(wasmBytes, wasmDigest);
+		}
 		const jsSource = privateMemory
 			? await singleThreadClangdSource(jsBytes, supportsJspi())
 			: textDecoder.decode(jsBytes);
@@ -189,7 +193,7 @@ self.addEventListener('message', async (event: MessageEvent<ClangdWorkerInboundM
 		self.postMessage({ type: 'progress', stage: 'wasm-initialization', value: 3, max: 3 });
 		let wasmDataUrl: string | undefined;
 		if (wasmBytes) {
-			const wasmBlob = new Blob([Uint8Array.from(wasmBytes).buffer], {
+			const wasmBlob = new Blob([wasmBytes], {
 				type: 'application/wasm'
 			});
 			wasmDataUrl = URL.createObjectURL(wasmBlob);

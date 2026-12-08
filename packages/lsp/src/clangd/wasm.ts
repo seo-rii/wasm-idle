@@ -177,6 +177,7 @@ export async function prepareClangdWasm(
 			signal.throwIfAborted();
 			const owned = Uint8Array.from(bytes);
 			const sha256 = await clangdDigest(owned);
+			signal.throwIfAborted();
 			const privateMemory = unisolated && hasSingleThreadClangdProfile(sha256);
 			const key = cacheKey(config, sha256, privateMemory);
 			const cached = modules.get(key);
