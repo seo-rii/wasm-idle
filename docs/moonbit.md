@@ -56,8 +56,9 @@ fn main {
 }
 ```
 
-Input may arrive after execution starts. EOF closes the stream; delayed blocking
-input requires the playground's COOP/COEP headers and `SharedArrayBuffer`.
+The local research runner accepts input after execution starts. On a page controlled by
+the playground service worker, it can read from the terminal without cross-origin isolation.
+It also supports the shared stdin buffer on an isolated page. EOF closes the stream.
 `read_char` uses standard UTF-8 replacement decoding for malformed input.
 `println` uses the upstream `spectest.print_char` ABI. The pinned core documents
 that `eprintln` falls back to stdout on WasmGC; compiler diagnostics use stderr.

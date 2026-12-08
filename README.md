@@ -52,6 +52,12 @@ JavaScript prompt callbacks, native Python file descriptors and static language 
 read from a blocking byte stream. Scala.js reads successive chunks through its Reader. C#, F#
 and VB.NET run in a single-threaded Mono worker with live Console input and output. The same
 service worker carries debugger commands and watch replies for Go, Java, Lua and Ruby.
+
+In Chromium, programs in 24 static language workers printed a prompt and read input sent after
+execution started on a page without cross-origin isolation. The verified languages were AWK,
+BQN, C3, ClojureScript, Common Lisp, Coq, Dart, Forth, Gleam, Grain, J, Janet, Julia, LFortran,
+Nim, PARI/GP, Pascal, Perl, Picat, Prolog, ReScript, Smalltalk, Tcl and Verilog.
+
 Clangd uses single-threaded scheduling and compile flags supplied by the editor. Diagnostics,
 hover and navigation work with workspace headers. Background indexing and compile database
 discovery use the isolated profile. The Nim, Grain and COBOL language servers also run on the
