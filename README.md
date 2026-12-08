@@ -43,7 +43,8 @@ pnpm dev
 
 The default demo document at `http://localhost:5173/wasm-idle/` is served without COOP or COEP.
 On JSPI-capable browsers, the C family, COBOL, D, V, Zig, TinyGo, Python, Hy, C3, Nim, Grain, Fortran (f2c),
-raw Wasm and the bundled WASI interpreters (including Wren) accept live terminal input and EOF
+Go, Java, Lua, Fennel, Ruby, GolfScript, raw Wasm and the bundled WASI interpreters (including Wren)
+accept live terminal input and EOF
 through worker messages. Elixir and Erlang run a single-threaded AtomVM with an OTP group
 leader that routes standard I/O to the terminal. These paths also work with the service worker disabled.
 The Rust compiler runs its helper tasks cooperatively in a worker with private memory. It builds
@@ -52,15 +53,15 @@ The interactive terminal runs GNU Bash with Readline in the selected workspace d
 It supports BusyBox pipelines, file redirection, `clang`, launching a WASI executable with
 `./a.out`, and explicit `wasm-run` commands. The Bash language runner has a per-run
 `/workspace` filesystem for scripts. Both use private memory on ordinary JSPI browsers.
-The C-family trace debuggers and the Python debugger can pause, evaluate watches, step and
-resume. Each input request suspends the Wasm guest until its worker receives a reply. Stop terminates the execution Worker, including a compute-bound guest.
+Trace debuggers for the C family, Rust, Python, Go, Java, Lua and Ruby accept commands while the
+guest is running or paused. The bundled PHP 8.4 runtime reads terminal input over JSPI,
+with an Asyncify build available on browsers without JSPI.
 
 Coq requests command input directly from the document and evaluates it with the original
 jsCoq kernel after EOF. The demo service worker connects synchronous terminal reads to the owning sandbox. This covers
 JavaScript prompt callbacks, native Python file descriptors and static language workers that
 read from a blocking byte stream. Scala.js reads successive chunks through its Reader. C#, F#
-and VB.NET run in a single-threaded Mono worker with live Console input and output. The same
-service worker carries debugger commands and watch replies for Go, Java, Lua and Ruby.
+and VB.NET run in a single-threaded Mono worker with live Console input and output.
 
 In Chromium, programs in 24 static language workers printed a prompt and read input sent after
 execution started on a page without cross-origin isolation. The verified languages were AWK,

@@ -57,7 +57,7 @@
 		createExecutionObserver,
 		type ExecutionObservation
 	} from '$lib/playground/executionObservation';
-	import { resolveDebugRuntimeUrls } from '$lib/playground/assets';
+	import { isBundledPhpRuntime, resolveDebugRuntimeUrls } from '$lib/playground/assets';
 	import { RUST_NON_DEBUG_RESOURCE_REQUIREMENTS } from '$lib/playground/rustWorkerLimits';
 	import type {
 		CompilerDiagnostic,
@@ -493,11 +493,15 @@
 	const clangJspiAvailable = $derived(
 		['C', 'CPP', 'OBJC', 'OBJECTIVECXX'].includes(language) && supportsJspi()
 	);
+	const bundledPhpStdin = $derived(
+		language === 'PHP' && browser && isBundledPhpRuntime(runtimeAssets, page.url.href)
+	);
 	const liveStdinAvailable = $derived(
 		!preloadedStdinLanguages.has(language) &&
 		($syncChannelStatus ||
 			(sharedBufferAvailable && !serviceWorkerStdinLanguages.has(language)) ||
-			(jspiStdinLanguages.has(language) && supportsJspi()) || language === 'COQ')
+			(jspiStdinLanguages.has(language) && supportsJspi()) ||
+			language === 'COQ' || language === 'R' || bundledPhpStdin)
 	);
 
 	function isolationUrl() {
@@ -891,7 +895,8 @@
 
 	const debugLanguage = $derived(debugLanguageAdapters[language] ?? null);
 	const debugTransportAvailable = $derived(
-		sharedBufferAvailable || ((lldbDebugLanguages.has(language) || language === 'PYTHON') && supportsJspi()) ||
+		sharedBufferAvailable ||
+		((lldbDebugLanguages.has(language) || ['PYTHON', 'RUBY', 'GO', 'LUA', 'JAVA'].includes(language)) && supportsJspi()) ||
 		($syncChannelStatus && ['LUA', 'RUBY', 'JAVA', 'GO'].includes(language))
 	);
 	const selectedDebugMode = $derived(

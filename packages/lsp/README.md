@@ -171,7 +171,7 @@ cobol.dispose();
 ```
 
 The provider aliases are `cobol`, `cob` and `cbl`. An explicit `rootUrl` resolves `wasm-cobol-lsp/`
-under that root. Cross-origin isolation and `SharedArrayBuffer` are required. Workspace files
+under that root. The server runs in a private worker on an ordinary page. Workspace files
 are read-only snapshots; recreate the provider when closed files change.
 
 The default dialect stays GnuCOBOL-compatible. Upstream 0.3.0 publishes diagnostics for an
@@ -220,8 +220,7 @@ const nim = await getNimLanguageServer({
 nim.dispose();
 ```
 
-An explicit `rootUrl` resolves `wasm-nim-lsp/` under that root. Cross-origin isolation
-and `SharedArrayBuffer` are required. Opened/saved editor documents are mirrored into
+An explicit `rootUrl` resolves `wasm-nim-lsp/` under that root. The server runs on an ordinary page. Opened and saved editor documents are mirrored into
 an in-memory project; recreate the provider when other workspace snapshots change.
 `nim.autoSave: true` additionally sends standard `didSave` after `didOpen` and full
 `didChange` notifications for autosaving hosts; the default preserves the client's

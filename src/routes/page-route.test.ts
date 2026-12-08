@@ -1521,6 +1521,13 @@ describe('example route debug actions', () => {
 		'GRAIN',
 		'C3',
 		'COQ',
+		'GO',
+		'RUBY',
+		'GOLFSCRIPT',
+		'LUA',
+		'FENNEL',
+		'R',
+		'PHP',
 		'DUCKDB',
 		'CSHARP',
 		'FSHARP',
@@ -1545,14 +1552,15 @@ describe('example route debug actions', () => {
 							supportsJspi: () => jspi,
 							$syncChannelStatus: bridge,
 							jspiStdinLanguages,
-							serviceWorkerStdinLanguages: serviceOnly
+							serviceWorkerStdinLanguages: serviceOnly,
+							bundledPhpStdin: language === 'PHP'
 						}
 					);
 					expect(live).toBe(
 						!preloaded &&
-							(bridge || language === 'COQ' ||
+							(bridge || language === 'COQ' || language === 'R' || language === 'PHP' ||
 								(!serviceOnly.has(language) &&
-									(sharedBufferAvailable || (jspi && language !== 'JAVA'))))
+									(sharedBufferAvailable || jspi)))
 					);
 				}
 			}
