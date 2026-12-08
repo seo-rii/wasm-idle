@@ -136,11 +136,11 @@ original tested identity when later documentation or evidence commits are added.
 ## Optional live filesystem and byte streams
 
 `createLiveClangAdapter` from `@wasm-idle/container/adapters/clang-live` registers
-the separate `llvm-clang-tool-host-live-v1` profile. It requires a secure isolated
-browser, SharedArrayBuffer, and the same pinned compiler/linker process ABI. It
-does not change the snapshot adapter or the previously qualified Bash distribution.
-Registration remains metadata-only; the command resolver prepares verified bytes
-and the complete readonly sysroot before starting this adapter's Worker.
+the `llvm-clang-tool-host-live-v1` profile. On ordinary HTTPS pages, the demo
+service worker carries synchronous filesystem and pipe requests. Isolated pages can
+use shared memory. Both transports use the same pinned compiler/linker process ABI.
+Registration reads only metadata. The command resolver prepares verified bytes and
+the complete readonly sysroot before starting the worker.
 
 The live adapter accepts the snapshot adapter's pins, `linkerPath`, `compilerPaths`
 and output qualification option, plus `pipeBytes` and `maxBlockedIoMs` from the

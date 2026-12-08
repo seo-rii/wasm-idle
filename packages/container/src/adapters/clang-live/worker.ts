@@ -1,5 +1,5 @@
 import { createLlvmToolHost, createLlvmToolHostFromServices, type CreateLlvmToolHostOptions, type LlvmToolHost, type LlvmToolExecutable, type LlvmToolModuleService } from '@wasm-idle/llvm-core/tool-host';
-import { createRpcClient } from '../../transport/rpc.js';
+import { createLiveRpcClient, type LiveRpcTransport } from '../../transport/message-rpc.js';
 import type { LiveStartRequest } from '../live-worker.js';
 import { createWasiHost } from '../wasi/host.js';
 import { checkMemoryProfile } from '../wasi/profile.js';
@@ -7,8 +7,8 @@ import { createRemoteFileSystem, createRemoteStdio } from '../wasi-live/io.js';
 import type { validateClangOptions } from '../clang/configuration.js';
 import { createToolStdio } from './stdio.js';
 
-type Request = Omit<LiveStartRequest, 'command'> & { command: Omit<LiveStartRequest['command'], 'bytes'> & { bytes?: Uint8Array };
-  buffer: SharedArrayBuffer; maxBlockedIoMs: number; openStdio: readonly number[];
+type Request = Omit<LiveStartRequest, 'command'> & LiveRpcTransport & { command: Omit<LiveStartRequest['command'], 'bytes'> & { bytes?: Uint8Array };
+  maxBlockedIoMs: number; openStdio: readonly number[];
   configuration: ReturnType<typeof validateClangOptions> & { services?: Readonly<Record<LlvmToolExecutable, LlvmToolModuleService>>; linker?: Uint8Array } };
 let prepared: { request: Request; toolHost: LlvmToolHost } | undefined;
 let preparing = false, ran = false;
@@ -36,7 +36,7 @@ scope.onmessage = async ({ data }) => {
           checkMemoryProfile(bytes, request.limits.maxMemoryBytes);
         }
       }
-      const call = createRpcClient(request.buffer, generation, notice => scope.postMessage(notice), request.maxBlockedIoMs);
+      const call = createLiveRpcClient(request, generation, notice => scope.postMessage(notice), request.maxBlockedIoMs);
       const fs = createRemoteFileSystem(call), stdio = createToolStdio(createRemoteStdio(call, request.openStdio));
       const probe = createWasiHost({ ...request.invocation, args: [], fs, stdin: new Uint8Array(), maxOutputBytes: 0 });
       const importNames = new Set(Object.keys(probe.imports)); probe.dispose();

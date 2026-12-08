@@ -29,7 +29,7 @@ snapshot. `spawn()` waits for Worker/profile readiness; guest execution starts a
 closed. `run()` closes stdin automatically. Output is collected under a hard combined bound,
 then exposed as byte streams after guest exit. This profile does not support live output,
 interactive stdin or process pipelines. The standalone bounded-pipe primitives are tested but
-are separate from the optional [isolated live adapter](./LIVE.md), which starts the
+are separate from the optional [live WASI adapter](./LIVE.md), which starts the
 guest before stdin EOF and shares operations through the Supervisor VFS. Register
 that adapter explicitly to use live streams or `spawnPipeline` command arrays.
 

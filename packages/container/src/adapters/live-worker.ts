@@ -1,5 +1,6 @@
 import { ContainerError } from '../errors.js';
 import { FsError } from '../fs/index.js';
+import { createMessageRpcServer } from '../transport/message-rpc.js';
 import { createRpcBuffer, createRpcRevisionPublisher, createRpcServer } from '../transport/rpc.js';
 import type { LiveCommandAdapter } from './types.js';
 import type { CommandWorker } from './worker-adapter.js';
@@ -31,6 +32,20 @@ interface LiveWorkerAdapterOptions extends LiveWorkerOptions {
   readonly configure?: (request: LiveStartRequest) => LiveWorkerSetup;
 }
 
+async function openMessageChannel(signal: AbortSignal) {
+  let broker: typeof import('@wasm-idle/core/sync-worker-channel');
+  try { broker = await import('@wasm-idle/core/sync-worker-channel'); }
+  catch (cause) { throw new ContainerError('UNSUPPORTED_PROFILE', 'Live WASI requires the service worker channel module', { cause }); }
+  signal.throwIfAborted();
+  const ioUrl = broker.createSyncChannel();
+  if (!ioUrl) throw new ContainerError('UNSUPPORTED_PROFILE', 'Live WASI requires the wasm-idle service worker or cross-origin isolation');
+  return {
+    ioUrl,
+    write: (text: string) => broker.writeSyncChannel(ioUrl, text),
+    close: () => broker.closeSyncChannel(ioUrl)
+  };
+}
+
 /** Common owner lifecycle for real single-module WASI and nested LLVM tool workers. */
 export function createLiveWorkerAdapter(options: LiveWorkerAdapterOptions): LiveCommandAdapter {
   const pipeBytes = options.pipeBytes ?? 65536, maxBlockedIoMs = options.maxBlockedIoMs ?? 120000;
@@ -41,8 +56,9 @@ export function createLiveWorkerAdapter(options: LiveWorkerAdapterOptions): Live
     id: options.id, filesystem: 'live',
     async start(request) {
       request.signal.throwIfAborted();
-      if (typeof SharedArrayBuffer !== 'function' || typeof globalThis.crossOriginIsolated === 'boolean' && !globalThis.crossOriginIsolated || typeof globalThis.isSecureContext === 'boolean' && !globalThis.isSecureContext) throw new ContainerError('UNSUPPORTED_PROFILE', 'Live WASI requires a secure, cross-origin isolated browser');
-      const buffer = createRpcBuffer(request.generation), lifetime = new AbortController();
+      const shared = typeof SharedArrayBuffer === 'function' && globalThis.crossOriginIsolated !== false && globalThis.isSecureContext !== false;
+      const transport = shared ? { buffer: createRpcBuffer(request.generation) } : await openMessageChannel(request.signal);
+      const lifetime = new AbortController();
       let readyResolve!: () => void, readyReject!: (error: unknown) => void;
       const ready = new Promise<void>((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
       void ready.catch(() => {});
@@ -57,7 +73,7 @@ export function createLiveWorkerAdapter(options: LiveWorkerAdapterOptions): Live
       const dispose = () => disposal ??= (async () => {
         dead = true; lifetime.abort();
         const errors: unknown[] = [];
-        for (const close of [() => unpublish?.(), () => server?.stop(), () => io?.dispose(), () => setup?.dispose?.()]) {
+        for (const close of [() => unpublish?.(), () => server?.stop(), () => { if ('close' in transport) transport.close(); }, () => io?.dispose(), () => setup?.dispose?.()]) {
           try { close(); } catch (error) { errors.push(error); }
         }
         request.signal.removeEventListener('abort', abort);
@@ -76,13 +92,17 @@ export function createLiveWorkerAdapter(options: LiveWorkerAdapterOptions): Live
         io = createLiveIo(request.fs, request.limits, pipeBytes, (error) => fail(error), request.stdio, setup?.onFileChange);
         // Filesystem syscalls finish synchronously before dispatch can await stdio.
         // The source is bound by this owner, never supplied by guest RPC metadata.
-        server = createRpcServer(buffer, request.generation, (...args) =>
-          request.fs.withMutationSource(request.mutationSource ?? request.generation, () => io!.dispatch(...args)));
-        // Let the worker reuse lookups while no mutation from any source intervenes.
-        // Without a published revision the worker forwards every call, as before.
-        const publish = createRpcRevisionPublisher(buffer, request.generation);
-        try { unpublish = request.fs.onGenerationChange(publish); publish(request.fs.generation); }
-        catch (error) { if (!(error instanceof FsError)) throw error; }
+        const dispatch: Parameters<typeof createRpcServer>[2] = (...args) =>
+          request.fs.withMutationSource(request.mutationSource ?? request.generation, () => io!.dispatch(...args));
+        if ('buffer' in transport) {
+          server = createRpcServer(transport.buffer, request.generation, dispatch);
+          const publish = createRpcRevisionPublisher(transport.buffer, request.generation);
+          try { unpublish = request.fs.onGenerationChange(publish); publish(request.fs.generation); }
+          catch (error) { if (!(error instanceof FsError)) throw error; }
+        } else {
+          // Without a shared revision counter, each lookup observes the live owner filesystem.
+          server = createMessageRpcServer(request.generation, maxBlockedIoMs, dispatch, transport.write);
+        }
         worker = workerFactory();
         worker.onmessage = ({ data }) => {
           if (dead) return;
@@ -104,7 +124,7 @@ export function createLiveWorkerAdapter(options: LiveWorkerAdapterOptions): Live
         request.signal.addEventListener('abort', abort, { once: true });
         if (request.signal.aborted) abort();
         if (!dead) {
-          const message = { type: 'prepare', version: 1, generation: request.generation, command: setup?.command ?? request.command, invocation: request.invocation, limits: request.limits, buffer, maxBlockedIoMs, openStdio: io.openStdio, configuration: setup?.configuration };
+          const message = { type: 'prepare', version: 1, generation: request.generation, command: setup?.command ?? request.command, invocation: request.invocation, limits: request.limits, ...('buffer' in transport ? { buffer: transport.buffer } : { ioUrl: transport.ioUrl }), maxBlockedIoMs, openStdio: io.openStdio, configuration: setup?.configuration };
           try { worker.postMessage(message, setup?.transfer ?? []); }
           catch (error) {
             if (!(error && typeof error === 'object' && 'name' in error && error.name === 'DataCloneError') || !setup?.fallback) throw error;
