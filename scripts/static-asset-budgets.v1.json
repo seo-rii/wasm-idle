@@ -388,6 +388,6 @@
 	"schemaVersion": 1,
 	"total": {
 		"maxBytes": 1217250000,
-		"maxFiles": 2048
+		"maxFiles": 2064
 	}
 }
