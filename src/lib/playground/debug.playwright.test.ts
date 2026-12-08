@@ -1740,9 +1740,7 @@ describe('native-source browser debugging in Chromium', () => {
 			} finally {
 				await isolationContext.close();
 			}
-			const context = await browser.newContext();
-			await prepareDebugBrowserContext(context, previewServer.browserUrl);
-			await context.addInitScript(() => {
+			function measureDebugWorkers() {
 				const NativeWorker = globalThis.Worker;
 				if (typeof NativeWorker !== 'function') return;
 				let active = 0;
@@ -2053,7 +2051,7 @@ describe('native-source browser debugging in Chromium', () => {
 						}
 					}
 				});
-			});
+			}
 
 			try {
 				const failedCases: Array<{ name: string; error: unknown }> = [];
@@ -2067,10 +2065,16 @@ describe('native-source browser debugging in Chromium', () => {
 							`[wasm-idle:debug-case] FAIL ${caseName}\n${error instanceof Error ? error.stack || error.message : String(error)}`
 						);
 					};
+					// A cold run owns its storage, service worker and nested WASIX threads.
+					// Closing its context also retires in-flight cache writes before the next case.
+					const context = await browser.newContext();
 					let page: Page;
 					try {
+						await prepareDebugBrowserContext(context, previewServer.browserUrl);
+						await context.addInitScript(measureDebugWorkers);
 						page = await context.newPage();
 					} catch (error) {
+						await context.close();
 						recordFailure(error);
 						continue;
 					}
@@ -2139,18 +2143,6 @@ describe('native-source browser debugging in Chromium', () => {
 						);
 					});
 					try {
-						// Each fixture verifies a cold download (or injects a missing asset).
-						// Reset workspace preferences and asset caches before opening the actual
-						// application. Reloading during shell startup cancels its pthread imports.
-						const storageSession = await context.newCDPSession(page);
-						try {
-							await storageSession.send('Storage.clearDataForOrigin', {
-								origin: previewServer.origin,
-								storageTypes: 'cache_storage,indexeddb,local_storage'
-							});
-						} finally {
-							await storageSession.detach();
-						}
 						if ('missingDebugResource' in testCase) {
 							await page.addInitScript(
 								installMissingDebugResource,
@@ -4547,7 +4539,7 @@ describe('native-source browser debugging in Chromium', () => {
 						recordFailure(error);
 					} finally {
 						try {
-							await page.close();
+							await context.close();
 						} catch (error) {
 							recordFailure(error);
 						}
@@ -4566,7 +4558,6 @@ describe('native-source browser debugging in Chromium', () => {
 					);
 				}
 			} finally {
-				await context.close();
 				await browser.close();
 			}
 		});
