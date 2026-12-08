@@ -1,4 +1,4 @@
-import { Fd, Inode, PreopenDirectory, WASI, wasi } from './vendor/browser_wasi_shim/index.js';
+import { Fd, Inode, PreopenDirectory, WASI, WASIProcExit, wasi } from './vendor/browser_wasi_shim/index.js';
 import { resolveVersionedAssetUrl } from './asset-url.js';
 import { BufferedExecutionInput, toStandaloneBytes } from './browser-stdin.js';
 import { createPreview2ImportObject, transpilePreview2Component } from './browser-component-tools.js';
@@ -59,12 +59,12 @@ function trimExecutionComponents() {
         executionComponents.delete(oldest);
     }
 }
-async function transpileExecutionComponent(bytes, runtimeBaseUrl, deliveryBudget) {
-    const transpile = () => transpilePreview2Component(bytes, runtimeBaseUrl, 'wasm-rust-component', deliveryBudget);
+async function transpileExecutionComponent(bytes, runtimeBaseUrl, deliveryBudget, asynchronousStdin) {
+    const transpile = () => transpilePreview2Component(bytes, runtimeBaseUrl, 'wasm-rust-component', deliveryBudget, asynchronousStdin);
     if (!globalThis.crypto?.subtle || bytes.byteLength > MAX_EXECUTION_COMPONENT_BYTES)
         return transpile();
     const generation = executionCacheGeneration;
-    const key = `${runtimeBaseUrl}\0${await executionContentHash(bytes)}`;
+    const key = `${runtimeBaseUrl}\0${asynchronousStdin}\0${await executionContentHash(bytes)}`;
     if (generation !== executionCacheGeneration)
         return transpile();
     let entry = executionComponents.get(key);
@@ -136,10 +136,12 @@ class CaptureFd extends Fd {
     }
 }
 class StdinFd extends Fd {
+    prefilled;
     ino = Inode.issue_ino();
     source;
-    constructor(source) {
+    constructor(source, prefilled) {
         super();
+        this.prefilled = prefilled;
         this.source = source;
     }
     fd_filestat_get() {
@@ -159,21 +161,59 @@ class StdinFd extends Fd {
     fd_read(size) {
         return {
             ret: wasi.ERRNO_SUCCESS,
-            data: this.source.read(size)
+            data: this.prefilled ? this.source.readBuffered(size) : this.source.read(size)
         };
+    }
+}
+// JSPI types are absent from some supported versions of the DOM library.
+function getJspi() {
+    const wasm = WebAssembly;
+    if (typeof wasm.Suspending === 'function' && typeof wasm.promising === 'function') {
+        return { Suspending: wasm.Suspending, promising: wasm.promising };
     }
 }
 async function runPreview1WasiModule(wasmArtifact, options = {}) {
     const bytes = toStandaloneBytes(wasmArtifact);
     const stdin = new BufferedExecutionInput(options.stdin);
+    const jspi = options.stdin && getJspi();
+    const stdinFd = new StdinFd(stdin, Boolean(jspi));
     const stdout = new CaptureFd(options.stdout);
     const stderr = new CaptureFd(options.stderr);
-    const wasiInstance = new WASI(['main.wasm', ...(options.args || [])], Object.entries(options.env || {}).map(([key, value]) => `${key}=${value}`), [new StdinFd(stdin), stdout, stderr, new PreopenDirectory('/tmp', new Map())]);
+    const wasiInstance = new WASI(['main.wasm', ...(options.args || [])], Object.entries(options.env || {}).map(([key, value]) => `${key}=${value}`), [stdinFd, stdout, stderr, new PreopenDirectory('/tmp', new Map())]);
     const module = await compileExecutionModule(bytes);
-    const instance = await WebAssembly.instantiate(module, {
-        wasi_snapshot_preview1: wasiInstance.wasiImport
-    });
-    const exitCode = wasiInstance.start(instance);
+    const imports = { ...wasiInstance.wasiImport };
+    if (jspi) {
+        const fdRead = wasiInstance.wasiImport.fd_read;
+        imports.fd_read = new jspi.Suspending((fd, iovs, count, nread) => {
+            const read = () => fdRead(fd, iovs, count, nread);
+            if (wasiInstance.fds[fd] !== stdinFd)
+                return read();
+            const view = new DataView(wasiInstance.inst.exports.memory.buffer);
+            if (!wasi.Iovec.read_bytes_array(view, iovs, count).some((iov) => iov.buf_len > 0)) {
+                return read();
+            }
+            // A terminal read consumes at most one available chunk across all iovecs.
+            const ready = stdin.fill(true);
+            return ready ? ready.then(read) : read();
+        });
+    }
+    const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: imports });
+    const guest = instance;
+    let exitCode = 0;
+    if (jspi) {
+        wasiInstance.inst = guest;
+        try {
+            await jspi.promising(guest.exports._start)();
+        }
+        catch (error) {
+            if (!(error instanceof WASIProcExit))
+                throw error;
+            exitCode = error.code;
+        }
+    }
+    else {
+        exitCode = wasiInstance.start(guest);
+    }
     return {
         exitCode,
         stdout: stdout.getText(),
@@ -184,9 +224,10 @@ async function runPreview2Component(componentBytes, runtimeBaseUrl, options = {}
     const generation = executionCacheGeneration;
     const bytes = toStandaloneBytes(componentBytes);
     const stdin = new BufferedExecutionInput(options.stdin);
+    const asynchronousStdin = Boolean(options.stdin && getJspi());
     const stdout = new CaptureFd(options.stdout);
     const stderr = new CaptureFd(options.stderr);
-    const transpiled = await transpileExecutionComponent(bytes, runtimeBaseUrl, options.assetDeliveryBudget);
+    const transpiled = await transpileExecutionComponent(bytes, runtimeBaseUrl, options.assetDeliveryBudget, asynchronousStdin);
     const entryName = Array.from(transpiled.files.keys()).find((name) => name.endsWith('.js'));
     if (!entryName) {
         throw new Error('jco transpile did not generate a JavaScript entry file');
@@ -203,7 +244,16 @@ async function runPreview2Component(componentBytes, runtimeBaseUrl, options = {}
         ...(options.env ? { env: options.env } : {}),
         stdin: {
             blockingRead(length) {
-                return stdin.read(length);
+                if (length === 0)
+                    return new Uint8Array(0);
+                const take = () => {
+                    const bytes = stdin.readBuffered(length);
+                    if (bytes.byteLength === 0)
+                        throw { tag: 'closed' };
+                    return bytes;
+                };
+                const ready = stdin.fill(asynchronousStdin);
+                return ready ? ready.then(take) : take();
             }
         },
         stdout: (chunk) => stdout.append(chunk),

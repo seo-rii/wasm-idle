@@ -51,6 +51,17 @@ afterEach(() => {
 });
 
 describe('Rust execution Module cache with real Wasm', () => {
+	it.runIf('Suspending' in WebAssembly && 'promising' in WebAssembly)(
+		'resumes a suspended WASI command with input supplied after startup',
+		async () => {
+			const bytes = await program();
+			const result = await executeBrowserRustArtifact(artifact(bytes), {
+				stdin: () => new Promise((resolve) => setTimeout(() => resolve('B'), 5))
+			});
+			expect(result).toEqual({ stdout: '1B', stderr: '', exitCode: 0 });
+		}
+	);
+
 	it('reuses compiled code but starts with fresh globals, memory, input and output', async () => {
 		const bytes = await program();
 		const compile = vi.spyOn(WebAssembly, 'compile');
