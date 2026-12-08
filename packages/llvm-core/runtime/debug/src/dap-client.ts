@@ -213,8 +213,15 @@ export class DebugPortStream implements HostByteStream {
 
 	async write(bytes: Uint8Array, signal?: AbortSignal) {
 		signal?.throwIfAborted();
-		if (this.pipe.write(bytes) !== bytes.length)
-			throw new Error('debug message port is closed');
+		const abort = () => this.close();
+		signal?.addEventListener('abort', abort, { once: true });
+		try {
+			const count = await this.pipe.write(bytes);
+			signal?.throwIfAborted();
+			if (count !== bytes.length) throw new Error('debug message port is closed');
+		} finally {
+			signal?.removeEventListener('abort', abort);
+		}
 	}
 }
 

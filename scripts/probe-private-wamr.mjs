@@ -74,6 +74,8 @@ try {
 					pending = new Set();
 				const decoder = new TextDecoder(),
 					encoder = new TextEncoder();
+				// A short receive window forces WAMR to suspend in the real RSP write import.
+				rsp.port1.postMessage({ type: 'credit', count: 4 });
 				let wire = '';
 				const wake = () => {
 					for (const fn of [...pending]) fn();
@@ -117,7 +119,10 @@ try {
 					wake();
 				};
 				rsp.port1.onmessage = ({ data }) => {
-					if (data.type === 'bytes') wire += decoder.decode(data.bytes);
+					if (data.type === 'bytes') {
+						wire += decoder.decode(data.bytes);
+						rsp.port1.postMessage({ type: 'credit', count: data.bytes.length });
+					}
 					wake();
 				};
 				try {

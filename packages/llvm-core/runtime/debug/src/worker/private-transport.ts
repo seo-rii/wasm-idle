@@ -4,6 +4,9 @@ export class PrivateDebugPipe {
 	private head = 0;
 	private offset = 0;
 	private buffered = 0;
+	private writable = 0;
+	private writeTail?: Promise<number>;
+	private wakeWriter?: () => void;
 	private interrupted = false;
 	private ended = false;
 	private disposed = false;
@@ -15,6 +18,19 @@ export class PrivateDebugPipe {
 	) {
 		port.onmessage = ({ data }) => {
 			if (this.ended) return;
+			if (data?.type === 'credit') {
+				if (
+					!Number.isSafeInteger(data.count) ||
+					data.count <= 0 ||
+					!Number.isSafeInteger(this.writable + data.count)
+				) {
+					this.close();
+					return;
+				}
+				this.writable += data.count;
+				this.wakeWriter?.();
+				return;
+			}
 			if (data?.type === 'bytes') {
 				if (
 					!(data.bytes instanceof Uint8Array) ||
@@ -27,12 +43,16 @@ export class PrivateDebugPipe {
 				this.chunks.push(data.bytes);
 				this.buffered += data.bytes.length;
 			} else if (data?.type === 'interrupt') this.interrupted = true;
-			else if (data?.type === 'close') this.ended = true;
-			else return;
+			else if (data?.type === 'close') {
+				this.ended = true;
+				this.wakeWriter?.();
+			} else return;
 			this.wake();
 		};
 		port.onmessageerror = () => this.close();
 		port.start();
+		// Each receiver advertises its own window. Only consumed bytes reopen it.
+		port.postMessage({ type: 'credit', count: capacity });
 	}
 
 	private wake() {
@@ -73,6 +93,7 @@ export class PrivateDebugPipe {
 				}
 			}
 			this.buffered -= count;
+			if (!this.ended) this.port.postMessage({ type: 'credit', count });
 			if (this.head && (this.head === this.chunks.length || this.head >= 128)) {
 				this.chunks.splice(0, this.head);
 				this.head = 0;
@@ -96,12 +117,46 @@ export class PrivateDebugPipe {
 		return result.length;
 	}
 
-	write(bytes: Uint8Array) {
+	private send(bytes: Uint8Array<ArrayBuffer>) {
+		this.writable -= bytes.length;
+		this.port.postMessage({ type: 'bytes', bytes }, [bytes.buffer]);
+	}
+
+	write(bytes: Uint8Array): number | Promise<number> {
 		if (this.ended) return -2;
-		if (!bytes.length) return 0;
+		const size = bytes.length;
+		if (!size) return 0;
+		// Wasm memory can grow while waiting. Own the input for the full write.
 		const owned = Uint8Array.from(bytes);
-		this.port.postMessage({ type: 'bytes', bytes: owned }, [owned.buffer]);
-		return bytes.length;
+		if (!this.writeTail && this.writable >= size) {
+			this.send(owned);
+			return size;
+		}
+		const drain = async () => {
+			let offset = 0;
+			while (offset < size) {
+				if (this.ended) return -2;
+				if (!this.writable) {
+					await new Promise<void>((resolve) => {
+						this.wakeWriter = resolve;
+					});
+					this.wakeWriter = undefined;
+					continue;
+				}
+				const end = Math.min(size, offset + this.writable);
+				this.send(offset === 0 && end === size ? owned : owned.slice(offset, end));
+				offset = end;
+			}
+			return size;
+		};
+		// Several cooperative native tasks can write while an earlier one is suspended.
+		const write = this.writeTail ? this.writeTail.then(drain) : drain();
+		this.writeTail = write;
+		const clear = () => {
+			if (this.writeTail === write) this.writeTail = undefined;
+		};
+		void write.then(clear, clear);
+		return write;
 	}
 
 	/** Wakes a read in this realm; the producer uses it when a guest stops. */
@@ -115,6 +170,7 @@ export class PrivateDebugPipe {
 		this.disposed = this.ended = true;
 		this.port.postMessage({ type: 'close' });
 		this.port.close();
+		this.wakeWriter?.();
 		this.wake();
 	}
 }

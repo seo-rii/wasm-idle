@@ -71,11 +71,12 @@ export async function runPrivateLldb(
 				return result === 0 ? -2 : result === -2 ? -4 : result;
 			},
 			write(id: number, ptr: number, length: number) {
-				return (
-					connections[id - 1]?.write(
-						new Uint8Array(memory.buffer, ptr >>> 0, length >>> 0)
-					) ?? -1
-				);
+				const pipe = connections[id - 1];
+				if (!pipe) return -1;
+				const result = pipe.write(new Uint8Array(memory.buffer, ptr >>> 0, length >>> 0));
+				// LLDB uses -4 for a closed stream, including writes settled by peer disposal.
+				const written = (count: number) => (count === -2 ? -4 : count);
+				return typeof result === 'number' ? written(result) : result.then(written);
 			},
 			interrupt(id: number) {
 				const pipe = connections[id - 1];
