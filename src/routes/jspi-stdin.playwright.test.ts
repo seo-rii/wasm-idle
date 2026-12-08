@@ -31,6 +31,9 @@ it(
 			await disableBrowserPrewarm(context);
 			const code = `#include <iostream>
 int main() {
+    std::cout << "Key?" << std::endl;
+    const int key = std::cin.get();
+    std::cout << "KeyCode=" << key << std::endl;
     std::cout << "Number?" << std::endl;
     int value;
     if (!(std::cin >> value)) return 1;
@@ -60,25 +63,15 @@ int main() {
 			expect(await page.getByLabel('Preloaded stdin').count()).toBe(0);
 			await page.locator('button.action-button--run').click();
 			const transcript = page.getByTestId('terminal-debug-output');
-			await page.waitForFunction(
-				() =>
-					document
-						.querySelector('[data-testid="terminal-debug-output"]')
-						?.textContent?.includes('Number?'),
-				null,
-				{ timeout: 90_000 }
-			);
-			await page.evaluate(async () => {
-				const api = (
-					window as unknown as {
-						__wasmIdleDebug: {
-							writeTerminalInput(text: string, eof: boolean): Promise<void>;
-						};
-					}
-				).__wasmIdleDebug;
-				await api.writeTerminalInput('72\n', false);
-				await api.writeTerminalInput('', true);
-			});
+			await expect.poll(() => transcript.textContent(), { timeout: 90_000 }).toContain('Key?');
+			await page.locator('.terminal-shell .xterm-helper-textarea').focus();
+			await page.keyboard.press('q');
+			await expect
+				.poll(() => transcript.textContent(), { timeout: 10_000 })
+				.toContain('KeyCode=113');
+			await page.keyboard.type('72');
+			await page.keyboard.press('Enter');
+			await page.keyboard.press('Control+d');
 			await page.waitForFunction(
 				() =>
 					document

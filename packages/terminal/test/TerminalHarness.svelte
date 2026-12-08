@@ -6,13 +6,15 @@
 	interface Props {
 		playground: PlaygroundBinding;
 		shell?: TerminalShellBinding;
+		programInputMode?: 'key' | 'line';
 		onReady?: (terminal: TerminalControl) => void;
 		onload?: () => void;
 		onterminal?: (terminal: TerminalControl) => void;
 		onprogress?: (event: RuntimeProgressEvent) => void;
 	}
 
-	let { playground, shell, onReady, onload, onterminal, onprogress }: Props = $props();
+	let { playground, shell, programInputMode, onReady, onload, onterminal, onprogress }: Props =
+		$props();
 	let terminal = $state<TerminalControl>();
 	let progressLabel = $state('');
 	let reportedTerminal: TerminalControl | undefined;
@@ -33,7 +35,7 @@
 	}
 </script>
 
-<Terminal {playground} {shell} bind:terminal onload={handleLoad} />
+<Terminal {playground} {shell} {programInputMode} bind:terminal onload={handleLoad} />
 
 <button
 	onclick={() =>

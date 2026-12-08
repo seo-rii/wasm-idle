@@ -72,7 +72,7 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
-async function runningTerminal() {
+async function runningTerminal(programInputMode?: 'key' | 'line') {
 	const started = deferred<void>();
 	const completed = deferred<boolean>();
 	const loaded = deferred<TerminalControl>();
@@ -94,6 +94,7 @@ async function runningTerminal() {
 	component = mount(TerminalHarness, {
 		target: document.body,
 		props: {
+			programInputMode,
 			playground: {
 				runtimeAssets: {},
 				load: async () => sandbox
@@ -107,6 +108,19 @@ async function runningTerminal() {
 	await started.promise;
 	return { term: renderer.term!, sandbox, write, eof, control, run };
 }
+
+it('delivers each key, escape sequence and paste immediately in per-key mode', async () => {
+	const { term, write, eof, control } = await runningTerminal('key');
+	term.input('q');
+	expect(write.mock.calls).toEqual([['q']]);
+	term.input('\x1b[D');
+	term.input('\x7f');
+	term.input('한🙂\r\ntwo\r');
+	await control.write('x');
+	await control.eof?.();
+	expect(write.mock.calls.flat()).toEqual(['q', '\x1b[D', '\x7f', '한🙂\ntwo\n', 'x']);
+	expect(eof).toHaveBeenCalledOnce();
+});
 
 it.each(['exit', 'stop'])(
 	'discards the previous program draft before an idle EOF after %s',
