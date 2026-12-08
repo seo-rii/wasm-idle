@@ -146,9 +146,14 @@ function rpcClient(port) {
 function executionRealm() {
 	self.onmessage = async ({ data }) => {
 		const { urls, stdin, args, baseUrl } = data;
-		const serviceReader = data.channel?.protocol === 'wasm-idle-service-stdin'
-			? createStaticServiceStdin(data.channel, () => self.postMessage({ inputRequested: true }), self.XMLHttpRequest)
-			: undefined;
+		const serviceReader =
+			data.channel?.protocol === 'wasm-idle-service-stdin'
+				? createStaticServiceStdin(
+						data.channel,
+						() => self.postMessage({ inputRequested: true }),
+						self.XMLHttpRequest
+					)
+				: undefined;
 		const channel = serviceReader ? undefined : data.channel;
 		const nativeSetTimeout = self.setTimeout.bind(self);
 		const nativeClearTimeout = self.clearTimeout.bind(self);

@@ -174,7 +174,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-d/runtime/toolchain/toolchain.tar.gz": {"sha256":"d9a7eff7eeff239ef2b838ed799ce6641e3cd5d5dc4bc4519e43b018740dee2b","bytes":8063553,"encoding":"gzip","mediaType":"application/octet-stream","uncompressedSha256":"6b67d88388eabe93e440047940ef6fe529f4c3b15f71574c6df548a0677828d6","uncompressedBytes":36239360},
 		"wasm-dart/dart_sdk.js": {"sha256":"1fe31df35edc19e06ff959742b356afa47dbf6f741a17040e01551914deb1afa","bytes":10255930,"mediaType":"text/javascript","deliveryPath":"wasm-dart/dart_sdk.js.gz"},
 		"wasm-dart/dart_sdk.js.gz": {"sha256":"62e11a35a515b140415a48c9c0e408a21b9c8489f9b5964c0ad6522a57c4e81a","bytes":1228600,"encoding":"gzip","mediaType":"text/javascript","uncompressedSha256":"1fe31df35edc19e06ff959742b356afa47dbf6f741a17040e01551914deb1afa","uncompressedBytes":10255930},
-		"wasm-dart/runner-worker.js": {"sha256":"912425071d4737d9246bb3c780111ff8b95349d41d70c88aef78099b1c6cc8ae","bytes":19940,"mediaType":"text/javascript"},
+		"wasm-dart/runner-worker.js": {"sha256":"c66b052540ea825d52fa3e5720d3d97535376ed48e5cb101b52c4d1bbabf33f2","bytes":19970,"mediaType":"text/javascript"},
 		"wasm-dart/sandbox.js": {"sha256":"4597a7d53d45235e36982fb385998d5a71d6abd09f0b24040a76919c8a624451","bytes":20297,"mediaType":"text/javascript"},
 		"wasm-dart/sandbox_runtime.js": {"sha256":"805095f4c6ef2ffaab2b04ecaf25a3ed4f206d7bb40b6d3608aa7c4db6f8e26c","bytes":255573,"mediaType":"text/javascript"},
 		"wasm-dart/sdk.tar": {"sha256":"4a4ee87add3d2436ff79d4960ac7d702d5a829c864ffae9d944ce58bee8b5038","bytes":8898048,"mediaType":"application/octet-stream","deliveryPath":"wasm-dart/sdk.tar.gz"},
