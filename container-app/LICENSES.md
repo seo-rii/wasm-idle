@@ -13,6 +13,6 @@ GNU Bash: GPL-3.0-or-later. BusyBox: GPL-2.0-only. SDK, LLVM and linked-runtime 
 - [shell: shell-notice-1.txt](sources/shell-notice-1.txt)
 - [shell: shell-notice-2.txt](sources/shell-notice-2.txt)
 
-Build instructions, configurations and reviewed patches: [wasm-idle sources](https://github.com/seo-rii/wasm-idle/tree/cf228a81ddae92f4a6e2ec96af3d0ae239192efc/runtimes).
-SDK bridge patches and build instructions: [Bash bridge](https://github.com/seo-rii/wasm-idle/tree/cf228a81ddae92f4a6e2ec96af3d0ae239192efc/runtimes/wasm-bash/bridge).
+Build instructions, configurations and reviewed patches: [wasm-idle sources](https://github.com/seo-rii/wasm-idle/tree/d0597ae480862a3604f04fc2a7aea2349fd7fd6d/runtimes).
+SDK bridge patches and build instructions: [Bash bridge](https://github.com/seo-rii/wasm-idle/tree/d0597ae480862a3604f04fc2a7aea2349fd7fd6d/runtimes/wasm-bash/bridge).
 Compiler producer sources and pinned build: [wasm-llvm](https://github.com/seo-rii/wasm-llvm/tree/ca7933e47d3a3451d81e72ac174dcb5aa28b59d1/producer/clang-browser).

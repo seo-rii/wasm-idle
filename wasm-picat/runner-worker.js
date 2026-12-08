@@ -1,6 +1,10 @@
 // Official Picat playground runtime, byte-pinned by the sync script.
 const PICAT_LOCK = {"assets":{"picat.mjs":{"bytes":92578,"sha256":"81085627b2812693126589cee68187e9b3b278c17f421f41334b6c5aed2b6d9a"},"picat.wasm":{"bytes":4375549,"sha256":"2e9d503c9e3d4aec33dfc403cb493ec6dc2c132b87ed7d87b2ea059d687b8bff"},"picat.data":{"bytes":2777903,"sha256":"f428737a742424177dad88e0bd8f6b464037a58901b70a353fc03649c0f516f5"}}};
 function createSharedStdinReader(channel, flush = () => {}) {
+	if (channel?.reader) return withPartialReads((blocking) => {
+		flush();
+		return channel.reader.readByte(blocking);
+	});
 	if (
 		!channel ||
 		channel.protocol !== 'wasm-idle-static-stdin-ring' ||

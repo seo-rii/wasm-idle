@@ -1,0 +1,1 @@
+function e(){if(typeof WebAssembly>`u`)return;let e=WebAssembly;if(typeof e.Suspending==`function`&&typeof e.promising==`function`)return e}function t(){return e()!==void 0}export{t};

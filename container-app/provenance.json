@@ -67,18 +67,18 @@
   "bash": {
     "producer": {
       "repository": "https://github.com/seo-rii/wasm-idle",
-      "revision": "cf228a81ddae92f4a6e2ec96af3d0ae239192efc",
-      "receiptSha256": "4bd30773468d0fcfe1bb41a3f04a8f16266251189a5476baba3494c4060d1cb0"
+      "revision": "d0597ae480862a3604f04fc2a7aea2349fd7fd6d",
+      "receiptSha256": "4ea798129d20d04cf6463793e079e224ebdde3a914dc8594ec9bb1fef3f84e02"
     },
-    "sourceArtifactUrl": "https://github.com/seo-rii/wasm-idle/tree/23b7107fa1ac3934d1227cab1ffd445fa13cca1a/artifacts/container-bash/readline-control",
+    "sourceArtifactUrl": "https://github.com/seo-rii/wasm-idle/tree/b26fc19af72fca665cf1733c094f82bf3d29f846/artifacts/container-bash/readline-control",
     "artifacts": {
       "webc": {
-        "bytes": 1823229,
-        "sha256": "ae7dcc11371244b16273af3f1e11988c9293d1cd86743015f955bb464ad91c91"
+        "bytes": 1825467,
+        "sha256": "536594cf23b2cf5564db5fd76e3844e87d883bbb38f86f315f7b42efa126e67c"
       },
       "sourceMaterials": {
-        "bytes": 10465465,
-        "sha256": "80c42950cd37376565365959343274ae295fced11367b65bf8b01b685e440643"
+        "bytes": 10466461,
+        "sha256": "2af69936d1e880928ed0a7a3a7ff1c02b63aea31367139148afda509f543f556"
       }
     }
   },
@@ -12690,7 +12690,7 @@
     "packages/container/dist/adapters/clang-live/stdio.js": "c207b14ca35bd06bdd0945a94bbba31b8c0590fb5110b1b4c0ec13ef10b24a37",
     "packages/container/dist/adapters/clang-live/worker.js": "71aac77e344fab90c309b4678d63f3733bf57e68f73e5a9666c5baecdead7185"
   },
-  "sources": "https://github.com/seo-rii/wasm-idle/tree/cf228a81ddae92f4a6e2ec96af3d0ae239192efc/runtimes",
+  "sources": "https://github.com/seo-rii/wasm-idle/tree/d0597ae480862a3604f04fc2a7aea2349fd7fd6d/runtimes",
   "sourceFiles": [
     {
       "package": "busybox",
@@ -12719,8 +12719,8 @@
     {
       "package": "bash",
       "path": "bash-source-materials.tar.gz",
-      "bytes": 10465465,
-      "sha256": "80c42950cd37376565365959343274ae295fced11367b65bf8b01b685e440643"
+      "bytes": 10466461,
+      "sha256": "2af69936d1e880928ed0a7a3a7ff1c02b63aea31367139148afda509f543f556"
     },
     {
       "package": "shell",

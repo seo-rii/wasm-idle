@@ -1,5 +1,7 @@
 (()=>{var g=e=>e.reason??new DOMException("Runtime Wasm module request aborted","AbortError");var l=e=>{try{e.onmessage=null}catch{}try{e.onmessageerror=null}catch{}try{e.close()}catch{}};function d(e,n,u={}){return M(n,u,()=>{let i=e.buffer instanceof ArrayBuffer&&e.byteOffset===0&&e.byteLength===e.buffer.byteLength?e.buffer:Uint8Array.from(e).buffer;n.postMessage({type:"compile",bytes:i},[i])})}function M(e,n,u,i){let o=n.timeoutMs??12e4;if(!Number.isSafeInteger(o)||o<=0||o>2147483647)return l(e),Promise.reject(new TypeError("Runtime Wasm module timeout must be a positive integer"));let a=n.signal;return new Promise((f,y)=>{let c=!1,s=(r,t,p=!1)=>{if(!c){if(c=!0,clearTimeout(b),a?.removeEventListener("abort",m),p)try{e.postMessage({type:"cancel"})}catch{}l(e),r!==void 0?y(r):f(t)}},m=()=>s(g(a),void 0,!0),b=setTimeout(()=>s(new Error("Runtime Wasm module service timed out"),void 0,!0),o);if(e.onmessageerror=()=>s(new Error("Runtime Wasm module response could not be cloned"),void 0,!0),e.onmessage=r=>{let t=r.data;t?.type==="module"&&t.module instanceof WebAssembly.Module?i&&!i(t)?s(new Error("Runtime Wasm module receipt or profile mismatch"),void 0,!0):s(void 0,t.module):s(new Error(t?.type==="error"&&typeof t.message=="string"?t.message:"Invalid runtime Wasm module response"),void 0,!0)},a?.addEventListener("abort",m,{once:!0}),a?.aborted){m();return}try{u(),e.start()}catch(r){s(r instanceof Error?r:new Error(String(r)),void 0,!0)}})}globalThis.__wasmIdleRequestRuntimeWasmModule=d;})();
 
+(()=>{var m=class{constructor(e){this.readInput=e}readInput;bytes=new Uint8Array(0);offset=0;eof=!1;accept(e){if(e===null){this.eof=!0;return}this.bytes=typeof e=="string"?new TextEncoder().encode(e):new Uint8Array(e),this.offset=0}read(e,o=!0){if(e===0)return new Uint8Array(0);for(;!this.eof&&this.offset>=this.bytes.length;){let n=this.readInput?.()??null;if(n!==null&&typeof n=="object"&&"then"in n){if(!o)throw Promise.resolve(n).catch(()=>{}),new Error("Asynchronous stdin requires WebAssembly JSPI.");return Promise.resolve(n).then(r=>(this.accept(r),this.read(e)))}this.accept(n)}let i=this.bytes.subarray(this.offset,this.offset+e);return this.offset+=i.byteLength,i}readIovecs(e,o,i,n){let r=new DataView(e.buffer),p=[],c=0;for(let u=0;u<i>>>0;++u){let a=(o>>>0)+8*u,f=r.getUint32(a,!0),d=r.getUint32(a+4,!0);d>0&&(p.push({address:f,length:d}),c+=d)}let y=u=>{let a=new Uint8Array(e.buffer),f=0;for(let{address:d,length:w}of p){if(f===u.length)break;let h=u.subarray(f,f+w);a.set(h,d),f+=h.byteLength}return new DataView(a.buffer).setUint32(n>>>0,f,!0),0},t=this.read(c);return t instanceof Promise?t.then(y):y(t)}};function l(){if(typeof WebAssembly>"u")return;let s=WebAssembly;if(typeof s.Suspending=="function"&&typeof s.promising=="function")return s}function b(s,e){return new Promise(o=>{let i=n=>{let r=n.data;!n.isTrusted||r?.type!=="stdin-response"||r.runId!==s||r.chunk!==null&&typeof r.chunk!="string"||(self.removeEventListener("message",i),o(r.chunk))};self.addEventListener("message",i);try{e()}catch(n){throw self.removeEventListener("message",i),n}})}function A(s,e){let o=l();if(!o||typeof s!="string")throw new Error("Message stdin requires WebAssembly JSPI and a run ID.");return{input:new m(()=>b(s,()=>{e?.(),self.postMessage({type:"stdin-request",runId:s})})),jspi:o}}function g(s,e){let{input:o,jspi:i}=A(s,e),n=new TextDecoder,r=[],p=t=>t.length?t[0]:-1,c=()=>{let t=o.read(1);return t instanceof Promise?t.then(p):p(t)};return{readByte:c,readChar:async()=>{for(;!r.length;){let t=await c(),u=t<0?n.decode():n.decode(Uint8Array.of(t),{stream:!0});for(let a of u)r.push(a.codePointAt(0));if(t<0&&!r.length)return-1}return r.shift()},suspending:t=>new i.Suspending(t),start:t=>i.promising(t)()}}self.createStaticByteStdin=g;})();
+
 const C3_WASM_PAGE_BYTES = 65536;
 
 /** @param {Uint8Array<ArrayBuffer>} bytes */
@@ -137,6 +139,7 @@ function c3CompilerDiagnostic(line) {
 }
 
 function c3Stdin(source, channel) {
+	if (channel?.reader) return () => channel.reader.readByte() ?? -1;
 	const input = new TextEncoder().encode(source || '');
 	let offset = 0;
 	if (!channel) return () => (offset < input.length ? input[offset++] : -1);
@@ -387,7 +390,9 @@ self.onmessage = async ({ data }) => {
 			buffered = [];
 			if (text) self.postMessage({ output: text, stream: 'stdout' });
 		};
-		const readByte = c3Stdin(data.stdin, data.stdinChannel);
+		const messageStdin = data.stdinChannel?.protocol === 'wasm-idle-message-stdin'
+			? self.createStaticByteStdin(data.runId, flush) : undefined;
+		const readByte = messageStdin?.readByte ?? c3Stdin(data.stdin, data.stdinChannel);
 		if (
 			!WebAssembly.Module.exports(module).some(
 				(item) => item.name === 'main' && item.kind === 'function'
@@ -398,7 +403,7 @@ self.onmessage = async ({ data }) => {
 		self.postMessage({ type: 'execution-ready' });
 		const instance = await WebAssembly.instantiate(module, {
 			env: {
-				readByte: () => {
+				readByte: messageStdin ? messageStdin.suspending(readByte) : () => {
 					flush();
 					return readByte();
 				},
@@ -420,8 +425,11 @@ self.onmessage = async ({ data }) => {
 		if (typeof instance.exports.main !== 'function')
 			throw new Error('Export fn void main() @wasm("main") for the C3 byte ABI');
 		try {
-			instance.exports._initialize?.();
-			const status = instance.exports.main();
+			if (instance.exports._initialize) {
+				if (messageStdin) await messageStdin.start(instance.exports._initialize);
+				else instance.exports._initialize();
+			}
+			const status = messageStdin ? await messageStdin.start(instance.exports.main) : instance.exports.main();
 			if (status !== undefined && status !== 0) throw new Error('C3 main returned ' + status);
 		} finally {
 			flush(true);

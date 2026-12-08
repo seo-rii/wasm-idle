@@ -1,0 +1,1 @@
+import{$ as e,A as t,I as n,L as r}from"../chunks/Co4luoio.js";function i(i,a){var o=r(),s=e(o);t(s,()=>a.children),n(i,o)}export{i as component};

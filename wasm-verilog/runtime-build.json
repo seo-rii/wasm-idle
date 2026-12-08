@@ -72,8 +72,8 @@
     }
   },
   "worker": {
-    "bytes": 14491,
-    "sha256": "3f7d823f73d2ebb96b1a7a99d2499e5973a07e311cf535304527751b174b4677"
+    "bytes": 14545,
+    "sha256": "9cd753bb305b2710e40c3dc7f8619956d4d4be9e374f89d7f3b314db70a18e51"
   },
   "inputs": {
     "upstream.json": {

@@ -1,0 +1,1 @@
+function e(e){return new Worker(new URL(`../bash-DP__f2aU.js`,import.meta.url).href,{type:`module`,name:e?.name})}export{e as default};

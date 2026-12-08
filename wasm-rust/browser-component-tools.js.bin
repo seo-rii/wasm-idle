@@ -38,7 +38,7 @@ export async function componentizeCoreWasmToPreview2Component(coreWasm, runtimeB
         ]);
     });
 }
-export async function transpilePreview2Component(componentBytes, runtimeBaseUrl, name = 'component', deliveryBudget) {
+export async function transpilePreview2Component(componentBytes, runtimeBaseUrl, name = 'component', deliveryBudget, asynchronousStdin = false) {
     return withRuntimeAssetDeliveryBudget(deliveryBudget, async () => {
         const browserModule = await importRuntimeModule(runtimeBaseUrl, JCO_BROWSER_MODULE);
         const generated = await browserModule.generate(componentBytes, {
@@ -46,7 +46,18 @@ export async function transpilePreview2Component(componentBytes, runtimeBaseUrl,
             instantiation: { tag: 'async' },
             noTypescript: true,
             noNodejsCompat: true,
-            map: []
+            map: [],
+            ...(asynchronousStdin
+                ? {
+                    asyncMode: {
+                        tag: 'jspi',
+                        val: {
+                            imports: ['read', 'blocking-read', 'skip', 'blocking-skip'].map((method) => `wasi:io/streams#[method]input-stream.${method}`),
+                            exports: ['wasi:cli/run#run']
+                        }
+                    }
+                }
+                : {})
         });
         return {
             files: new Map(generated.files),
@@ -165,32 +176,42 @@ export async function createPreview2ImportObject(runtimeBaseUrl, options = {}, d
     const resolvedClocksModule = clocksModule;
     const resolvedSocketsModule = socketsModule;
     const resolvedHttpModule = httpModule;
+    // Each component keeps its own streams, including while suspended inside a read.
+    let stdinImport = resolvedCliModule.stdin;
     if (options.stdin) {
-        resolvedCliModule._setStdin({
-            blockingRead(contents) {
-                return options.stdin?.blockingRead(Number(contents)) || new Uint8Array(0);
-            },
+        const input = options.stdin;
+        const read = (length) => input.blockingRead(Number(length));
+        const skip = (length) => {
+            const bytes = read(length);
+            return bytes instanceof Promise
+                ? bytes.then((value) => BigInt(value.byteLength))
+                : BigInt(bytes.byteLength);
+        };
+        const stream = new stdinImport.InputStream({
+            read,
+            blockingRead: read,
+            skip,
+            blockingSkip: skip,
             [symbolDispose]() { }
         });
+        stdinImport = { ...stdinImport, getStdin: () => stream };
     }
-    if (options.stdout) {
-        resolvedCliModule._setStdout({
+    const outputImport = (name) => {
+        const original = resolvedCliModule[name];
+        const output = options[name];
+        if (!output)
+            return original;
+        const stream = new original.OutputStream({
             write(contents) {
-                options.stdout?.(contents);
+                output(contents);
                 return BigInt(contents.byteLength);
             },
             blockingFlush() { }
         });
-    }
-    if (options.stderr) {
-        resolvedCliModule._setStderr({
-            write(contents) {
-                options.stderr?.(contents);
-                return BigInt(contents.byteLength);
-            },
-            blockingFlush() { }
-        });
-    }
+        return { ...original, [name === 'stdout' ? 'getStdout' : 'getStderr']: () => stream };
+    };
+    const stdoutImport = outputImport('stdout');
+    const stderrImport = outputImport('stderr');
     const importObject = {};
     const environment = {
         ...resolvedCliModule.environment,
@@ -218,9 +239,9 @@ export async function createPreview2ImportObject(runtimeBaseUrl, options = {}, d
         if (requiredFamilies.has('cli')) {
             importObject[`wasi:cli/environment${versionSuffix}`] = environment;
             importObject[`wasi:cli/exit${versionSuffix}`] = resolvedCliModule.exit;
-            importObject[`wasi:cli/stderr${versionSuffix}`] = resolvedCliModule.stderr;
-            importObject[`wasi:cli/stdin${versionSuffix}`] = resolvedCliModule.stdin;
-            importObject[`wasi:cli/stdout${versionSuffix}`] = resolvedCliModule.stdout;
+            importObject[`wasi:cli/stderr${versionSuffix}`] = stderrImport;
+            importObject[`wasi:cli/stdin${versionSuffix}`] = stdinImport;
+            importObject[`wasi:cli/stdout${versionSuffix}`] = stdoutImport;
             importObject[`wasi:cli/terminal-input${versionSuffix}`] =
                 resolvedCliModule.terminalInput;
             importObject[`wasi:cli/terminal-output${versionSuffix}`] =

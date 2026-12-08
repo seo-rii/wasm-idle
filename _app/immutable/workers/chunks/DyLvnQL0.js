@@ -1,0 +1,1 @@
+function e(e){return new Worker(new URL(`../haskell-DPUR60Vt.js`,import.meta.url).href,{type:`module`,name:e?.name})}export{e as default};

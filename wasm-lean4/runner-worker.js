@@ -1,5 +1,5 @@
 // Synced with the reviewed wasm-llvm lean-browser receipts; this source is never fetched at run time.
-const LEAN4_LOCK = {"schemaVersion":1,"profileId":"lean4-4.34.1-wasm32-emscripten-v1","source":"5045d0056413266e57c625dcd7c365b10e377c52","version":"4.34.1","license":"Apache-2.0 AND MIT","producer":{"repository":"https://github.com/seo-rii/wasm-llvm","revision":"14ea5ecbc514b0c87338aebf8f2b567020be5750","path":"artifacts/lean-browser"},"assets":{"producer-receipt.json":{"upstream":"producer-receipt.json","bytes":9768,"sha256":"335bd6e1720371fc161859cb7c2858600ec12314c30da1f0e5e503e324a96d42"},"lean.mjs":{"upstream":"lean.mjs","bytes":108528,"sha256":"16d6d6cb07c844bedf745f856a364ec61e86c13c4fe13a2e57c0c698a5c5f727"},"lean.wasm.gz.bin":{"upstream":"lean.wasm.gz","logicalName":"lean.wasm","encoding":"gzip","bytes":20239874,"sha256":"89dc3cb841d487f9e29c1dc3069e7aeb1a63e5ec0267b8250552e3fe90f855bf","uncompressed":{"bytes":113033667,"sha256":"d81dbde2ba4aaf0546affca2756477b6d1365a5633080d7119f737e5906ed919"}},"lean-init.index.json":{"upstream":"lean-init.index.json","bytes":321866,"sha256":"030b375cee435f12f7163c58c16d128340f9e20fa27a77ab646198be61906555"},"lean-init-00.pack.gz.bin":{"upstream":"lean-init-00.pack.gz","logicalName":"lean-init-00.pack","encoding":"gzip","bytes":22626621,"sha256":"c2cea0798b8b3e910188eb79d3d0101452c874f693294d2cf8c360fde125c08e","uncompressed":{"bytes":50331648,"sha256":"19734bd892d96cbf4ec7b1d13e1bdccbbee022f3288908ee535e2facfc99d483"}},"lean-init-01.pack.gz.bin":{"upstream":"lean-init-01.pack.gz","logicalName":"lean-init-01.pack","encoding":"gzip","bytes":22633878,"sha256":"6e65383d8de425a0c0f5b48430aa5be7c9f2066138080bf213a0435b0fd1d874","uncompressed":{"bytes":50331648,"sha256":"2ea9fcd0ede724bfc93bf032b7ee3d09724fbd83a17afaaaad534859e74b1200"}},"lean-init-02.pack.gz.bin":{"upstream":"lean-init-02.pack.gz","logicalName":"lean-init-02.pack","encoding":"gzip","bytes":23039094,"sha256":"57cc57d61067fc77d8b72008299e25956a121cd3fdf628941420966de1f762e5","uncompressed":{"bytes":50331648,"sha256":"75273ea353191316cb8fc31900ef36ffa7424a4bd62061cdbbba8477510ed3bc"}},"lean-init-03.pack.gz.bin":{"upstream":"lean-init-03.pack.gz","logicalName":"lean-init-03.pack","encoding":"gzip","bytes":22382973,"sha256":"e310ddf310d6d89dc7cc583f01213a1eab2684c1ada9e77368ca16637009d72a","uncompressed":{"bytes":50331648,"sha256":"480c12f5b808c18f692e9f5f5666bee3c6a2b0473075a3dd1417039b2bf05553"}},"lean-init-04.pack.gz.bin":{"upstream":"lean-init-04.pack.gz","logicalName":"lean-init-04.pack","encoding":"gzip","bytes":21886461,"sha256":"f1345c223483bbb8e3c25e73042c5526efbd24301df95c74d30b4799493e6697","uncompressed":{"bytes":50331648,"sha256":"5daed6ecf33bfb049e294c72ed161d6a0260440aa371b2be34f26b78377e1178"}},"lean-init-05.pack.gz.bin":{"upstream":"lean-init-05.pack.gz","logicalName":"lean-init-05.pack","encoding":"gzip","bytes":9812693,"sha256":"9f8deb32469cbe66669381c8f0fb5d379d506f7935beb29393b19d2c52ac8a52","uncompressed":{"bytes":24923128,"sha256":"73ca4bd7a0d07f15d3b88298b7dd273406a92e36da96cb555ebb986ee85b7b14"}}}};
+const LEAN4_LOCK = {"schemaVersion":1,"profileId":"lean4-4.34.1-wasm32-emscripten-v1","source":"5045d0056413266e57c625dcd7c365b10e377c52","version":"4.34.1","license":"Apache-2.0 AND MIT","producer":{"repository":"https://github.com/seo-rii/wasm-llvm","revision":"5c0c250aba14706059471c9fe9fe40c90d602e2f","path":"artifacts/lean-browser"},"assets":{"producer-receipt.json":{"upstream":"producer-receipt.json","bytes":9768,"sha256":"b0d9768f76777f7f68224862e51a161a642027fb95e3088cb2768aa99b6fd285"},"lean.mjs":{"upstream":"lean.mjs","bytes":108528,"sha256":"16d6d6cb07c844bedf745f856a364ec61e86c13c4fe13a2e57c0c698a5c5f727"},"lean.wasm.gz.bin":{"upstream":"lean.wasm.gz","logicalName":"lean.wasm","encoding":"gzip","bytes":20239874,"sha256":"89dc3cb841d487f9e29c1dc3069e7aeb1a63e5ec0267b8250552e3fe90f855bf","uncompressed":{"bytes":113033667,"sha256":"d81dbde2ba4aaf0546affca2756477b6d1365a5633080d7119f737e5906ed919"}},"lean-init.index.json":{"upstream":"lean-init.index.json","bytes":321866,"sha256":"030b375cee435f12f7163c58c16d128340f9e20fa27a77ab646198be61906555"},"lean-init-00.pack.gz.bin":{"upstream":"lean-init-00.pack.gz","logicalName":"lean-init-00.pack","encoding":"gzip","bytes":22626621,"sha256":"c2cea0798b8b3e910188eb79d3d0101452c874f693294d2cf8c360fde125c08e","uncompressed":{"bytes":50331648,"sha256":"19734bd892d96cbf4ec7b1d13e1bdccbbee022f3288908ee535e2facfc99d483"}},"lean-init-01.pack.gz.bin":{"upstream":"lean-init-01.pack.gz","logicalName":"lean-init-01.pack","encoding":"gzip","bytes":22633878,"sha256":"6e65383d8de425a0c0f5b48430aa5be7c9f2066138080bf213a0435b0fd1d874","uncompressed":{"bytes":50331648,"sha256":"2ea9fcd0ede724bfc93bf032b7ee3d09724fbd83a17afaaaad534859e74b1200"}},"lean-init-02.pack.gz.bin":{"upstream":"lean-init-02.pack.gz","logicalName":"lean-init-02.pack","encoding":"gzip","bytes":23039094,"sha256":"57cc57d61067fc77d8b72008299e25956a121cd3fdf628941420966de1f762e5","uncompressed":{"bytes":50331648,"sha256":"75273ea353191316cb8fc31900ef36ffa7424a4bd62061cdbbba8477510ed3bc"}},"lean-init-03.pack.gz.bin":{"upstream":"lean-init-03.pack.gz","logicalName":"lean-init-03.pack","encoding":"gzip","bytes":22382973,"sha256":"e310ddf310d6d89dc7cc583f01213a1eab2684c1ada9e77368ca16637009d72a","uncompressed":{"bytes":50331648,"sha256":"480c12f5b808c18f692e9f5f5666bee3c6a2b0473075a3dd1417039b2bf05553"}},"lean-init-04.pack.gz.bin":{"upstream":"lean-init-04.pack.gz","logicalName":"lean-init-04.pack","encoding":"gzip","bytes":21886461,"sha256":"f1345c223483bbb8e3c25e73042c5526efbd24301df95c74d30b4799493e6697","uncompressed":{"bytes":50331648,"sha256":"5daed6ecf33bfb049e294c72ed161d6a0260440aa371b2be34f26b78377e1178"}},"lean-init-05.pack.gz.bin":{"upstream":"lean-init-05.pack.gz","logicalName":"lean-init-05.pack","encoding":"gzip","bytes":9812693,"sha256":"9f8deb32469cbe66669381c8f0fb5d379d506f7935beb29393b19d2c52ac8a52","uncompressed":{"bytes":24923128,"sha256":"73ca4bd7a0d07f15d3b88298b7dd273406a92e36da96cb555ebb986ee85b7b14"}}},"cooperative":{"profileId":"lean4-4.34.1-wasm32-jspi-v1","producer":{"repository":"https://github.com/seo-rii/wasm-llvm","revision":"d1aa84dd85fddb25531d01b516c18bd062079444","path":"artifacts/lean-browser-cooperative"},"assets":{"producer-receipt.json":{"path":"lean-jspi-receipt.json","upstream":"producer-receipt.json","bytes":3022,"sha256":"2c0df6afd5a0734fb26e3bd30c3635e81fc826a330c25ac1b093abb945002795"},"lean.mjs":{"path":"lean-jspi.mjs","upstream":"lean.mjs","bytes":91563,"sha256":"8fdcd0cb5c5658ec9ce424da0f9f65658e4f63e3cc1f1dcc6ce0834296a924e9"},"lean.wasm.gz.bin":{"path":"lean-jspi.wasm.gz.bin","upstream":"lean.wasm.gz","logicalName":"lean.wasm","encoding":"gzip","bytes":20486892,"sha256":"dfae16f245959acdaeee1a19f3886cf567181fd417f0ff1456c384f245f94a8f","uncompressed":{"bytes":114392373,"sha256":"add956ddcc026705f997fb5fd4f0e374a4f1ee842a7a46cb7cb0105fc3290e3e"}}}}};
 const PAGE_BYTES = 65536;
 const INITIAL_MEMORY_BYTES = 256 * 1024 * 1024;
 const MAX_PAGES = 65536;
@@ -7,6 +7,17 @@ const LIBRARY_ROOT = '/lean/lib/lean';
 const WORKSPACE = '/workspace';
 
 function createSharedStdinReader(channel, flush = () => {}) {
+	if (channel?.reader) {
+		const readByte = () => { flush(); return channel.reader.readByte(); };
+		readByte.read = (stream, buffer, offset, length) => {
+			flush();
+			const bytes = channel.reader.read(length);
+			buffer.set(bytes, offset);
+			if (bytes.length) stream.node.atime = Date.now();
+			return bytes.length;
+		};
+		return readByte;
+	}
 	if (
 		!channel ||
 		channel.protocol !== 'wasm-idle-static-stdin-ring' ||
@@ -64,7 +75,7 @@ function createSharedStdinReader(channel, flush = () => {}) {
 	return readByte;
 }
 
-function createBoundedMemory(maxBytes) {
+function createBoundedMemory(maxBytes, shared) {
 	if (!Number.isSafeInteger(maxBytes) || maxBytes < INITIAL_MEMORY_BYTES) {
 		const error = new Error(
 			`Lean requires at least ${INITIAL_MEMORY_BYTES} bytes of Wasm memory.`
@@ -78,11 +89,11 @@ function createBoundedMemory(maxBytes) {
 		});
 		throw error;
 	}
-	// The pthread build requires shared memory; the maximum enforces the configured limit.
+	// The imported memory enforces the configured limit in both compiler profiles.
 	return new WebAssembly.Memory({
 		initial: INITIAL_MEMORY_BYTES / PAGE_BYTES,
 		maximum: Math.min(MAX_PAGES, Math.floor(maxBytes / PAGE_BYTES)),
-		shared: true
+		shared
 	});
 }
 
@@ -112,11 +123,14 @@ async function inflate(bytes, expected, name) {
 
 /** Re-verify delivered bytes against the bundled lock and return the logical (decoded) files. */
 async function verifyPayload(payload) {
-	if (!payload || payload.fingerprint !== LEAN4_LOCK.assets['producer-receipt.json'].sha256) {
+	const cooperative = LEAN4_LOCK.cooperative;
+	const privateMemory = !!cooperative && cooperative.assets['producer-receipt.json'].sha256 === payload?.fingerprint;
+	const assets = privateMemory ? { ...LEAN4_LOCK.assets, ...cooperative.assets } : LEAN4_LOCK.assets;
+	if (!payload || payload.fingerprint !== assets['producer-receipt.json'].sha256) {
 		throw new Error('Lean verified preflight payload is missing or stale.');
 	}
 	const logical = {};
-	for (const [name, receipt] of Object.entries(LEAN4_LOCK.assets)) {
+	for (const [name, receipt] of Object.entries(assets)) {
 		const delivered = payload[name];
 		if (!(delivered instanceof Uint8Array) || delivered.byteLength !== receipt.bytes)
 			throw new Error(`Lean ${name} verified bytes are missing or have the wrong size.`);
@@ -130,7 +144,7 @@ async function verifyPayload(payload) {
 		}
 		logical[receipt.logicalName || name] = bytes;
 	}
-	return logical;
+	return { logical, privateMemory, wasmSha256: assets['lean.wasm.gz.bin'].uncompressed.sha256 };
 }
 
 function unpackLibrary(payload) {
@@ -305,8 +319,38 @@ function workspacePath(value) {
 	return `${WORKSPACE}/${value}`;
 }
 
+// One outstanding read is owned by this execution. Preserve unread UTF-8 bytes between libc reads.
+let inputRequest;
+function createMessageStdin(runId, flush) {
+	let bytes = new Uint8Array();
+	let eof = false;
+	return async (capacity) => {
+		flush();
+		if (!bytes.length && !eof) {
+			const chunk = await new Promise((resolve) => {
+				inputRequest = { runId, resolve };
+				self.postMessage({ type: 'stdin-request' });
+			});
+			eof = chunk === null;
+			if (!eof) bytes = new TextEncoder().encode(chunk);
+		}
+		const part = bytes.subarray(0, capacity);
+		bytes = bytes.subarray(part.length);
+		return part;
+	};
+}
+
 let used = false;
-self.onmessage = async ({ data }) => {
+self.onmessage = async ({ data, isTrusted }) => {
+	if (data?.type === 'stdin-response') {
+		if (isTrusted && inputRequest && data.runId === inputRequest.runId &&
+			(data.chunk === null || typeof data.chunk === 'string')) {
+			const { resolve } = inputRequest;
+			inputRequest = undefined;
+			resolve(data.chunk);
+		}
+		return;
+	}
 	if (!data?.run) return;
 	let moduleUrl;
 	try {
@@ -319,19 +363,24 @@ self.onmessage = async ({ data }) => {
 		)
 			throw new Error('Lean program arguments must be strings.');
 		self.postMessage({ progress: { percent: 0.18, stage: 'Verifying the Lean 4 toolchain' } });
-		const payload = await verifyPayload(data.runtimePreflight);
+		const { logical: payload, privateMemory, wasmSha256 } = await verifyPayload(data.runtimePreflight);
 		self.postMessage({ progress: { percent: 0.24, stage: 'Preparing the Lean 4 library' } });
 		const library = unpackLibrary(payload);
-		const wasmMemory = createBoundedMemory(data.limits?.maxWasmMemoryBytes);
+		const wasmMemory = createBoundedMemory(data.limits?.maxWasmMemoryBytes, !privateMemory);
 		const report = createDiagnosticReporter(data);
 		const stdoutDiagnostics = createDiagnostics(report);
 		const stderrDiagnostics = createDiagnostics(report);
 		const stdout = createOutput('stdout', stdoutDiagnostics);
 		const stderr = createOutput('stderr', stderrDiagnostics);
-		const stdin = createSharedStdinReader(data.stdinChannel, () => {
+		const flush = () => {
 			stdout.flush();
 			stderr.flush();
-		});
+		};
+		if (privateMemory && (data.stdinChannel?.protocol !== 'wasm-idle-message-stdin' ||
+			typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function'))
+			throw new Error('Lean private execution requires JSPI and message stdin in the worker.');
+		const stdin = privateMemory ? undefined : createSharedStdinReader(data.stdinChannel, flush);
+		const readStdin = privateMemory ? createMessageStdin(data.runId, flush) : undefined;
 		moduleUrl = URL.createObjectURL(
 			new Blob([payload['lean.mjs']], { type: 'text/javascript' })
 		);
@@ -349,6 +398,7 @@ self.onmessage = async ({ data }) => {
 				throw new Error(`Unverified Lean asset request: ${name}`);
 			},
 			stdin,
+			readStdin,
 			stdout: stdout.byte,
 			stderr: stderr.byte,
 			print: stdout.line,
@@ -357,7 +407,7 @@ self.onmessage = async ({ data }) => {
 				exitCode = status;
 			}
 		});
-		lean.FS.getStream(0).stream_ops.read = stdin.read;
+		if (stdin) lean.FS.getStream(0).stream_ops.read = stdin.read;
 		stdoutDiagnostics.bindWrites(lean.FS.getStream(1));
 		stderrDiagnostics.bindWrites(lean.FS.getStream(2));
 		// `IO.appPath` reports /lean/bin/lean; Lean resolves its library relative to that directory.
@@ -382,7 +432,7 @@ self.onmessage = async ({ data }) => {
 		});
 		try {
 			// `lean --run` elaborates the file with the upstream frontend and interprets `main`.
-			exitCode = lean.callMain(['-j1', '--run', active, ...args]);
+			exitCode = await lean.callMain(['-j1', '--run', active, ...args]);
 		} catch (error) {
 			if (error?.name === 'ExitStatus' && Number.isInteger(error.status))
 				exitCode = error.status;
@@ -398,7 +448,8 @@ self.onmessage = async ({ data }) => {
 				protocol: 'wasm-idle-lean4-evidence-v1',
 				leanVersion: LEAN4_LOCK.version,
 				leanCommit: LEAN4_LOCK.source,
-				wasmSha256: LEAN4_LOCK.assets['lean.wasm.gz.bin'].uncompressed.sha256,
+				wasmSha256,
+				sharedMemory: !(wasmMemory.buffer instanceof ArrayBuffer),
 				libraryFiles: library.length,
 				finalMemoryBytes: wasmMemory.buffer.byteLength,
 				exitCode

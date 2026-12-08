@@ -7,8 +7,8 @@
   "files": [
     {
       "path": "index.mjs",
-      "bytes": 48694,
-      "sha256": "d5e0424d9de8173c0c7bc6a6b704aecde620d3f424050e0e6a079d863a44d58b"
+      "bytes": 102800,
+      "sha256": "4b650b6e4623306143830fff7855833ae80b72c334caf33e47ae94b69541918a"
     },
     {
       "path": "LICENSE.txt",
@@ -17,8 +17,8 @@
     },
     {
       "path": "wasmer_js_bg.wasm",
-      "bytes": 6598804,
-      "sha256": "49a6646209f5ab5e7c737eac33407d87d9a9959ac83e5ecaaab9261b2323589e"
+      "bytes": 9246938,
+      "sha256": "522a8c74c286f6b69256b537a0d3d8a2c17130f4b855ace9605d7434e3414bce"
     },
     {
       "path": "worker.mjs",

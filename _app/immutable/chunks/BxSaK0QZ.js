@@ -1,0 +1,1 @@
+import e from"./CbAlFGkY.js";var t=class extends e{constructor(){super(`golfscript`)}};export{t as default};

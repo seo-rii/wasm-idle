@@ -1,5 +1,12 @@
 import { resolveVersionedAssetUrl } from './asset-url.js';
 import { fetchRuntimeAssetBytes, registerRuntimeAssetReceipts } from './runtime-asset.js';
+export function supportsCooperativeRustc() {
+    const wasm = WebAssembly;
+    return typeof wasm.Suspending === 'function' && typeof wasm.promising === 'function';
+}
+export function selectRustcWasm(compiler) {
+    return (supportsCooperativeRustc() && compiler.privateRustcWasm) || compiler.rustcWasm;
+}
 export function isIntegratedCompilerOutput(compile) {
     return (compile.kind === 'integrated-rustc' || compile.kind === 'integrated-rustc+component-encoder');
 }
@@ -306,6 +313,7 @@ function parseCompilerConfig(value, label, strict = false) {
     const object = expectObject(value, label);
     expectOnlyKeys(object, label, [
         'rustcWasm',
+        'privateRustcWasm',
         'workerBitcodeFile',
         'workerSharedOutputBytes',
         'workerSharedWorkspaceBytes',
@@ -314,6 +322,11 @@ function parseCompilerConfig(value, label, strict = false) {
         'rustcMemory'
     ], strict);
     return {
+        ...(object.privateRustcWasm === undefined
+            ? {}
+            : {
+                privateRustcWasm: expectCanonicalPath(object.privateRustcWasm, `${label}.privateRustcWasm`)
+            }),
         rustcWasm: strict
             ? expectCanonicalPath(object.rustcWasm, `${label}.rustcWasm`, true)
             : expectString(object.rustcWasm, `${label}.rustcWasm`),
@@ -713,7 +726,7 @@ function collectRuntimePackAssetPaths(pack, paths) {
 }
 export function collectRuntimeTargetAssetPaths(manifest, targetTriple = manifest.defaultTargetTriple) {
     const target = resolveTargetManifest(manifest, targetTriple);
-    const paths = new Set([runtimeReceiptPath(manifest.compiler.rustcWasm)]);
+    const paths = new Set([runtimeReceiptPath(selectRustcWasm(manifest.compiler))]);
     if (target.sysrootPack) {
         collectRuntimePackAssetPaths(target.sysrootPack, paths);
     }
@@ -766,6 +779,8 @@ export function resolveRuntimeAssetDeliveryExpectedBytes(manifest, manifestDeliv
 }
 export function collectRuntimeManifestAssetPaths(manifest) {
     const paths = new Set([runtimeReceiptPath(manifest.compiler.rustcWasm)]);
+    if (manifest.compiler.privateRustcWasm)
+        paths.add(runtimeReceiptPath(manifest.compiler.privateRustcWasm));
     let needsComponentAssets = false;
     for (const target of Object.values(manifest.targets)) {
         if (!target)

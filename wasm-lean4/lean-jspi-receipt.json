@@ -1,0 +1,100 @@
+{
+	"schemaVersion": 1,
+	"producerId": "wasm-llvm/lean-browser-cooperative",
+	"sources": {
+		"lean4": {
+			"repository": "https://github.com/leanprover/lean4.git",
+			"version": "4.34.1",
+			"tag": "v4.34.1",
+			"commit": "5045d0056413266e57c625dcd7c365b10e377c52",
+			"license": "Apache-2.0"
+		},
+		"libuv": {
+			"repository": "https://github.com/libuv/libuv",
+			"version": "1.48.0",
+			"tag": "v1.48.0",
+			"commit": "e9f29cb984231524e3931aa0ae2c5dae1a32884e",
+			"license": "MIT",
+			"note": "fetched by the upstream Lean CMake ExternalProject for Emscripten builds"
+		},
+		"emsdk": {
+			"repository": "https://github.com/emscripten-core/emsdk.git",
+			"version": "6.0.0",
+			"commit": "d223ae73c6998296e3ab27cf81dc2c2c9fd383de"
+		}
+	},
+	"baseReceiptSha256": "b0d9768f76777f7f68224862e51a161a642027fb95e3088cb2768aa99b6fd285",
+	"recipe": {
+		"build.sh": "a7178a65ad54c204fe39ca8c0bc7d44e545a04a714d47eb46007eae33266dc5e",
+		"scheduler.patch": "97949167d063ec1d434bca3b23e10616811d0ab8480ff0ac42c29a40c4750e41",
+		"lsp.patch": "82c0a1ed875c87dac2e1a404aace47210a38b9bb1efb572d4109800f1eb7615b",
+		"stdio.js": "24f1d0be302bb553bdcbaa5886a65f7bba2d32fc6139d7887d43567a3dd5e195",
+		"task-probe.cpp": "8fd1df540b2460c693adda04d4bcfeed7b1ae73b2e0e82f27f0f18dc9f32b06a",
+		"stdin-probe.cpp": "d20942fc3ef9298f4f02687ce2db8489e123e60152fed5646f41748a819147a6",
+		"qualify.mjs": "78f37d1b0bebb3b696253d9b06d289df35fed03ccb78efcaf459bbea40e819f3",
+		"run.mjs": "196a958b5623281c03db88d9a6451a7ed769a165548f99a3bae7c6cf49e13f4b",
+		"interactive-browser.mjs": "3fc09c341a6af7f6a06a77fac0d8d10809c60641fb6523a1949e30bf3f5c764d",
+		"package.mjs": "55b0f3f1a08b2fcd06d0384a5086f554786714c25a976f49ee8761a8c1ca5c65"
+	},
+	"runtime": {
+		"requiredBrowserFeatures": [
+			"wasm-exceptions",
+			"jspi"
+		],
+		"privateMemory": true,
+		"initialMemoryBytes": 268435456,
+		"maximumMemoryBytes": 4294967296,
+		"stdin": "message"
+	},
+	"assets": {
+		"lean.mjs": {
+			"bytes": 91563,
+			"sha256": "8fdcd0cb5c5658ec9ce424da0f9f65658e4f63e3cc1f1dcc6ce0834296a924e9"
+		},
+		"lean.wasm.gz": {
+			"bytes": 20486892,
+			"sha256": "dfae16f245959acdaeee1a19f3886cf567181fd417f0ff1456c384f245f94a8f",
+			"uncompressed": {
+				"bytes": 114392373,
+				"sha256": "add956ddcc026705f997fb5fd4f0e374a4f1ee842a7a46cb7cb0105fc3290e3e"
+			}
+		}
+	},
+	"acceptance": {
+		"node": {
+			"engine": "node v24.22.1",
+			"program": {
+				"stdout": "Hello, 안녕!\nsum = 40\n",
+				"exitCode": 0
+			},
+			"diagnostic": {
+				"exitCode": 1,
+				"firstLine": "/work/Main.lean:2:14: error(lean.synthInstanceFailed): failed to synthesize instance of type class"
+			},
+			"interactive": {
+				"lines": [
+					"ready",
+					"echo=한글🙂",
+					"eof"
+				],
+				"reads": 2,
+				"exitCode": 0
+			},
+			"tasks": "42\n"
+		},
+		"browser": {
+			"engine": "Chromium 156.0.8078.4",
+			"mode": "frontend",
+			"isolated": false,
+			"shared": "undefined",
+			"privateMemory": true,
+			"lines": [
+				"ready",
+				"echo=한글🙂",
+				"eof"
+			],
+			"reads": 2,
+			"exitCode": 0
+		}
+	}
+}

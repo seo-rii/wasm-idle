@@ -2,7 +2,7 @@
   "format": "wasm-ruby-split-v1",
   "profileId": "ruby-3.4.1-ruby-wasm-2.10.1-split-stdlib-v1",
   "source": {
-    "embeddedManifestFingerprint": "45146a821c16192efe93ed2b16ce30e73716fc83d2e437d2fdb9dd6dac78b37b",
+    "embeddedManifestFingerprint": "da715fac41c978cf26da3bbbe9d9385d6852204a7a09b0feac18eb096edab205",
     "npmPackages": [
       {
         "name": "@ruby/3.4-wasm-wasi",
@@ -78,10 +78,10 @@
     "module": {
       "path": "runtime.mjs.bin",
       "encoding": "identity",
-      "bytes": 54866,
-      "sha256": "d1d33ccf090d3e99d8e3fd54a4e18c258d468e101711d0aee360e51dc2e26fd9",
-      "logicalBytes": 54866,
-      "logicalSha256": "d1d33ccf090d3e99d8e3fd54a4e18c258d468e101711d0aee360e51dc2e26fd9"
+      "bytes": 55475,
+      "sha256": "2fd23954f41d65f5e31d51f5f7705747a4d2c7344dda3bf1a110038e3f3ee7be",
+      "logicalBytes": 55475,
+      "logicalSha256": "2fd23954f41d65f5e31d51f5f7705747a4d2c7344dda3bf1a110038e3f3ee7be"
     },
     "wasm": {
       "path": "ruby-core.wasm.gz.bin",

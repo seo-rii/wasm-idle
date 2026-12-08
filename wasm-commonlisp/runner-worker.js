@@ -5,6 +5,10 @@ const INITIAL_MEMORY_BYTES = 64 * 1024 * 1024;
 const MAXIMUM_MEMORY_PAGES = 32768;
 
 function createSharedStdinReader(channel, flush = () => {}) {
+	if (channel?.reader) return withPartialReads((blocking) => {
+		flush();
+		return channel.reader.readByte(blocking);
+	});
 	if (
 		!channel ||
 		channel.protocol !== 'wasm-idle-static-stdin-ring' ||

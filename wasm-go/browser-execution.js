@@ -1,9 +1,10 @@
-import { Directory, Fd, Inode, PreopenDirectory, WASI, wasi } from './vendor/browser_wasi_shim/index.js';
+import { Directory, Fd, Inode, PreopenDirectory, WASI, WASIProcExit, wasi } from './vendor/browser_wasi_shim/index.js';
 import { resolveVersionedAssetUrl } from './asset-url.js';
 import { fetchRuntimeAssetBytes } from './runtime-asset.js';
 import { loadRuntimeManifest, normalizeRuntimeManifest, resolveTargetManifest } from './runtime-manifest.js';
 import { CaptureFd, toStandaloneBytes, writeGuestFile } from './wasi-guest.js';
 import { assertGoInstanceMemoryLimit, capGoWasmMemory } from './wasm-memory.js';
+export const supportsGoMessageStdin = true;
 const DEFAULT_RUNTIME_MANIFEST_URL = new URL('./runtime/runtime-manifest.v1.json', import.meta.url);
 const DEFAULT_RUNTIME_BASE_URL = new URL('./runtime/', import.meta.url);
 const DEFAULT_MAX_WASM_MEMORY_BYTES = 512 * 1024 * 1024;
@@ -65,32 +66,46 @@ function createRuntimeFetch() {
     });
 }
 class BufferedExecutionInput {
-    currentChunk = new Uint8Array(0);
-    currentOffset = 0;
     readInput;
+    bytes = new Uint8Array(0);
+    offset = 0;
+    eof = false;
     constructor(readInput) {
         this.readInput = readInput;
     }
-    read(size) {
-        while (this.currentOffset >= this.currentChunk.length) {
-            const nextChunk = this.readInput?.();
-            if (nextChunk == null) {
-                return new Uint8Array(0);
-            }
-            this.currentChunk = toStandaloneBytes(nextChunk);
-            this.currentOffset = 0;
-            if (this.currentChunk.byteLength === 0) {
-                continue;
-            }
+    accept(chunk) {
+        if (chunk === null)
+            this.eof = true;
+        else {
+            this.bytes = toStandaloneBytes(chunk);
+            this.offset = 0;
         }
-        const data = this.currentChunk.slice(this.currentOffset, this.currentOffset + size);
-        this.currentOffset += data.byteLength;
-        return data;
+    }
+    ready() {
+        while (!this.eof && this.offset === this.bytes.length) {
+            const chunk = this.readInput?.() ?? null;
+            if (chunk instanceof Promise)
+                return chunk.then((value) => {
+                    this.accept(value);
+                    return this.ready();
+                });
+            this.accept(chunk);
+        }
+    }
+    take(size) {
+        const bytes = this.bytes.subarray(this.offset, this.offset + size);
+        this.offset += bytes.length;
+        return bytes;
+    }
+    read(size) {
+        const ready = size ? this.ready() : undefined;
+        return ready ? ready.then(() => this.take(size)) : this.take(size);
     }
 }
 class StdinFd extends Fd {
     ino = Inode.issue_ino();
     source;
+    preparedRead = false;
     constructor(source) {
         super();
         this.source = source;
@@ -110,10 +125,12 @@ class StdinFd extends Fd {
         };
     }
     fd_read(size) {
-        return {
-            ret: wasi.ERRNO_SUCCESS,
-            data: this.source.read(size)
-        };
+        const data = this.preparedRead ? this.source.take(size) : this.source.read(size);
+        if (data instanceof Promise) {
+            void data.catch(() => { });
+            throw new Error('Asynchronous Go WASI stdin requires WebAssembly JSPI.');
+        }
+        return { ret: wasi.ERRNO_SUCCESS, data };
     }
 }
 export function createBrowserWasiHost(options = {}) {
@@ -172,6 +189,7 @@ export async function executeBrowserGoArtifact(artifact, options = {}) {
             error.code = 'ENOSYS';
             return error;
         };
+        let retired = false;
         const fsShim = {
             ...(previousFs && typeof previousFs === 'object'
                 ? previousFs
@@ -261,9 +279,20 @@ export async function executeBrowserGoArtifact(artifact, options = {}) {
                     callback(new Error('unsupported fs.read signature'));
                     return;
                 }
+                const copy = (bytes) => {
+                    if (retired)
+                        return;
+                    buffer.set(bytes, offset);
+                    callback(null, bytes.byteLength);
+                };
                 const bytes = stdin.read(length);
-                buffer.set(bytes, offset);
-                callback(null, bytes.byteLength);
+                if (bytes instanceof Promise)
+                    void bytes.then(copy, (error) => {
+                        if (!retired)
+                            callback(error instanceof Error ? error : new Error(String(error)));
+                    });
+                else
+                    copy(bytes);
             },
             readdir(_path, callback) {
                 callback(enosys());
@@ -318,6 +347,7 @@ export async function executeBrowserGoArtifact(artifact, options = {}) {
             assertGoInstanceMemoryLimit(instance, maxWasmMemoryBytes, 'Go program');
         }
         finally {
+            retired = true;
             if (previousGo === undefined) {
                 delete globalThis.Go;
             }
@@ -351,12 +381,54 @@ export async function executeBrowserGoArtifact(artifact, options = {}) {
     throwIfAborted(options.signal);
     const cappedBytes = capGoWasmMemory(bytes, maxWasmMemoryBytes, 'Go program');
     const module = await WebAssembly.compile(cappedBytes.slice().buffer);
-    const instance = await WebAssembly.instantiate(module, {
-        wasi_snapshot_preview1: wasiInstance.wasiImport
-    });
+    const wasm = WebAssembly;
+    const stdin = host.fds[0];
+    const imports = { ...wasiInstance.wasiImport };
+    const useJspi = !!options.stdin &&
+        typeof wasm.Suspending === 'function' &&
+        typeof wasm.promising === 'function';
+    let retired = false;
+    if (useJspi) {
+        stdin.preparedRead = true;
+        imports.fd_read = new wasm.Suspending((fd, iovs, count, nread) => {
+            const read = () => {
+                if (retired)
+                    throw new Error('Go execution has ended');
+                return wasiInstance.wasiImport.fd_read(fd, iovs, count, nread);
+            };
+            if (wasiInstance.fds[fd] !== stdin)
+                return read();
+            const view = new DataView(wasiInstance.inst.exports.memory.buffer);
+            for (let i = 0; i < count >>> 0; i++) {
+                if (view.getUint32((iovs >>> 0) + i * 8 + 4, true)) {
+                    const ready = stdin.source.ready();
+                    return ready ? ready.then(read) : read();
+                }
+            }
+            return read();
+        });
+    }
+    const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: imports });
     assertGoInstanceMemoryLimit(instance, maxWasmMemoryBytes, 'Go program');
     throwIfAborted(options.signal);
-    const exitCode = wasiInstance.start(instance);
+    const guest = instance;
+    let exitCode = 0;
+    if (useJspi) {
+        wasiInstance.inst = guest;
+        try {
+            await runWithDeadline(wasm.promising(guest.exports._start)(), runTimeoutMs, options.signal);
+        }
+        catch (error) {
+            if (!(error instanceof WASIProcExit))
+                throw error;
+            exitCode = error.code;
+        }
+        finally {
+            retired = true;
+        }
+    }
+    else
+        exitCode = wasiInstance.start(guest);
     assertGoInstanceMemoryLimit(instance, maxWasmMemoryBytes, 'Go program');
     throwIfAborted(options.signal);
     return {
