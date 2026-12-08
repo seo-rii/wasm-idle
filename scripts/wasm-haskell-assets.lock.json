@@ -9,7 +9,7 @@
 			"revision": "c57d8b6e37737d662aed05cab88f867918307053",
 			"artifactCommit": "https://github.com/haskell-wasm/ghc-in-browser/commit/c57d8b6e37737d662aed05cab88f867918307053",
 			"verifiedBuildInput": false,
-			"evidence": "orphan GitHub Pages artifact commit with byte receipts but no source revision, license inventory, SBOM, or reproducible build recipe",
+			"evidence": "orphan Pages artifact; three JS inputs match haskell-wasm/ghc af40606aaaf65c112e67cb4e4c37aec4ea74fb36, which contains the playground recipe; shipped ghc-boot reports GHC revision d2b59f180ff4f290a138556c3a7f9570e45bc4ea (public source unresolved); rootfs contains 36 Cabal registrations, native libraries and defined GMP routines; no complete source identification or relink materials for the combined binary",
 			"assets": [
 				{
 					"path": "dyld.mjs",
@@ -48,7 +48,7 @@
 			"artifactApiUrl": "https://api.github.com/repos/haskell-wasm/bsdtar-wasm/actions/artifacts/7380828130/zip",
 			"downloadUrl": "https://haskell-wasm.github.io/bsdtar-wasm/bsdtar.wasm",
 			"verifiedBuildInput": false,
-			"evidence": "successful Pages artifact sha256:aae28968f2c666d90a743fc1d3814971123ea1f76fa344974eab79103927a177; workflow fetches mutable dependency branches and provides no binary-to-source reproducibility attestation",
+			"evidence": "successful Pages artifact sha256:aae28968f2c666d90a743fc1d3814971123ea1f76fa344974eab79103927a177; shipped --version reports libarchive 3.8.7, libzstd 1.5.7 and bundled libb2; workflow fetches mutable branches",
 			"asset": {
 				"path": "bsdtar.wasm",
 				"url": "https://haskell-wasm.github.io/bsdtar-wasm/bsdtar.wasm",
@@ -121,8 +121,8 @@
 			"targetPath": "THIRD_PARTY_NOTICES.md",
 			"mediaType": "text/markdown",
 			"spdx": "LicenseRef-Provenance-Notice",
-			"bytes": 1849,
-			"sha256": "0e03fcede021fbace33eb4b356efc963c3867877e3ba1fbf16339bbe5475450a"
+			"bytes": 129508,
+			"sha256": "98c41bea2adfac77df337e576016d762c53f0361df7d8286fa639217a0302e24"
 		},
 		{
 			"sourcePath": "scripts/wasm-haskell-bsdtar-license.txt",
