@@ -284,8 +284,7 @@ fn void main() @wasm("main") {
 			})
 		);
 		await bufferedPage.goto(`http://127.0.0.1:${address.port}/buffered`);
-		// Claim this document without reloading: asset delivery is enabled while the
-		// non-isolated navigation still exercises the real prebuffered input path.
+		// Supply a complete input buffer to the streaming runtime on an ordinary page.
 		await installBrowserRuntimeDelivery(bufferedPage, `http://127.0.0.1:${address.port}/`);
 		await bufferedPage.addScriptTag({
 			type: 'module',
@@ -326,7 +325,7 @@ fn void main() @wasm("main") { while (true) { int byte = next_byte(); if (byte <
 			}
 		});
 		assert.equal(buffered.isolated, false);
-		assert.equal(buffered.mode, 'prebuffered');
+		assert.equal(buffered.mode, 'streaming');
 		assert.equal(buffered.result, true);
 		assert.equal(buffered.output, 'buffered 한글 🦀\n');
 		assert.equal(buffered.memory.limitBytes, 1024 ** 3);

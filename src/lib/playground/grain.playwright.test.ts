@@ -73,7 +73,8 @@ describe.skipIf(!enabled)('real Grain compiler in Chromium', () => {
 	beforeAll(async () => {
 		server = await startBrowserPreviewServer({
 			origin: 'http://127.0.0.1:4983',
-			serverMode: 'dev'
+			serverMode: 'dev',
+			isolated: false
 		});
 		browser = await chromium.launch({
 			headless: true,
@@ -102,10 +103,8 @@ describe.skipIf(!enabled)('real Grain compiler in Chromium', () => {
 				// Load the real adapter module inside the application page, so SvelteKit's public
 				// environment and the page's cross-origin isolation are the ones users get.
 				await page.goto(server.browserUrl, { waitUntil: 'domcontentloaded' });
-				await page.waitForFunction(
-					() =>
-						crossOriginIsolated &&
-						Boolean((window as any).__wasmIdleDebug?.getEditorValue)
+				await page.waitForFunction(() =>
+					Boolean((window as any).__wasmIdleDebug?.getEditorValue)
 				);
 				const base = `${server.browserUrl.replace(/\/$/, '')}/`;
 				await page.addScriptTag({
@@ -250,7 +249,7 @@ describe.skipIf(!enabled)('real Grain compiler in Chromium', () => {
 					}
 				);
 				process.stdout.write(`Grain adapter results: ${JSON.stringify(result)}\n`);
-				expect(result.isolated).toBe(true);
+				expect(result.isolated).toBe(false);
 				expect(result.delayed).toMatchObject({
 					value: true,
 					output: 'count?\nvalues?\nsum=60\n',

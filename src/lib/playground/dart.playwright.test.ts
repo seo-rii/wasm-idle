@@ -21,7 +21,8 @@ describe.skipIf(!enabled)('official Dart 3.14 compiler in Chromium', () => {
 		await syncWasmDartAssets();
 		server = await startBrowserPreviewServer({
 			origin: 'http://127.0.0.1:4997',
-			serverMode: 'dev'
+			serverMode: 'dev',
+			isolated: false
 		});
 		browser = await chromium.launch({
 			headless: true,
@@ -249,7 +250,9 @@ describe.skipIf(!enabled)('official Dart 3.14 compiler in Chromium', () => {
 			try {
 				await page.goto(server.browserUrl, { waitUntil: 'domcontentloaded' });
 				await page.waitForFunction(isStdinEditorReady, '');
-				await page.waitForFunction(() => crossOriginIsolated);
+				expect(
+					await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
+				).toEqual([false, 'undefined']);
 				expect(requests).toEqual([]);
 				await page.locator('#language-select').selectOption('DART');
 				await page.waitForFunction(isStdinEditorReady, 'DART');
