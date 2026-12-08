@@ -31,6 +31,7 @@ import { resolveJavaSourceIdentity } from '$lib/playground/javaSource';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
 	flushBufferedEof,
+	flushPendingMessageStdin,
 	flushQueuedStdin,
 	prepareStdinBuffer,
 	resetBufferedStdin
@@ -64,7 +65,11 @@ const abortReason = (signal: AbortSignal, phase: JavaOperation['phase']) =>
 class Java implements Sandbox {
 	output: any = null;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(1024);
+	private fallbackBuffer?: ReturnType<typeof createWasmIdleSharedBuffer>;
+	private messageInput = false;
+	get buffer() {
+		return (this.fallbackBuffer ??= createWasmIdleSharedBuffer(1024));
+	}
 	pendingInput: string[] = [];
 	begin = 0;
 	elapse = 0;
@@ -267,7 +272,7 @@ class Java implements Sandbox {
 		this.pendingEof = false;
 		this.waitingForInput = false;
 		try {
-			resetBufferedStdin(this.buffer);
+			if (this.fallbackBuffer) resetBufferedStdin(this.fallbackBuffer);
 		} catch {
 			// Explicit stdin never consumes the shared terminal buffer.
 		}
@@ -494,6 +499,7 @@ class Java implements Sandbox {
 							if (assetBridge.handleMessage(event)) return;
 							if (!ownsLoad()) return;
 							if (event.data?.load) {
+								this.messageInput = event.data.messageInput === true;
 								resolveLoad();
 								return;
 							}
@@ -564,6 +570,7 @@ class Java implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageInput) return flushPendingMessageStdin(this, this.worker, this.uid);
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -643,7 +650,8 @@ class Java implements Sandbox {
 				throw new Error(`Unsupported Java debugger backend: ${requestedDebugMode}`);
 			}
 			debugMode = requestedDebugMode;
-			if (debugMode === 'trace' && !prepare) requireDebugCommandTransport('Java');
+			if (debugMode === 'trace' && !prepare && !this.messageInput)
+				requireDebugCommandTransport('Java');
 			const persistentCache = options.persistentCache;
 			if (!this.isOperationActive(activeOperation) || signal?.aborted) {
 				return Promise.reject(
@@ -701,6 +709,14 @@ class Java implements Sandbox {
 							this.ondebug?.(event);
 					},
 					{
+						sendMessage: this.messageInput
+							? (command) =>
+									worker.postMessage({
+										control: 'java-debug',
+										runId: _uid,
+										command
+									})
+							: undefined,
 						evaluate: (expression, context, signal) =>
 							this.evaluateSnapshot(expression, context, signal, activeOperation)
 					}
@@ -752,7 +768,11 @@ class Java implements Sandbox {
 						runDebugSession.handle(javaDebug);
 						return;
 					}
-					if (buffer && !hasExplicitStdin) {
+					if (
+						buffer &&
+						!hasExplicitStdin &&
+						(!this.messageInput || event.data.runId === _uid)
+					) {
 						if (!prepare) {
 							_prog?.report?.({
 								kind: 'ready',
@@ -833,7 +853,9 @@ class Java implements Sandbox {
 					cacheEvaluationArtifacts: this.cacheEvaluationArtifacts,
 					javaDebug: runDebugSession
 						? {
-								buffer: runDebugSession.mailbox.buffer,
+								...(!this.messageInput
+									? { buffer: runDebugSession.mailbox.buffer }
+									: {}),
 								sourcePath:
 									options.debugPath || `/workspace/${workspace.activePath}`,
 								breakpoints: options.breakpoints || [],
@@ -841,7 +863,9 @@ class Java implements Sandbox {
 								pauseOnEntry: options.pauseOnEntry !== false
 							}
 						: undefined,
-					buffer: prepareStdinBuffer(this.buffer),
+					...(this.messageInput
+						? { runId: _uid }
+						: { buffer: prepareStdinBuffer(this.buffer) }),
 					args: programArgs,
 					stdin: stdin ?? '',
 					hasExplicitStdin,
@@ -992,7 +1016,7 @@ class Java implements Sandbox {
 		this.pendingInput = [];
 		this.waitingForInput = false;
 		this.pendingEof = false;
-		resetBufferedStdin(this.buffer);
+		if (this.fallbackBuffer) resetBufferedStdin(this.fallbackBuffer);
 		if (this.activeOperation) {
 			this.terminate();
 			return;

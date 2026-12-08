@@ -210,6 +210,16 @@ final class Scanner implements AutoCloseable {
         }
     }
 }`;
+/** Package-private helper declarations must be emitted once across a multi-file workspace. */
+export function shareJavaScannerShim(source: string, packages: Set<string>) {
+	const suffix = '\n\n' + JAVA_SCANNER_COMPAT_SHIM + '\n';
+	if (!source.endsWith(suffix)) return source;
+	const name = source.match(/^\s*package\s+([A-Za-z_][\w.]*)\s*;/m)?.[1] ?? '';
+	if (packages.has(name)) return source.slice(0, -suffix.length) + '\n';
+	packages.add(name);
+	return source;
+}
+
 export interface PreparedJavaStdinInjection {
 	usesStdin: boolean;
 	stdinCacheKey: string;
@@ -221,7 +231,8 @@ export interface PreparedJavaStdinInjection {
 export const prepareJavaStdinInjection = (
 	code: string,
 	stdin: string,
-	hasExplicitStdin: boolean
+	hasExplicitStdin: boolean,
+	inputClassName = JAVA_STDIN_HELPER_CLASS
 ): PreparedJavaStdinInjection => {
 	const usesStdin = code.includes('System.in');
 	const usesScanner =
@@ -260,7 +271,7 @@ export const prepareJavaStdinInjection = (
 	const helperSourcePath = packageName
 		? `${packageName.replaceAll('.', '/')}/${JAVA_STDIN_HELPER_CLASS}.java`
 		: `${JAVA_STDIN_HELPER_CLASS}.java`;
-	let transformedCode = code.replaceAll('System.in', `${JAVA_STDIN_HELPER_CLASS}.open()`);
+	let transformedCode = code.replaceAll('System.in', `${inputClassName}.open()`);
 	if (usesScanner) {
 		transformedCode = transformedCode
 			.replace(/^[ \t]*import[ \t]+java\.util\.Scanner[ \t]*;[ \t]*$/gm, (match) =>

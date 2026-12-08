@@ -54,14 +54,14 @@ class Opaque extends Parent {
     public String toString() { calls++; throw new IllegalStateException("unexpected user method call"); }
 }`;
 
-it(
-	'inspects real Java locals, object fields and arrays, evaluates snapshots, and resumes the same container program',
+it.each([false, true])(
+	'inspects Java locals, object fields and arrays, evaluates snapshots, and resumes the same program (isolated=%s)',
 	{
 		skip: !enabled,
 		timeout: 300_000,
 		meta: { browser: true, requiredBrowser: enabled }
 	},
-	async () => {
+	async (isolated) => {
 		const base = process.env.WASM_IDLE_BROWSER_URL;
 		if (!base) throw new Error('Set WASM_IDLE_BROWSER_URL to the running application root.');
 		const browser = await chromium.launch({
@@ -69,7 +69,7 @@ it(
 			headless: true
 		});
 		try {
-			const context = await browser.newContext();
+			const context = await browser.newContext({ serviceWorkers: 'block' });
 			await addBrowserTestCookies(context, base);
 			const page = await context.newPage();
 			const pageErrors: string[] = [];
@@ -80,13 +80,23 @@ it(
 					status: 200,
 					contentType: 'text/html',
 					headers: {
-						'Cross-Origin-Opener-Policy': 'same-origin',
-						'Cross-Origin-Embedder-Policy': 'require-corp'
+						...(isolated
+							? {
+									'Cross-Origin-Opener-Policy': 'same-origin',
+									'Cross-Origin-Embedder-Policy': 'require-corp'
+								}
+							: {})
 					},
 					body: '<!doctype html><title>Java values integration</title>'
 				})
 			);
 			await page.goto(probe);
+			expect(
+				await page.evaluate(() => [
+					crossOriginIsolated,
+					!!navigator.serviceWorker.controller
+				])
+			).toEqual([isolated, false]);
 			const result = await page.evaluate(
 				async ({ base, source }) => {
 					const { createContainerPlaygroundBinding } = await new Function(

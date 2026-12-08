@@ -25,7 +25,7 @@ export function createJavaDebugRuntime(
 		pauseOnEntry: boolean;
 	},
 	emit: (event: DebugSessionEvent, stopId?: number) => void,
-	read: (blocking: boolean) => string | null,
+	read: (blocking: boolean) => string | null | undefined,
 	respond: (response: {
 		id: number;
 		stopId: number;
@@ -126,6 +126,7 @@ export function createJavaDebugRuntime(
 	const command = (blocking: boolean): any => {
 		const raw = read(blocking);
 		if (raw === null) throw new Error('Java debugger stopped');
+		if (raw === undefined) return undefined;
 		if (!raw) return null;
 		return JSON.parse(raw);
 	};
@@ -140,6 +141,7 @@ export function createJavaDebugRuntime(
 	const readPaused = (): Record<string, unknown> | null => {
 		for (;;) {
 			const item = command(true);
+			if (item === undefined) return { op: 'wait' };
 			if (!item) continue;
 			if (item.op === 'control') {
 				if (!['continue', 'stepInto', 'nextLine', 'stepOut'].includes(item.command))
@@ -214,6 +216,7 @@ export function createJavaDebugRuntime(
 	for (const source of options.sourceBreakpoints ?? [])
 		setBreakpoints(source.sourcePath, source.lines);
 	return {
+		next: readPaused,
 		poll(source: string, line: number, _column: number) {
 			if (!sources.has(source)) throw new Error('Unknown Java debugger source');
 			for (let item; (item = command(false));) {
