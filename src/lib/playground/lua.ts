@@ -106,7 +106,11 @@ class Lua implements Sandbox {
 	private workerIdentity = '';
 	private readonly disposeCancellation: CancelledError;
 	private readonly workerSession: WorkerSession;
-	private readonly debugMailbox = new LuaDebugMailbox();
+	private debugMailbox?: LuaDebugMailbox;
+	private runtimeHasMessageInput = false;
+	private messageRunId?: number;
+	private pendingDebugCommands = 0;
+	private pauseRequested = false;
 	private debugEnabled = false;
 	private debugPaused = false;
 	private debugPath = 'main.lua';
@@ -315,7 +319,11 @@ class Lua implements Sandbox {
 		this.debugEnabled = false;
 		this.debugPaused = false;
 		this.debugFrames = [];
-		this.debugMailbox.close();
+		this.debugMailbox?.close();
+		this.debugMailbox = undefined;
+		this.pauseRequested = false;
+		this.pendingDebugCommands = 0;
+		this.messageRunId = undefined;
 		for (const pending of this.pendingEvaluations.values()) {
 			clearTimeout(pending.timer);
 			pending.reject(new Error('Lua debugger is no longer paused.'));
@@ -352,7 +360,7 @@ class Lua implements Sandbox {
 		this.ondebug?.({
 			type: 'pause',
 			line: event.line,
-			reason: event.reason,
+			reason: this.pauseRequested ? 'pause' : event.reason,
 			sourcePath: `/workspace/${event.sourcePath}`,
 			frameId: 1,
 			locals: this.debugFrames[0]?.locals ?? [],
@@ -360,12 +368,27 @@ class Lua implements Sandbox {
 		});
 	}
 
+	private sendDebugCommand(command: string) {
+		if (this.messageRunId === undefined) return this.debugMailbox?.send(command);
+		if (this.pendingDebugCommands >= 64 || OUTPUT_ENCODER.encode(command).length > 65_536)
+			throw new RangeError('Lua debugger command queue limit exceeded.');
+		this.worker!.postMessage({ control: 'lua-debug', runId: this.messageRunId, command });
+		this.pendingDebugCommands++;
+	}
+
+	debugPause() {
+		if (!this.debugEnabled || this.debugPaused || this.pauseRequested) return;
+		this.sendDebugCommand('SUSPEND\n');
+		this.pauseRequested = true;
+	}
+
 	debugCommand(command: DebugCommand) {
 		if (!this.debugEnabled || !this.debugPaused) throw new Error('Lua debugger is not paused.');
-		this.debugMailbox.send(
+		this.sendDebugCommand(
 			`${command === 'stepInto' ? 'STEP' : command === 'nextLine' ? 'OVER' : command === 'stepOut' ? 'OUT' : 'RUN'}\n`
 		);
 		this.debugPaused = false;
+		this.pauseRequested = false;
 		this.debugFrames = [];
 		for (const pending of this.pendingEvaluations.values()) {
 			clearTimeout(pending.timer);
@@ -383,7 +406,7 @@ class Lua implements Sandbox {
 		const next = [
 			...new Set(lines.filter((line) => Number.isSafeInteger(line) && line > 0))
 		].slice(0, 1024);
-		this.debugMailbox.send(
+		this.sendDebugCommand(
 			`DELB * 0\n${next.map((line) => `SETB ${this.debugPath} ${line}\n`).join('')}`
 		);
 	}
@@ -406,7 +429,7 @@ class Lua implements Sandbox {
 			}, 5000);
 			this.pendingEvaluations.set(id, { resolve, reject, timer });
 			try {
-				this.debugMailbox.send(
+				this.sendDebugCommand(
 					`EXEC return (${expression.replace(/[\r\n]/gu, '\f')}) --{stack=${this.selectedDebugFrame},requestId=${id},metatostring=false,maxlevel=2,maxnum=25,maxlength=1024}\n`
 				);
 			} catch (error) {
@@ -548,6 +571,7 @@ class Lua implements Sandbox {
 					this.workerSession.reset();
 				}
 				if (!this.worker) {
+					this.runtimeHasMessageInput = false;
 					const WorkerConstructor = (await import('$lib/playground/worker/lua?worker'))
 						.default;
 					if (!this.isOperationActive(activeOperation)) return;
@@ -571,6 +595,7 @@ class Lua implements Sandbox {
 						if (!ownsLoad()) return;
 						try {
 							if (event.data?.load) {
+								this.runtimeHasMessageInput = event.data.messageInput === true;
 								progress?.set?.(1);
 								if (!ownsLoad()) return;
 								resolveLoad();
@@ -621,6 +646,14 @@ class Lua implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageRunId !== undefined) {
+			if (!this.pendingInput.length && !this.pendingEof) return;
+			const chunk = this.pendingInput.shift() ?? null;
+			this.worker?.postMessage({ control: 'stdin', runId: this.messageRunId, chunk });
+			this.waitingForInput = false;
+			if (chunk === null) this.pendingEof = false;
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -690,11 +723,13 @@ class Lua implements Sandbox {
 					throw new RuntimeConfigurationError(
 						`${this.label} source debugging is not supported.`
 					);
-				requireDebugCommandTransport('Lua');
+				if (!this.runtimeHasMessageInput) {
+					requireDebugCommandTransport('Lua');
+					this.debugMailbox = new LuaDebugMailbox();
+				}
 				this.debugEnabled = true;
 				this.debugPaused = false;
 				this.debugPath = workspace.activePath ?? this.dialect.defaultActivePath;
-				this.debugMailbox.reset();
 			}
 			if (!this.isOperationActive(activeOperation) || signal?.aborted) {
 				return Promise.reject(
@@ -718,6 +753,7 @@ class Lua implements Sandbox {
 		this.exit = false;
 		const running = new Promise<boolean | string>((resolve, reject) => {
 			const _uid = ++this.uid;
+			this.messageRunId = this.runtimeHasMessageInput ? _uid : undefined;
 			let diagnosticCount = 0;
 			let outputBytes = 0;
 			const operation = this.workerSession.beginRun(worker, reject);
@@ -774,9 +810,17 @@ class Lua implements Sandbox {
 						luaDebug,
 						debugCommandConsumed
 					} = event.data;
-					if (debugCommandConsumed) this.debugMailbox.flush();
+					if (debugCommandConsumed) {
+						if (this.messageRunId !== undefined)
+							this.pendingDebugCommands = Math.max(0, this.pendingDebugCommands - 1);
+						else this.debugMailbox?.flush();
+					}
 					if (luaDebug) this.handleDebugEvent(luaDebug);
-					if (buffer && !hasExplicitStdin) {
+					if (
+						buffer &&
+						!hasExplicitStdin &&
+						(this.messageRunId === undefined || event.data.runId === _uid)
+					) {
 						this.waitingForInput = true;
 						if (!prepare) {
 							reportWorkerInputReady(_prog, `${this.label} runtime ready for input`);
@@ -847,13 +891,15 @@ class Lua implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: prepareStdinBuffer(this.buffer),
+					...(this.messageRunId === undefined
+						? { buffer: prepareStdinBuffer(this.buffer) }
+						: { runId: _uid }),
 					args: executionArgs.programArgs,
 					stdin,
 					activePath: workspace.activePath,
 					workspaceFiles: workspace.workspaceFiles,
 					debug: this.debugEnabled,
-					debugBuffer: this.debugEnabled ? this.debugMailbox.buffer : undefined,
+					debugBuffer: this.debugEnabled ? this.debugMailbox?.buffer : undefined,
 					breakpoints: options.breakpoints ?? [],
 					pauseOnEntry: options.pauseOnEntry !== false,
 					log: _log

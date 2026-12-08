@@ -2,6 +2,18 @@
 -- User source is loaded as a named chunk without rewriting its text.
 local source, filename = __wasm_idle_debug_source, __wasm_idle_debug_file
 local emit, read = __wasm_idle_debug_event, __wasm_idle_debug_read
+if __wasm_idle_debug_device then
+  local wake = assert(io.open(__wasm_idle_debug_device, 'rb'))
+  local should_wait, poll = __wasm_idle_debug_should_wait, read
+  read = function(blocking)
+    local command = poll(false)
+    if command == '' and should_wait(blocking) then
+      if not wake:read(1) then return nil end
+      command = poll(false)
+    end
+    return command
+  end
+end
 local pause_at_entry = __wasm_idle_debug_entry
 local initial_breakpoints = __wasm_idle_debug_breakpoints
 local mobdebug_source = __wasm_idle_mobdebug_source
