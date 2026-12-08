@@ -19,6 +19,7 @@ import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
 	prepareStdinBuffer,
 	flushBufferedEof,
+	flushPendingMessageStdin,
 	flushQueuedStdin,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
@@ -110,6 +111,7 @@ class Rust implements Sandbox {
 	private ownsRuntimeAssetCache = true;
 	private persistentCacheBaseline?: ResolvedRuntimeAssetCacheOptions;
 	oncompilerdiagnostic?: (diagnostic: CompilerDiagnostic) => void;
+	private messageInput = false;
 	waitingForInput = false;
 	pendingEof = false;
 	private readonly workerSession = new WorkerSession({
@@ -184,6 +186,7 @@ class Rust implements Sandbox {
 		return (async () => {
 			let nextExecutableGraph: LoadedRustExecutableGraph | null = null;
 			let candidateWorker: Worker | null = null;
+			let candidateMessageInput = false;
 			let candidateLoadReject: ((reason?: unknown) => void) | null = null;
 			let clearCandidateWait = () => {};
 			try {
@@ -346,6 +349,7 @@ class Rust implements Sandbox {
 					this.pendingLoadReject = rejectCandidate;
 					candidateWorker!.onmessage = (event: MessageEvent<any>) => {
 						if (event.data?.load) {
+							candidateMessageInput = event.data.jspi === true;
 							settle(resolveCandidate);
 							return;
 						}
@@ -400,6 +404,7 @@ class Rust implements Sandbox {
 					this.workerSession.terminate('Rust runtime worker replaced');
 				}
 				this.worker = candidateWorker;
+				this.messageInput = candidateMessageInput;
 				this.workerExecutableGraphs.set(candidateWorker, nextExecutableGraph);
 				nextExecutableGraph = null;
 				this.pendingLoadGraph = null;
@@ -446,6 +451,10 @@ class Rust implements Sandbox {
 	}
 
 	private flushPendingInput() {
+		if (this.messageInput) {
+			flushPendingMessageStdin(this, this.worker, this.uid);
+			return;
+		}
 		if (!this.waitingForInput) return;
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
@@ -723,7 +732,7 @@ class Rust implements Sandbox {
 				if (runtimePhase === 'run') {
 					startPhaseTimeout('run', limits.runTimeoutMs);
 				}
-				if (buffer) {
+				if (buffer && (!this.messageInput || event.data.runId === _uid)) {
 					if (!prepare) {
 						reportWorkerInputReady(_prog, 'Rust program is waiting for input');
 					}
@@ -954,7 +963,9 @@ class Rust implements Sandbox {
 						...(moduleBroker ? { rustcModuleBroker: moduleBroker.port2 } : {}),
 						code,
 						prepare,
-						buffer: prepareStdinBuffer(this.buffer),
+						...(this.messageInput
+							? { runId: _uid }
+							: { buffer: prepareStdinBuffer(this.buffer) }),
 						debugBuffer: this.debugBuffer,
 						stdin: options.stdin,
 						args: programArgs,

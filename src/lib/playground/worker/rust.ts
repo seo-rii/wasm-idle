@@ -1,4 +1,5 @@
-import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { WorkerProgramInput } from './programInput';
 import { isSharedBufferBackedView } from '$lib/playground/sharedBuffer';
 import type { DebugFrame, DebugPauseReason } from '$lib/playground/options';
 import { snapshotRustNonDebugResourceLimits } from '$lib/playground/rustWorkerLimits';
@@ -38,7 +39,7 @@ interface RustCompilerModule {
 		options?: {
 			args?: string[];
 			env?: Record<string, string>;
-			stdin?: () => string | null;
+			stdin?: () => string | null | Promise<string | null>;
 			stdout?: (chunk: string) => void;
 			stderr?: (chunk: string) => void;
 		}
@@ -79,7 +80,7 @@ self.document = {
 	}
 };
 
-let stdinBufferRust: Int32Array | null = null;
+const programInput = new WorkerProgramInput();
 let debugBufferRust: Int32Array | null = null;
 let compilerUrl = '';
 let debugModuleUrl = '';
@@ -549,6 +550,7 @@ function createRustDebugHost(options: {
 }
 
 self.onmessage = async (event: { data: any }) => {
+	if (programInput.handleMessage(event.data)) return;
 	const {
 		load,
 		persistentCache,
@@ -605,7 +607,7 @@ self.onmessage = async (event: { data: any }) => {
 				verifiedModuleUrls,
 				executableGraphFingerprint
 			);
-			postMessage({ load: true });
+			postMessage({ load: true, ...(supportsJspi() ? { jspi: true } : {}) });
 			return;
 		}
 		if (!acceptedCompilerBootstrap) {
@@ -633,7 +635,6 @@ self.onmessage = async (event: { data: any }) => {
 			debugMode === 'none' ? requestedOptimizationProfile : 'interactive';
 		const nonDebugResourceLimits =
 			debugMode === 'none' ? snapshotRustNonDebugResourceLimits(executionLimits) : undefined;
-		stdinBufferRust = new Int32Array(buffer);
 		debugBufferRust = debugBuffer ? new Int32Array(debugBuffer) : null;
 		if (
 			debugMode === 'trace' &&
@@ -859,8 +860,18 @@ self.onmessage = async (event: { data: any }) => {
 						marker: debugInstrumenter.RUST_DEBUG_MARKER
 					})
 				: null;
-		const hasInitialStdin = typeof stdin === 'string';
-		let initialStdin: string | null = hasInitialStdin ? stdin : null;
+		const readInput =
+			stdin === '' ? () => null : programInput.forRun(stdin, buffer, event.data.runId);
+		const logInput = (chunk: string | null) => {
+			if (log) {
+				console.log(
+					chunk === null
+						? '[wasm-idle:rust-stdin] fd_read(bytes=0, eof=true)'
+						: `[wasm-idle:rust-stdin] fd_fill(bytes=${new TextEncoder().encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
+				);
+			}
+			return chunk;
+		};
 		const execution = await runtime.executeBrowserRustArtifact(
 			compiledArtifact,
 			runtimeBaseUrl,
@@ -873,33 +884,8 @@ self.onmessage = async (event: { data: any }) => {
 					USER: 'jungol'
 				},
 				stdin: () => {
-					if (hasInitialStdin) {
-						const chunk = initialStdin;
-						initialStdin = null;
-						if (log) {
-							console.log(
-								chunk == null
-									? '[wasm-idle:rust-stdin] fd_read(bytes=0, eof=true)'
-									: `[wasm-idle:rust-stdin] fd_fill(bytes=${new TextEncoder().encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
-							);
-						}
-						return chunk;
-					}
-					const chunk = waitForBufferedStdin(stdinBufferRust, () =>
-						postMessage({ buffer: true })
-					);
-					if (chunk == null) {
-						if (log) {
-							console.log('[wasm-idle:rust-stdin] fd_read(bytes=0, eof=true)');
-						}
-						return null;
-					}
-					if (log) {
-						console.log(
-							`[wasm-idle:rust-stdin] fd_fill(bytes=${new TextEncoder().encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
-						);
-					}
-					return chunk;
+					const input = readInput();
+					return input instanceof Promise ? input.then(logInput) : logInput(input);
 				},
 				stdout: (output) => {
 					if (output) {
