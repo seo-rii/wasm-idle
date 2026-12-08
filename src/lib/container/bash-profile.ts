@@ -101,7 +101,7 @@ export interface BashProfileConfiguration {
 
 export interface BashProfileOptions {
 	config: BashProfileConfiguration;
-	sdk: WasixSdk;
+	sdk?: WasixSdk;
 	/** The injecting host retains the lifetime of this persistence workspace. */
 	workspace?: ContainerOptions['workspace'];
 	fetch?: typeof globalThis.fetch;
@@ -430,6 +430,7 @@ export async function createBashProfile({
 				return Promise.reject(
 					new Error('The dedicated Bash owner has already started or retired')
 				);
+			if (!sdk) throw new Error('WASIX shell SDK was not configured');
 			starting = createWasixShellSession({
 				container,
 				sdk,

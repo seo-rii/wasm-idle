@@ -3,6 +3,7 @@ import { ContainerError, createContainer, type Container } from '@wasm-idle/cont
 import { installWasixWorkerGroup } from '@wasm-idle/container/adapters/wasix';
 import type { ProgressLike, WorkspaceFile } from '@wasm-idle/core';
 import { createBashProfile, type BashProfileConfiguration } from './bash-profile.js';
+import { PrivateContainerShell } from './private-shell.js';
 import { createShellControl } from './shell-control.js';
 import { ContainerRuntimeAdapter, type ContainerRuntimeBindingFactory } from './runtime-adapter.js';
 import { WebsiteClangRuntime } from './clang-runtime.js';
@@ -55,6 +56,7 @@ export function serveContainerWorker(options: ContainerWorkerOptions): {
 		engines: ContainerRuntimeAdapter,
 		clang: WebsiteClangRuntime | undefined;
 	let profile: Awaited<ReturnType<typeof createBashProfile>> | undefined;
+	let privateShell: PrivateContainerShell | undefined;
 	let shellControl: ReturnType<typeof createShellControl> | undefined;
 	let shell: Awaited<ReturnType<NonNullable<typeof profile>['startShell']>> | undefined;
 	let shellStarting: Promise<void> | undefined,
@@ -176,6 +178,19 @@ export function serveContainerWorker(options: ContainerWorkerOptions): {
 				maxProcesses: 8,
 				maxMemoryBytes: 2 ** 32
 			});
+		if (
+			!profile &&
+			typeof (WebAssembly as { Suspending?: unknown }).Suspending === 'function' &&
+			typeof (WebAssembly as { promising?: unknown }).promising === 'function'
+		) {
+			privateShell = new PrivateContainerShell({
+				root: root.href,
+				fs: container.fs,
+				commands: options.shellCommands ?? [],
+				languages: options.languages,
+				output: (stream, bytes) => emit({ name: 'shell-output', data: { stream, bytes } })
+			});
+		}
 		engines.attach(container);
 		engines.restoreWorkspaceDirectories(
 			readWorkspaceDirectories(settings.emptyDirectories, options.languages)
@@ -333,6 +348,7 @@ export function serveContainerWorker(options: ContainerWorkerOptions): {
 		retired = true;
 		scope.onmessage = null;
 		disposal = Promise.resolve().then(async () => {
+			privateShell?.dispose();
 			shellControl?.dispose();
 			await Promise.allSettled([
 				shell?.dispose(),
@@ -493,13 +509,15 @@ export function serveContainerWorker(options: ContainerWorkerOptions): {
 			return {
 				...(await container.inspect()),
 				runtimeJobs: [...engines.inspect(), ...(clang?.inspect() ?? [])],
-				shell: {
+				shell: privateShell?.inspect() ?? {
 					running: !!shell && !shellClosed,
 					closed: shellClosed,
 					control: shellControl?.inspect()
 				},
 				ownedWorkers: children.size
 			};
+		if (privateShell && method.startsWith('shell'))
+			return await privateShell.call(method, args, signal);
 		if (method === 'shellStart') return await startShell(args[0] as never);
 		if (method === 'shellResize') {
 			checkTerminalSize(args[0], args[1]);

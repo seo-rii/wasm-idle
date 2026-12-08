@@ -1,11 +1,5 @@
-import {
-	OutputLimitError,
-	WasmIdleError,
-	verifyRuntimeAssetIntegrity,
-	validateExecutionWorkspace
-} from '@wasm-idle/core';
-import { gunzipSync } from 'fflate';
-import { bashPrivateProfile } from '../bashPrivateProfile';
+import { OutputLimitError, WasmIdleError, validateExecutionWorkspace } from '@wasm-idle/core';
+import { openPrivateBashImage } from '../privateBashImage';
 import {
 	BASH_WORKER_PROTOCOL_VERSION,
 	isBashHostToWorkerMessage,
@@ -48,26 +42,9 @@ let requestId = 0;
 let active: { write(bytes: Uint8Array): void; eof(): void } | undefined;
 
 async function load(message: BashPrivateLoadMessage) {
-	const unpack = async (key: 'glue' | 'wasm') => {
-		const receipt = bashPrivateProfile[key];
-		const bytes = message.image[key];
-		const check = { asset: receipt.filename, expected: receipt, runtimeId: 'BASH' };
-		if (receipt.uncompressedBytes > message.limits.maxAssetBytes)
-			throw new Error('GNU Bash exceeds the asset byte limit');
-		await verifyRuntimeAssetIntegrity({ ...check, bytes });
-		const decoded = new Uint8Array(receipt.uncompressedBytes);
-		gunzipSync(bytes, { out: decoded });
-		await verifyRuntimeAssetIntegrity({ ...check, bytes: decoded, stage: 'uncompressed' });
-		return decoded;
-	};
-	const [glue, binary] = await Promise.all([unpack('glue'), unpack('wasm')]);
-	const url = URL.createObjectURL(new Blob([glue], { type: 'text/javascript' }));
-	try {
-		factory = (await import(/* @vite-ignore */ url)).default;
-		wasm = binary;
-	} finally {
-		URL.revokeObjectURL(url);
-	}
+	const image = await openPrivateBashImage(message.image, message.limits.maxAssetBytes);
+	factory = image.factory;
+	wasm = image.binary;
 }
 
 async function run(message: BashWorkerRunMessage, send: (event: object) => void) {

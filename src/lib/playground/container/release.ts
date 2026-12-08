@@ -650,7 +650,7 @@ const release = {
 } satisfies { config: BashProfileConfiguration & { memory: WebAssembly.MemoryDescriptor }; [key: string]: unknown };
 
 
-export async function createWebsiteBashConfiguration(applicationRootURL: string) {
+export async function createWebsiteToolchainConfiguration(applicationRootURL: string) {
   const application = new URL(applicationRootURL, globalThis.location.href);
   if (application.origin !== globalThis.location.origin || !application.pathname.endsWith('/') || application.search || application.hash || application.username || application.password) throw new Error('Invalid application asset root');
   const base = new URL('container-app/', application);
@@ -670,6 +670,11 @@ export async function createWebsiteBashConfiguration(applicationRootURL: string)
     liveWorkerUrl: new URL('./live-worker.mjs', host).href, clangWorkerUrl: new URL('./clang-worker.mjs', host).href,
     commandTimeoutMs: undefined
   };
+  return config;
+}
+
+export async function createWebsiteBashConfiguration(applicationRootURL: string) {
+  const config = await createWebsiteToolchainConfiguration(applicationRootURL);
   // This URL comes from the compiled application's fixed host hash, never a guest or a fetched manifest.
   const sdk = await import(/* @vite-ignore */ config.sdkUrl);
   return { config, sdk };
