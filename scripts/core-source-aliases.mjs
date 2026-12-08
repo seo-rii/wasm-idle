@@ -7,6 +7,7 @@ const publicSourceModules = {
 	'@wasm-idle/core/runtime-wasm-module-service': 'runtime-wasm-module-service',
 	'@wasm-idle/core/runtime-asset-loader': 'runtime-asset-loader',
 	'@wasm-idle/core/runtime-tar': 'runtime-tar',
+	'@wasm-idle/core/sync-worker-channel': 'sync-worker-channel',
 	'@wasm-idle/core/runtime-encode': 'runtime-encode'
 };
 

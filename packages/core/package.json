@@ -26,6 +26,11 @@
 			"import": "./dist/runtime-tar.js",
 			"default": "./dist/runtime-tar.js"
 		},
+		"./sync-worker-channel": {
+			"types": "./dist/sync-worker-channel.d.ts",
+			"import": "./dist/sync-worker-channel.js",
+			"default": "./dist/sync-worker-channel.js"
+		},
 		"./runtime-encode": {
 			"types": "./dist/runtime-encode.d.ts",
 			"import": "./dist/runtime-encode.js",
