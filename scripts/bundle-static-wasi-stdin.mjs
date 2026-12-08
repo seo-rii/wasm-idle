@@ -1,8 +1,8 @@
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
 
 /** Bundle the stdin adapter into a verified standalone worker. @param {string} source */
 export async function withStaticWasiStdin(source, byteImports = false) {
+	const { build } = await import('esbuild');
 	const name = byteImports ? 'createStaticByteStdin' : 'createStaticWasiStdin';
 	const { outputFiles } = await build({
 		stdin: {
