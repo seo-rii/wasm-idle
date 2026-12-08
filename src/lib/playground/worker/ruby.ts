@@ -1,5 +1,7 @@
+import { BufferedExecutionInput, getJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { WorkerProgramInput } from './programInput';
+import rubyFdReadUrl from './conditional-fd-read.wasm?url&inline';
 import { RUBY_SCRIPT_PROCESS, rubyExitCode, rubyStringLiteral } from './rubyScriptProcess';
-import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
 import type { WorkspaceFile } from '@wasm-idle/core';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
 import { readDebugCommand } from '../debugMailbox';
@@ -28,7 +30,20 @@ declare var self: any;
 
 const encoder = new TextEncoder();
 
-let stdinBufferRuby: Int32Array | null = null;
+const programInput = new WorkerProgramInput();
+let readDispatcher: WebAssembly.Module | undefined;
+function rubyReadDispatcher() {
+	const encoded = rubyFdReadUrl.slice(rubyFdReadUrl.indexOf(',') + 1);
+	return (readDispatcher ??= new WebAssembly.Module(
+		Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))
+	));
+}
+type RubyInputProvider = () => string | null | Promise<string | null>;
+type RubyEvaluator = {
+	eval(source: string): unknown;
+	evalSuspending?(source: string): Promise<unknown>;
+};
+
 let runtimeState: 'uninitialized' | 'loading' | 'ready' | 'running' = 'uninitialized';
 let loadedRuntime: LoadedRubyRuntime | null = null;
 let preparedExecution: PreparedRubyExecution | null = null;
@@ -153,23 +168,28 @@ async function loadRubyModule(
 function createRubyStdin(
 	runtime: RubyRuntimeModule,
 	initialStdin: string | null,
-	requestInput: () => string | null,
+	requestInput: RubyInputProvider,
 	deferred = false
 ) {
 	const { Fd, Inode, wasi } = runtime.wasiShim;
 	return new (class extends Fd {
 		private readonly ino = Inode.issue_ino();
 		private currentStdin = initialStdin;
-		private pendingBytes: Uint8Array | null = null;
+		readonly input = new BufferedExecutionInput(() => {
+			if (!this.active) {
+				this.wasReadBeforeActivation = true;
+				return null;
+			}
+			return this.readChunk();
+		});
 		private fixedInitialStdin = initialStdin != null;
 		private active = !deferred;
 		wasReadBeforeActivation = false;
 
-		activate(initial: string | null, provider: () => string | null) {
+		activate(initial: string | null, provider: RubyInputProvider) {
 			if (this.active) throw new Error('Ruby stdin is already active.');
 			this.currentStdin = initial;
 			this.fixedInitialStdin = initial != null;
-			this.pendingBytes = null;
 			requestInput = provider;
 			this.active = true;
 		}
@@ -188,25 +208,7 @@ function createRubyStdin(
 		}
 
 		fd_read(size: number) {
-			if (!this.active) {
-				// Do not request user input or block during speculative initialization.
-				// Such an initialization may have cached EOF in libc; never reuse it.
-				this.wasReadBeforeActivation = true;
-				return { ret: wasi.ERRNO_SUCCESS, data: new Uint8Array() };
-			}
-			let bytes = this.pendingBytes;
-			if (!bytes?.length) {
-				const chunk = this.readChunk();
-				if (chunk == null) return { ret: wasi.ERRNO_SUCCESS, data: new Uint8Array() };
-				bytes = encoder.encode(chunk);
-			}
-			if (bytes.length <= size) {
-				this.pendingBytes = null;
-				return { ret: wasi.ERRNO_SUCCESS, data: bytes };
-			}
-			const head = bytes.slice(0, size);
-			this.pendingBytes = bytes.slice(size);
-			return { ret: wasi.ERRNO_SUCCESS, data: head };
+			return { ret: wasi.ERRNO_SUCCESS, data: this.input.read(size, false) };
 		}
 
 		private readChunk() {
@@ -247,7 +249,9 @@ function materializeWorkspaceTree(
 			name,
 			entry instanceof Map
 				? new Directory(materializeWorkspaceTree(runtime, entry))
-				: new File(typeof entry === 'string' ? encoder.encode(entry) : entry, { readonly: true })
+				: new File(typeof entry === 'string' ? encoder.encode(entry) : entry, {
+						readonly: true
+					})
 		);
 	}
 	return contents;
@@ -270,9 +274,10 @@ interface RubyExecutionContext {
 }
 interface PreparedRubyExecution {
 	context: RubyExecutionContext;
-	vm: { eval(source: string): unknown };
+	vm: RubyEvaluator;
+	openDebugInput(provider: RubyInputProvider): string;
 	stdin: ReturnType<typeof createRubyStdin>;
-	activate(initial: string | null, provider: () => string | null): void;
+	activate(initial: string | null, provider: RubyInputProvider): void;
 	hasOutput(): { stdout: boolean; stderr: boolean };
 	mountActiveSource(source: string): void;
 	flushOutput(): void;
@@ -336,7 +341,7 @@ async function initializeRubyExecution(
 	context: RubyExecutionContext,
 	deferred: boolean,
 	initial: string | null = null,
-	provider: () => string | null = () => null
+	provider: RubyInputProvider = () => null
 ): Promise<PreparedRubyExecution> {
 	const { runtime, module } = loaded;
 	// Snapshot the immutable startup context before awaiting VM initialization.
@@ -423,7 +428,8 @@ async function initializeRubyExecution(
 		[rubyStdin, new OpenFile(new File([])), new OpenFile(new File([])), ...preopens],
 		{ debug: false }
 	);
-	let vm: { eval(source: string): unknown };
+	let debugDevice: ReturnType<typeof createRubyStdin> | undefined;
+	let vm: RubyEvaluator;
 	try {
 		({ vm } = await runtime.RubyVM.instantiateModule({
 			module,
@@ -432,6 +438,31 @@ async function initializeRubyExecution(
 			addToImports(imports: WebAssembly.Imports) {
 				printer.addToImports(imports);
 				const wasiImports = imports.wasi_snapshot_preview1 as Record<string, any>;
+				const jspi = getJspi();
+				if (jspi && typeof runtime.RubyVM.prototype?.evalSuspending === 'function') {
+					const deviceFor = (fd: number) => {
+						const device = wasiInstance.fds[fd];
+						return device && (device === rubyStdin || device === debugDevice)
+							? device
+							: undefined;
+					};
+					const imports = {
+						interactive: (fd: number) => Number(active && !!deviceFor(fd)),
+						sync: wasiImports.fd_read,
+						suspend: new jspi.Suspending((fd, iovs, count, nread) =>
+							deviceFor(fd).input.readIovecs(
+								wasiInstance.inst.exports.memory,
+								iovs,
+								count,
+								nread
+							)
+						)
+					};
+					// The native dispatcher keeps ordinary file reads callable during synchronous VM startup.
+					wasiImports.fd_read = new WebAssembly.Instance(rubyReadDispatcher(), {
+						io: imports
+					}).exports.fd_read;
+				}
 				const defaultFdWrite = wasiImports.fd_write;
 				wasiImports.fd_write = (
 					fd: number,
@@ -471,7 +502,19 @@ async function initializeRubyExecution(
 		throw new Error('Ruby VM initialization did not return an evaluator.');
 	return {
 		context: snapshot,
-		vm,
+		vm: getJspi() && vm.evalSuspending ? { eval: (source) => vm.evalSuspending!(source) } : vm,
+		openDebugInput(provider) {
+			debugDevice = createRubyStdin(runtime, null, provider);
+			// wasi-vfs has its own guest descriptor table. Opening the device by path
+			// lets Ruby and libc establish their normal guest-to-host fd mapping.
+			const name = '.wasm-idle-ruby-debug-' + crypto.randomUUID();
+			const entry = new File([], { readonly: true });
+			const device = debugDevice;
+			entry.stat = () => device.fd_filestat_get().filestat;
+			entry.path_open = () => ({ ret: runtime.wasiShim.wasi.ERRNO_SUCCESS, fd_obj: device });
+			root.set(name, entry);
+			return '/' + name;
+		},
 		stdin: rubyStdin,
 		activate(initial, provider) {
 			if (active) throw new Error('Ruby execution is already active.');
@@ -509,7 +552,44 @@ async function initializeRubyExecution(
 	};
 }
 
+let activeDebugInput: RubyDebugInput | undefined;
+
+class RubyDebugInput {
+	private commands: string[] = [];
+	private wake?: () => void;
+	blocking = true;
+	constructor(readonly runId: number) {}
+	push(command: string) {
+		if (this.commands.length >= 64 || encoder.encode(command).length > 65536)
+			throw new Error('Ruby debugger command queue limit exceeded.');
+		this.commands.push(command);
+		this.wake?.();
+	}
+	poll() {
+		const command = this.commands.shift();
+		if (command !== undefined) postMessage({ rubyDebug: { consumed: true } });
+		return command ?? '';
+	}
+	async readLine() {
+		if (this.blocking && !this.commands.length) {
+			await new Promise<void>((resolve) => {
+				this.wake = resolve;
+			});
+			this.wake = undefined;
+		} else if (!this.blocking) {
+			await new Promise<void>((resolve) => setTimeout(resolve, 0));
+		}
+		return this.poll() + '\n';
+	}
+}
+
 self.onmessage = async (event: { data: any }) => {
+	if (programInput.handleMessage(event.data)) return;
+	if (event.data?.control === 'ruby-debug') {
+		if (activeDebugInput?.runId === event.data.runId && typeof event.data.command === 'string')
+			activeDebugInput?.push(event.data.command);
+		return;
+	}
 	const message = event.data;
 	const {
 		load,
@@ -575,11 +655,13 @@ self.onmessage = async (event: { data: any }) => {
 			postMessage({ progress: { percent: 5, stage: 'Loading Ruby runtime' } });
 			await loadRubyModule(runtimePreflight, maxAssetBytes, context, interpreterBytes);
 			postMessage({ progress: { percent: 100, stage: 'Ruby runtime ready' } });
-			postMessage({ load: true });
+			const messageInput =
+				!!getJspi() &&
+				typeof loadedRuntime?.runtime.RubyVM.prototype?.evalSuspending === 'function';
+			postMessage({ load: true, ...(messageInput ? { messageInput: true } : {}) });
 			return;
 		}
 
-		stdinBufferRuby = new Int32Array(buffer);
 		if (runtimeState !== 'ready' || !loadedRuntime) {
 			throw new Error('Ruby runtime is not ready.');
 		}
@@ -599,17 +681,7 @@ self.onmessage = async (event: { data: any }) => {
 
 		const initialStdin = typeof stdin === 'string' ? stdin : null;
 		// Capture this run's buffer; no retained VM may read a previous caller's input.
-		const inputBuffer = stdinBufferRuby;
-		const requestInput = () => {
-			const chunk = waitForBufferedStdin(inputBuffer!, () => postMessage({ buffer: true }));
-			if (log)
-				console.log(
-					chunk == null
-						? '[wasm-idle:ruby-stdin] read(bytes=0, eof=true)'
-						: `[wasm-idle:ruby-stdin] read(bytes=${encoder.encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
-				);
-			return chunk;
-		};
+		const requestInput = programInput.forRun(undefined, buffer, message.runId);
 		// Claim before evaluation. A VM which has run user code is never cached.
 		execution = preparedExecution;
 		preparedExecution = null;
@@ -643,7 +715,7 @@ self.onmessage = async (event: { data: any }) => {
 			const argv = [`/${normalizeWorkspacePath(activePath)}`, ...args]
 				.map((value: string) => `'${value.replace(/\\/gu, '\\\\').replace(/'/gu, "\\'")}'`)
 				.join(', ');
-			vm.eval(`ARGV.replace([${argv}])
+			await vm.eval(`ARGV.replace([${argv}])
 STDIN.define_singleton_method(:isatty) { false }
 $0 = 'golfscript.rb'
 begin
@@ -654,12 +726,21 @@ ensure
 end`);
 		} else if (message.rubyDebug) {
 			const debug = message.rubyDebug;
+			const commands =
+				!debug.buffer && typeof message.runId === 'number'
+					? new RubyDebugInput(message.runId)
+					: undefined;
+			activeDebugInput = commands;
+			const debugInputPath = commands
+				? execution.openDebugInput(() => commands.readLine())
+				: undefined;
 			exitCode = await executeRubyTracepoint(
 				vm,
 				code,
 				{
 					path: activePath,
 					debugPath: debug.sourcePath,
+					debugInputPath,
 					breakpoints: debug.breakpoints,
 					sourceBreakpoints: debug.sourceBreakpoints,
 					pauseOnEntry: debug.pauseOnEntry,
@@ -667,20 +748,27 @@ end`);
 				},
 				(message) => postMessage({ rubyDebug: message }),
 				(blocking) =>
-					readDebugCommand(
-						debug.buffer,
-						blocking,
-						() => postMessage({ rubyDebug: { consumed: true } }),
-						'Ruby'
-					)
+					commands
+						? commands.poll()
+						: readDebugCommand(
+								debug.buffer,
+								blocking,
+								() => postMessage({ rubyDebug: { consumed: true } }),
+								'Ruby'
+							),
+				(blocking) => {
+					if (commands) commands.blocking = blocking;
+				}
 			);
 		} else {
 			const path = rubyStringLiteral(normalizeWorkspacePath(activePath));
 			const source = rubyStringLiteral(JSON.stringify(code));
-			exitCode = rubyExitCode(vm.eval(`require 'json'
+			exitCode = rubyExitCode(
+				await vm.eval(`require 'json'
 (${RUBY_SCRIPT_PROCESS}).call(${path}) do
   eval(JSON.parse(${source}), TOPLEVEL_BINDING, ${path}, 1)
-end`));
+end`)
+			);
 		}
 		execution.flushOutput();
 		if (log) {
@@ -696,6 +784,9 @@ end`));
 		}
 		postMessage({ error: error?.message || String(error) });
 	} finally {
-		if (ownsRuntimeState && runtimeState === 'running') runtimeState = 'ready';
+		if (ownsRuntimeState) {
+			activeDebugInput = undefined;
+			if (runtimeState === 'running') runtimeState = 'ready';
+		}
 	}
 };

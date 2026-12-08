@@ -24,6 +24,7 @@ import {
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
 	prepareStdinBuffer,
+	flushPendingMessageStdin,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -76,11 +77,15 @@ const abortReason = (signal: AbortSignal, phase: RubyOperation['phase'], label: 
 class Ruby implements Sandbox {
 	output: any = null;
 	worker?: Worker;
-	buffer = createWasmIdleSharedBuffer(1024);
+	private legacyBuffer?: ReturnType<typeof createWasmIdleSharedBuffer>;
+	get buffer() {
+		return (this.legacyBuffer ??= createWasmIdleSharedBuffer(1024));
+	}
 	pendingInput: string[] = [];
 	begin = 0;
 	elapse = 0;
 	uid = 0;
+	private messageInput = false;
 	exit = true;
 	wasmUrl = '';
 	moduleUrl = '';
@@ -126,10 +131,7 @@ class Ruby implements Sandbox {
 		return this.workerLanguage === 'golfscript' ? 'main.gs' : 'main.rb';
 	}
 
-	private validateRuntimeNamespace(
-		activePath: string | undefined,
-		files: WorkspaceFile[]
-	) {
+	private validateRuntimeNamespace(activePath: string | undefined, files: WorkspaceFile[]) {
 		if (this.workerLanguage !== 'golfscript') return;
 		if (
 			[activePath ?? this.defaultSourcePath, ...files.map((file) => file.path)].some(
@@ -297,7 +299,7 @@ class Ruby implements Sandbox {
 
 	private resetSharedStdinBuffer() {
 		try {
-			resetBufferedStdin(this.buffer);
+			if (this.legacyBuffer) resetBufferedStdin(this.legacyBuffer);
 		} catch {
 			// Stdin cleanup must not replace the execution result.
 		}
@@ -570,6 +572,7 @@ class Ruby implements Sandbox {
 					try {
 						if (event.data?.load) {
 							this.worker = worker;
+							this.messageInput = event.data.messageInput === true;
 							this.workerSession.attach(worker);
 							candidateAdopted = true;
 							this.wasmUrl = nextConfig.wasmUrl;
@@ -644,6 +647,10 @@ class Ruby implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageInput) {
+			flushPendingMessageStdin(this, this.worker, this.uid);
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -715,7 +722,7 @@ class Ruby implements Sandbox {
 				options
 			).programArgs;
 			if (!prepare && this.workerLanguage === 'ruby' && options.debugMode === 'tracepoint') {
-				requireDebugCommandTransport('Ruby');
+				if (!this.messageInput) requireDebugCommandTransport('Ruby');
 			}
 			const stdin = options.stdin;
 			if (stdin !== undefined && typeof stdin !== 'string') {
@@ -784,7 +791,15 @@ class Ruby implements Sandbox {
 						if (event.type === 'pause') debugDeadline?.pause();
 						if (event.type === 'resume') debugDeadline?.resume();
 						this.ondebug?.(event);
-					}
+					},
+					this.messageInput
+						? (command) =>
+								worker.postMessage({
+									control: 'ruby-debug',
+									runId: this.uid,
+									command
+								})
+						: undefined
 				);
 				this.debugSession = runDebugSession;
 				const session = runDebugSession;
@@ -845,8 +860,13 @@ class Ruby implements Sandbox {
 						runDebugSession.handle(event.data.rubyDebug);
 						return;
 					}
-					const { output, results, exitCode, error, buffer, diagnostic, progress } = event.data;
-					if (buffer && !hasExplicitStdin) {
+					const { output, results, exitCode, error, buffer, diagnostic, progress } =
+						event.data;
+					if (
+						buffer &&
+						!hasExplicitStdin &&
+						(!this.messageInput || event.data.runId === runUid)
+					) {
 						this.waitingForInput = true;
 						if (!prepare) {
 							reportWorkerInputReady(
@@ -904,7 +924,8 @@ class Ruby implements Sandbox {
 					}
 					if (results !== undefined) {
 						if (!claimRun()) return;
-						if (Number.isInteger(exitCode) && exitCode > 0) reject(new ScriptExitError(exitCode));
+						if (Number.isInteger(exitCode) && exitCode > 0)
+							reject(new ScriptExitError(exitCode));
 						else resolve(results as boolean | string);
 						return;
 					}
@@ -919,7 +940,9 @@ class Ruby implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: prepareStdinBuffer(this.buffer),
+					...(this.messageInput
+						? { runId: runUid }
+						: { buffer: prepareStdinBuffer(this.buffer) }),
 					args: request.programArgs,
 					stdin: request.stdin,
 					activePath: request.activePath,
