@@ -1958,9 +1958,9 @@ describe('static worker backed language sandboxes', () => {
 		}
 	);
 
-	it('reports prebuffered stdin for legacy runtimes and the non-isolated fallback', () => {
+	it('reports streaming GoAWK stdin and prebuffered stdin for legacy runtimes on ordinary pages', () => {
 		expect(new Julia().stdinMode).toBe('prebuffered');
-		expect(new Awk().stdinMode).toBe('prebuffered');
+		expect(new Awk().stdinMode).toBe('streaming');
 		expect(new Bqn().stdinMode).toBe('prebuffered');
 		expect(new ClojureScript().stdinMode).toBe('prebuffered');
 		expect(new Forth().stdinMode).toBe('prebuffered');
