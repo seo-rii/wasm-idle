@@ -1,4 +1,5 @@
-import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
+import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { WorkerProgramInput } from './programInput';
 import { normalizeLldbWorkspacePath } from '$lib/playground/lldbSourcePath';
 import {
 	loadVerifiedDOuterAssets,
@@ -13,7 +14,7 @@ import {
 
 declare var self: any;
 
-let stdinBufferD: Int32Array | null = null;
+const programInput = new WorkerProgramInput();
 let runtimeConfig: DOuterAssetConfig | null = null;
 let loadedRuntimeKey = '';
 let runtimePromise: Promise<{
@@ -24,7 +25,7 @@ let runtimePromise: Promise<{
 		options?: {
 			args?: string[];
 			env?: Record<string, string>;
-			stdin?: () => string | null;
+			stdin?: () => string | null | Promise<string | null>;
 			stdout?: (chunk: string) => void;
 			stderr?: (chunk: string) => void;
 		}
@@ -134,6 +135,7 @@ function normalizeDiagnostic(diagnostic: any) {
 }
 
 self.onmessage = async (event: { data: any }) => {
+	if (programInput.handleMessage(event.data)) return;
 	const {
 		load,
 		moduleUrl: nextModuleUrl,
@@ -159,11 +161,10 @@ self.onmessage = async (event: { data: any }) => {
 			});
 			if (log) console.log(`[wasm-idle:d-worker] load moduleUrl=${runtimeConfig.moduleUrl}`);
 			await loadRuntime(runtimeConfig);
-			postMessage({ load: true });
+			postMessage({ load: true, ...(supportsJspi() ? { jspi: true } : {}) });
 			return;
 		}
 
-		stdinBufferD = new Int32Array(buffer);
 		compilerModulePorts = event.data.compilerModulePorts;
 		if (!runtimeConfig) throw new Error('D runtime has not been loaded');
 		const runtime = await loadRuntime(runtimeConfig);
@@ -260,39 +261,25 @@ self.onmessage = async (event: { data: any }) => {
 			return;
 		}
 
-		const hasInitialStdin = typeof stdin === 'string';
-		let initialStdin: string | null = hasInitialStdin ? stdin : null;
+		const readInput = programInput.forRun(stdin, buffer, event.data.runId);
+		const logInput = (chunk: string | null) => {
+			if (log) {
+				console.log(
+					chunk === null
+						? '[wasm-idle:d-stdin] read(bytes=0, eof=true)'
+						: `[wasm-idle:d-stdin] read(bytes=${new TextEncoder().encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
+				);
+			}
+			return chunk;
+		};
 		const execution = await runtime.executeBrowserDArtifact(compiledArtifact, {
 			args,
 			env: {
 				USER: 'jungol'
 			},
 			stdin: () => {
-				if (hasInitialStdin) {
-					const chunk = initialStdin;
-					initialStdin = null;
-					if (log) {
-						console.log(
-							chunk == null
-								? '[wasm-idle:d-stdin] read(bytes=0, eof=true)'
-								: `[wasm-idle:d-stdin] read(bytes=${new TextEncoder().encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
-						);
-					}
-					return chunk;
-				}
-				const chunk = waitForBufferedStdin(stdinBufferD!, () =>
-					postMessage({ buffer: true })
-				);
-				if (chunk == null) {
-					if (log) console.log('[wasm-idle:d-stdin] read(bytes=0, eof=true)');
-					return null;
-				}
-				if (log) {
-					console.log(
-						`[wasm-idle:d-stdin] read(bytes=${new TextEncoder().encode(chunk).byteLength}, text=${JSON.stringify(chunk)})`
-					);
-				}
-				return chunk;
+				const input = readInput();
+				return input instanceof Promise ? input.then(logInput) : logInput(input);
 			},
 			stdout: (output: string) => {
 				if (output) postMessage({ output });

@@ -27,6 +27,7 @@ import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
 	prepareStdinBuffer,
 	flushBufferedEof,
+	flushPendingMessageStdin,
 	flushQueuedStdin,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
@@ -71,6 +72,7 @@ class D extends CompiledLldbSandbox implements Sandbox {
 	outerIntegrity?: ResolvedDRuntimeAssetConfig['integrity'];
 	activeDAssetsKey = '';
 	oncompilerdiagnostic?: (diagnostic: CompilerDiagnostic) => void;
+	private messageInput = false;
 	waitingForInput = false;
 	pendingEof = false;
 	private activeOperation: DOperation | null = null;
@@ -368,6 +370,7 @@ class D extends CompiledLldbSandbox implements Sandbox {
 							reportWorkerProgress(progress, event.data?.progress);
 							if (!ownsLoad()) return;
 							if (event.data?.load) {
+								this.messageInput = event.data.jspi === true;
 								progress?.set?.(1);
 								if (!ownsLoad()) return;
 								resolveLoad();
@@ -427,6 +430,10 @@ class D extends CompiledLldbSandbox implements Sandbox {
 	}
 
 	private flushPendingInput() {
+		if (this.messageInput) {
+			flushPendingMessageStdin(this, this.worker, this.uid);
+			return;
+		}
 		if (!this.waitingForInput) return;
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
@@ -646,7 +653,11 @@ class D extends CompiledLldbSandbox implements Sandbox {
 						);
 						return;
 					}
-					if (buffer && !hasExplicitStdin) {
+					if (
+						buffer &&
+						!hasExplicitStdin &&
+						(!this.messageInput || event.data.runId === _uid)
+					) {
 						this.waitingForInput = true;
 						if (!prepare) {
 							reportWorkerInputReady(_prog, 'D runtime ready for input');
@@ -757,7 +768,9 @@ class D extends CompiledLldbSandbox implements Sandbox {
 				const message = {
 					code,
 					prepare,
-					buffer: prepareStdinBuffer(this.buffer),
+					...(this.messageInput
+						? { runId: _uid }
+						: { buffer: prepareStdinBuffer(this.buffer) }),
 					compileArgs,
 					args: programArgs,
 					stdin,
