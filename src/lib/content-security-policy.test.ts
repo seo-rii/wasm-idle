@@ -13,9 +13,10 @@ import {
 } from '../../scripts/content-security-policy.mjs';
 import viteConfig, { releasePreviewSecurityHeaders } from '../../vite.config';
 
-it('permits Vite to serve language worker entry points from the built SDK', () => {
+it('permits Vite to serve language and native debugger worker entry points from the built SDK', () => {
 	const allowed = viteConfig.server?.fs?.allow?.map((root) => path.resolve(root)) ?? [];
 	expect(allowed).toContain(path.resolve('packages/lsp/dist'));
+	expect(allowed).toContain(path.resolve('packages/llvm-core/dist/debug'));
 });
 
 describe('release content security policy', () => {

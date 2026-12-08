@@ -49,7 +49,12 @@ export default defineConfig({
 	worker: { format: 'es' },
 	server: {
 		// Worker entry points are requested directly and fall outside SvelteKit's source directories.
-		fs: { allow: [fileURLToPath(new URL('./packages/lsp/dist/', import.meta.url))] },
+		fs: {
+			allow: [
+				fileURLToPath(new URL('./packages/lsp/dist/', import.meta.url)),
+				fileURLToPath(new URL('./packages/llvm-core/dist/debug/', import.meta.url))
+			]
+		},
 		allowedHosts: true,
 		headers: createReleasePreviewSecurityHeaders(false)
 	},

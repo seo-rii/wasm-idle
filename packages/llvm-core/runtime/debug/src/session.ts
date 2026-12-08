@@ -1405,7 +1405,11 @@ export class BrowserLldbSession {
 		if ('message' in event && typeof event.message === 'string' && event.message) {
 			return new Error(`${kind} debug worker failed: ${event.message}`);
 		}
-		return new Error(`${kind} debug worker could not deserialize a message`);
+		return new Error(
+			event.type === 'error'
+				? `${kind} debug worker failed to load or execute its module`
+				: `${kind} debug worker could not deserialize a message`
+		);
 	}
 }
 
