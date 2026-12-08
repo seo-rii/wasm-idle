@@ -93,7 +93,7 @@ function connectWamrImports(imports, host, fs, fdRead, fdWrite) {
 			D: host.pthreads.notify,
 			j: host.pthreads.cleanup,
 			ha: new WebAssembly.Suspending(host.readRsp),
-			ca: host.writeRsp,
+			ca: new WebAssembly.Suspending(host.writeRsp),
 			L: host.closeRsp,
 			T: host.interruptRsp,
 			f: stdin,

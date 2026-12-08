@@ -23,7 +23,7 @@ async function createLldbWebDapModule(moduleArg={}){var moduleRtn;(function(){fu
     _emscripten_thread_mailbox_await: () => {},
     wasm_lldb_shared_ring_open: (ptr, length, channel) => host.open(UTF8ToString(ptr, length), channel),
     wasm_lldb_shared_ring_read: new WebAssembly.Suspending((id, ptr, length, timeout) => host.read(id, ptr, length, timeout)),
-    wasm_lldb_shared_ring_write: (id, ptr, length) => host.write(id, ptr, length),
+    wasm_lldb_shared_ring_write: new WebAssembly.Suspending((id, ptr, length) => host.write(id, ptr, length)),
     wasm_lldb_shared_ring_close: id => host.close(id),
     wasm_lldb_shared_ring_interrupt: id => host.interrupt(id)
   });
