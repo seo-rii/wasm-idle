@@ -596,7 +596,7 @@ async function loadAssets(
 						runtimeId: 'ZIG'
 					});
 					controller.signal.throwIfAborted();
-					return WebAssembly.compile(compilerBytes);
+					return WebAssembly.compile(compilerBytes.slice());
 				})(),
 				(async () => {
 					const stdlibBytes = await fetchBytes(
