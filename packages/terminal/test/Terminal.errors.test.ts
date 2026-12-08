@@ -145,6 +145,18 @@ describe('Terminal output after Run', () => {
 		expect((await renderedRows()).slice(0, 3)).toEqual(['', '', 'Hello']);
 	});
 
+	it('keeps the first row available when preparation only resets text styling', async () => {
+		const terminal = await mountTerminal({ shell, compilerOutput: '\x1b[0m', stdout: 'Hello' });
+		await prepareAndRun(terminal);
+		await expect.poll(renderedRows).toEqual(['Hello', 'Process finished after 1ms']);
+	});
+
+	it('preserves output when the program leaves the cursor at the start of an occupied row', async () => {
+		const terminal = await mountTerminal({ shell, stdout: 'first\nsecond\n\x1b[2A\n' });
+		await prepareAndRun(terminal);
+		await expect.poll(renderedRows).toEqual(['first', 'second', 'Process finished after 1ms']);
+	});
+
 	it.each(['warning', 'warning\n'])(
 		'keeps compiler output %j above the program output',
 		async (compilerOutput) => {

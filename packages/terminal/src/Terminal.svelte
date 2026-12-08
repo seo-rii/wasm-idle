@@ -80,7 +80,6 @@
 		pendingSandboxEof = false,
 		sandbox: BoundSandbox,
 		sandboxAcceptingInput = false,
-		atLineStart = true,
 		tc = 0,
 		plugin = $state<Awaited<ReturnType<typeof registerBasicPlugins>>>(),
 		ll: string | null = null,
@@ -109,6 +108,7 @@
 	let continueProgramOutput: ((text: string) => void) | undefined;
 	let reservedInput: { queued?: Array<() => void>; interrupt: () => void } | undefined;
 	let terminalDisposed = false;
+	const pendingLineWrites = new Set<() => void>();
 	let abortInitialization: (() => void) | undefined;
 	let terminalDisposal: Promise<void> | undefined;
 	let connectedShell: TerminalShellBinding | undefined;
@@ -174,7 +174,6 @@
 
 	function writeTerminalOutput(text: string, executionOutput = false) {
 		if (!text) return;
-		atLineStart = text.endsWith('\n');
 		if (
 			executionOutput &&
 			activeExecutionLanguage &&
@@ -211,8 +210,23 @@
 		);
 	}
 
-	function startTerminalLine() {
-		if (!atLineStart || input) writeTerminalOutput('\r\n');
+	function startTerminalLine(write: () => void) {
+		if (!term || terminalDisposed) return;
+		return new Promise<void>((resolve) => {
+			pendingLineWrites.add(resolve);
+			updateScreen(() => {
+				// End any unfinished program escape sequence and let xterm apply cursor
+				// moves and input echo before deciding whether this row is available.
+				afterScreenWrite('\x18', (current) => {
+					const buffer = current.buffer.active;
+					const row = buffer.getLine(buffer.baseY + buffer.cursorY);
+					if (buffer.cursorX || row?.translateToString(true)) writeTerminalOutput('\r\n');
+					write();
+					pendingLineWrites.delete(resolve);
+					resolve();
+				});
+			}, null);
+		});
 	}
 
 	function reportShellError(error: unknown) {
@@ -291,6 +305,9 @@
 	function disposeTerminal() {
 		return (terminalDisposal ??= (async () => {
 			terminalDisposed = true;
+			// Disposing xterm can discard pending write callbacks.
+			for (const resolve of pendingLineWrites) resolve();
+			pendingLineWrites.clear();
 			readlineOutput?.dispose();
 			abortInitialization?.();
 			progressController.invalidate();
@@ -399,7 +416,6 @@
 
 	function finishSandboxRun() {
 		sandboxAcceptingInput = false;
-		if (shell) startTerminalLine();
 		input = '';
 		inputCursor = 0;
 		stopRequested = false;
@@ -407,7 +423,7 @@
 		finish = true;
 		if (term) {
 			term.options.cursorBlink = Boolean(shell);
-			if (shell) writeScreen('\u001B[?25h');
+			if (shell) return startTerminalLine(() => writeScreen('\u001B[?25h'));
 		}
 	}
 
@@ -420,26 +436,24 @@
 
 	function runSandbox<T>(pr: Promise<T>, reportFinish = true, finalize = true) {
 		return pr
-			.then((x) => {
+			.then(async (x) => {
 				if (reportFinish) {
-					startTerminalLine();
-					writeTerminalOutput(
-						`Process finished after ${sandbox.elapse}ms\u001B[?25l`
+					await startTerminalLine(() =>
+						writeTerminalOutput(`Process finished after ${sandbox.elapse}ms\u001B[?25l`)
 					);
 				}
 				return x;
 			})
-			.catch((msg) => {
+			.catch(async (msg) => {
 				lastExecutionError = msg;
 				if (stopRequested) return false;
 				const message = String(msg).replace(/\r\n|\n/g, '\r\n');
-				startTerminalLine();
-				writeTerminalOutput(`\x1B[1;3;31m${message}\u001B[?25l`);
+				await startTerminalLine(() => writeTerminalOutput(`\x1B[1;3;31m${message}\u001B[?25l`));
 				if (isTimeoutError(msg)) throw msg;
 				return false;
 			})
 			.finally(() => {
-				if (finalize) finishSandboxRun();
+				if (finalize) return finishSandboxRun();
 			});
 	}
 
@@ -466,10 +480,12 @@
 		await wait();
 		if (!term) return;
 		term.options.cursorBlink = blink;
-		startTerminalLine();
-		writeScreen('\x1b[0m');
-		writeScreen('\u001B[?25h');
 		term.focus();
+		await startTerminalLine(() => {
+			writeScreen('\x1b[0m');
+			writeScreen('\u001B[?25h');
+		});
+		if (terminalDisposed) throw new Error('Terminal has been disposed');
 	}
 
 	function updateScreen(apply: ScreenUpdate['apply'], output?: string | null) {
@@ -769,7 +785,6 @@
 		const characters = getInputCharacters(input);
 		moveInputCursor(characters, characters.length);
 		writeScreen('\r\n');
-		atLineStart = true;
 		const submittedInput = input + '\n';
 		if (sandbox && sandboxAcceptingInput) sandbox.write?.(submittedInput);
 		else pendingSandboxInput.push(submittedInput);
@@ -823,7 +838,6 @@
 			debugOutput = '';
 			input = '';
 			inputCursor = 0;
-			atLineStart = true;
 			await new Promise((r) => setTimeout(r, 100));
 			discardPendingSandboxInput();
 		},
@@ -1000,7 +1014,7 @@
 					}
 					throw error;
 				} finally {
-					if (!executionRunWillFinalize) finishSandboxRun();
+					if (!executionRunWillFinalize) await finishSandboxRun();
 					if (activeExecutionProgress === runProgress) {
 						activeExecutionProgress = undefined;
 						activeExecutionLanguage = undefined;

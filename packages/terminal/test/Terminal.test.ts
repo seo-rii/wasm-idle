@@ -149,7 +149,7 @@ describe('Terminal source', () => {
 		expect(source).toMatch(
 			/function finishSandboxRun\(\) \{\s+sandboxAcceptingInput = false;/s
 		);
-		expect(source).toMatch(/\.finally\(\(\) => \{\s+if \(finalize\) finishSandboxRun\(\);/s);
+		expect(source).toMatch(/\.finally\(\(\) => \{\s+if \(finalize\) return finishSandboxRun\(\);/s);
 	});
 
 	it('scopes progress lifecycles without fabricating cross-runtime phase bands', () => {
