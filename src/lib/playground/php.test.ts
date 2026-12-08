@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { isBundledPhpRuntime } from './assets';
 import { readBufferedStdin } from './stdinBuffer';
 
 const workerInstances: MockWorker[] = [];
@@ -40,6 +41,20 @@ vi.mock('$lib/playground/worker/php?worker', () => ({
 import Php from './php';
 
 describe('PHP sandbox', () => {
+	it('uses message input for the pinned versioned PHP loaders and preserves custom runtime contracts', () => {
+		const base = 'https://example.test/ide/';
+		const assets = (moduleUrl: string) => ({ rootUrl: base, php: { moduleUrl } });
+		for (const entry of ['runtime.mjs', 'startup.mjs?v=pinned']) {
+			expect(isBundledPhpRuntime(assets(base + 'wasm-php/' + entry), base)).toBe(true);
+		}
+		for (const url of [
+			'https://custom.test/wasm-php/runtime.mjs',
+			base + 'wasm-php/runtime.mjs?loader=custom'
+		]) {
+			expect(isBundledPhpRuntime(assets(url), base)).toBe(false);
+		}
+	});
+
 	beforeEach(() => {
 		workerInstances.length = 0;
 		suppressAutoLoadAck = false;
@@ -65,6 +80,7 @@ describe('PHP sandbox', () => {
 		expect(workerInstances[0].postMessage).toHaveBeenNthCalledWith(1, {
 			load: true,
 			moduleUrl: 'http://localhost:3000/absproxy/5173/wasm-php/runtime.mjs',
+			messageInput: true,
 			persistentCache: expect.objectContaining({ enabled: true }),
 			log: true
 		});

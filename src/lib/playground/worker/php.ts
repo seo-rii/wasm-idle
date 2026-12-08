@@ -1,10 +1,13 @@
 import { phpStreamRouter } from './phpStreamRouter.generated';
 import { PHP_PRELOAD, PHP_PRELOAD_PATH, PHP_STDIN_MESSAGE } from './phpPreload';
-import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
+import { createPhpAssetFetch } from './phpAssetFetch';
+import { WorkerProgramInput } from './programInput';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
 import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
 import { createModuleAssetFetch } from './moduleAssetCache';
+
+const programInput = new WorkerProgramInput();
 
 // The runtime loader reads the global fetch at call time; each load installs the cached
 // variant over the fetch this Worker started with.
@@ -37,7 +40,7 @@ interface PhpRuntime {
 		handler: (php: PhpRuntime, fs: PhpDeviceFs, path: string) => () => void
 	): Promise<() => Promise<void>>;
 	exit?(): void;
-	onMessage(handler: (message: string) => string): () => Promise<void> | void;
+	onMessage(handler: (message: string) => string | Promise<string>): () => Promise<void> | void;
 	mkdir(path: string): void;
 	rmdir(path: string, options?: { recursive?: boolean }): void;
 	readFileAsText(path: string): string;
@@ -144,7 +147,10 @@ async function loadPhp(moduleUrl: string, log = true) {
 			php = await runtime.createPhp84();
 			// PHP loads extensions from this ini on its first request. Preserve SDK defaults.
 			const extension = '/internal/shared/wasm-idle-streams.so';
-			php.writeFile(extension, Uint8Array.from(atob(phpStreamRouter), c => c.charCodeAt(0)));
+			php.writeFile(
+				extension,
+				Uint8Array.from(atob(phpStreamRouter), (c) => c.charCodeAt(0))
+			);
 			const ini = '/internal/shared/php.ini';
 			php.writeFile(ini, php.readFileAsText(ini) + '\nextension=' + extension + '\n');
 			await connectTerminalOutput(php);
@@ -221,6 +227,7 @@ function writeWorkspaceFile(php: PhpRuntime, path: string, content: string) {
 }
 
 self.onmessage = async (event: { data: any }) => {
+	if (programInput.handleMessage(event.data)) return;
 	const {
 		load,
 		moduleUrl: nextModuleUrl,
@@ -239,18 +246,21 @@ self.onmessage = async (event: { data: any }) => {
 			const moduleUrl = nextModuleUrl || runtimeModuleUrl;
 			if (log) console.log(`[wasm-idle:php-worker] load PHP 8.4 module=${moduleUrl}`);
 			networkFetch ??= globalThis.fetch.bind(globalThis);
-			globalThis.fetch = createModuleAssetFetch(
+			const cached = createModuleAssetFetch(
 				moduleUrl,
 				'wasm-php',
 				persistentCache as RuntimeAssetCacheOptions | undefined,
 				networkFetch
 			);
+			globalThis.fetch = event.data.messageInput
+				? createPhpAssetFetch(moduleUrl, persistentCache, networkFetch, cached)
+				: cached;
 			await loadPhp(moduleUrl, log);
-			postMessage({ load: true });
+			postMessage({ load: true, ...(event.data.messageInput ? { messageInput: true } : {}) });
 			return;
 		}
 
-		const inputBuffer = new Int32Array(buffer);
+		const input = programInput.forRun(stdin, buffer, event.data.runId);
 		const php = await loadPhp(runtimeModuleUrl, log);
 
 		if (prepare) {
@@ -284,10 +294,10 @@ self.onmessage = async (event: { data: any }) => {
 			? php.onMessage((message) => {
 					if (message !== PHP_STDIN_MESSAGE) return '';
 					terminalOutput.get(php)?.flush();
-					const chunk = waitForBufferedStdin(inputBuffer, () =>
-						postMessage({ buffer: true })
-					);
-					return JSON.stringify(chunk);
+					const chunk = input();
+					return chunk instanceof Promise
+						? chunk.then((value) => JSON.stringify(value))
+						: JSON.stringify(chunk);
 				})
 			: undefined;
 		let response;

@@ -4352,6 +4352,23 @@ export function resolvePhpRuntimeModuleUrl(
 	);
 }
 
+/** Both pinned php-wasm loaders await PHP.onMessage listeners, in JSPI and Asyncify mode. */
+export function isBundledPhpRuntime(
+	options: string | PlaygroundRuntimeAssets | undefined,
+	currentUrl = ''
+) {
+	const canonical = resolvePhpRuntimeModuleUrl(
+		typeof options === 'string' ? options : options?.rootUrl,
+		currentUrl
+	);
+	const selected = resolvePhpRuntimeModuleUrl(options, currentUrl).split('#')[0];
+	const [path, query = ''] = selected.split('?');
+	return (
+		(path === canonical || path === canonical.replace(/runtime\.mjs$/, 'startup.mjs')) &&
+		[...new URLSearchParams(query).keys()].every((key) => key === 'v')
+	);
+}
+
 export function resolvePostgresqlRuntimeModuleUrl(
 	options: string | PlaygroundRuntimeAssets | undefined,
 	currentUrl = ''

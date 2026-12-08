@@ -60,6 +60,27 @@ describe('PHP worker terminal stdin', () => {
 		expect(mocks.removeHandler).toHaveBeenCalledOnce();
 	});
 
+	it('awaits only its own execution replies, including final EOF', async () => {
+		const chunks = ['한국어\n', null];
+		const observed: (string | null)[] = [];
+		(globalThis as any).postMessage = vi.fn((m: { buffer?: boolean; runId?: number }) => {
+			if (!m.buffer) return;
+			expect(m.runId).toBe(17);
+			queueMicrotask(async () => {
+				await send({ control: 'stdin', runId: 16, chunk: 'stale' });
+				await send({ control: 'stdin', runId: 17, chunk: chunks.shift() });
+			});
+		});
+		mocks.run.mockImplementation(async () => {
+			const read = mocks.onMessage.mock.calls[0][0];
+			for (let i = 0; i < 2; i++) observed.push(JSON.parse(await read(PHP_STDIN_MESSAGE)));
+			return { text: '', errors: '', exitCode: 0 };
+		});
+		await send({ code: '<?php', runId: 17 });
+		expect(observed).toEqual(['한국어\n', null]);
+		expect(mocks.removeHandler).toHaveBeenCalledOnce();
+	});
+
 	it('does not request input for source text and removes the listener after a PHP exception', async () => {
 		mocks.run.mockRejectedValue(new Error('PHP exception'));
 		await send({

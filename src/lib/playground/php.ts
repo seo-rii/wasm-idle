@@ -1,4 +1,8 @@
-import { resolvePhpRuntimeModuleUrl, type PlaygroundRuntimeAssets } from '$lib/playground/assets';
+import {
+	isBundledPhpRuntime,
+	resolvePhpRuntimeModuleUrl,
+	type PlaygroundRuntimeAssets
+} from '$lib/playground/assets';
 import {
 	resolveSandboxExecutionArgs,
 	type CompilerDiagnostic,
@@ -7,6 +11,7 @@ import {
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
 	prepareStdinBuffer,
+	flushPendingMessageStdin,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -51,7 +56,11 @@ const abortReason = (signal: AbortSignal, phase: PhpOperation['phase']) =>
 class Php implements Sandbox {
 	output: any = null;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(4096);
+	private fallbackBuffer?: ReturnType<typeof createWasmIdleSharedBuffer>;
+	private messageInput = false;
+	get buffer() {
+		return (this.fallbackBuffer ??= createWasmIdleSharedBuffer(4096));
+	}
 	pendingInput: string[] = [];
 	begin = 0;
 	elapse = 0;
@@ -227,7 +236,7 @@ class Php implements Sandbox {
 
 	private resetSharedStdinBuffer() {
 		try {
-			resetBufferedStdin(this.buffer);
+			if (this.fallbackBuffer) resetBufferedStdin(this.fallbackBuffer);
 		} catch {
 			// Stdin cleanup must not replace the execution result.
 		}
@@ -376,6 +385,7 @@ class Php implements Sandbox {
 								return;
 							}
 							if (event.data?.load) {
+								this.messageInput = event.data.messageInput === true;
 								progress?.set?.(1);
 								if (
 									!this.isOperationActive(activeOperation) ||
@@ -398,6 +408,9 @@ class Php implements Sandbox {
 					worker.postMessage({
 						load: true,
 						moduleUrl: this.moduleUrl,
+						...(isBundledPhpRuntime(runtimeAssets, currentUrl)
+							? { messageInput: true }
+							: {}),
 						persistentCache,
 						log: _log
 					});
@@ -435,6 +448,10 @@ class Php implements Sandbox {
 
 	private flushPendingInput() {
 		if (!this.waitingForInput) return;
+		if (this.messageInput) {
+			flushPendingMessageStdin(this, this.worker, this.uid);
+			return;
+		}
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
 			return;
@@ -578,7 +595,11 @@ class Php implements Sandbox {
 				}
 				try {
 					const { output, results, error, buffer, diagnostic, progress } = event.data;
-					if (buffer && !hasExplicitStdin) {
+					if (
+						buffer &&
+						!hasExplicitStdin &&
+						(!this.messageInput || event.data.runId === runUid)
+					) {
 						if (!prepare) {
 							_prog?.report?.({
 								kind: 'ready',
@@ -651,7 +672,9 @@ class Php implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: prepareStdinBuffer(this.buffer),
+					...(this.messageInput
+						? { runId: runUid }
+						: { buffer: prepareStdinBuffer(this.buffer) }),
 					args: request.programArgs,
 					stdin: request.stdin,
 					activePath: request.activePath,
@@ -707,7 +730,7 @@ class Php implements Sandbox {
 			}
 		}
 		try {
-			resetBufferedStdin(this.buffer);
+			if (this.fallbackBuffer) resetBufferedStdin(this.fallbackBuffer);
 		} catch {
 			// Buffer cleanup must not replace active-operation cancellation.
 		}

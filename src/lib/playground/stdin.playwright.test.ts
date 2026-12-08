@@ -115,6 +115,7 @@ $input = trim(require __DIR__ . '/reader.php');
 echo "main=", $input, "\\n";`;
 
 const phpWorkspaceInput = {
+	sendEof: true, // file_get_contents reads the live stream to EOF.
 	workspaceFiles: [
 		{ path: 'reader.php', content: '<?php return file_get_contents("php://input");' },
 		{ path: 'word.txt', content: 'file-only=42' }
@@ -479,7 +480,7 @@ const sharedStdinBrowserCases = [
 	}
 ] as const;
 // These runtimes pass stdin to the program in one batch, so the program starts at EOF.
-const batchStdinBrowserLanguages = new Set<string>(['R', 'PHP']);
+const batchStdinBrowserLanguages = new Set<string>(['R']);
 const clangStdinBrowserCases = [
 	...(['C', 'CPP'] as const).map((language) => ({
 		name: `${language} Wasm SIMD`,

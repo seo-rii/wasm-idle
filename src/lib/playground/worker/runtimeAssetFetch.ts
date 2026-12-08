@@ -13,6 +13,7 @@ export interface RuntimeAssetDownloadProgress {
 }
 
 export interface RuntimeAssetFetchOptions {
+	fetch?: typeof globalThis.fetch;
 	url: string;
 	label: string;
 	cache?: RequestCache;
@@ -125,6 +126,7 @@ export async function fetchRuntimeAssetBytes(
 }
 
 async function fetchRuntimeAssetBytesFromNetwork({
+	fetch: fetcher = globalThis.fetch,
 	url,
 	label,
 	cache,
@@ -213,7 +215,7 @@ async function fetchRuntimeAssetBytesFromNetwork({
 
 		let pendingResponse: Promise<Response>;
 		try {
-			pendingResponse = Promise.resolve(fetch(requestUrl.href, requestInit));
+			pendingResponse = Promise.resolve(fetcher(requestUrl.href, requestInit));
 		} catch (error) {
 			throwIfObservedAbort();
 			throw error;
