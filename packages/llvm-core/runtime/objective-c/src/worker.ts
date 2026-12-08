@@ -9,6 +9,8 @@ import { createDwarfDebugDescriptor } from '../../clang/src/dwarf.js';
 import { normalizeDwarfWorkspacePath } from '../../clang/src/workspace.js';
 import {
 	BrowserClangRuntime,
+	BrowserClangTraceCommands,
+	supportsJspi,
 	executeBrowserClangArtifact,
 	loadRuntimeManifest,
 	resolveRuntimeManifestUrl
@@ -170,6 +172,8 @@ const FOUNDATION_LINK_ROOT_SYMBOLS = [
 	'GSPrivateNotifyASAP'
 ];
 
+let runPort: MessagePort | undefined;
+let pendingInput: ((chunk: string | null) => void) | undefined;
 let stdinBufferObjectiveC: Int32Array | null = null;
 let clang: Clang | null = null;
 let objectiveCAssetsObjectiveC: ObjectiveCWorkerAssetConfig | null = null;
@@ -624,6 +628,7 @@ async function loadObjectiveCRuntime(
 	clang = new BrowserClangRuntime({
 		stdout: (output) => postMessage({ output }),
 		stdin: () => '',
+		...(supportsJspi() ? { stdinAsync: readGuestInput } : {}),
 		progress: (value) => postMessage({ progress: value }),
 		onDebugEvent: (debugEvent) => postMessage({ debugEvent }),
 		log,
@@ -722,6 +727,14 @@ async function installObjectiveCFoundationLibraries() {
 	clang.memfs.addFile('libffi.a', libffiBytesObjectiveC);
 	clang.memfs.addFile('libgnustep-base.a', libgnustepBaseBytesObjectiveC);
 	foundationLibrariesInstalledObjectiveC = true;
+}
+
+function readGuestInput(): string | null | Promise<string | null> {
+	if (hasInitialStdinObjectiveC || !runPort) return readProgramStdin();
+	return new Promise((resolve) => {
+		pendingInput = resolve;
+		postMessage({ buffer: true });
+	});
 }
 
 function readProgramStdin() {
@@ -1194,7 +1207,7 @@ const handleObjectiveCWorkerMessage = async (event: { data: any }) => {
 	if (load) {
 		try {
 			await loadObjectiveCRuntime(clangAssets, objectivecAssets, log);
-			postMessage({ load: true });
+			postMessage({ load: true, jspi: supportsJspi() });
 		} catch (error: any) {
 			postMessage({ error: error.message });
 		}
@@ -1223,9 +1236,35 @@ const handleObjectiveCWorkerMessage = async (event: { data: any }) => {
 			const lldb = debugMode === 'lldb';
 			const debugEnabled = !lldb && !!debug;
 			clang.beginTrace(debugEnabled);
+			runPort = event.data.runPort;
+			const commands = debugEnabled && runPort ? new BrowserClangTraceCommands() : undefined;
+			commands?.setBreakpoints(breakpoints ?? []);
+			clang.debugCommands = commands;
+			if (runPort)
+				runPort.onmessage = ({ data, ports }) => {
+					switch (data.type) {
+						case 'stdin':
+							pendingInput?.(data.chunk);
+							pendingInput = undefined;
+							break;
+						case 'breakpoints':
+							commands?.setBreakpoints(data.lines);
+							break;
+						case 'pause':
+							if (commands) commands.pauseRequested = true;
+							break;
+						case 'command':
+							commands?.dispatch(data.command);
+							break;
+						case 'evaluate':
+							ports[0].postMessage(commands?.evaluate(data.expression) ?? '?');
+							ports[0].close();
+							break;
+					}
+				};
 			clang.debugBreakpoints = new Set(debugEnabled ? breakpoints || [] : []);
 			clang.debugPauseOnEntry = debugEnabled && !!pauseOnEntry;
-			clang.debugBuffer = debugBuffer ? new Int32Array(debugBuffer) : undefined;
+			clang.debugBuffer = !commands && debugBuffer ? new Int32Array(debugBuffer) : undefined;
 			clang.debugWatchBuffer = watchBuffer ? new Int32Array(watchBuffer) : undefined;
 			clang.debugWatchResultBuffer = watchResultBuffer
 				? new Int32Array(watchResultBuffer)
@@ -1297,6 +1336,7 @@ const handleObjectiveCWorkerMessage = async (event: { data: any }) => {
 				return;
 			}
 			if (!prepare && debugEnabled) {
+				clang.wasm = artifact.wasm;
 				clang.memfs.stdin = () => readProgramStdin() ?? '';
 				const instanceRef = { current: null as WebAssembly.Instance | null };
 				await clang.runWithOptions(
@@ -1310,7 +1350,7 @@ const handleObjectiveCWorkerMessage = async (event: { data: any }) => {
 			} else if (!prepare) {
 				const result = await executeBrowserClangArtifact(artifact, {
 					args: programArgs || [],
-					stdin: readProgramStdin,
+					stdin: readGuestInput,
 					stdout: (output) => postMessage({ output }),
 					stderr: (output) => postMessage({ output }),
 					extraImports: artifact.needsLibffi
@@ -1324,6 +1364,11 @@ const handleObjectiveCWorkerMessage = async (event: { data: any }) => {
 			postMessage({ results: true });
 		} catch (error: any) {
 			postMessage({ error: error.message || error.stack });
+		} finally {
+			runPort?.close();
+			runPort = undefined;
+			pendingInput = undefined;
+			clang.debugCommands = undefined;
 		}
 	}
 };

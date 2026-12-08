@@ -9,17 +9,24 @@ import { disableBrowserPrewarm } from '../../../scripts/browser-test-prewarm.mjs
 import { isStdinEditorReady } from '../../../scripts/stdin-browser-probe-lib.mjs';
 
 const enabled = process.env.WASM_IDLE_RUN_JSPI_BROWSER === '1';
-it(
-	'debugs C at a breakpoint, evaluates a watch, steps, and reads stdin without isolation',
+it.each([
+	['C', 'main.c'],
+	['OBJC', 'main.m'],
+	['OBJECTIVECXX', 'main.mm']
+])(
+	'debugs %s at a breakpoint, evaluates a watch, steps, and reads stdin without isolation',
 	{
 		skip: !enabled,
 		timeout: 240_000,
 		meta: { browser: true, requiredBrowser: enabled }
 	},
-	async () => {
+	async (language, fileName) => {
 		const server = process.env.WASM_IDLE_BROWSER_URL
 			? { browserUrl: process.env.WASM_IDLE_BROWSER_URL, close: async () => {} }
-			: await startBrowserPreviewServer({ origin: 'http://127.0.0.1:48673', isolated: false });
+			: await startBrowserPreviewServer({
+					origin: 'http://127.0.0.1:48673',
+					isolated: false
+				});
 		const browser = await chromium.launch({
 			executablePath: await resolveChromiumExecutable(
 				process.env.WASM_IDLE_CHROMIUM_EXECUTABLE || ''
@@ -39,23 +46,26 @@ it(
 				'    return 0;',
 				'}'
 			].join('\n');
-			await context.addInitScript((content) => {
-				localStorage.setItem(
-					'wasm-idle:example-workspace:v3',
-					JSON.stringify({
-						version: 6,
-						language: 'C',
-						activePath: 'main.c',
-						files: [{ path: 'main.c', content }],
-						lspEnabled: false
-					})
-				);
-			}, code);
+			await context.addInitScript(
+				({ content, language, fileName }) => {
+					localStorage.setItem(
+						'wasm-idle:example-workspace:v3',
+						JSON.stringify({
+							version: 6,
+							language,
+							activePath: fileName,
+							files: [{ path: fileName, content }],
+							lspEnabled: false
+						})
+					);
+				},
+				{ content: code, language, fileName }
+			);
 			const page = await context.newPage();
 			expect(
 				(await page.goto(server.browserUrl, { waitUntil: 'domcontentloaded' }))?.ok()
 			).toBe(true);
-			await page.waitForFunction(isStdinEditorReady, 'C', { timeout: 120_000 });
+			await page.waitForFunction(isStdinEditorReady, language, { timeout: 120_000 });
 			expect(
 				await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
 			).toEqual([false, 'undefined']);
