@@ -26,6 +26,10 @@ In particular:
 - PostgreSQL runs the original `@postgres-language-server/wasm/lsp` server in its worker. Deploy
   that release's `dist/lsp.js`, `dist/common.js`, `dist/pgls.wasm`, and `wasm/pgls.js` together;
   pass `postgresql.moduleUrl` pointing to `dist/lsp.js`. The SDK does not ship the upstream WASM.
+- The pinned Nim server uses JSPI and a transferable input stream. The original Grain and
+  COBOL servers use synchronous JavaScript stdin. On non-isolated pages their workers read
+  from the controlling wasm-idle service worker. Standalone hosts can serve the project's
+  `static/worker.js` under their application scope and register it as a service worker.
 - Python and R load their externally deployed Pyodide and WebR trees from `python.baseUrl` and
   `r.baseUrl`.
 - V runs the original v-analyzer in a Worker. Import `getVLanguageServer` from
@@ -38,7 +42,7 @@ In particular:
 - The pinned LLVM 22 clangd runs on ordinary Wasm memory in non-isolated contexts. It runs
   requests on the worker thread, suspends on JSON-RPC input with JSPI when available, and
   uses its embedded Asyncify fallback on older engines. The isolated profile also supports
-  background indexing and filesystem compilation databases. Both profiles use workspace
+  background indexing, whole-standard-library indexing, and filesystem compilation databases. Both profiles use workspace
   headers and the editor's per-language compile flags.
 
 Clangd and Python deliberately have no document-relative fallback. Supply their individual asset

@@ -270,7 +270,11 @@ self.addEventListener('message', async (event: MessageEvent<ClangdWorkerInboundM
 		for (const file of workspace.files ?? []) syncWorkspaceFile(file.path, file.content);
 		clangdRuntime.FS.writeFile(
 			`${CLANGD_WORKSPACE_PATH}/.clangd`,
-			createClangdConfiguration({ ...event.data.compileProfile, resourceDir, simd })
+			createClangdConfiguration({ ...event.data.compileProfile, resourceDir, simd }) +
+				// With --sync clangd would index the entire C++ standard library
+				// inline before publishing the first diagnostics. Headers included
+				// by the translation unit remain available to its AST and completion.
+				(privateMemory ? '\n---\nIndex:\n  StandardLibrary: false\n' : '')
 		);
 		for (const [path, source] of Object.entries(event.data.assets.objectiveCHeaders || {})) {
 			if (
