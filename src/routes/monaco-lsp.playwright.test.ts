@@ -1808,9 +1808,13 @@ async function runLspCase(
 			)
 		).toBe(false);
 		await replaceEditorSource(page, testCase.validSource);
-		if (lspStatusKeyFor(testCase) === 'clangd')
-			await waitForClangdDiagnosticsForCurrentVersion(page);
-		else
+		if (lspStatusKeyFor(testCase) === 'clangd') {
+			// Restoring the standard-library and SIMD includes also rebuilds the preamble.
+			await waitForClangdDiagnosticsForCurrentVersion(
+				page,
+				testCase.timeoutMs ?? browserTimeoutMs
+			);
+		} else
 			await page.waitForFunction(
 				() => {
 					const api = (globalThis as typeof globalThis & MonacoTestGlobal)
