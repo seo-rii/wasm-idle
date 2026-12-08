@@ -91,9 +91,15 @@ logical names. The files take three forms.
 `build/` (`compress:build-runtimes`). It compresses files of at least 256 KiB under `wasm-*`,
 `clang`, `clangd`, `pyodide`, `teavm`, `webr`, `_app/immutable/assets` and
 `_app/immutable/workers` that have no extension or a listed runtime extension (such as `.wasm`,
-`.js`, `.mjs`, `.json`, `.data`, `.so` or `.tar`), with gzip level 9, writes `<file>.gz`, records each path and its original
-size in `compressed-runtime-assets.v1.json`, and then **deletes the original**. Files that are
-already compressed (`.gz`, `.br`, `.brotli`, `.tgz`, `.zip`, `.zst`, `.gz.bin`) and inert
+`.js`, `.mjs`, `.json`, `.data`, `.so` or `.tar`). It writes `<file>.gz` at gzip level 9 and
+records the logical path and original size in `compressed-runtime-assets.v1.json`.
+
+The compressor keeps the original URLs for JavaScript modules under `_app/immutable/workers/`
+and for `wasm-lean4/lean-init.index.json`. On a fresh page the browser can start Monaco and
+runtime workers, import their dependencies and verify the Lean library index before a service
+worker takes control. Keep both forms when copying the release to another host.
+
+For other compressed files the compressor removes the original. Files already compressed (`.gz`, `.br`, `.brotli`, `.tgz`, `.zip`, `.zst`, `.gz.bin`) and inert
 JavaScript storage (`.js.bin`, `.js.gz.bin`) are skipped, so nothing is compressed twice. TinyGo's
 receipt-pinned `upstream.js` and `upstream-compile-worker-*.js` stay uncompressed because their
 exact URLs are verified.
