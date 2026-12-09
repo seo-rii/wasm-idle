@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 
 const { chromium } = createRequire(import.meta.url)('playwright-core');
-const source = 'https://rocq.rboud.com/rocq/full/';
+const source = 'https://e8cc5111.rocqweb.pages.dev/rocq/full/';
 const binary = 'https://rocq-wasm.rboud.com/5bed999247442524/rocq/full/lsp_worker.wasm';
 const session = await readFile(new URL('session.mjs', import.meta.url));
 const lockFile = new URL('assets.json', import.meta.url);

@@ -29,7 +29,7 @@ Chromium 158.0.8127.18 loaded Rocq 9.2 and coq-lsp 0.2.5 from nine assets totall
 revision `c1e50914435ef074`. Its Wasm came from deployment path
 `5bed999247442524/rocq/full/lsp_worker.wasm`. The JavaScript, library manifest,
 bootstrap data, three compiled library files and two extraction plugins came from
-the full build on the upstream site. [Worker Wasm](https://rocq-wasm.rboud.com/5bed999247442524/rocq/full/lsp_worker.wasm) · [Library manifest](https://rocq.rboud.com/rocq/full/files.json)
+the full build on the upstream site. [Worker Wasm](https://rocq-wasm.rboud.com/5bed999247442524/rocq/full/lsp_worker.wasm) · [Library manifest](https://e8cc5111.rocqweb.pages.dev/rocq/full/files.json)
 
 | Operation                           | Result                                                                                                                                                                                                                                                                                 |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -51,16 +51,34 @@ this probe. [Upstream worker protocol](https://github.com/rboudrouss/rocq-web/bl
 
 ## Redistribution evidence
 
-The reviewed rocq-web source is `0ad9629f2187b56723942b415821af2938495783`.
-The host is MIT. Its adapted OCaml worker and coq-lsp patches retain LGPL 2.1.
-The recipe pins coq-lsp to `f49d7b391c8dc6599a00d126d7bfedc9efbdc2e7`
-(LGPL-2.1-or-later). Rocq 9.2.0 core declares LGPL-2.1-only.
-[Upstream licensing](https://github.com/rboudrouss/rocq-web/blob/0ad9629f2187b56723942b415821af2938495783/README.md#license) · [coq-lsp recipe](https://github.com/rboudrouss/rocq-web/blob/0ad9629f2187b56723942b415821af2938495783/emcc-recipes/coq-lsp/recipe.sh) · [coq-lsp license](https://github.com/rocq-community/rocq-lsp/blob/f49d7b391c8dc6599a00d126d7bfedc9efbdc2e7/coq-lsp.opam#L17) · [Rocq core license](https://github.com/rocq-prover/rocq/blob/adfbf1855c348766beb4b790dcc8ebc02f908f63/rocq-core.opam#L24)
+The full worker came from rocq-web commit `f09f1ff4837836627a14d51e9b43a29fcd438b2c`.
+GitHub Actions run `44830550342` recorded that SHA in its `built/commit` artifact
+and deployed both workers under the tested prefix. The December 6 site deployment
+at `0ad9629f2187b56723942b415821af2938495783` reused that run's artifacts.
+Both deployment-specific Pages URLs serve the same 599,206-byte `files.json` as the
+probe, with SHA-256 `bc5e6dc255656a03352934edee67ca79b9c44620def915d604469a5f7933956a`.
+[Original deployment log](https://github.com/rboudrouss/rocq-web/actions/runs/44830550342/job/136627954193) · [December deployment log](https://github.com/rboudrouss/rocq-web/actions/runs/47706798877/job/146263112855) · [Original manifest](https://e8cc5111.rocqweb.pages.dev/rocq/full/files.json) · [December manifest](https://0648df88.rocqweb.pages.dev/rocq/full/files.json)
 
-The hashes identify the tested bytes. Upstream's recipe includes packages from the
-builder's OPAM switch and accepts a range of toolchain revisions. We could not tie
-the tested deployment to an exact set of build inputs. For a redistributable profile,
-build a pinned subset,
-record the standard library, plugins and linked runtime components, and retain
-their notices, matching sources and applicable LGPL relinking materials.
-[Upstream build recipe](https://github.com/rboudrouss/rocq-web/blob/0ad9629f2187b56723942b415821af2938495783/docs/building.md)
+The R2 prefix `5bed999247442524` is the first 16 hex digits of SHA-256 over the two
+oversized workers, each encoded as its path, a NUL byte and its contents. Library
+revision `c1e50914435ef074` is the same length of SHA-256 over the library, plugin
+and findlib paths and contents, followed by the contents of `boot.bin`.
+[R2 hash construction](https://github.com/rboudrouss/rocq-web/blob/f09f1ff4837836627a14d51e9b43a29fcd438b2c/scripts/cloudflare.mjs#L58-L62) · [Library hash construction](https://github.com/rboudrouss/rocq-web/blob/f09f1ff4837836627a14d51e9b43a29fcd438b2c/scripts/assets.mjs#L191-L196)
+
+The full build used emsdk 6.0.11. Its sysroot cache key records ocaml-emcc
+`1e0e7c6ac7b4c40e1e3b86ccbf794e1e1ab5ad5e` and C_of_ocaml
+`f760f459bf8e395cc8f54fb8cbd3c2c43b55fc47`. The switch recipe specifies OCaml
+5.4.1 and Rocq 9.2.0. The coq-lsp recipe pins `f49d7b391c8dc6599a00d126d7bfedc9efbdc2e7`.
+[Full build log](https://github.com/rboudrouss/rocq-web/actions/runs/44830550342/job/136616629836) · [Toolchain checkout](https://github.com/rboudrouss/rocq-web/blob/f09f1ff4837836627a14d51e9b43a29fcd438b2c/.github/actions/toolchain/action.yml#L20-L31) · [OPAM switch](https://github.com/rboudrouss/rocq-web/blob/f09f1ff4837836627a14d51e9b43a29fcd438b2c/.github/opam/install.sh) · [coq-lsp recipe](https://github.com/rboudrouss/rocq-web/blob/f09f1ff4837836627a14d51e9b43a29fcd438b2c/emcc-recipes/coq-lsp/recipe.sh)
+
+The build commit predates the upstream notice granting MIT terms for the host and
+identifying the adapted OCaml worker and coq-lsp patches as LGPL 2.1. Those sources match the
+reviewed December revision. Rocq 9.2.0 core declares LGPL-2.1-only and coq-lsp
+declares LGPL-2.1-or-later. [License addition](https://github.com/rboudrouss/rocq-web/commit/310ed0fd433c592ea7d7cda837847be60baeff54) · [Changes through the December deployment](https://github.com/rboudrouss/rocq-web/compare/f09f1ff4837836627a14d51e9b43a29fcd438b2c...0ad9629f2187b56723942b415821af2938495783) · [Rocq core license](https://github.com/rocq-prover/rocq/blob/adfbf1855c348766beb4b790dcc8ebc02f908f63/rocq-core.opam#L24) · [coq-lsp license](https://github.com/rocq-community/rocq-lsp/blob/f49d7b391c8dc6599a00d126d7bfedc9efbdc2e7/coq-lsp.opam#L17)
+
+The deployed catalog identifies 56 packages that supply Rocq modules. Its records
+omit licenses and components that supply no modules. The public build outputs
+and logs we checked exposed no complete OPAM switch lock, binary SBOM or signed
+build attestation. A redistributable build still needs a component inventory,
+matching sources and notices, and applicable LGPL relinking materials.
+[Deployed package catalog](https://e8cc5111.rocqweb.pages.dev/rocq/full/packages.json) · [Catalog selection](https://github.com/rboudrouss/rocq-web/blob/f09f1ff4837836627a14d51e9b43a29fcd438b2c/scripts/assets.mjs#L98-L116) · [Build outputs](https://github.com/rboudrouss/rocq-web/actions/runs/44830550342)
