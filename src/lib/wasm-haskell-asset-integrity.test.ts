@@ -107,9 +107,11 @@ describe('checked-in Haskell runtime trust root', () => {
 		expect(source).not.toContain('./post-link.mjs');
 		expect(source).not.toContain('https://esm.sh/gh/haskell-wasm/browser_wasi_shim');
 		expect(source).toMatch(/export \{[^}]*DyLDBrowserHost[^}]*main[^}]*\}/su);
-		expect(notices).toMatch(
-			/does not\s+publish a binary-to-source reproducibility attestation/u
-		);
-		expect(JSON.parse(manifestText).licenseExpression).toContain('NOASSERTION');
+		const manifest = JSON.parse(manifestText);
+		expect(notices).toContain('`NOASSERTION`');
+		expect(manifest.licenseExpression).toContain('NOASSERTION');
+		expect(manifest.provenanceLevel).toBe('commit-and-receipt-pinned-unattested-binaries');
+		expect(manifest.upstream.ghcInBrowser.verifiedBuildInput).toBe(false);
+		expect(manifest.upstream.bsdtar.verifiedBuildInput).toBe(false);
 	});
 });

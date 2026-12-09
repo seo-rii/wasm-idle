@@ -166,7 +166,8 @@ function instantiateResult(
 
 function installRootfsExtractionWasiPatches(tarWasi: WASI, pendingSymlinks: PendingSymlink[]) {
 	const extractionQuota = installWasiExtractionQuota(tarWasi, {
-		label: 'Haskell rootfs'
+		label: 'Haskell rootfs',
+		bufferFileWrites: true
 	});
 	tarWasi.wasiImport.fd_filestat_set_times = () => wasi.ERRNO_SUCCESS;
 	tarWasi.wasiImport.path_filestat_set_times = () => wasi.ERRNO_SUCCESS;
@@ -189,6 +190,7 @@ function installRootfsExtractionWasiPatches(tarWasi: WASI, pendingSymlinks: Pend
 		pendingSymlinks.push(symlink);
 		return wasi.ERRNO_SUCCESS;
 	};
+	return extractionQuota;
 }
 
 function materializeRootfsSymlinks(rootfs: PreopenDirectory, pendingSymlinks: PendingSymlink[]) {
@@ -228,7 +230,7 @@ async function unpackRootfs(bsdtarBytes: Uint8Array, rootfsBytes: Uint8Array) {
 		],
 		{ debug: false }
 	);
-	installRootfsExtractionWasiPatches(tarWasi, pendingSymlinks);
+	const extractionQuota = installRootfsExtractionWasiPatches(tarWasi, pendingSymlinks);
 	postProgress(75);
 	const tarInstance = instantiateResult(
 		await WebAssembly.instantiate(bsdtarBytes, {
@@ -240,6 +242,7 @@ async function unpackRootfs(bsdtarBytes: Uint8Array, rootfsBytes: Uint8Array) {
 	if (typeof exitCode === 'number' && exitCode !== 0) {
 		throw new Error(tarOutput || `bsdtar exited with code ${exitCode}`);
 	}
+	extractionQuota.finishBufferedWrites();
 	materializeRootfsSymlinks(rootfs, pendingSymlinks);
 	postProgress(90);
 	return rootfs;

@@ -4,12 +4,16 @@ const DEFAULT_MAX_EXPANDED_BYTES = 384 * 1024 * 1024;
 const DEFAULT_MAX_ENTRIES = 4096;
 const DEFAULT_MAX_PATH_BYTES = 1024;
 const MAX_WRITE_IOVECS = 1024;
+const BUFFER_WRITES_AFTER_BYTES = 1024 * 1024;
+const MAX_WRITE_HEADROOM_BYTES = 8 * 1024 * 1024;
 
 export interface WasiExtractionQuotaOptions {
 	label?: string;
 	maxExpandedBytes?: number;
 	maxEntries?: number;
 	maxPathBytes?: number;
+	/** Reuse backing storage when appending to large extracted files. Call finishBufferedWrites after extraction. */
+	bufferFileWrites?: boolean;
 }
 
 export interface WasiExtractionQuota {
@@ -18,6 +22,7 @@ export interface WasiExtractionQuota {
 		entries: number;
 	};
 	recordEntry(path: string): string;
+	finishBufferedWrites(): void;
 	readSymlink(
 		runtime: WASI,
 		targetPointer: number,
@@ -37,12 +42,14 @@ class ExtractionQuota implements WasiExtractionQuota {
 	private entries = 0;
 	private readonly knownFiles = new WeakSet<File>();
 	private readonly wrappedFiles = new WeakSet<OpenFile>();
+	private writeBuffer?: { file: File; storage: Uint8Array };
 
 	constructor(
 		private readonly label: string,
 		private readonly maxExpandedBytes: number,
 		private readonly maxEntries: number,
-		private readonly maxPathBytes: number
+		private readonly maxPathBytes: number,
+		private readonly bufferFileWrites: boolean
 	) {}
 
 	get usage() {
@@ -95,6 +102,10 @@ class ExtractionQuota implements WasiExtractionQuota {
 
 	wrapFileDescriptor(fd: unknown) {
 		if (!(fd instanceof OpenFile) || this.wrappedFiles.has(fd)) return;
+		// Opening an inode with OFLAGS_TRUNC replaces its data before we receive the new descriptor.
+		const buffered = this.writeBuffer;
+		if (buffered?.file === fd.file && buffered.storage.buffer !== fd.file.data.buffer)
+			this.finishBufferedWrites();
 		this.wrappedFiles.add(fd);
 		this.recordFile(fd.file);
 
@@ -112,13 +123,13 @@ class ExtractionQuota implements WasiExtractionQuota {
 
 		const write = fd.fd_write.bind(fd);
 		fd.fd_write = (data) => {
-			this.reserveFileGrowth(fd.file, fd.file_pos + BigInt(data.byteLength));
+			this.reserveFileGrowth(fd.file, fd.file_pos + BigInt(data.byteLength), true);
 			return write(data);
 		};
 
 		const pwrite = fd.fd_pwrite.bind(fd);
 		fd.fd_pwrite = (data, offset) => {
-			this.reserveFileGrowth(fd.file, offset + BigInt(data.byteLength));
+			this.reserveFileGrowth(fd.file, offset + BigInt(data.byteLength), true);
 			return pwrite(data, offset);
 		};
 	}
@@ -200,13 +211,54 @@ class ExtractionQuota implements WasiExtractionQuota {
 
 	private recordFile(file: File) {
 		if (this.knownFiles.has(file)) return;
-		this.reserveBytes(file.data.byteLength);
+		this.reserveBytes(file.data.byteLength, file);
 		this.knownFiles.add(file);
 	}
 
-	private reserveFileGrowth(file: File, requestedSize: bigint) {
+	private reserveFileGrowth(file: File, requestedSize: bigint, write = false) {
 		const byteLength = this.fileGrowth(file, requestedSize);
-		this.reserveBytes(byteLength);
+		this.reserveBytes(byteLength, file);
+		if (!write && this.writeBuffer?.file === file) this.finishBufferedWrites();
+		if (
+			!this.bufferFileWrites ||
+			!write ||
+			!byteLength ||
+			file.readonly ||
+			file.data.byteLength < BUFFER_WRITES_AFTER_BYTES
+		)
+			return;
+
+		// The shim otherwise allocates and copies the entire file for every small tar write.
+		// Expose only its logical length so the shim's ordinary writes, seeks and stats still apply.
+		const length = Number(requestedSize);
+		let buffer = this.writeBuffer;
+		if (
+			!buffer ||
+			buffer.storage.buffer !== file.data.buffer ||
+			buffer.storage.byteLength < length
+		) {
+			const headroom = Math.min(
+				length,
+				MAX_WRITE_HEADROOM_BYTES,
+				this.maxExpandedBytes - this.expandedBytes
+			);
+			buffer = { file, storage: new Uint8Array(length + headroom) };
+			buffer.storage.set(file.data);
+			this.writeBuffer = buffer;
+		}
+		file.data = buffer.storage.subarray(0, length);
+	}
+
+	finishBufferedWrites() {
+		const buffer = this.writeBuffer;
+		if (
+			buffer &&
+			buffer.storage.buffer === buffer.file.data.buffer &&
+			buffer.file.data.byteLength < buffer.storage.byteLength
+		) {
+			buffer.file.data = buffer.file.data.slice();
+		}
+		this.writeBuffer = undefined;
 	}
 
 	private assertFileGrowth(file: File, requestedSize: bigint) {
@@ -226,13 +278,16 @@ class ExtractionQuota implements WasiExtractionQuota {
 		return requestedSize <= currentSize ? 0 : Number(requestedSize - currentSize);
 	}
 
-	private reserveBytes(byteLength: number) {
+	private reserveBytes(byteLength: number, file: File) {
 		const nextExpandedBytes = this.expandedBytes + byteLength;
 		if (nextExpandedBytes > this.maxExpandedBytes) {
 			throw new Error(
 				`${this.label} exceeds the ${this.maxExpandedBytes} byte expanded-size limit`
 			);
 		}
+		// Keep headroom in only one file and within the remaining extraction budget.
+		if (byteLength && this.writeBuffer && this.writeBuffer.file !== file)
+			this.finishBufferedWrites();
 		this.expandedBytes = nextExpandedBytes;
 	}
 
@@ -282,7 +337,8 @@ export function installWasiExtractionQuota(
 			'maxExpandedBytes'
 		),
 		requirePositiveSafeInteger(options.maxEntries ?? DEFAULT_MAX_ENTRIES, 'maxEntries'),
-		requirePositiveSafeInteger(options.maxPathBytes ?? DEFAULT_MAX_PATH_BYTES, 'maxPathBytes')
+		requirePositiveSafeInteger(options.maxPathBytes ?? DEFAULT_MAX_PATH_BYTES, 'maxPathBytes'),
+		options.bufferFileWrites === true
 	);
 
 	const fdWrite = runtime.wasiImport.fd_write;
