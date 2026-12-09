@@ -19,8 +19,17 @@ node runtimes/wasm-coq/compatibility/run.mjs
 
 To use an existing Chromium, set `WASM_IDLE_CHROMIUM_EXECUTABLE` to its executable.
 The server binds to a free loopback port. The probe runs twice, once in an ordinary
-browser context and once with cross-origin isolation enabled. A new upstream payload
-or an unavailable URL makes verification fail.
+browser context and once with cross-origin isolation enabled. A changed upstream
+payload or an unavailable URL makes the default run fail.
+
+To test a locally rebuilt rocq-web full worker, point the probe at the directory
+produced by `make full`. It reads the nine asset paths listed in `assets.json`
+from that directory. The local run requires both document and query `Redirect`
+to write the printed value and type to disk and checks for duplicate feedback.
+
+```sh
+node runtimes/wasm-coq/compatibility/run.mjs --local-build /path/to/rocq-web/out/full/web
+```
 
 ## Results on 2026-12-09
 
@@ -42,6 +51,16 @@ the full build on the upstream site. [Worker Wasm](https://rocq-wasm.rboud.com/5
 | Redirected output                   | `Redirect "proof-output" Print answer.` created an empty `.out` file. The document's sentence feedback contained only output-directory warnings. Running the same command through `petanque/run_at_point` also left an empty file, but its query feedback included the value and type. |
 | Background cancellation             | On the isolated page, a shared interrupt and a document edit stopped a busy Ltac loop. The same worker answered `42` within a second.                                                                                                                                                  |
 | Cancellation during a goals request | With a `proof/goals` request already waiting on the loop, the isolated worker did not answer the edit within five seconds. The fallback terminated the worker. A fresh worker answered `42` on both pages.                                                                             |
+
+Rocq temporarily switches its output formatters to the destination file during
+`Redirect`. The pinned coq-lsp feedback handler sends messages directly to its
+queue, bypassing that formatter. A patch in the rocq-web fork routes messages
+through Rocq's logger while the file formatter is active. With the same Rocq 9.2
+and coq-lsp revision, a rebuilt native LSP server wrote the value and type for
+both document and query commands, wrote nested output to the inner file, and
+preserved ordinary `Print` feedback. The fork's Chromium regression reproduced
+the empty file on the published worker. The patched wasm64 worker still needs
+a build and a browser run. [Rocq file formatter](https://github.com/rocq-prover/rocq/blob/adfbf1855c348766beb4b790dcc8ebc02f908f63/vernac/topfmt.ml#L412-L442) · [coq-lsp feedback handler](https://github.com/rocq-community/rocq-lsp/blob/f49d7b391c8dc6599a00d126d7bfedc9efbdc2e7/coq/init.ml#L41-L63) · [Fork patch and regression test](https://github.com/seo-rii/rocq-web/pull/1)
 
 These results cover the wasm64/JSPI worker in Chromium. A wasm-idle adapter would
 need to map sentence feedback to terminal output, restore workspace files after a

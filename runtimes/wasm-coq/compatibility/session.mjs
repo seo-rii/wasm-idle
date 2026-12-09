@@ -122,12 +122,17 @@ async function check(session, text) {
 	return feedback(await session.goals(text));
 }
 
-export async function probe() {
+export async function probe(candidate) {
 	let session = new RocqSession();
 	try {
 		const server = await session.start();
 		expect(server.version === '0.2.5', 'pinned coq-lsp version');
-		expect(session.libraryVersion === 'c1e50914435ef074', 'pinned library manifest');
+		expect(
+			candidate
+				? Boolean(session.libraryVersion)
+				: session.libraryVersion === 'c1e50914435ef074',
+			'worker library manifest'
+		);
 		expect(
 			session.logs.some((line) => line.includes('Coq version: 9.2')),
 			'Rocq 9.2 initialization'
@@ -240,22 +245,30 @@ export async function probe() {
 		const queryFeedback = await query('Print answer.');
 		expect(printed.test(queryFeedback), 'Print query returns its value and type');
 		const queryRedirectFeedback = await query('Redirect "query-output" Print answer.');
-		const queryRedirectFile = (await session.fs('list', '/workspace')).find(([file]) =>
-			file.endsWith('query-output.out')
-		);
-		expect(
-			printed.test(queryRedirectFeedback) && queryRedirectFile?.[1] === 0,
-			'redirected query reports the value but creates an empty file'
-		);
+		const queryOutput = await decode('query-output.out');
 		const redirectFeedback = await check(
 			session,
 			'Definition answer := 42.\nRedirect "proof-output" Print answer.'
 		);
-		const redirectFileBytes = (await session.fs('read', '/workspace/proof-output.out'))
-			.byteLength;
+		const docOutput = await decode('proof-output.out');
+		if (candidate) {
+			expect(
+				printed.test(queryOutput) && printed.test(docOutput),
+				'query and document Redirect write their files'
+			);
+			expect(
+				!printed.test(queryRedirectFeedback),
+				'redirected query output stays in its file'
+			);
+		} else {
+			expect(
+				printed.test(queryRedirectFeedback) && queryOutput === '' && docOutput === '',
+				'pinned worker loses Redirect file output'
+			);
+		}
 		expect(
-			!printed.test(redirectFeedback) && redirectFileBytes === 0,
-			'document Redirect loses file output'
+			!printed.test(redirectFeedback),
+			'redirected document output stays out of sentence feedback'
 		);
 
 		// A busy worker has begun checking a deliberately slow Ltac command.
@@ -324,9 +337,9 @@ export async function probe() {
 			extraction: ['answer.ml', 'answer.mli'],
 			printFeedback,
 			queryFeedback,
-			redirectFileBytes,
+			redirectFileBytes: new TextEncoder().encode(docOutput).length,
 			redirectFeedback,
-			queryRedirectFileBytes: queryRedirectFile?.[1] ?? null,
+			queryRedirectFileBytes: new TextEncoder().encode(queryOutput).length,
 			queryRedirectFeedback,
 			backgroundEditMs,
 			cancellation,

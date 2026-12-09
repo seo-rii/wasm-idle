@@ -3,7 +3,11 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { parseArgs } from 'node:util';
 
+const { values } = parseArgs({ options: { 'local-build': { type: 'string' } } });
+const localBuild = values['local-build'];
 const { chromium } = createRequire(import.meta.url)('playwright-core');
 const source = 'https://e8cc5111.rocqweb.pages.dev/rocq/full/';
 const binary = 'https://rocq-wasm.rboud.com/5bed999247442524/rocq/full/lsp_worker.wasm';
@@ -15,6 +19,7 @@ const assetErrors = new Set();
 
 async function asset(name) {
 	if (!Object.hasOwn(pins, name)) throw Error('Unpinned asset: ' + name);
+	if (localBuild) return readFile(resolve(localBuild, name));
 	const url = name === 'lsp_worker.wasm' ? binary : new URL(name, source);
 	const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
 	if (!response.ok) throw Error(response.status + ' ' + url);
@@ -86,7 +91,10 @@ try {
 			await page.goto(
 				'http://127.0.0.1:' + server.address().port + (isolated ? '/?isolated' : '/')
 			);
-			const result = await page.evaluate(async () => (await import('/session.mjs')).probe());
+			const result = await page.evaluate(
+				async (candidate) => (await import('/session.mjs')).probe(candidate),
+				Boolean(localBuild)
+			);
 			assert.deepEqual([...assetErrors], []);
 			assert.equal(result.isolated, isolated);
 			console.log(JSON.stringify(result, null, 2));
@@ -96,7 +104,7 @@ try {
 	}
 	const fetched = await Promise.all(pending.values());
 	console.log(
-		'Verified',
+		localBuild ? 'Read from local build' : 'Verified',
 		fetched.length,
 		'assets,',
 		fetched.reduce((sum, bytes) => sum + bytes.length, 0),
