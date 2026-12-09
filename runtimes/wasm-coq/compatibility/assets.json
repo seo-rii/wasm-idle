@@ -1,0 +1,11 @@
+{
+	"boot.bin": "141a1a233a6e8bd65f19a162db14d973b17eabb46c8ee4b39ee1c449a4c4d991",
+	"coqlib/theories/extraction/Extraction.vo": "9ced1cb9eaa6401766fc39ab5384e9ffda4425a3640f5f843e8c321cd3f92ef5",
+	"coqlib/user-contrib/Stdlib/Logic/FunctionalExtensionality.vo": "f5a1895eabc7fee6b75fe37325e965e7bd8f63259870a6c5d0b769e1cea64c07",
+	"coqlib/user-contrib/Stdlib/extraction/Extraction.vo": "995691008b0f9bb5316e5879750f6cda479b998b90a71ba2d3470237cf995732",
+	"files.json": "bc5e6dc255656a03352934edee67ca79b9c44620def915d604469a5f7933956a",
+	"lsp_worker.js": "af9aef71eb8cf2378faea878eec401e93128d7445f4c1c6143af7861d2bd4509",
+	"lsp_worker.wasm": "272ff5bb3afced1a0dbc3affa4baae76495b9d182daf23220217a175fb1f635a",
+	"plugins/coq-lsp.serlib.extraction.wasm": "642d9176242bef2794be8a7a087d60b36b8a236d1da98eda169b1e161ca26972",
+	"plugins/rocq-runtime.plugins.extraction.wasm": "5c83e28ff8a1a775c60237f70aa2c226d2f9aefac6ddd236c2a3ce758bc1691d"
+}

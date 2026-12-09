@@ -57,10 +57,12 @@ warning for the old `Coq` namespace. This exercised the upstream site.
 [Live prover](https://rocq.rboud.com/) ·
 [upstream browser tests](https://github.com/rboudrouss/rocq-web/tree/0ad9629f2187b56723942b415821af2938495783/tests)
 
-To qualify it for wasm-idle, pin a minimal worker and library set, adapt the
-current jsCoq `Put`/`Load` interface to rocq-lsp, and run the existing browser
-suite for EOF-delimited stdin, terminal output, imports, extraction, quotas and
-cancellation. Include isolated and non-isolated origins. Upstream's wasm64 build
+The [local Chromium compatibility probe](compatibility/README.md) exercises a
+hash-pinned worker on isolated and non-isolated origins. It verifies whole-file
+stdin, UTF-8, terminal feedback, imports, extraction and cancellation. It also
+reproduces empty files from `Redirect` and shows when cancellation requires
+restarting the worker. A production adapter still needs to handle these cases
+and pass the wasm-idle quota and integration tests. Upstream's wasm64 build
 requires JSPI, and its wasm32 compatibility build requires cross-origin isolation.
 The non-isolated full build also loses edit-based interrupts. The current Coq
 8.17.1 profile remains the tested implementation in this project.
