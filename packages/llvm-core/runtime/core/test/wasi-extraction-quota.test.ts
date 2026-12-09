@@ -6,7 +6,7 @@ import {
 	WASI,
 	wasi
 } from '@bjorn3/browser_wasi_shim';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
 	installWasiExtractionQuota,
@@ -137,6 +137,29 @@ describe('installWasiExtractionQuota', () => {
 		expect(first.fd_tell().offset).toBe(BigInt(size + 2));
 		quota.finishBufferedWrites();
 		expect(quota.usage.expandedBytes).toBe(size + 5);
+	});
+
+	it('releases buffered storage when a second descriptor truncates the same inode on open', () => {
+		const size = 1024 * 1024;
+		const { quota, runtime, open } = createHarness({
+			bufferFileWrites: true,
+			maxExpandedBytes: size + 16
+		});
+		const first = runtime.fds[open('large').fd] as OpenFile;
+		first.fd_write(new Uint8Array(size));
+		first.fd_write(Uint8Array.of(1));
+		expect(first.file.data.buffer.byteLength).toBe(size + 16);
+
+		const release = vi.spyOn(quota, 'finishBufferedWrites');
+		open('large', 0);
+		open('other', wasi.OFLAGS_CREAT | wasi.OFLAGS_TRUNC);
+		expect(release).not.toHaveBeenCalled();
+		const second = runtime.fds[open('large', wasi.OFLAGS_TRUNC).fd] as OpenFile;
+		expect(release).toHaveBeenCalledOnce();
+		expect(first.file.size).toBe(0n);
+		second.fd_write(new Uint8Array(15).fill(2));
+		expect(first.file.data).toEqual(new Uint8Array(15).fill(2));
+		expect(quota.usage.expandedBytes).toBe(size + 16);
 	});
 
 	it('rejects a new path before it exceeds the entry limit', () => {

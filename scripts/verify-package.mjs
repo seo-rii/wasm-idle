@@ -29,8 +29,8 @@ const INSTALL_BUDGET_REGISTRY_DATE = '2026-11-19T00:30:25Z';
 // The license updates add 1,074 bytes per scoped package except container, which already shipped MIT.
 // Root package notices, README, manifest and LICENSE add 5,199 bytes. The install caps include
 // these packed deltas relative to the pinned measurements from CI job 147592035273.
-// Haskell extraction buffering adds 128 bytes to the root worker and 2,058 bytes to llvm-core.
-// That brings the pinned root install to 8,051,848 bytes in CI job 147970235184.
+// Haskell extraction buffering adds 128 bytes to the root worker and 2,335 bytes to llvm-core.
+// CI job 147978220567 measured 8,051,848 root bytes before the 277-byte truncation fix.
 
 /**
  * @typedef {{ maxBytes: number; maxFiles: number; maxPackages: number }} InstallBudget

@@ -102,6 +102,10 @@ class ExtractionQuota implements WasiExtractionQuota {
 
 	wrapFileDescriptor(fd: unknown) {
 		if (!(fd instanceof OpenFile) || this.wrappedFiles.has(fd)) return;
+		// Opening an inode with OFLAGS_TRUNC replaces its data before we receive the new descriptor.
+		const buffered = this.writeBuffer;
+		if (buffered?.file === fd.file && buffered.storage.buffer !== fd.file.data.buffer)
+			this.finishBufferedWrites();
 		this.wrappedFiles.add(fd);
 		this.recordFile(fd.file);
 
