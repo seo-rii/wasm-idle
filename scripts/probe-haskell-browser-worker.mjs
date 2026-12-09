@@ -182,6 +182,7 @@ try {
 		} else {
 			assert.ok(!result.error, result.error);
 			assert.ok(result.output.includes(expected), 'Unexpected output for ' + name);
+			assert.doesNotMatch(result.output, /-Wmissed-extra-shared-lib|loadDLLs failed/);
 		}
 	}
 } finally {

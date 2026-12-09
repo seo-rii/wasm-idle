@@ -56,7 +56,7 @@ native
 | Locally packed candidate `rootfs.tar.zst` (zstd level 3)                      | 68,935,179 | `cb2e5bf4d317864ecf720b9797da408529542a70a5fe548ced8ee0e396c1933b` |
 | Compact validation rootfs (zstd level 8)                                      | 56,514,110 | `a000cb90042ed59ee87f4dbbb59184964416c74f9de57ba7d69e3834edf3e932` |
 | Compact rootfs with browser paths in the package database                     | 56,514,007 | `236b3d81828f1a145f3731318c2f4d0f7533ece145b84c6ed8134d9492e64b4a` |
-| Candidate browser loader assembled with wasm-idle                             |     82,842 | `15b5ffb5b52ff10fde59d907fe93e02bf87f0f18efca6b8fed615d0e221d261b` |
+| Candidate browser loader assembled with wasm-idle                             |    106,640 | `17429d600fe5edbdfb0f3520ace9af67066b6a8fd1460ce9695607b9971b8a18` |
 | Archive extractor decompressed from wasm-idle                                 |  1,240,004 | `e13ebb15ca0971f6629a6313bc043c532dd9be3a0e6bb0b7f8a395de835ad0c0` |
 
 The local rootfs uses the driver's nonprofiling profile. It retains dynamic interfaces and shared libraries, omits static archives and profiling variants, unregisters `Cabal` and `Cabal-syntax` and removes their library directories. The driver is `/tmp/libplayground001.so`. Its library search directories are `/tmp/clib` and `/tmp/hslib/lib/wasm32-wasi-ghc-10.1.20261130-c9e7`, with `/tmp/hslib/lib` passed to `myMain`.
@@ -65,7 +65,13 @@ The first compact archive contains 388,547,608 regular-file bytes. Its only payl
 
 The path-corrected archive has 388,543,507 regular-file bytes. Each compact archive is under 64 MiB compressed. The application's default per-asset limit is 128 MiB, and the worker enforces 384 MiB for extracted file contents. The first Worker run initialized the compiler but encountered a literal `/tmp/hslib/lib/../lib/` component while loading the `ghc-bignum` shared library. In a fresh copy of the package database, replace all 177 occurrences of `${pkgroot}/../lib/` with `${pkgroot}/` in the registrations. Set both library directory fields in `system-cxx-std-lib-1.0.conf` to `/tmp/clib`. Run the candidate's `wasm32-wasi-ghc-pkg --no-user-package-db --global-package-db="$PWD/tmp/hslib/lib/package.conf.d" recache` before repacking. These changes affect the package database only. Reproducing the exact archive digest also requires normalizing tar metadata, generated package caches and configuration paths in `targets/default.target`.
 
-The candidate's loader bundle passed wasm-idle's packaging checks with one candidate-specific change to the expected Node imports. The new sources reference `node:fs/promises`, `node:module`, `node:path` and `node:util`. The historical check additionally expects `node:timers`. The checks for exports, module graph, patch anchors and remaining dynamic imports passed after that single allowlist edit in a scratch copy. The three unbundled GHC inputs had the following SHA-256 digests. [Pinned GHC loader sources](https://github.com/ghc/ghc/tree/56abdcf4b1134ff1017a6d6248c0d72a2cf1ed5e/utils/jsffi) · [wasm-idle packaging checks](../scripts/sync-wasm-haskell.mjs)
+The [candidate loader builder](../scripts/haskell-candidate/build-loader.mjs) verifies all three upstream JavaScript files and the complete WASI shim package against pinned SHA-256 receipts. It also verifies the eleven source modules, four exported entry points and four external Node imports in esbuild's output. Two independent builds produced the loader digest above. Use a fresh output path.
+
+```sh
+node scripts/haskell-candidate/build-loader.mjs "$GHC_SRC/utils/jsffi" "$SHIM_PACKAGE_DIR" "$ASSET_DIR/dyld.mjs"
+```
+
+The candidate loader sets the WASI environment variable `LIBRARY_PATH=/tmp/clib`. GHC then locates each extra library in its actual runtime directory. Without the search path, GHC's fallback drops the extension of `libdl.so`, retains its existing `lib` prefix, then generates the name `liblibdl.so` and emits a warning. The worker test rejects a recurrence. [GHC library lookup](https://github.com/ghc/ghc/blob/56abdcf4b1134ff1017a6d6248c0d72a2cf1ed5e/compiler/GHC/Linker/Loader.hs#L1306-L1359) · [System-library fallback](https://github.com/ghc/ghc/blob/56abdcf4b1134ff1017a6d6248c0d72a2cf1ed5e/compiler/GHC/Linker/Loader.hs#L1645-L1646)
 
 ### Run the candidate in the wasm-idle worker
 
@@ -78,17 +84,17 @@ node scripts/probe-haskell-browser-worker.mjs "$ASSET_DIR" \
 
 The probe serves the candidate files on loopback, computes their receipts and runs the repository's Haskell worker with its extraction quota and pinned browser WASI shim. Set `WASM_IDLE_CHROMIUM_EXECUTABLE` to use an existing Chromium installation. The probe waits up to six minutes per operation so a slow start can be measured. The application normally allows 60 seconds each for asset loading and startup and combines those deadlines. [Application timeouts](../packages/core/src/execution.ts) · [Haskell startup](../src/lib/playground/haskell.ts)
 
-On Chromium 158.0.8127.18, the worker with the original shim became ready in **96.7 seconds** on the test machine. The following operations passed in order within the same worker.
+On Chromium 158.0.8127.18, the worker with the pinned WASI shim became ready in **11.1 seconds** on the test machine. The earlier run took 96.7 seconds. The worker now reserves bounded extra capacity when extracting a large file so repeated writes can reuse its storage. An independent run of the shipped 9.14 runtime with this change passed stdin, diagnostic and recovery checks. The following operations passed in order within the same worker.
 
-| Operation                                                | Observed result                                                                                                                    |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| First request after startup, using `-package ghc-bignum` | The interpreted program printed `native` and the expected 115-digit integer.                                                       |
-| Execute the upstream parser sample with `-package ghc`   | The program printed `main = putStrLn "hello world"`. GHC also emitted `-Wmissed-extra-shared-lib` while looking for `liblibdl.so`. |
-| Read standard input                                      | With `68\n` supplied on stdin, the program printed `main=73`.                                                                      |
-| Compile an invalid program                               | Structured diagnostic for `Main.hs`, line 1, column 23, with GHC error 83865 in stderr.                                            |
-| Run a new program after the type error                   | The same worker printed `42`.                                                                                                      |
+| Operation                                                | Observed result                                                                                                     |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| First request after startup, using `-package ghc-bignum` | The interpreted program printed `native` and the expected 115-digit integer.                                        |
+| Execute the upstream parser sample with `-package ghc`   | The program printed `main = putStrLn "hello world"`. The parser produced no diagnostics or shared-library warnings. |
+| Read standard input                                      | With `68\n` supplied on stdin, the program printed `main=73`.                                                       |
+| Compile an invalid program                               | Structured diagnostic for `Main.hs`, line 1, column 23, with GHC error 83865 in stderr.                             |
+| Run a new program after the type error                   | The same worker printed `42`.                                                                                       |
 
-Before the package-database correction, the cold integer query sought a literal `/tmp/hslib/lib/../lib/…` path. Running a simpler program first could mask the failure. The probe starts with the integer query to cover that regression. The remaining shared-library warning and cold startup time should be investigated before switching the default runtime. These tests ran directly through the worker. Other browsers and the complete application UI were outside the measured sample.
+Before the package-database correction, the cold integer query sought a literal `/tmp/hslib/lib/../lib/…` path. Running a simpler program first could mask the failure. The probe starts with the integer query to cover that regression. These tests ran directly through the worker. Other browsers and the complete application UI were outside the measured sample.
 
 | Loader source   | SHA-256                                                            |
 | --------------- | ------------------------------------------------------------------ |
