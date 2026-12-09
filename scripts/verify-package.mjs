@@ -29,6 +29,8 @@ const INSTALL_BUDGET_REGISTRY_DATE = '2026-11-19T00:30:25Z';
 // The license updates add 1,074 bytes per scoped package except container, which already shipped MIT.
 // Root package notices, README, manifest and LICENSE add 5,199 bytes. The install caps include
 // these packed deltas relative to the pinned measurements from CI job 147592035273.
+// Haskell extraction buffering adds 128 bytes to the root worker and 2,058 bytes to llvm-core.
+// That brings the pinned root install to 8,051,848 bytes in CI job 147970235184.
 
 /**
  * @typedef {{ maxBytes: number; maxFiles: number; maxPackages: number }} InstallBudget
@@ -93,7 +95,7 @@ export const scenarios = [
 		// The worker and WASI fixes measure 7,673,354 bytes in the pinned root install.
 		// SDK 1.6.0 measures 7,730,053 bytes and 887 files in the pinned root install.
 		// The private debugger flow-control update measures 8,041,780 pinned root bytes.
-		budget: { maxBytes: 8050688, maxFiles: 942, maxPackages: 6 },
+		budget: { maxBytes: 8053760, maxFiles: 942, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',
 			'java-parser',
@@ -339,7 +341,7 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 		// The pinned container install with managed output batching is 8,605,732 bytes.
 		// The private debugger flow-control update measures 8,608,585 pinned container bytes.
 		// Reporting interactive Bash stdin readiness adds 535 bytes to the pinned install.
-		budget: { maxBytes: 8617984, maxFiles: 1100, maxPackages: 7 },
+		budget: { maxBytes: 8620032, maxFiles: 1100, maxPackages: 7 },
 		absentPackageNames: [
 			'@wasm-idle/terminal',
 			'@wasm-idle/debug',
@@ -440,7 +442,7 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The x86 working file and ELF changes bring this install to 5,905,321 bytes.
 		// The Ruby outline and language-service fixes measure 5,909,865 bytes in the pinned LSP install.
 		// The LSP install includes llvm-core and measures 6,067,289 pinned bytes.
-		budget: { maxBytes: 6071296, maxFiles: 1050, maxPackages: 10 },
+		budget: { maxBytes: 6074368, maxFiles: 1050, maxPackages: 10 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/debug',
@@ -541,7 +543,7 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Managed output batching brings the pinned aggregate to 43,927,792 bytes.
 		// Private debugger flow control brings the pinned aggregate to 43,930,645 bytes.
 		// Per-key terminal input, EOF handling and Bash readiness measure 43,932,887 bytes.
-		budget: { maxBytes: 43950080, maxFiles: 3593, maxPackages: 70 },
+		budget: { maxBytes: 43952128, maxFiles: 3593, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
