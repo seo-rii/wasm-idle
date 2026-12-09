@@ -89,6 +89,56 @@ function createHarness(options: WasiExtractionQuotaOptions) {
 }
 
 describe('installWasiExtractionQuota', () => {
+	it('reuses storage for large writes while preserving EOF, sparse writes and quota accounting', () => {
+		const size = 1024 * 1024;
+		const { quota, runtime, open } = createHarness({
+			bufferFileWrites: true,
+			maxExpandedBytes: size + 16
+		});
+		const fd = runtime.fds[open('large').fd] as OpenFile;
+		fd.fd_write(new Uint8Array(size).fill(1));
+		fd.fd_write(Uint8Array.of(2));
+		const storage = fd.file.data.buffer;
+		expect(storage.byteLength).toBe(size + 16);
+		expect(fd.file.size).toBe(BigInt(size + 1));
+		expect(fd.fd_read(16).data).toHaveLength(0);
+		fd.fd_pwrite(Uint8Array.of(3), BigInt(size + 3));
+		expect(fd.file.data.buffer).toBe(storage);
+		expect(fd.fd_tell().offset).toBe(BigInt(size + 1));
+		expect(fd.fd_read(16).data).toEqual(Uint8Array.of(0, 0, 3));
+		expect(quota.usage.expandedBytes).toBe(size + 4);
+		expect(() => fd.fd_pwrite(Uint8Array.of(4), BigInt(size + 16))).toThrow(
+			'expanded-size limit'
+		);
+		expect(fd.file.size).toBe(BigInt(size + 4));
+
+		// Growth of another inode returns the unused capacity to the budget.
+		const other = runtime.fds[open('tail').fd] as OpenFile;
+		other.fd_write(new Uint8Array(12));
+		expect(fd.file.data.buffer.byteLength).toBe(size + 4);
+		expect(quota.usage.expandedBytes).toBe(size + 16);
+	});
+
+	it('drops truncated bytes on regrowth, keeps hard-linked descriptors coherent and releases spare capacity', () => {
+		const size = 1024 * 1024;
+		const { quota, runtime, rootfs, open } = createHarness({ bufferFileWrites: true });
+		const first = runtime.fds[open('first').fd] as OpenFile;
+		first.fd_write(new Uint8Array(size).fill(7));
+		first.fd_write(Uint8Array.of(8, 9));
+		expect(rootfs.path_link('second', first.file, false)).toBe(wasi.ERRNO_SUCCESS);
+		const second = runtime.fds[open('second', 0).fd] as OpenFile;
+		second.fd_filestat_set_size(BigInt(size));
+		second.fd_allocate(BigInt(size), 1n);
+		second.fd_pwrite(Uint8Array.of(10), BigInt(size + 2));
+		expect(first.fd_pread(4, BigInt(size)).data).toEqual(Uint8Array.of(0, 0, 10));
+		quota.finishBufferedWrites();
+		expect(first.file.data.buffer.byteLength).toBe(size + 3);
+		expect(second.fd_seek(0n, wasi.WHENCE_END).offset).toBe(BigInt(size + 3));
+		expect(first.fd_tell().offset).toBe(BigInt(size + 2));
+		quota.finishBufferedWrites();
+		expect(quota.usage.expandedBytes).toBe(size + 5);
+	});
+
 	it('rejects a new path before it exceeds the entry limit', () => {
 		const { quota, rootfs, open } = createHarness({
 			label: 'test rootfs',
