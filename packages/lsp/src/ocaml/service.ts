@@ -417,11 +417,9 @@ const wordAt = (text: string, position: LspPosition) => {
 export function createOcamlWorkerService(
 	loadCompilerHost: LoadOcamlCompilerHost = loadDefaultOcamlCompilerHost
 ): WorkerLanguageService {
-	let compiler: OcamlCompilerHost | null = null;
-	let target: OcamlLanguageServerTarget = 'js';
-	let effectsMode: OcamlLanguageServerEffectsMode = 'cps';
-	let wasmBinaryenMode: OcamlLanguageServerBinaryenMode = 'fast';
-	let packages: string[] = [];
+	let compileProject:
+		| ((activePath: string, files: OcamlWorkspaceFile[]) => Promise<OcamlCompilerResult>)
+		| undefined;
 	// The bundled OCaml compiler builds every .ml/.mli in one invocation.
 	// Use one stable entry (the linker places the entry module last), and
 	// distribute its result to every open document in this project revision.
@@ -474,24 +472,22 @@ export function createOcamlWorkerService(
 			if (!config.moduleUrl || !config.manifestUrl) {
 				throw new Error('OCaml language server requires moduleUrl and manifestUrl');
 			}
-			target = config.target || target;
-			effectsMode = config.effectsMode || effectsMode;
-			wasmBinaryenMode = config.wasmBinaryenMode || wasmBinaryenMode;
-			packages = config.packages || [];
 			project = undefined;
-			compiler = await loadCompilerHost(
-				{
-					...config,
-					target,
-					effectsMode,
-					wasmBinaryenMode,
-					packages
-				},
-				context
-			);
+			compileProject = undefined;
+			// Effects configure the generated Wasm program. Browser JSPI support does
+			// not change the LSP transport or a new project's compiler defaults.
+			const settings = {
+				target: config.target ?? 'js',
+				effectsMode: config.effectsMode ?? 'cps',
+				wasmBinaryenMode: config.wasmBinaryenMode ?? 'fast',
+				packages: config.packages ?? []
+			};
+			const compiler = await loadCompilerHost({ ...config, ...settings }, context);
+			compileProject = (activePath, workspaceFiles) =>
+				compiler.compile({ activePath, workspaceFiles, ...settings });
 		},
 		async diagnostics(document, context) {
-			if (!compiler || !document.text.trim()) return [];
+			if (!compileProject || !document.text.trim()) return [];
 			const { activePath, workspaceFiles } = collectWorkspaceFiles(document, context);
 			if (
 				!project ||
@@ -506,14 +502,7 @@ export function createOcamlWorkerService(
 					workspaceFiles.filter(({ path }) => path.endsWith('.ml')).at(-1)?.path ??
 					activePath;
 				context.reportProgress('ocaml-diagnostics');
-				const result = compiler.compile({
-					activePath: entry,
-					workspaceFiles,
-					target,
-					effectsMode,
-					wasmBinaryenMode,
-					packages
-				});
+				const result = compileProject(entry, workspaceFiles);
 				project = { entry, files: workspaceFiles, result };
 				void result.catch(() => {
 					if (project?.result === result) project = undefined;
