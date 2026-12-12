@@ -198,7 +198,7 @@ describe('package install budgets', () => {
 				maxPackages: 6
 			},
 			'@wasm-idle/gcc install': {
-				maxBytes: 2981888,
+				maxBytes: 2991104,
 				maxFiles: 212,
 				maxPackages: 4
 			},

@@ -183,7 +183,9 @@ export const scenarios = [
 		// The shared asset cancellation helper adds one JS/declaration pair.
 		// The shared x86 ELF check adds one JavaScript/declaration pair.
 		// The pinned JSPI install measures 2,979,890 bytes in 212 files.
-		budget: { maxBytes: 2981888, maxFiles: 212, maxPackages: 4 },
+		// Reference-driver compilation (CI job 150761504197) measures 2,990,296 bytes with the
+		// same files/dependencies. Another 9 KiB covers the 8,408-byte overflow.
+		budget: { maxBytes: 2991104, maxFiles: 212, maxPackages: 4 },
 		absentPackageNames: [
 			'wasm-idle',
 			'@wasm-idle/llvm-core',
