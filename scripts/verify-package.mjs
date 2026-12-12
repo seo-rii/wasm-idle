@@ -31,6 +31,9 @@ const INSTALL_BUDGET_REGISTRY_DATE = '2026-11-19T00:30:25Z';
 // these packed deltas relative to the pinned measurements from CI job 147592035273.
 // Haskell extraction buffering adds 128 bytes to the root worker and 2,335 bytes to llvm-core.
 // CI job 147978220567 measured 8,051,848 root bytes before the 277-byte truncation fix.
+// Clean production installs of the JSPI packages use the same registry cutoff and
+// dependency limits. Core now ships both WASI host and JSPI helpers. LLVM keeps
+// its original JSPI import path through a re-export.
 
 /**
  * @typedef {{ maxBytes: number; maxFiles: number; maxPackages: number }} InstallBudget
@@ -95,7 +98,8 @@ export const scenarios = [
 		// The worker and WASI fixes measure 7,673,354 bytes in the pinned root install.
 		// SDK 1.6.0 measures 7,730,053 bytes and 887 files in the pinned root install.
 		// The private debugger flow-control update measures 8,041,780 pinned root bytes.
-		budget: { maxBytes: 8053760, maxFiles: 942, maxPackages: 6 },
+		// The pinned JSPI install measures 8,081,704 bytes in 950 files.
+		budget: { maxBytes: 8083456, maxFiles: 950, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',
 			'java-parser',
@@ -178,7 +182,8 @@ export const scenarios = [
 		// Refreshed core receipts project a 2,895,848-byte GCC install; round to the next KiB.
 		// The shared asset cancellation helper adds one JS/declaration pair.
 		// The shared x86 ELF check adds one JavaScript/declaration pair.
-		budget: { maxBytes: 2959360, maxFiles: 208, maxPackages: 4 },
+		// The pinned JSPI install measures 2,979,890 bytes in 212 files.
+		budget: { maxBytes: 2981888, maxFiles: 212, maxPackages: 4 },
 		absentPackageNames: [
 			'wasm-idle',
 			'@wasm-idle/llvm-core',
@@ -341,7 +346,8 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 		// The pinned container install with managed output batching is 8,605,732 bytes.
 		// The private debugger flow-control update measures 8,608,585 pinned container bytes.
 		// Reporting interactive Bash stdin readiness adds 535 bytes to the pinned install.
-		budget: { maxBytes: 8620032, maxFiles: 1100, maxPackages: 7 },
+		// The pinned JSPI install measures 8,652,311 bytes in 1,065 files.
+		budget: { maxBytes: 8653824, maxFiles: 1100, maxPackages: 7 },
 		absentPackageNames: [
 			'@wasm-idle/terminal',
 			'@wasm-idle/debug',
@@ -399,7 +405,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Early stdin, tab-stop editing and Readline redraws with Svelte 5.58.0 measure 17,714,131 bytes (1,340 files).
 		// Preserving a foreground input draft through output and resize measures 17,724,322 bytes.
 		// Per-key input, EOF handling and documentation bring the pinned install to 17,756,500 bytes.
-		budget: { maxBytes: 17759232, maxFiles: 1370, maxPackages: 32 },
+		// The pinned JSPI install measures 17,775,054 bytes in 1,352 files.
+		budget: { maxBytes: 17776640, maxFiles: 1370, maxPackages: 32 },
 		absentPackageNames: [
 			'@wasm-idle/debug',
 			'@wasm-idle/lsp',
@@ -417,7 +424,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Shared loader/fflate costs 832 KiB; the existing file/package caps still fit.
 		// Current install verification measures 8,208,067 bytes; round to the next KiB.
 		// Installing the supported Svelte 5.58.0 peer measures 8,218,040 bytes.
-		budget: { maxBytes: 8288256, maxFiles: 1203, maxPackages: 25 },
+		// The pinned JSPI install measures 8,302,773 bytes in 1,207 files.
+		budget: { maxBytes: 8304640, maxFiles: 1207, maxPackages: 25 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/lsp',
@@ -442,7 +450,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The x86 working file and ELF changes bring this install to 5,905,321 bytes.
 		// The Ruby outline and language-service fixes measure 5,909,865 bytes in the pinned LSP install.
 		// The LSP install includes llvm-core and measures 6,067,289 pinned bytes.
-		budget: { maxBytes: 6074368, maxFiles: 1050, maxPackages: 10 },
+		// The pinned JSPI install measures 6,092,586 bytes in 892 files.
+		budget: { maxBytes: 6093824, maxFiles: 1050, maxPackages: 10 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/debug',
@@ -543,7 +552,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Managed output batching brings the pinned aggregate to 43,927,792 bytes.
 		// Private debugger flow control brings the pinned aggregate to 43,930,645 bytes.
 		// Per-key terminal input, EOF handling and Bash readiness measure 43,932,887 bytes.
-		budget: { maxBytes: 43952128, maxFiles: 3593, maxPackages: 70 },
+		// The pinned JSPI install measures 44,014,714 bytes in 3,609 files.
+		budget: { maxBytes: 44016640, maxFiles: 3609, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
