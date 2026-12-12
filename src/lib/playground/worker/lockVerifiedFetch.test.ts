@@ -218,3 +218,86 @@ it('joins simultaneous misses before storage resolves, with independent caller b
 	expect(new Set(bodies).size).toBe(4);
 	for (const body of bodies) expect(new Uint8Array(body)).toEqual(bytes);
 });
+
+describe('cancellation after response headers', () => {
+	const url = root + 'runtime/tools/compile.wasm.gz';
+	function streaming(status = 200) {
+		const f = fixture();
+		storage.read.mockResolvedValue(undefined);
+		storage.write.mockResolvedValue(true);
+		let stream!: ReadableStreamDefaultController<Uint8Array>;
+		f.network.mockImplementationOnce(
+			async (_, init) =>
+				new Response(
+					new ReadableStream<Uint8Array>({
+						start(controller) {
+							stream = controller;
+							init!.signal!.addEventListener('abort', () =>
+								controller.error(init!.signal!.reason)
+							);
+							controller.enqueue(bytes.slice(0, 2));
+						}
+					}),
+					{ status }
+				)
+		);
+		return {
+			f,
+			networkSignal: () => f.network.mock.calls[0][1]!.signal!,
+			finish() {
+				stream.enqueue(bytes.slice(2));
+				stream.close();
+			}
+		};
+	}
+
+	it.each([200, 404])(
+		'aborts one body while a peer finishes the same %i download',
+		async (status) => {
+			const { f, networkSignal, finish } = streaming(status);
+			const caller = new AbortController();
+			const [a, b] = await Promise.all([
+				f.fetch(url, { signal: caller.signal }),
+				f.fetch(url)
+			]);
+			const reader = a.body!.getReader();
+			expect((await reader.read()).value).toEqual(bytes.slice(0, 2));
+			const next = reader.read();
+			caller.abort(new Error('stop reading'));
+			expect(networkSignal().aborted).toBe(false);
+			finish();
+			await expect(next).rejects.toBe(caller.signal.reason);
+			expect(new Uint8Array(await b.arrayBuffer())).toEqual(bytes);
+			await flush();
+			expect(f.network).toHaveBeenCalledOnce();
+			expect(storage.write).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+		}
+	);
+
+	it('aborts a sole body during consumption without storing a partial response', async () => {
+		const { f, networkSignal } = streaming();
+		const caller = new AbortController();
+		const response = await f.fetch(url, { signal: caller.signal });
+		const pending = response.arrayBuffer();
+		caller.abort();
+		await expect(pending).rejects.toBe(caller.signal.reason);
+		expect(networkSignal().aborted).toBe(true);
+		await flush();
+		expect(storage.write).not.toHaveBeenCalled();
+	});
+
+	it('stops the transfer when the final reader cancels and allows a fresh attempt', async () => {
+		const { f, networkSignal } = streaming();
+		const caller = new AbortController();
+		const [a, b] = await Promise.all([f.fetch(url, { signal: caller.signal }), f.fetch(url)]);
+		caller.abort();
+		const cancelled = b.body!.cancel();
+		await flush();
+		expect(networkSignal().aborted).toBe(true);
+		await cancelled;
+		await expect(a.arrayBuffer()).rejects.toBe(caller.signal.reason);
+		expect(storage.write).not.toHaveBeenCalled();
+		expect(new Uint8Array(await (await f.fetch(url)).arrayBuffer())).toEqual(bytes);
+		expect(f.network).toHaveBeenCalledTimes(2);
+	});
+});
