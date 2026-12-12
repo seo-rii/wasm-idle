@@ -15,9 +15,16 @@ import { digest, loadClangBrowserInputs, FULL_SYSROOT_SHA256 } from './clang-bro
 import { PROCESS_SYSROOT, PROCESS_SYSROOT_RECEIPT_SHA256 } from '../../../scripts/probe-container-shell-acceptance-lib.mjs';
 
 const args = process.argv.slice(2);
+const jspi = args.at(-1) === '--jspi';
+if (jspi) args.pop();
 assert(args.length === 5 && ['--node', '--browser', '--browser-unisolated'].includes(args[0]) && args[1] === '--config' && args[3] === '--output' && isAbsolute(args[2]) && isAbsolute(args[4]),
-  'Use --node|--browser|--browser-unisolated --config PINNED_CONFIGURATION --output FRESH_ABSOLUTE_DIRECTORY');
+  'Use --node|--browser|--browser-unisolated --config PINNED_CONFIGURATION --output FRESH_ABSOLUTE_DIRECTORY [--jspi]');
 const ordinary = args[0] === '--browser-unisolated', browserMode = args[0] !== '--node', output = args[4];
+const serviceWorker = ordinary && !jspi;
+if (!browserMode && jspi) {
+  assert(typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function',
+    'JSPI qualification requires Node.js with WebAssembly JSPI support');
+}
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const configuration = JSON.parse(await readFile(args[2], 'utf8'));
 const inputs = await loadClangBrowserInputs({
@@ -39,11 +46,11 @@ const sysroot = await readFile(configuration.processSysroot);
 assert.equal(digest(sysroot), PROCESS_SYSROOT.sha256);
 const logical = name => inputs.assets[name].metadata.encoding === 'gzip'
   ? gunzipSync(inputs.assets[name].delivery, { maxOutputLength: 128 * 1024 * 1024 }) : inputs.assets[name].delivery;
-const input = { clang: new Uint8Array(logical('clang')), linker: new Uint8Array(logical('lld')), sysroot: new Uint8Array(sysroot),
+const input = { jspi, clang: new Uint8Array(logical('clang')), linker: new Uint8Array(logical('lld')), sysroot: new Uint8Array(sysroot),
   clangSha256: inputs.assets.clang.metadata.logical.sha256, linkerSha256: inputs.assets.lld.metadata.logical.sha256 };
 await mkdir(output, { mode: 0o700 });
 const sourceHashes = {}, evidence = {
-  schemaVersion: 1, passed: false, mode: ordinary ? 'ordinary-chromium' : browserMode ? 'isolated-chromium' : 'node-worker', profile: 'llvm-clang-tool-host-live-v1',
+  schemaVersion: 1, passed: false, jspi, mode: ordinary ? 'ordinary-chromium' : browserMode ? 'isolated-chromium' : 'node-worker', profile: 'llvm-clang-tool-host-live-v1',
   applicationCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
   node: process.version, platform: process.platform, arch: process.arch, sourceHashes,
   producerReceiptSha256: inputs.producerSha256, producerSmokeSha256: inputs.producerSmokeSha256,
@@ -58,7 +65,7 @@ try {
   }
   const bundles = await build({
     absWorkingDir: root, entryPoints: {
-      ...(ordinary ? { 'sync-worker-channel': resolve(root, 'packages/core/src/sync-worker-channel.ts') } : {}),
+      ...(serviceWorker ? { 'sync-worker-channel': resolve(root, 'packages/core/src/sync-worker-channel.ts') } : {}),
       harness: resolve(root, 'packages/container/test/fixtures/clang-live/fixture.mjs'),
       'clang-worker': resolve(root, 'packages/container/src/adapters/clang-live/worker.ts'),
       'wasi-worker': resolve(root, 'packages/container/src/adapters/wasi-live/worker.ts')
@@ -81,7 +88,7 @@ try {
       const worker = new Worker(pathToFileURL(resolve(root, 'packages/container/test/contract/node-worker-entry.mjs')),
         { workerData: { module: pathToFileURL(resolve(output, 'bundle', `${name}.mjs`)).href } });
       workers++; worker.once('exit', () => { workers--; });
-      const wrapper = { onmessage: null, onerror: null, onmessageerror: null, postMessage: data => worker.postMessage(data), terminate: () => worker.terminate() };
+      const wrapper = { onmessage: null, onerror: null, onmessageerror: null, postMessage: (data, transfer) => worker.postMessage(data, transfer), terminate: () => worker.terminate() };
       worker.on('message', data => wrapper.onmessage?.({ data }));
       worker.on('error', error => { evidence.faults.push(error.message); wrapper.onerror?.({ error }); });
       return wrapper;
@@ -94,7 +101,7 @@ try {
     const csp = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'";
     evidence.csp = csp;
     const served = new Map(bundles.outputFiles.map(file => [`/${relative(resolve(output, 'bundle'), file.path)}`, { type: 'text/javascript', body: file.contents }]));
-    if (ordinary) {
+    if (serviceWorker) {
       const path = 'static/worker.js', body = await readFile(resolve(root, path));
       sourceHashes[path] = digest(body);
       served.set('/worker.js', { type: 'text/javascript', body });
@@ -120,23 +127,25 @@ try {
     browser = await chromium.launch({ headless: true, executablePath: configuration.chromium,
       args: ['--no-sandbox', '--js-flags=--wasm-num-compilation-tasks=1'] });
     evidence.browser = browser.version();
-    const context = await browser.newContext(); await addBrowserTestCookies(context, origin);
+    const context = await browser.newContext({ serviceWorkers: serviceWorker ? 'allow' : 'block' }); await addBrowserTestCookies(context, origin);
     const page = await context.newPage();
     page.on('pageerror', error => evidence.faults.push(error.message));
     page.on('console', message => { if (message.type() === 'error') evidence.faults.push(message.text()); });
     context.on('request', request => { const url = new URL(request.url()); if (url.origin !== origin || !(served.has(url.pathname) || (ordinary && url.pathname === '/__wasm_idle_io__'))) evidence.faults.push(`Unexpected request: ${url.pathname}`); });
     await page.goto(origin);
-    if (ordinary) {
+    if (serviceWorker) {
       await page.evaluate(async () => {
         await navigator.serviceWorker.register('/worker.js');
         await navigator.serviceWorker.ready;
       });
       await page.waitForFunction(async () => (await import('/sync-worker-channel.mjs')).syncChannelAvailable());
     }
-    evidence.result = await page.evaluate(async ({ clangSha256, linkerSha256, sysrootSha256, ordinary }) => {
+    evidence.result = await page.evaluate(async ({ clangSha256, linkerSha256, sysrootSha256, ordinary, jspi }) => {
       if (crossOriginIsolated === ordinary || (typeof SharedArrayBuffer === 'function') === ordinary)
         throw new Error('Unexpected live compiler isolation profile');
-      const input = { clangSha256, linkerSha256 };
+      if (jspi && (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function' || navigator.serviceWorker?.controller))
+        throw new Error('JSPI qualification requires engine support with no controlling service worker');
+      const input = { clangSha256, linkerSha256, jspi };
       for (const [name, expected] of [['clang', clangSha256], ['linker', linkerSha256], ['sysroot', sysrootSha256]]) {
         const bytes = new Uint8Array(await (await fetch(`/assets/${name}`)).arrayBuffer());
         const actual = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -144,14 +153,14 @@ try {
       }
       const { runLiveClangFixture } = await import('/harness.mjs');
       return runLiveClangFixture(input, name => new Worker(`/${name}.mjs`, { type: 'module' }));
-    }, { clangSha256: input.clangSha256, linkerSha256: input.linkerSha256, sysrootSha256: PROCESS_SYSROOT.sha256, ordinary });
+    }, { clangSha256: input.clangSha256, linkerSha256: input.linkerSha256, sysrootSha256: PROCESS_SYSROOT.sha256, ordinary, jspi });
     const session = await browser.newBrowserCDPSession();
     // Worker.terminate() is void in browsers; observe engine retirement before
     // closing the context, which would otherwise hide an owned worker leak.
     const retirementStarted = performance.now();
     do {
       const targets = await session.send('Target.getTargets');
-      evidence.workerTargetsAfterDispose = targets.targetInfos.filter(target => ['worker', 'shared_worker', 'service_worker'].includes(target.type) && !(ordinary && target.type === 'service_worker' && target.url === origin + '/worker.js'));
+      evidence.workerTargetsAfterDispose = targets.targetInfos.filter(target => ['worker', 'shared_worker', 'service_worker'].includes(target.type) && !(serviceWorker && target.type === 'service_worker' && target.url === origin + '/worker.js'));
       if (!evidence.workerTargetsAfterDispose.length) break;
       await new Promise(resolve => setTimeout(resolve, 20));
     } while (performance.now() - retirementStarted < 10000);

@@ -48,6 +48,7 @@ export function createLiveClangAdapter(options: LiveClangAdapterOptions): LiveCl
   let active = false;
   const adapter = createLiveWorkerAdapter({
     id: 'llvm-clang-tool-host-live-v1', pipeBytes: options.pipeBytes, maxBlockedIoMs: options.maxBlockedIoMs,
+    builtIn: !options.workerFactory, jspi: options.jspi,
     workerFactory: options.workerFactory ?? (() => new Worker(new URL('./worker.js', import.meta.url), { type: 'module', name: 'wasm-idle-live-clang' })),
     configure(request) {
       if (active) throw new ContainerError('RESOURCE_LIMIT', 'One live LLVM command may use this adapter at a time');

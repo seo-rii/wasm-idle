@@ -9,6 +9,36 @@ import {
 } from '../src/index.js';
 
 describe('createOcamlWorkerService', () => {
+	it('applies explicit Wasm effects per project and restores CPS when the mode is omitted', async () => {
+		const compile = vi.fn(async () => ({ success: true }));
+		const service = createOcamlWorkerService(async () => ({ compile }));
+		const document = {
+			uri: 'file:///workspace/main.ml',
+			languageId: 'ocaml',
+			version: 1,
+			text: 'let answer = 42'
+		};
+		const context = {
+			documents: new Map([[document.uri, document]]),
+			publishDiagnostics: vi.fn(),
+			reportProgress: vi.fn()
+		};
+		const assets = { moduleUrl: 'compiler.js', manifestUrl: 'manifest.json' };
+		for (const options of [
+			{ target: 'wasm', effectsMode: 'jspi', wasmBinaryenMode: 'full' },
+			{ target: 'wasm' },
+			{}
+		]) {
+			await service.initialize?.({ ...assets, ...options }, context);
+			await service.diagnostics?.(document, context);
+		}
+		expect(compile.mock.calls).toMatchObject([
+			[{ target: 'wasm', effectsMode: 'jspi', wasmBinaryenMode: 'full' }],
+			[{ target: 'wasm', effectsMode: 'cps', wasmBinaryenMode: 'fast' }],
+			[{ target: 'js', effectsMode: 'cps', wasmBinaryenMode: 'fast' }]
+		]);
+	});
+
 	it.each([
 		{ enabled: true, stock: true, hasBackend: true },
 		{ enabled: false, stock: true, hasBackend: false },

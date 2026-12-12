@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { MemoryFileSystem, FsError } from '../../dist/fs/index.js';
 import { createRpcBuffer, createRpcClient, createRpcRevisionPublisher, createRpcServer, Operation, RPC_BYTES } from '../../dist/transport/rpc.js';
 import { createLiveIo, createRemoteFileSystem } from '../../dist/adapters/wasi-live/io.js';
-import { createMessageRpcServer, decodeRpcFrame } from '../../dist/transport/message-rpc.js';
+import { createMessageRpcServer, createPortRpcClient, decodeRpcFrame } from '../../dist/transport/message-rpc.js';
 const limits = { maxInputBytes: 1024, maxOutputBytes: 1024 };
 function request(buffer, generation, id, op, args = [], payload = new Uint8Array()) {
   const header = new Int32Array(buffer, 0, 16), encoded = new TextEncoder().encode(JSON.stringify(args));
@@ -75,6 +75,51 @@ test('message RPC preserves filesystem error codes and limits blocked calls', as
   assert.deepEqual(replies, [{ id: 1, error: 'ENOENT' }]);
   const blocked = createMessageRpcServer(1, 10, () => new Promise(() => {}), assert.fail);
   await assert.rejects(blocked.accept(notice), /deadline exceeded/);
+});
+
+test('direct worker port serializes bounded requests, preserves errno and never replays a mutation', async () => {
+  const { port1, port2 } = new MessageChannel();
+  const fs = new MemoryFileSystem(), io = createLiveIo(fs, limits, 64, assert.fail);
+  const ops = [], errors = [], generation = 2 ** 32 + 3;
+  const server = createMessageRpcServer(generation, 5000, io.dispatch, assert.fail, buffer => port1.postMessage(buffer, [buffer]));
+  port1.onmessage = ({ data }) => {
+    ops.push(data.operation);
+    void server.accept(data).catch(error => errors.push(error));
+  };
+  const call = createPortRpcClient(port2, generation, 5000), remote = createRemoteFileSystem(call);
+  try {
+    await assert.rejects(call(Operation.Write, [3], new Uint8Array(RPC_BYTES + 1)), { code: 'ENOSPC' });
+    await assert.rejects(remote.stat('/workspace/file'), { code: 'ENOENT' });
+    const fd = await remote.open('/workspace/file', { read: true, write: true, create: true });
+    const input = Uint8Array.from({ length: 2 * RPC_BYTES + 5 }, (_, i) => i % 251);
+    assert.equal(await remote.write(fd, input), input.length);
+    assert.equal(ops.filter(op => op === Operation.Write).length, 3);
+    assert.deepEqual(await remote.pread(fd, input.length, 0), input);
+    assert.equal(await remote.tell(fd), 2 * RPC_BYTES + 5);
+    const pending = remote.fstat(fd);
+    await assert.rejects(remote.tell(fd), /unavailable/);
+    assert.equal((await pending).size, 2 * RPC_BYTES + 5);
+    await remote.close(fd);
+    assert.deepEqual(fs.readFile('/workspace/file'), input);
+    assert.deepEqual(errors, []);
+  } finally { server.stop(); io.dispose(); port1.close(); port2.close(); }
+});
+
+test('a port that missed its deadline cannot issue a second request', async () => {
+  const { port1, port2 } = new MessageChannel();
+  const call = createPortRpcClient(port2, 4, 15);
+  try {
+    await assert.rejects(call(Operation.Stdin, [1]), /deadline exceeded/);
+    await assert.rejects(call(Operation.Stdin, [1]), /unavailable/);
+  } finally { port1.close(); port2.close(); }
+});
+
+test('stopping a message owner releases a delegated read that never settles', { timeout: 1000 }, async () => {
+  const notice = { type: 'io', version: 1, generation: 5, id: 1, operation: Operation.Stdin, args: [1], bytes: new Uint8Array() };
+  const server = createMessageRpcServer(5, 5000, () => new Promise(() => {}), assert.fail);
+  const pending = server.accept(notice);
+  server.stop();
+  await pending;
 });
 
 test('I/O namespace never accepts another process descriptor or unrecognized options', async () => {

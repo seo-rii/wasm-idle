@@ -1,11 +1,18 @@
 # Live WASI commands
 
-`@wasm-idle/container/adapters/wasi-live` runs one dedicated worker per command. The
-demo service worker supports live pipes and filesystem operations on ordinary HTTPS pages.
-Embed the same service worker at the application base to enable this profile. Native ESM
-hosts should map `@wasm-idle/core/sync-worker-channel` alongside `@wasm-idle/core`.
-Isolated pages can also use the shared-memory transport. Hosts without either transport
-can use the snapshot adapter for batch jobs.
+`@wasm-idle/container/adapters/wasi-live` runs one dedicated worker per command.
+On JSPI-capable browsers, the built-in worker uses a private `MessagePort` for
+filesystem and pipe requests. This works on ordinary HTTPS pages without a
+controlling service worker. The same path is available on isolated pages.
+
+Custom `workerFactory` implementations opt in with `jspi: true` when the worker
+supports this protocol and the factory forwards the `postMessage` transfer list.
+Use `jspi: false` to select the synchronous transports on the built-in worker.
+These transports are also the fallback on browsers without JSPI. Isolated pages
+use shared memory. Ordinary pages require the demo service worker at the
+application base, and native ESM hosts using that fallback should map
+`@wasm-idle/core/sync-worker-channel` alongside `@wasm-idle/core`.
+The snapshot adapter remains available for batch jobs.
 
 ```ts
 import { createContainer } from '@wasm-idle/container';
@@ -40,10 +47,11 @@ continues collecting its result. Clients must honor WritableStream backpressure
 and consume both outputs; `exited` does not imply the caller has drained them.
 
 The Supervisor owns the common filesystem and per-process descriptor mappings.
-Guest workers send synchronous filesystem and pipe requests to that owner. On ordinary
-pages, the guest posts each request and reads its sequenced reply through the service
-worker. The isolated transport uses `Atomics.wait` in the guest worker. Both transports
-bound metadata and byte payloads.
+On the JSPI path, the guest suspends at a WASI import until the owner answers
+over the port. The same process issues at most one request at a time. Completed
+writes are never replayed when the guest resumes. The synchronous transports
+read replies through the service worker or use `Atomics.wait` in the guest
+worker. All transports bound metadata and byte payloads.
 Version, process generation, monotonically increasing request ID, operation and
 lengths are checked on both sides. Each request carries at most 64 KiB of data.
 Regular-file reads and writes repeat those requests until the guest's request (at
@@ -52,14 +60,14 @@ transfers can be partial. Directory-list metadata (names and inode statistics) m
 listings return `ENOSPC` explicitly. No network or arbitrary host function RPC
 exists. Each channel can access only its own descriptor map in its container.
 
-The Supervisor also publishes the filesystem generation in the channel header,
+On the shared-memory transport the Supervisor publishes the filesystem generation,
 synchronously with every mutation from any source. A guest Worker answers repeated
 lookups (stat, lstat, readlink, realpath, readdir, fstat, directory listings and
 open misses) from a per-process cache only while that generation is unchanged, and
 records a result only when the generation was identical before and after its RPC.
 A successful open, `EBADF` and resource errors are never reused, and closing a
-descriptor forgets every entry that names it. Owners that do not publish a
-generation leave the flag unset, so their guests forward every call as before.
+descriptor forgets every entry that names it. Port and service-worker guests
+forward every lookup because they do not share a revision counter with the owner.
 
 Each path syscall carries the process-owned directory descriptor to the Supervisor.
 Resolution and the complete operation run synchronously there, including final

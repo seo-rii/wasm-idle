@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { createContainer } from '../../dist/container.js';
 import { createLiveWasiAdapter } from '../../dist/adapters/wasi-live/index.js';
 import { createWasiAdapter } from '../../dist/adapters/wasi/index.js';
@@ -14,6 +15,41 @@ const make = (options = {}, adapterOptions = {}) => createContainer({
 });
 const encode = (value) => new TextEncoder().encode(value), decode = (value) => new TextDecoder().decode(value);
 async function drain(stream) { return new Uint8Array(await new Response(stream).arrayBuffer()); }
+
+test('live workers prefer JSPI and keep the shared fallback for engines without it', { timeout: 30000 }, async () => {
+  let prepared = 0;
+  const c = make({}, { jspi: true, pipeBytes: 37, workerFactory: () => {
+    const worker = liveWorker(), post = worker.postMessage;
+    worker.postMessage = (data, transfer) => {
+      if (data.type === 'prepare') {
+        assert.equal(data.ioUrl, undefined);
+        if (supportsJspi()) {
+          assert.ok(data.ioPort instanceof MessagePort);
+          assert.deepEqual(transfer, [data.ioPort]);
+          assert.equal(data.buffer, undefined);
+        } else {
+          assert.ok(data.buffer instanceof SharedArrayBuffer);
+          assert.deepEqual(transfer, []);
+          assert.equal(data.ioPort, undefined);
+        }
+        prepared++;
+      }
+      post(data, transfer);
+    };
+    return worker;
+  } });
+  try {
+    const first = await c.spawn('tool', ['visible']), out = first.stdout.getReader();
+    assert.equal(decode((await out.read()).value), 'ready');
+    assert.equal(decode((await c.run('tool', ['read'])).stdout), 'before');
+    await first.terminate(); out.releaseLock();
+    assert.equal((await first.exited).reason, 'terminated');
+    const input = Uint8Array.from({ length: 401 }, (_, i) => i & 255);
+    assert.deepEqual((await c.run('tool', [], { stdin: input })).stdout, input);
+    assert.equal(prepared, 3);
+    assert.equal((await c.inspect()).processes.length, 0);
+  } finally { await c.dispose(); }
+});
 
 test('owner-only process token attributes real live Worker writes without hiding editor changes', { timeout: 30000 }, async () => {
   const c = make(), observer = c.fs.observeMutations();

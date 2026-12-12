@@ -7,11 +7,11 @@ import {
 export { LlvmToolHostError } from './tool-host-execution.js';
 export type {
 	CreateLlvmToolHostFromServicesOptions, CreateLlvmToolHostOptions, LlvmToolBindingContext,
-	LlvmToolBindings, LlvmToolExecutable, LlvmToolHost, LlvmToolHostErrorCode, LlvmToolIdentity,
+	LlvmToolBindings, LlvmAsyncToolBindings, CreateLlvmAsyncToolBindings, LlvmToolExecutable, LlvmToolHost, LlvmToolHostErrorCode, LlvmToolIdentity,
 	LlvmToolInvocation, LlvmToolInvocationProvenance, LlvmToolModuleService, LlvmToolResult
 } from './tool-host-execution.js';
 
-/** Prepare trusted bytes once; execution and child exec imports remain synchronous. */
+/** Prepare trusted bytes once for both synchronous and JSPI execution. */
 export function createLlvmToolHost(options: CreateLlvmToolHostOptions): Promise<LlvmToolHost> {
 	return createToolHost(options, async () => {
 		// Snapshot both inputs before the first await, including caller-owned Buffer views.

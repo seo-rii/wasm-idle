@@ -204,7 +204,9 @@ for (const capability of [true, false, undefined]) {
 				distribution: { packages: [] },
 				config: {
 					clangFilesystem: 'live',
-					...(capability === undefined ? {} : { clangModuleServices: capability })
+					...(capability === undefined
+						? {}
+						: { clangModuleServices: capability, liveJspi: capability })
 				}
 			}),
 			{ loader: 'ts', format: 'esm' }
@@ -214,6 +216,7 @@ for (const capability of [true, false, undefined]) {
 		);
 		const { config, sdk } = await module.createWebsiteBashConfiguration(application.href);
 		assert.equal(config.clangModuleServices, capability);
+		assert.equal(config.liveJspi, capability);
 		assert.equal(Object.hasOwn(config, 'clangModuleServices'), capability !== undefined);
 		assert.equal(
 			config.clangWorkerUrl,
@@ -292,6 +295,7 @@ test('explicit workspace selection ignores an older installed SDK and records th
 	assert.equal(selected.identity.source, 'workspace');
 	assert.equal(selected.identity.profile, 'virtual-metadata-v1');
 	assert.equal(selected.clangModuleServices, true);
+	assert.equal(selected.liveJspi, true);
 	assert.equal(
 		selected.identity.packageJsonSha256,
 		createHash('sha256')
@@ -351,6 +355,7 @@ test('legacy published 0.1.0 preparation remains an explicit option', async (t) 
 	assert.equal(selected.identity.version, '0.1.0');
 	assert.equal(selected.identity.profile, 'published-0.1.0');
 	assert.equal(selected.clangModuleServices, false);
+	assert.equal(selected.liveJspi, false);
 	await assert.rejects(
 		selectPageContainerSource({
 			workspaceRoot: paths.workspaceRoot,

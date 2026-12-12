@@ -26,10 +26,10 @@ In particular:
 - PostgreSQL runs the original `@postgres-language-server/wasm/lsp` server in its worker. Deploy
   that release's `dist/lsp.js`, `dist/common.js`, `dist/pgls.wasm`, and `wasm/pgls.js` together;
   pass `postgresql.moduleUrl` pointing to `dist/lsp.js`. The SDK does not ship the upstream WASM.
-- The pinned Nim server uses JSPI and a transferable input stream. The original Grain and
-  COBOL servers use synchronous JavaScript stdin. On non-isolated pages their workers read
-  from the controlling wasm-idle service worker. Standalone hosts can serve the project's
-  `static/worker.js` under their application scope and register it as a service worker.
+- The pinned Nim server uses JSPI and a transferable input stream. Grain and COBOL ship
+  JavaScript servers. Their workers wait for complete JSON-RPC messages on a transferable
+  stream, then let the original servers read each message synchronously. Browsers without
+  transferable streams need isolation or a controlling wasm-idle service worker.
 - Python and R load their externally deployed Pyodide and WebR trees from `python.baseUrl` and
   `r.baseUrl`.
 - V runs the original v-analyzer in a Worker. Import `getVLanguageServer` from

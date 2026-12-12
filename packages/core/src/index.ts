@@ -1,3 +1,4 @@
+export { getJspi, type Jspi } from './jspi.js';
 export { assertStaticElf64ProgramHeaders } from './runtime-elf.js';
 export { WorkerSession, type WorkerOperation } from './worker-session.js';
 export { waitForRuntimeAssetOperation } from './runtime-asset-operation.js';

@@ -34,8 +34,6 @@ before(async () => {
 		target: 'es2022'
 	});
 	server = createServer(async (request, response) => {
-		response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-		response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
 		response.setHeader(
 			'Content-Security-Policy',
 			"default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' blob:"
@@ -84,15 +82,17 @@ after(async () => {
 });
 
 test(
-	'unmodified upstream Grain LSP serves semantics and edit diagnostics through the actual SDK',
+	'upstream Grain LSP on an ordinary page serves semantics and edit diagnostics through the actual SDK',
 	{ timeout: 90_000, skip: !enabled },
 	async () => {
-		const context = await browser.newContext();
+		const context = await browser.newContext({ serviceWorkers: 'block' });
 		await addBrowserTestCookies(context, origin);
 		const page = await context.newPage();
 		try {
 			await page.goto(origin);
 			const result = await page.evaluate(async () => {
+				if (crossOriginIsolated || typeof SharedArrayBuffer !== 'undefined')
+					throw new Error('Expected an ordinary page without shared memory');
 				const { getGrainLanguageServer } = await import('/client.js');
 				const handle = await getGrainLanguageServer({
 					grain: {
@@ -232,12 +232,14 @@ test(
 	'altered browser host fails integrity before original server starts',
 	{ timeout: 30_000, skip: !enabled },
 	async () => {
-		const context = await browser.newContext();
+		const context = await browser.newContext({ serviceWorkers: 'block' });
 		await addBrowserTestCookies(context, origin);
 		try {
 			const page = await context.newPage();
 			await page.goto(origin);
 			const error = await page.evaluate(async () => {
+				if (crossOriginIsolated || typeof SharedArrayBuffer !== 'undefined')
+					throw new Error('Expected an ordinary page without shared memory');
 				const { getGrainLanguageServer } = await import('/client.js');
 				try {
 					await getGrainLanguageServer({

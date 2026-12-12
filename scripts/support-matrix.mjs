@@ -2496,7 +2496,7 @@ On JSPI browsers, LLDB and WAMR run in separate ordinary workers. Each native
 runtime schedules its own helper instances against private linear memory. DAP, GDB RSP
 and target stdin travel over separate message ports. A WAMR interpreter checkpoint lets
 the debugger interrupt a compute-bound program. The default page needs no COEP header.
-Choosing **Open isolated mode** explicitly selects the shared-ring debugger.
+The isolated page also prefers JSPI. Use \`?isolated=1&debugger=shared\` to select the shared-ring debugger.
 
 Debug sessions load the manifest on demand and verify its release receipt before parsing it.
 The private profile verifies two module factories and two Wasm modules. The shared profile

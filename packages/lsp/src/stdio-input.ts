@@ -15,6 +15,50 @@ import { runWithSignalAndTimeout } from './lifecycle.js';
 
 export type LspInputDescriptor = SharedByteQueueDescriptor | { channelUrl: string };
 
+export function createLspInputStream() {
+	let controller!: TransformStreamDefaultController<Uint8Array>;
+	const pipe = new TransformStream<Uint8Array, Uint8Array>({
+		start(current) {
+			controller = current;
+		}
+	});
+	const writer = pipe.writable.getWriter();
+	return {
+		descriptor: { stream: pipe.readable },
+		write: (bytes: Uint8Array, signal?: AbortSignal) => {
+			signal?.throwIfAborted();
+			return writer.write(bytes);
+		},
+		end: () => {
+			void writer.close().catch(() => {});
+		},
+		close: () => {
+			// abort() alone can wait forever for a terminated worker to read again.
+			controller.terminate();
+		}
+	};
+}
+
+/** js_of_ocaml servers yield between complete requests, without a Wasm stack. */
+export async function createJsLspInput(options?: Parameters<typeof createLspInput>[0]) {
+	options?.signal?.throwIfAborted();
+	// Some browsers expose streams but cannot transfer their readable end to a worker.
+	if (typeof TransformStream === 'function' && typeof structuredClone === 'function') {
+		try {
+			const probe = new ReadableStream({
+				start(controller) {
+					controller.close();
+				}
+			});
+			structuredClone(probe, { transfer: [probe] });
+			return createLspInputStream();
+		} catch {
+			/* Older hosts still support the shared or service worker channel. */
+		}
+	}
+	return createLspInput(options);
+}
+
 export async function createLspInput(options?: {
 	signal?: AbortSignal;
 	startupTimeoutMs?: number;

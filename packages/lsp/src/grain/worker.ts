@@ -1,4 +1,4 @@
-import { openLspInput, type LspInputDescriptor } from '../stdio-input.js';
+import { openJsLspInput, type JsLspInputDescriptor, runJsLsp } from '../js-stdio.js';
 import { fetchBoundedExternalAsset } from '../external-asset.js';
 import { configureWorkerLanguageToolPersistentAssets } from '../persistent-assets.js';
 import { GRAIN_LSP_PROFILE } from './profile.js';
@@ -41,16 +41,15 @@ scope.addEventListener('message', async ({ data }: MessageEvent) => {
 	if (data?.type !== 'init' || started) return;
 	started = true;
 	let hostUrl: string | undefined;
-	let serverUrl: string | undefined;
 	let host: GrainHost | undefined;
 	try {
 		configureWorkerLanguageToolPersistentAssets(data.persistentAssets);
 		const options = data.options as {
 			baseUrl: string;
-			stdin: LspInputDescriptor;
+			stdin: JsLspInputDescriptor;
 			workspaceFiles?: Array<{ path: string; content: string }>;
 		};
-		const stdin = openLspInput(options.stdin);
+		const stdin = openJsLspInput(options.stdin, () => scope.postMessage({ type: 'ready' }));
 		const load = (name: 'host.mjs' | 'grainlsp.js.gz.bin' | 'stdlib.pack.gz.bin') =>
 			fetchBoundedExternalAsset({
 				url: new URL(name, options.baseUrl),
@@ -108,18 +107,12 @@ scope.addEventListener('message', async ({ data }: MessageEvent) => {
 		const fs = host.require('node:fs');
 		if (!fs.existsSync('/workspace')) fs.mkdirSync('/workspace');
 		const read = fs.readSync;
-		let ready = false;
 		fs.readSync = (fd, buffer, offset, length, position) => {
 			if (fd !== 0) return read(fd, buffer, offset, length, position);
-			if (!ready) {
-				ready = true;
-				scope.postMessage({ type: 'ready' });
-			}
 			return stdin.readBlocking(buffer.subarray(offset, offset + length));
 		};
 		Object.assign(globalThis, { process: host.process, require: host.require });
-		serverUrl = URL.createObjectURL(new Blob([serverBytes], { type: 'text/javascript' }));
-		await import(/* @vite-ignore */ serverUrl);
+		await runJsLsp(serverBytes, stdin, 'grain');
 		scope.postMessage({ type: 'exit', code: host.exitCode() ?? 0 });
 	} catch (error) {
 		if (host?.isExit(error)) scope.postMessage({ type: 'exit', code: host.exitCode() });
@@ -130,6 +123,5 @@ scope.addEventListener('message', async ({ data }: MessageEvent) => {
 			});
 	} finally {
 		if (hostUrl) URL.revokeObjectURL(hostUrl);
-		if (serverUrl) URL.revokeObjectURL(serverUrl);
 	}
 });

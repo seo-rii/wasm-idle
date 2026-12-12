@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { createContainer } from '../../dist/container.js';
 import { createLiveClangAdapter } from '../../dist/adapters/clang-live/index.js';
 import { workerFactory as nodeWorker } from './node-worker.mjs';
@@ -76,7 +77,13 @@ test('the built-in matching Worker enables module reuse by default', { timeout: 
   try {
     assert.equal((await f.run()).code, 0); assert.equal((await f.run()).code, 0);
     assert.equal(toolCompiles(compile), 2);
-    for (const frame of frames) { assert.equal(Object.hasOwn(frame.command, 'bytes'), false); assert.ok(frame.configuration.services); }
+    for (const frame of frames) {
+      assert.equal(Object.hasOwn(frame.command, 'bytes'), false);
+      assert.ok(frame.configuration.services);
+      assert.equal(frame.ioPort instanceof MessagePort, supportsJspi());
+      assert.equal(frame.buffer instanceof SharedArrayBuffer, !supportsJspi());
+      assert.equal(frame.ioUrl, undefined);
+    }
   } finally {
     await f.container.dispose(); f.adapter.clearModuleCache();
     if (original) Object.defineProperty(globalThis, 'Worker', original); else delete globalThis.Worker;

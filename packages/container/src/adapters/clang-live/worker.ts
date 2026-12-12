@@ -1,16 +1,16 @@
-import { createLlvmToolHost, createLlvmToolHostFromServices, type CreateLlvmToolHostOptions, type LlvmToolHost, type LlvmToolExecutable, type LlvmToolModuleService } from '@wasm-idle/llvm-core/tool-host';
-import { createLiveRpcClient, type LiveRpcTransport } from '../../transport/message-rpc.js';
+import { createLlvmToolHost, createLlvmToolHostFromServices, type CreateLlvmAsyncToolBindings, type LlvmToolBindingContext, type CreateLlvmToolHostOptions, type LlvmToolHost, type LlvmToolExecutable, type LlvmToolModuleService } from '@wasm-idle/llvm-core/tool-host';
+import type { LiveRpcTransport } from '../../transport/message-rpc.js';
 import type { LiveStartRequest } from '../live-worker.js';
-import { createWasiHost } from '../wasi/host.js';
+import { createJspiWasiHost, createWasiHost } from '../wasi/host.js';
 import { checkMemoryProfile } from '../wasi/profile.js';
-import { createRemoteFileSystem, createRemoteStdio } from '../wasi-live/io.js';
+import { connectLiveIo } from '../wasi-live/io.js';
 import type { validateClangOptions } from '../clang/configuration.js';
 import { createToolStdio } from './stdio.js';
 
 type Request = Omit<LiveStartRequest, 'command'> & LiveRpcTransport & { command: Omit<LiveStartRequest['command'], 'bytes'> & { bytes?: Uint8Array };
   maxBlockedIoMs: number; openStdio: readonly number[];
   configuration: ReturnType<typeof validateClangOptions> & { services?: Readonly<Record<LlvmToolExecutable, LlvmToolModuleService>>; linker?: Uint8Array } };
-let prepared: { request: Request; toolHost: LlvmToolHost } | undefined;
+let prepared: { request: Request; toolHost: LlvmToolHost; createAsyncBindings?: CreateLlvmAsyncToolBindings } | undefined;
 let preparing = false, ran = false;
 const scope = globalThis as unknown as { onmessage: (event: MessageEvent) => void; postMessage: (message: unknown, transfer?: Transferable[]) => void };
 scope.onmessage = async ({ data }) => {
@@ -36,10 +36,27 @@ scope.onmessage = async ({ data }) => {
           checkMemoryProfile(bytes, request.limits.maxMemoryBytes);
         }
       }
-      const call = createLiveRpcClient(request, generation, (notice, transfer) => scope.postMessage(notice, transfer), request.maxBlockedIoMs);
-      const fs = createRemoteFileSystem(call), stdio = createToolStdio(createRemoteStdio(call, request.openStdio));
-      const probe = createWasiHost({ ...request.invocation, args: [], fs, stdin: new Uint8Array(), maxOutputBytes: 0 });
-      const importNames = new Set(Object.keys(probe.imports)); probe.dispose();
+      const io = connectLiveIo(request, (notice, transfer) => scope.postMessage(notice, transfer));
+      const probeOptions = { ...request.invocation, args: [], stdin: new Uint8Array(), maxOutputBytes: 0 };
+      const probe = io.jspi ? await createJspiWasiHost({ ...probeOptions, ...io }) : createWasiHost({ ...probeOptions, ...io });
+      const importNames = new Set(Object.keys(probe.imports)); await probe.dispose();
+      const tools = io.jspi ? { jspi: true as const, fs: io.fs, stdio: createToolStdio(io.stdio) }
+        : { jspi: false as const, fs: io.fs, stdio: createToolStdio(io.stdio) };
+      const options = (context: LlvmToolBindingContext) => ({
+        args: context.argv, cwd: context.cwd, env: context.env, stdin: new Uint8Array(), maxOutputBytes: request.limits.maxOutputBytes
+      });
+      // All child instances share the same serial RPC channel. Each owns its
+      // preopens and a stack-scoped reference to the parent's standard streams.
+      const createAsyncBindings: CreateLlvmAsyncToolBindings | undefined = tools.jspi ? async context => {
+        const binding = tools.stdio.bind(context.depth);
+        try {
+          const host = await createJspiWasiHost({ ...options(context), fs: tools.fs, stdio: binding.stdio });
+          return {
+            imports: { wasi_snapshot_preview1: host.imports, wasm_idle_process_v1: host.processImports }, run: host.run,
+            async dispose() { try { await host.dispose(); } finally { binding.dispose(); } }
+          };
+        } catch (error) { binding.dispose(); throw error; }
+      } : undefined;
       const hostOptions: Omit<CreateLlvmToolHostOptions, 'tools'> = {
         linkerPaths: [request.configuration.linkerPath], compilerPaths: request.configuration.compilerPaths, allowClangCc1: true,
         validateModule(_executable, module) {
@@ -52,9 +69,10 @@ scope.onmessage = async ({ data }) => {
           if (request.invocation.cwd !== '/' && !imports.some(entry => entry.module === 'wasm_idle_process_v1' && entry.name === 'initial_cwd')) throw new Error('LLVM requires producer initial_cwd initialization');
         },
         createBindings(context) {
-          const binding = stdio.bind(context.depth);
+          if (tools.jspi) throw new Error('JSPI tool bindings require asynchronous execution');
+          const binding = tools.stdio.bind(context.depth);
           try {
-            const host = createWasiHost({ fs, args: context.argv, cwd: context.cwd, env: context.env, stdin: new Uint8Array(), stdio: binding.stdio, maxOutputBytes: request.limits.maxOutputBytes });
+            const host = createWasiHost({ ...options(context), fs: tools.fs, stdio: binding.stdio });
             return {
               imports: { wasi_snapshot_preview1: host.imports, wasm_idle_process_v1: host.processImports }, run: host.run,
               dispose() { try { host.dispose(); } finally { binding.dispose(); } }
@@ -68,13 +86,14 @@ scope.onmessage = async ({ data }) => {
           clang: { bytes: request.command.bytes!, sha256: request.configuration.clangSha256 },
           'wasm-ld': { bytes: request.configuration.linker!, sha256: request.configuration.linkerSha256 }
         } });
-      prepared = { request, toolHost };
+      prepared = { request, toolHost, createAsyncBindings };
       scope.postMessage({ type: 'ready', version: 1, generation });
     } else if (data.type === 'run' && prepared && !ran && generation === prepared.request.generation) {
       ran = true;
-      const { request, toolHost } = prepared;
+      const { request, toolHost, createAsyncBindings } = prepared;
       try {
-        const result = toolHost.run({ executable: 'clang', argv: [request.command.argv0 ?? request.invocation.command, ...request.invocation.args], cwd: request.invocation.cwd, env: request.invocation.env });
+        const invocation = { executable: 'clang' as const, argv: [request.command.argv0 ?? request.invocation.command, ...request.invocation.args], cwd: request.invocation.cwd, env: request.invocation.env };
+        const result = createAsyncBindings ? await toolHost.runAsync(invocation, createAsyncBindings) : toolHost.run(invocation);
         scope.postMessage({ type: 'complete', version: 1, generation, code: result.code });
       } finally { toolHost.dispose(); }
     } else throw new Error('Invalid live LLVM worker state');

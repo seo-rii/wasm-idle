@@ -59,8 +59,10 @@ synchronous runtimes, including nested workers. Serve `worker.js` from the same 
 base path as the app and let it handle POST requests at `<base>/__wasm_idle_io__`.
 Static file hosting is sufficient for this endpoint.
 
-Choose **Open isolated mode** for native LLDB/WAMR, rustc, WASIX Bash, Lean 4 or AtomVM
-(Elixir and Erlang). The link navigates to `?isolated=1`. On static hosts such as GitHub
+Choose **Open isolated mode** for WASIX Bash, threaded clangd or pthread fallbacks.
+The link navigates to `?isolated=1`. LLDB/WAMR prefers JSPI even when isolated.
+Use `?isolated=1&debugger=shared` to select the shared-ring debugger explicitly.
+Custom debugger asset settings take precedence. On static hosts such as GitHub
 Pages, the service worker adds COOP and COEP to that navigation and to worker entry scripts.
 An initial visit directly to `?isolated=1` can reload once after worker activation.
 
