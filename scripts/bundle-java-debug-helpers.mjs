@@ -81,6 +81,7 @@ export async function bundleJavaDebugHelpers({
 		...options,
 		entryPoints: {
 			javaDebugSource: 'src/lib/playground/javaDebugSource.ts',
+			javaStdin: 'src/lib/playground/javaStdin.ts',
 			'worker/javaDebugEvaluator': 'src/lib/playground/worker/javaDebugEvaluator.ts'
 		},
 		splitting: true,
