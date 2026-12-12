@@ -98,8 +98,8 @@ export const scenarios = [
 		// The worker and WASI fixes measure 7,673,354 bytes in the pinned root install.
 		// SDK 1.6.0 measures 7,730,053 bytes and 887 files in the pinned root install.
 		// The private debugger flow-control update measures 8,041,780 pinned root bytes.
-		// The pinned install with the Clang artifact cache measures 8,102,062 bytes in 952 files.
-		budget: { maxBytes: 8103936, maxFiles: 952, maxPackages: 6 },
+		// With nested LLVM calls, the pinned install measures 8,106,018 bytes in 952 files.
+		budget: { maxBytes: 8108032, maxFiles: 952, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',
 			'java-parser',
@@ -346,8 +346,8 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 		// The pinned container install with managed output batching is 8,605,732 bytes.
 		// The private debugger flow-control update measures 8,608,585 pinned container bytes.
 		// Reporting interactive Bash stdin readiness adds 535 bytes to the pinned install.
-		// The pinned install with the Clang artifact cache measures 8,672,754 bytes in 1,067 files.
-		budget: { maxBytes: 8674304, maxFiles: 1100, maxPackages: 7 },
+		// With live WASI and Clang, the pinned install measures 8,689,426 bytes in 1,069 files.
+		budget: { maxBytes: 8690688, maxFiles: 1100, maxPackages: 7 },
 		absentPackageNames: [
 			'@wasm-idle/terminal',
 			'@wasm-idle/debug',
@@ -450,8 +450,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The x86 working file and ELF changes bring this install to 5,905,321 bytes.
 		// The Ruby outline and language-service fixes measure 5,909,865 bytes in the pinned LSP install.
 		// The LSP install includes llvm-core and measures 6,067,289 pinned bytes.
-		// The pinned install with the Clang artifact cache measures 6,112,640 bytes in 894 files.
-		budget: { maxBytes: 6114304, maxFiles: 1050, maxPackages: 10 },
+		// With streaming JS language servers, the pinned install measures 6,123,371 bytes in 896 files.
+		budget: { maxBytes: 6124544, maxFiles: 1050, maxPackages: 10 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/debug',
@@ -552,8 +552,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Managed output batching brings the pinned aggregate to 43,927,792 bytes.
 		// Private debugger flow control brings the pinned aggregate to 43,930,645 bytes.
 		// Per-key terminal input, EOF handling and Bash readiness measure 43,932,887 bytes.
-		// The pinned install with the Clang artifact cache measures 44,034,505 bytes in 3,611 files.
-		budget: { maxBytes: 44036096, maxFiles: 3611, maxPackages: 70 },
+		// With all adapters, the pinned install measures 44,058,655 bytes in 3,615 files.
+		budget: { maxBytes: 44060672, maxFiles: 3615, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
