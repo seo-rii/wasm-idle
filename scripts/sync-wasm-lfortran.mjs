@@ -1,3 +1,4 @@
+import { withStaticWasiStdin } from './bundle-static-wasi-stdin.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -19,7 +20,9 @@ export async function renderLfortranRunnerWorker(lock) {
 	if (workerSource.split(placeholder).length !== 2)
 		throw new Error('LFortran worker must contain exactly one asset-lock placeholder.');
 	return Buffer.from(
-		await withRuntimeWasmModuleClient(workerSource.replace(placeholder, JSON.stringify(lock)))
+		await withRuntimeWasmModuleClient(
+			await withStaticWasiStdin(workerSource.replace(placeholder, JSON.stringify(lock)))
+		)
 	);
 }
 

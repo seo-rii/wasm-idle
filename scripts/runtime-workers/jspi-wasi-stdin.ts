@@ -1,6 +1,5 @@
 // Bundled into the two verified standalone WASI workers by their asset producers.
-import { BufferedExecutionInput } from '../../packages/llvm-core/runtime/clang/src/execution-input.js';
-import { getJspi } from '../../packages/llvm-core/runtime/clang/src/jspi.js';
+import { BufferedExecutionInput, getJspi } from '../../packages/core/src/jspi.js';
 
 import { requestStdinChunk } from './pull-stdin.mjs';
 
@@ -21,11 +20,31 @@ export function createStaticWasiStdin(runId: string, flush?: () => void) {
 	const { input, jspi } = createInput(runId, flush);
 	return {
 		install(imports: WebAssembly.Imports, memory: () => WebAssembly.Memory) {
-			for (const namespace of Object.values(imports)) {
+			let stdin: number | undefined = 0;
+			for (const key of ['wasi_snapshot_preview1', 'wasi_unstable']) {
+				const namespace = imports[key];
+				if (!namespace) continue;
+				const close = namespace.fd_close;
+				if (typeof close === 'function')
+					namespace.fd_close = (fd: number) => {
+						const result = close(fd);
+						if (result === 0 && fd === stdin) stdin = undefined;
+						return result;
+					};
+				const renumber = namespace.fd_renumber;
+				if (typeof renumber === 'function')
+					namespace.fd_renumber = (from: number, to: number) => {
+						const result = renumber(from, to);
+						if (result === 0) {
+							if (from === stdin) stdin = to;
+							else if (to === stdin) stdin = undefined;
+						}
+						return result;
+					};
 				const original = namespace.fd_read;
 				if (typeof original !== 'function') continue;
 				namespace.fd_read = new jspi.Suspending((fd, iovs, count, nread) =>
-					fd === 0
+					fd === stdin
 						? input.readIovecs(memory(), iovs, count, nread)
 						: original(fd, iovs, count, nread)
 				);

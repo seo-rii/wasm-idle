@@ -45,8 +45,8 @@ import {
 } from '$lib/playground/syncWorkerChannel';
 import { StaticPullStdinHost, StaticServiceStdinHost } from './staticServiceStdin';
 import staticServiceStdinSource from './staticServiceStdin.worker.js?raw';
-import { isSharedArrayBufferAvailable } from './sharedBuffer';
-import { StaticStdinRingHost } from '$lib/playground/staticStdinRing';
+import { isSharedArrayBufferAvailable, selectStdinChannel } from './sharedBuffer';
+import { StaticStdinRingHost, StaticStdinRingOverflowError } from '$lib/playground/staticStdinRing';
 import {
 	deserializeStaticRuntimePreflightError,
 	isStaticRuntimePreflightSerializedError,
@@ -466,13 +466,19 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 		return this.disposed ? this.getDisposeReason() : error;
 	}
 
+	private get stdinChannel() {
+		const { stdin } = this.config;
+		if (stdin.mode !== 'streaming') return 'preload';
+		return selectStdinChannel(
+			stdin.useMessageStdin?.(this.workerReceipt) ?? false,
+			supportsStdinRing(),
+			syncChannelAvailable()
+		);
+	}
+
 	get stdinMode(): RuntimeStdinMode {
 		if (this.config.stdin.mode !== 'streaming') return this.config.stdin.mode;
-		return this.config.stdin.useMessageStdin?.(this.workerReceipt) ||
-			syncChannelAvailable() ||
-			supportsStdinRing()
-			? 'streaming'
-			: 'prebuffered';
+		return this.stdinChannel === 'preload' ? 'prebuffered' : 'streaming';
 	}
 
 	async load(
@@ -2420,20 +2426,28 @@ self.postMessage = (message, transferOrOptions) => {
 				});
 		}
 
+		if (typeof options.stdin === 'string') {
+			const size = new TextEncoder().encode(options.stdin).byteLength;
+			if (size > controls.limits.maxWorkspaceBytes) {
+				this.startingRunId = null;
+				lifecycle.end();
+				return Promise.reject(
+					new StaticStdinRingOverflowError(size, controls.limits.maxWorkspaceBytes)
+				);
+			}
+		}
 		this.exit = false;
 		return new Promise<boolean | string>((resolve, reject) => {
 			let stdinRing: StaticStdinRingHost | StaticPullStdinHost | undefined;
 			let stdinRingClosed = false;
-			if (this.stdinMode === 'streaming') {
+			const channel = this.stdinChannel;
+			if (channel !== 'preload') {
 				try {
 					const maxBufferedBytes = Math.min(
 						128 * 1024,
 						controls.limits.maxWorkspaceBytes
 					);
-					if (
-						this.config.stdin.mode === 'streaming' &&
-						this.config.stdin.useMessageStdin?.(this.workerReceipt)
-					) {
+					if (channel === 'message') {
 						stdinRing = new StaticPullStdinHost(
 							{ protocol: 'wasm-idle-message-stdin' },
 							maxBufferedBytes,
@@ -2444,7 +2458,7 @@ self.postMessage = (message, transferOrOptions) => {
 									chunk
 								})
 						);
-					} else if (supportsStdinRing()) {
+					} else if (channel === 'shared') {
 						stdinRing = new StaticStdinRingHost({
 							capacity: Math.min(64 * 1024, maxBufferedBytes),
 							maxBufferedBytes
@@ -2461,8 +2475,11 @@ self.postMessage = (message, transferOrOptions) => {
 					const initialEof = explicitStdin || this.pendingEof;
 					this.assertOperationNotDisposed();
 					this.clearPendingStdin();
-					stdinRing.enqueue(initialInput);
-					if (initialEof) stdinRing.close();
+					if (explicitStdin) stdinRing.preload(initialInput);
+					else {
+						stdinRing.enqueue(initialInput);
+						if (initialEof) stdinRing.close();
+					}
 					stdinRingClosed = initialEof;
 				} catch (error) {
 					try {

@@ -135,6 +135,13 @@ describe('LFortran reviewed consumer profile', () => {
 		const createReader = new Function('self', `${source}\nreturn createSharedStdinReader;`)({
 			postMessage() {}
 		});
+		const fixed = createReader(undefined, undefined, 'A한');
+		expect(fixed()).toBe(65);
+		const bytes = new Uint8Array(6);
+		expect(fixed.read({ node: {} }, bytes, 2, 4)).toBe(3);
+		expect(new TextDecoder().decode(bytes.subarray(2, 5))).toBe('한');
+		expect(fixed()).toBe(null);
+		expect(createReader(undefined)()).toBe(null);
 		const host = new StaticStdinRingHost({ capacity: 16, maxBufferedBytes: 32 });
 		const input = createReader(host.descriptor);
 		const stream = { node: { atime: 0 } };

@@ -1,3 +1,4 @@
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { StaticWorkerRuntimeSandbox } from './staticWorkerRuntime';
 import {
 	preflightLfortranRuntimeAssets,
@@ -24,7 +25,11 @@ export default class LFortran extends StaticWorkerRuntimeSandbox {
 			onEvidence(evidence) {
 				memoryEvidence.current = evidence;
 			},
-			stdin: { mode: 'streaming', sourceHintPattern: /\bread\b/i },
+			stdin: {
+				mode: 'streaming',
+				useMessageStdin: supportsJspi,
+				sourceHintPattern: /\bread\b/i
+			},
 			resolveRuntimeAssets: resolveLfortranRuntimeAssetConfig,
 			compilerModules() {
 				return {

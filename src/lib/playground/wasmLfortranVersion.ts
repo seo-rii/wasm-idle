@@ -23,7 +23,7 @@ export const WASM_LFORTRAN_PROFILE = {
 		}
 	},
 	workerReceipt: {
-		bytes: 14347,
-		sha256: 'd48fbebacca93954360b72b09b70ddecddd465e346e8c16087349570f555a773'
+		bytes: 18665,
+		sha256: '069833feff5080da6efaa88d9ef852e6ab23aa2539156b8d370e36471a897b86'
 	}
 } as const;

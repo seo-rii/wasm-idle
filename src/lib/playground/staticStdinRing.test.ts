@@ -123,3 +123,21 @@ describe('StaticStdinRingHost', () => {
 		);
 	});
 });
+
+it('publishes a long snapshot in bounded chunks and closes only after the final byte', () => {
+	const host = new StaticStdinRingHost({ capacity: 4, maxBufferedBytes: 8 });
+	const { control, data } = views(host);
+	const text = '한💻ab'.repeat(12);
+	host.preload(text);
+	const received: number[] = [];
+	for (let i = 0; i < 64; i++) {
+		const r = control[STATIC_STDIN_RING_READ_INDEX];
+		const w = control[STATIC_STDIN_RING_WRITE_INDEX];
+		for (let j = r; j < w; j++) received.push(data[j % 4]);
+		control[STATIC_STDIN_RING_READ_INDEX] = w;
+		if (host.isClosed) break;
+		host.consumerRequestedInput();
+	}
+	expect(host.isClosed).toBe(true);
+	expect(new TextDecoder().decode(Uint8Array.from(received))).toBe(text);
+});
