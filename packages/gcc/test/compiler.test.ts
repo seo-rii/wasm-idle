@@ -65,18 +65,22 @@ vi.mock('../src/sysroot-fs.js', async (importOriginal) => {
 vi.mock('../src/module-loader.js', () => ({
 	loadGccModuleFactory: vi.fn(async (source: Uint8Array) => ({
 		revoke: vi.fn(),
-		factory: async (options: Record<string, unknown>) => {
+		factory: async (options: {
+			locateFile(path: string): string;
+			print(line: string): void;
+			printErr(line: string): void;
+			instantiateWasm(
+				imports: WebAssembly.Imports,
+				ready: (instance: WebAssembly.Instance) => void
+			): void;
+		}) => {
 			const tool = new TextDecoder().decode(source).replace('synthetic-fixture:', '');
 			if (tool === 'ld' && host.beforeLink) await host.beforeLink();
 			// Real binutils Emscripten loaders retain their pre-package names.
-			(options.locateFile as Function)(
-				`${tool}${tool === 'as' || tool === 'ld' ? '-new' : ''}.wasm`
-			);
+			options.locateFile(`${tool}${tool === 'as' || tool === 'ld' ? '-new' : ''}.wasm`);
 			if (host.mode === `abort-factory-${tool}`) {
-				(options.print as Function)(`${tool} fixture stdout`);
-				(options.printErr as Function)(
-					`${tool}: internal compiler error during initialization`
-				);
+				options.print(`${tool} fixture stdout`);
+				options.printErr(`${tool}: internal compiler error during initialization`);
 				throw host.failure;
 			}
 			const files = new Map<string, Uint8Array>();
@@ -93,7 +97,7 @@ vi.mock('../src/module-loader.js', () => ({
 			};
 			let hasPchDirectory = false;
 			const instance = await new Promise<WebAssembly.Instance>((resolve) => {
-				(options.instantiateWasm as Function)({}, resolve);
+				options.instantiateWasm({}, resolve);
 			});
 			return {
 				HEAPU8: new Uint8Array((instance!.exports.memory as WebAssembly.Memory).buffer),
@@ -167,24 +171,21 @@ vi.mock('../src/module-loader.js', () => ({
 						host.bmiReads.push(Uint8Array.from(bmi));
 						if (host.mode === 'mutate-std-module') bmi.fill(0);
 					}
-					(options.print as Function)(`${tool} fixture stdout`);
-					if (host.diagnosticLine !== undefined)
-						(options.printErr as (line: string) => void)(host.diagnosticLine);
+					options.print(`${tool} fixture stdout`);
+					if (host.diagnosticLine !== undefined) options.printErr(host.diagnosticLine);
 					if (host.mode === 'diagnostics') {
-						(options.printErr as Function)('retained diagnostic before limit');
-						(options.printErr as Function)('x'.repeat(4 * 1024 * 1024));
+						options.printErr('retained diagnostic before limit');
+						options.printErr('x'.repeat(4 * 1024 * 1024));
 					}
 					if (host.mode === `abort-main-${tool}`) {
-						(options.printErr as Function)(
-							`${tool}: internal compiler error during compilation`
-						);
+						options.printErr(`${tool}: internal compiler error during compilation`);
 						throw host.failure;
 					}
 					const source = tool.startsWith('cc1')
 						? files.get(argv[argv.indexOf('-o') - 1])
 						: undefined;
 					if (source?.[0] === 33 || host.mode === `fail-${tool}`) {
-						(options.printErr as Function)('synthetic failure');
+						options.printErr('synthetic failure');
 						return 9;
 					}
 					if (host.mode === 'no-output') return 0;
@@ -1228,6 +1229,41 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			expect(beforeLink).toHaveBeenCalledOnce();
 		} finally {
 			host.beforeLink = undefined;
+			compiler.dispose();
+		}
+	});
+
+	it('loads only the required WASI tools and reuses inspected commands across byte transfers', async () => {
+		const options = wasiBundle();
+		const linker = mockModuleLinker();
+		const compiler = await createGccCompiler({ ...options, lazyTools: true });
+		const loaded = () =>
+			options.fetchImpl.mock.calls.map(([url]) => String(url).split('/').pop());
+		host.output = wasiObject();
+		try {
+			expect(loaded()).toEqual(['gcc-toolchain.v2.json', 'sysroot.tar']);
+			await compiler.compile({ code: '', language: 'c', emit: 'assembly' });
+			expect(loaded().slice(2).sort()).toEqual(['cc1.mjs', 'cc1.wasm']);
+			const { artifact } = await compiler.compile({
+				code: '',
+				language: 'c',
+				files: [{ path: 'local.h', contents: 'header' }]
+			});
+			expect(loaded().slice(4).sort()).toEqual(['as.mjs', 'as.wasm', 'ld.wasm']);
+			expect([...host.calls.at(-1)!.files.keys()]).toEqual([
+				'/workspace/program.wat',
+				'/workspace/program.o'
+			]);
+			expect([...new Map(linker.mock.calls[0][2]).keys()]).toEqual(['/workspace/program.o']);
+			const compile = vi.spyOn(WebAssembly, 'compile');
+			const transferred = structuredClone(artifact!, {
+				transfer: [artifact!.bytes.buffer as ArrayBuffer]
+			});
+			await expect(compiler.run(transferred)).resolves.toMatchObject({ exitCode: 0 });
+			expect(compile).not.toHaveBeenCalled();
+			transferred.bytes[0] = 42;
+			await expect(compiler.run(transferred)).rejects.toThrow(/WebAssembly 1 binary/);
+		} finally {
 			compiler.dispose();
 		}
 	});

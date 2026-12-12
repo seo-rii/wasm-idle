@@ -1,3 +1,4 @@
+import { createWasiClockPoll, wasiStringImports } from '@wasm-idle/core';
 import {
 	ConsoleStdout,
 	File,
@@ -7,7 +8,7 @@ import {
 	wasi as wasiConstants
 } from '@bjorn3/browser_wasi_shim';
 import { GccWasiStreamInput, defaultStreamInputLimit } from './wasi-stdin.js';
-import { compileGccWasm } from './wasm-output.js';
+import { GccExecutableCache } from './wasm-output.js';
 import { parseWasiGccManifest } from './manifest.js';
 import { createGccWasiFilesystem } from './wasi-filesystem.js';
 import type {
@@ -24,6 +25,15 @@ export async function runGccWasiArtifact(
 	artifact: WasiGccArtifact,
 	options: WasiGccRunOptions = {},
 	manifest?: WasiGccManifest
+): Promise<WasiGccRunResult> {
+	return executeWasiCommand(artifact, options, manifest, new GccExecutableCache());
+}
+
+export async function executeWasiCommand(
+	artifact: WasiGccArtifact,
+	options: WasiGccRunOptions = {},
+	manifest: WasiGccManifest | undefined,
+	cache: GccExecutableCache
 ): Promise<WasiGccRunResult> {
 	if (
 		artifact?.target !== 'wasm32-wasi' ||
@@ -68,6 +78,7 @@ export async function runGccWasiArtifact(
 			(key) =>
 				![
 					'stdin',
+					'signal',
 					'args',
 					'env',
 					'maxOutputBytes',
@@ -79,6 +90,7 @@ export async function runGccWasiArtifact(
 		)
 	)
 		throw new Error('Unsupported GCC WASI run option');
+	options.signal?.throwIfAborted();
 	const limit = options.maxOutputBytes ?? 4 * 1024 * 1024;
 	if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid GCC WASI output limit');
 	const stdin = options.stdin;
@@ -172,7 +184,7 @@ export async function runGccWasiArtifact(
 	const wasi = new WASI(args, env, [input, output(0), output(1), ...filesystem.fds], {
 		debug: false
 	});
-	const { module, inspection } = await compileGccWasm(artifact.bytes, 'executable', {
+	const { module, inspection } = await cache.compile(artifact.bytes, {
 		exceptions: artifact.exceptions === true,
 		relaxedSimd: artifact.relaxedSimd === true,
 		atomics: artifact.atomics === true,
@@ -200,22 +212,15 @@ export async function runGccWasiArtifact(
 	const renumber = wasi.wasiImport.fd_renumber;
 	wasi.wasiImport.fd_renumber = (from: number, to: number) =>
 		from === to ? (wasi.fds[from] ? 0 : wasiConstants.ERRNO_BADF) : renumber(from, to);
-	// Shim 0.4.2 counts JS code units for argv allocation; WASI strings are UTF-8 bytes.
-	wasi.wasiImport.args_sizes_get = (argc: number, size: number) => {
-		const view = new DataView(memory.buffer);
-		view.setUint32(argc, args.length, true);
-		view.setUint32(
-			size,
-			args.reduce((sum, arg) => sum + encoder.encode(arg).length + 1, 0),
-			true
-		);
-		return 0;
-	};
+	Object.assign(
+		wasi.wasiImport,
+		wasiStringImports(() => memory.buffer, args, env)
+	);
 	const jspi = WebAssembly as typeof WebAssembly & {
 		Suspending?: new (
 			fn: (fd: number, iovs: number, count: number, nread: number) => number | Promise<number>
 		) => WebAssembly.ImportValue;
-		promising?: (fn: Function) => () => Promise<unknown>;
+		promising?: (fn: () => unknown) => () => Promise<unknown>;
 	};
 	const imports: WebAssembly.ModuleImports = { ...wasi.wasiImport };
 	if (streamInput) {
@@ -225,12 +230,21 @@ export async function runGccWasiArtifact(
 			streamInput.read(wasi, fd, iovs, count, nread)
 		);
 	}
+	const clock =
+		inspection.imports.some((entry) => entry.name === 'poll_oneoff') &&
+		!!jspi.Suspending &&
+		!!jspi.promising;
+	if (clock) {
+		imports.poll_oneoff = new jspi.Suspending!(
+			createWasiClockPoll(() => memory.buffer, wasi.wasiImport.poll_oneoff, options.signal)
+		);
+	}
 	const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: imports });
 	memory = instance.exports.memory as WebAssembly.Memory;
 	const start = performance.now();
 	let exitCode = 0;
 	const guest = instance as unknown as Parameters<WASI['start']>[0];
-	if (streamInput) {
+	if (streamInput || clock) {
 		wasi.inst = guest;
 		try {
 			await jspi.promising!(guest.exports._start)();
@@ -238,7 +252,7 @@ export async function runGccWasiArtifact(
 			if (!(error instanceof WASIProcExit)) throw error;
 			exitCode = error.code;
 		} finally {
-			streamInput.close();
+			streamInput?.close();
 		}
 	} else {
 		exitCode = wasi.start(guest);

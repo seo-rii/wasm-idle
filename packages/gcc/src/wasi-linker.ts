@@ -1,3 +1,4 @@
+import { wasiStringImports } from '@wasm-idle/core';
 import {
 	ConsoleStdout,
 	Directory,
@@ -53,6 +54,14 @@ export async function runWasiGccLinker(
 			new PreopenDirectory('/', root.contents)
 		],
 		{ debug: false }
+	);
+	Object.assign(
+		wasi.wasiImport,
+		wasiStringImports(
+			() => wasi.inst.exports.memory.buffer,
+			['wasm-ld', ...argv],
+			['PWD=/workspace']
+		)
 	);
 	const instance = await WebAssembly.instantiate(module, {
 		wasi_snapshot_preview1: wasi.wasiImport
