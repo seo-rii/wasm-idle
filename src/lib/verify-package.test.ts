@@ -223,7 +223,7 @@ describe('package install budgets', () => {
 				maxPackages: 10
 			},
 			'all public packages/adapters aggregate': {
-				maxBytes: 44060672,
+				maxBytes: 44070912,
 				maxFiles: 3615,
 				maxPackages: 70
 			}

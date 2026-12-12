@@ -555,7 +555,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Private debugger flow control brings the pinned aggregate to 43,930,645 bytes.
 		// Per-key terminal input, EOF handling and Bash readiness measure 43,932,887 bytes.
 		// With all adapters, the pinned install measures 44,058,646 bytes in 3,615 files.
-		budget: { maxBytes: 44060672, maxFiles: 3615, maxPackages: 70 },
+		// GCC reference-driver compilation (CI job 150814159586) measures 44,069,989 bytes.
+		budget: { maxBytes: 44070912, maxFiles: 3615, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
