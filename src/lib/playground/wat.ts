@@ -19,6 +19,7 @@ import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
 	prepareStdinBuffer,
 	flushBufferedEof,
+	flushPendingMessageStdin,
 	flushQueuedStdin,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
@@ -49,7 +50,8 @@ const abortReason = (signal: AbortSignal, phase: WatOperation['phase']) =>
 class Wat implements Sandbox {
 	output: any = null;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(4096);
+	private messageInput = false;
+	buffer: ArrayBufferLike = new ArrayBuffer(8);
 	pendingInput: string[] = [];
 	begin = 0;
 	elapse = 0;
@@ -335,6 +337,10 @@ class Wat implements Sandbox {
 							reportWorkerProgress(progress, event.data?.progress);
 							if (!ownsLoad()) return;
 							if (event.data?.load) {
+								this.messageInput = event.data.jspi === true;
+								this.buffer = this.messageInput
+									? new ArrayBuffer(8)
+									: createWasmIdleSharedBuffer(4096);
 								progress?.set?.(1);
 								if (!ownsLoad()) return;
 								resolveLoad();
@@ -383,6 +389,7 @@ class Wat implements Sandbox {
 	}
 
 	private flushPendingInput() {
+		if (this.messageInput) return flushPendingMessageStdin(this, this.worker, this.uid);
 		if (!this.waitingForInput) return;
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
@@ -516,7 +523,11 @@ class Wat implements Sandbox {
 				if (!ownsRun()) return;
 				try {
 					const { output, results, error, buffer, diagnostic, progress } = event.data;
-					if (buffer && !hasExplicitStdin) {
+					if (
+						buffer &&
+						!hasExplicitStdin &&
+						(!this.messageInput || event.data.runId === _uid)
+					) {
 						this.waitingForInput = true;
 						if (!prepare) {
 							reportWorkerInputReady(_prog, 'WAT runtime ready for input');
@@ -587,7 +598,9 @@ class Wat implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: prepareStdinBuffer(this.buffer),
+					...(this.messageInput
+						? { runId: _uid }
+						: { buffer: prepareStdinBuffer(this.buffer) }),
 					stdin,
 					args: programArgs,
 					activePath: workspace.activePath,

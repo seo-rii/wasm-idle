@@ -1,7 +1,16 @@
+import { createWasiClockPoll } from '@wasm-idle/core/wasi-host';
+import { WorkerProgramInput } from './programInput';
+import {
+	BufferedExecutionInput,
+	getJspi,
+	supportsJspi,
+	suspendingWasiImports
+} from '@wasm-idle/core/jspi';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
 
 declare var self: any;
+const programInput = new WorkerProgramInput();
 
 const encoder = new TextEncoder();
 
@@ -9,6 +18,7 @@ let moduleUrl = '';
 let loadedModuleUrl = '';
 let runtimePromise: Promise<{
 	compiler: any;
+	supportsSuspendingImports: boolean;
 	executeBrowserWatArtifact: (
 		artifact: any,
 		options?: {
@@ -20,6 +30,10 @@ let runtimePromise: Promise<{
 			imports?: WebAssembly.Imports;
 			args?: readonly string[];
 			readStdin?: (length: number) => Uint8Array;
+			installWasi?: (
+				wasi: import('@bjorn3/browser_wasi_shim').WASI
+			) => WebAssembly.ModuleImports;
+			invoke?: (fn: () => unknown) => Promise<unknown>;
 		}
 	) => Promise<{
 		exitCode: number | null;
@@ -110,6 +124,7 @@ async function loadRuntime(url: string) {
 		}
 		return {
 			compiler: await factory(),
+			supportsSuspendingImports: module.supportsSuspendingImports === true,
 			executeBrowserWatArtifact: module.executeBrowserWatArtifact
 		};
 	})();
@@ -137,6 +152,7 @@ function normalizeDiagnostic(diagnostic: any) {
 }
 
 self.onmessage = async (event: { data: any }) => {
+	if (programInput.handleMessage(event.data)) return;
 	const {
 		load,
 		moduleUrl: nextModuleUrl,
@@ -155,8 +171,8 @@ self.onmessage = async (event: { data: any }) => {
 			if (log) {
 				console.log(`[wasm-idle:wat-worker] load moduleUrl=${moduleUrl}`);
 			}
-			await loadRuntime(moduleUrl);
-			postMessage({ load: true });
+			const runtime = await loadRuntime(moduleUrl);
+			postMessage({ load: true, jspi: runtime.supportsSuspendingImports && supportsJspi() });
 			return;
 		}
 
@@ -205,12 +221,43 @@ self.onmessage = async (event: { data: any }) => {
 			return;
 		}
 
+		const jspi =
+			runtime.supportsSuspendingImports && event.data.runId !== undefined
+				? getJspi()
+				: undefined;
+		const input = new BufferedExecutionInput(
+			programInput.forRun(stdin, buffer, event.data.runId)
+		);
+		const readByte = () => {
+			const chunk = input.read(1);
+			return chunk instanceof Promise
+				? chunk.then((bytes) => bytes[0] ?? -1)
+				: (chunk[0] ?? -1);
+		};
 		const stdinReader = new WatStdin(
 			stdin,
 			buffer ? new Int32Array(buffer) : null,
 			Boolean(log)
 		);
 		const execution = await runtime.executeBrowserWatArtifact(compiledArtifact, {
+			...(jspi
+				? {
+						installWasi(wasi: import('@bjorn3/browser_wasi_shim').WASI) {
+							return {
+								...(typeof stdin === 'string'
+									? wasi.wasiImport
+									: suspendingWasiImports(jspi, wasi, wasi.fds[0], input)),
+								poll_oneoff: new jspi.Suspending(
+									createWasiClockPoll(
+										() => wasi.inst.exports.memory.buffer,
+										wasi.wasiImport.poll_oneoff
+									)
+								)
+							};
+						},
+						invoke: (fn: () => unknown) => jspi.promising(fn)()
+					}
+				: {}),
 			files: workspaceFiles,
 			args,
 			readStdin: (length) => stdinReader.read(length),
@@ -226,9 +273,10 @@ self.onmessage = async (event: { data: any }) => {
 				}),
 			imports: {
 				env: {
-					readByte() {
-						return stdinReader.readByte();
-					}
+					readByte:
+						jspi && typeof stdin !== 'string'
+							? new jspi.Suspending(readByte)
+							: () => stdinReader.readByte()
 				}
 			},
 			stdout: (output) => {
