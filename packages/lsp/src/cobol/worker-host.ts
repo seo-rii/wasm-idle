@@ -1,4 +1,4 @@
-import { openLspInput, type LspInputDescriptor } from '../stdio-input.js';
+import { openJsLspInput, type JsLspInputDescriptor, runJsLsp } from '../js-stdio.js';
 import { fetchBoundedExternalAsset } from '../external-asset.js';
 import { configureWorkerLanguageToolPersistentAssets } from '../persistent-assets.js';
 import { COBOL_LSP_PROFILE } from './profile.js';
@@ -23,15 +23,14 @@ interface WorkerScope {
 export async function startCobolLanguageServerWorker(data: any, scope: WorkerScope) {
 	let host: CobolHost | undefined;
 	let hostUrl: string | undefined;
-	let serverUrl: string | undefined;
 	try {
 		configureWorkerLanguageToolPersistentAssets(data.persistentAssets);
 		const options = data.options as {
 			baseUrl: string;
-			stdin: LspInputDescriptor;
+			stdin: JsLspInputDescriptor;
 			workspaceFiles?: Array<{ path: string; content: string }>;
 		};
-		const stdin = openLspInput(options.stdin);
+		const stdin = openJsLspInput(options.stdin, () => scope.postMessage({ type: 'ready' }));
 		const load = (
 			name: 'host.mjs' | 'superbol-browser.mjs.gz.bin' | 'gnucobol-config.json.gz.bin'
 		) =>
@@ -84,24 +83,16 @@ export async function startCobolLanguageServerWorker(data: any, scope: WorkerSco
 			files.push({ path: `/workspace/${file.path}`, data: encoder.encode(file.content) });
 		hostUrl = URL.createObjectURL(new Blob([hostBytes], { type: 'text/javascript' }));
 		const runtime = (await import(/* @vite-ignore */ hostUrl)) as CobolHostModule;
-		let ready = false;
 		host = runtime.createCobolLspHost({
 			files,
-			onStdin: (buffer) => {
-				if (!ready) {
-					ready = true;
-					scope.postMessage({ type: 'ready' });
-				}
-				return stdin.readBlocking(buffer);
-			},
+			onStdin: stdin.readBlocking,
 			onStdout: (bytes) =>
 				scope.postMessage({ type: 'stdout', bytes }, [bytes.buffer as ArrayBuffer]),
 			onStderr: (bytes) =>
 				scope.postMessage({ type: 'stderr', text: new TextDecoder().decode(bytes) })
 		});
 		Object.assign(globalThis, { process: host.process, require: host.require });
-		serverUrl = URL.createObjectURL(new Blob([serverBytes], { type: 'text/javascript' }));
-		await import(/* @vite-ignore */ serverUrl);
+		await runJsLsp(serverBytes, stdin, 'cobol');
 		scope.postMessage({ type: 'exit', code: host.exitCode() ?? 0 });
 	} catch (error) {
 		if (host?.isExit(error)) scope.postMessage({ type: 'exit', code: host.exitCode() });
@@ -113,6 +104,5 @@ export async function startCobolLanguageServerWorker(data: any, scope: WorkerSco
 			});
 	} finally {
 		if (hostUrl) URL.revokeObjectURL(hostUrl);
-		if (serverUrl) URL.revokeObjectURL(serverUrl);
 	}
 }

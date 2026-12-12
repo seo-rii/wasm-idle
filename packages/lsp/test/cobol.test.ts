@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SharedByteQueue } from '@wasm-idle/llvm-core/debug';
 import { getCobolLanguageServer } from '../src/cobol/language-server.js';
 import { createCobolLspHost } from '../../../scripts/runtime-workers/cobol-lsp-host.mjs';
@@ -30,7 +30,13 @@ const options = (worker: FakeWorker) => ({
 });
 
 describe('original COBOL stdio SDK host', () => {
-	it('requires explicit roots, isolation and bounded valid workspace paths', async () => {
+	// Exercise the shared queue fallback, including disposal during a blocked write.
+	beforeEach(() => {
+		vi.stubGlobal('TransformStream', undefined);
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('requires explicit roots and bounded valid workspace paths', async () => {
 		await expect(getCobolLanguageServer()).rejects.toThrow(/baseUrl or rootUrl/);
 		const worker = new FakeWorker();
 		await expect(

@@ -155,8 +155,6 @@ globalThis.runBrowserCobol = async (dialect) => {
 				try {
 					const pathname = new URL(request.url || '/', 'http://localhost').pathname;
 					requests.push(pathname);
-					response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-					response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
 					response.setHeader(
 						'Content-Security-Policy',
 						"default-src 'self'; script-src 'self' blob:; worker-src 'self'; connect-src 'self'"
@@ -195,12 +193,15 @@ globalThis.runBrowserCobol = async (dialect) => {
 					process.env.WASM_IDLE_CHROMIUM_EXECUTABLE || ''
 				)
 			});
-			const context = await browser.newContext();
+			const context = await browser.newContext({ serviceWorkers: 'block' });
 			await addBrowserTestCookies(context, origin);
 			const page = await context.newPage();
 			const errors: string[] = [];
 			page.on('pageerror', (error) => errors.push(error.message));
 			await page.goto(origin);
+			expect(
+				await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
+			).toEqual([false, 'undefined']);
 			await page.addScriptTag({ type: 'module', url: origin + '/cobol/client.js' });
 			expect(requests.filter((url) => url.startsWith('/upstream/'))).toEqual([]);
 			for (const dialect of ['cobol85', 'default']) {

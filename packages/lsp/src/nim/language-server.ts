@@ -1,7 +1,7 @@
 import { privateToolProfile } from '../private-profile.js';
 import type { NotificationMessage } from 'vscode-jsonrpc';
 import { supportsJspi } from '@wasm-idle/core/jspi';
-import { createLspInput } from '../stdio-input.js';
+import { createLspInput, createLspInputStream } from '../stdio-input.js';
 import { Emitter, ReadableStreamMessageReader, WriteableStreamMessageWriter } from '../jsonrpc.js';
 import { waitForLanguageServerStartup } from '../lifecycle.js';
 import {
@@ -16,24 +16,6 @@ import type {
 
 export interface NimLanguageServerOptions extends EditorLanguageServerRuntimeOptions {
 	onStatus?: (status: LanguageServerStatus) => void;
-}
-
-function createNimInputStream() {
-	const pipe = new TransformStream<Uint8Array, Uint8Array>();
-	const writer = pipe.writable.getWriter();
-	return {
-		descriptor: { stream: pipe.readable },
-		write: (bytes: Uint8Array, signal?: AbortSignal) => {
-			signal?.throwIfAborted();
-			return writer.write(bytes);
-		},
-		end: () => {
-			void writer.close().catch(() => {});
-		},
-		close: () => {
-			void writer.abort().catch(() => {});
-		}
-	};
 }
 
 export async function getNimLanguageServer(
@@ -72,7 +54,7 @@ export async function getNimLanguageServer(
 		if (workspaceBytes > 16 * 1024 * 1024) throw new Error('Nim LSP workspace exceeds 16 MiB');
 		return { path: file.path, content: file.content };
 	});
-	const stdin = supportsJspi() ? createNimInputStream() : await createLspInput(config);
+	const stdin = supportsJspi() ? createLspInputStream() : await createLspInput(config);
 	const stdout = new Emitter<Uint8Array>();
 	const errors = new Emitter<Error>();
 	const closed = new Emitter<void>();

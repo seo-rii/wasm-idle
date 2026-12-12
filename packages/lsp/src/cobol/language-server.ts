@@ -1,4 +1,4 @@
-import { createLspInput } from '../stdio-input.js';
+import { createJsLspInput } from '../stdio-input.js';
 import { Emitter, ReadableStreamMessageReader, WriteableStreamMessageWriter } from '../jsonrpc.js';
 import { waitForLanguageServerStartup } from '../lifecycle.js';
 import {
@@ -53,7 +53,7 @@ export async function getCobolLanguageServer(
 			throw new Error('COBOL LSP workspace exceeds 16 MiB');
 		return { path: file.path, content: file.content };
 	});
-	const stdin = await createLspInput(config);
+	const stdin = await createJsLspInput(config);
 	const stdout = new Emitter<Uint8Array>();
 	const errors = new Emitter<Error>();
 	const closed = new Emitter<void>();
@@ -114,14 +114,21 @@ export async function getCobolLanguageServer(
 					worker.addEventListener('error', (event) =>
 						failed(event.error || new Error(event.message))
 					);
-					worker.postMessage({
-						type: 'init',
-						options: { baseUrl: base.href, stdin: stdin.descriptor, workspaceFiles },
-						persistentAssets: {
-							persistentCache: config?.persistentCache,
-							assetRoot: rootUrl ? new URL(rootUrl, currentUrl).href : undefined
-						}
-					});
+					worker.postMessage(
+						{
+							type: 'init',
+							options: {
+								baseUrl: base.href,
+								stdin: stdin.descriptor,
+								workspaceFiles
+							},
+							persistentAssets: {
+								persistentCache: config?.persistentCache,
+								assetRoot: rootUrl ? new URL(rootUrl, currentUrl).href : undefined
+							}
+						},
+						'stream' in stdin.descriptor ? [stdin.descriptor.stream] : []
+					);
 				}),
 			{ signal: config?.signal, timeoutMs: config?.startupTimeoutMs }
 		);

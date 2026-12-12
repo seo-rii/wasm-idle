@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SharedByteQueue, type SharedByteQueueDescriptor } from '@wasm-idle/llvm-core/debug';
 import * as rpc from 'vscode-jsonrpc/browser';
 import { getGrainLanguageServer } from '../src/grain/language-server.js';
@@ -54,6 +54,12 @@ class GrainWorker extends EventTarget {
 }
 
 describe('Grain server transport termination', () => {
+	// Exercise the shared queue fallback, including disposal during a blocked write.
+	beforeEach(() => {
+		vi.stubGlobal('TransformStream', undefined);
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
 	it.each(['server error', 'worker error', 'exit'])(
 		'closes the transport and releases pending requests and writes after %s',
 		async (kind) => {

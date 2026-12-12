@@ -8,9 +8,13 @@ and pinned receipts; the generated server, data and licenses are deployed extern
 
 ## Browser platform
 
-VS Code JSON-RPC frames the original stdio protocol. A controlling wasm-idle service worker
-delivers input on the default page. Isolated pages use `SharedByteQueue`. A worker announces
-readiness when the original CLI first reads stdin. Cancellation, language switches and
+VS Code JSON-RPC frames the original stdio protocol. On browsers with transferable streams
+the worker waits for each header and body before resuming SuperBOL's synchronous reads.
+The verified JavaScript release uses js_of_ocaml continuations. The adapter saves its trap
+and fiber state at the message loop and restores them through the original trampoline.
+The server needs no WebAssembly or JSPI for this path. Older hosts can use a shared queue
+or the controlling wasm-idle service worker. The worker reports readiness when the CLI is
+ready to read the first message. Cancellation, language switches and
 explicit `dispose()` close the input channel and terminate the worker. The existing
 js_of_ocaml Node filesystem host supplies workspace text snapshots and bundled dialect data.
 No COBOL parsing, completion or diagnostic rules are implemented in the adapter.
