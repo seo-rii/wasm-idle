@@ -43,7 +43,7 @@
 	} from '@wasm-idle/debug';
 	import { page } from '$app/state';
 	import { getServiceWorkerContainer, syncChannelStatus } from '$lib/playground/syncWorkerChannel';
-	import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+	import { supportsJspi } from '@wasm-idle/core/jspi';
 	import { browser } from '$app/env';
 	import * as publicEnvironment from '$app/env/public';
 	import { replaceState } from '$app/navigation';
@@ -79,6 +79,8 @@
 		DebugVariable
 	} from '$lib/playground/options';
 	import type monaco from 'monaco-editor';
+	import { projectDiagnosticArgs } from './project-lsp';
+	import { documentMetrics, updateDocumentMetrics, type DocumentEdit } from './document-metrics';
 	import { executeTerminalRun } from './execute';
 	import { parseArgs } from './parseArgs';
 	import CompilerOptions from './CompilerOptions.svelte';
@@ -135,7 +137,7 @@
 		argsHelpLanguages,
 		argsLabels,
 		clangdLspLanguages,
-		jspiStdinLanguages,
+		selectStdinTransport,
 		debugLspLanguages,
 		dotnetLspLanguages,
 		editorLanguages,
@@ -244,17 +246,11 @@
 		'ZIG'
 	]);
 	const traceFallbackLanguages = new Set<PlaygroundLanguage>([
-		'C', 'CPP', 'RUST', 'OBJC', 'OBJECTIVECXX'
-	]);
-	// Runtimes that consume stdin once at start, even when terminal streaming is available.
-	const preloadedStdinLanguages = new Set<PlaygroundLanguage>([
-		'GRAPHQL',
-		'DUCKDB',
-		'POSTGRESQL'
-	]);
-	// These adapters can stream only through the terminal service worker.
-	const serviceWorkerStdinLanguages = new Set<PlaygroundLanguage>([
-		'SCALA', 'CSHARP', 'FSHARP', 'VBNET'
+		'C',
+		'CPP',
+		'RUST',
+		'OBJC',
+		'OBJECTIVECXX'
 	]);
 	const debugLanguageAdapters: Partial<Record<PlaygroundLanguage, DebugLanguageAdapter>> = {
 		C: cppDebugLanguageAdapter,
@@ -498,11 +494,12 @@
 		language === 'PHP' && browser && isBundledPhpRuntime(runtimeAssets, page.url.href)
 	);
 	const liveStdinAvailable = $derived(
-		!preloadedStdinLanguages.has(language) &&
-		($syncChannelStatus ||
-			(sharedBufferAvailable && !serviceWorkerStdinLanguages.has(language)) ||
-			(jspiStdinLanguages.has(language) && supportsJspi()) ||
-			['COQ', 'R', 'AWK'].includes(language) || bundledPhpStdin)
+		selectStdinTransport(language, {
+			shared: sharedBufferAvailable,
+			service: $syncChannelStatus,
+			jspi: supportsJspi(),
+			bundledPhp: bundledPhpStdin
+		}) !== 'preload'
 	);
 
 	function isolationUrl() {
@@ -543,7 +540,9 @@
 			return { args: null, error: error instanceof Error ? error.message : String(error) };
 		}
 	});
-	const clangdCompilerArgs = $derived.by(() => {
+	const diagnosticCompileArgs = $derived.by(() => {
+		if (language === 'HASKELL' || language === 'ZIG')
+			return projectDiagnosticArgs(language, parsedCompilerArgs.args ?? []);
 		try {
 			return resolveClangdCompilerArguments(
 				language,
@@ -826,7 +825,6 @@
 	const perlLspEnabled = $derived(lspEnabled && activeRuntimeLspCapability === 'perl');
 	const perlLspRuntime = $derived(perlLspEnabled ? runtimeAssets.perl : undefined);
 	const fennelLspBaseUrl = $derived(resolveApplicationAsset('wasm-fennel-lsp/'));
-	const pythonLspBaseUrl = $derived(resolveApplicationAsset('pyodide/'));
 	const grainLspBaseUrl = $derived(resolveApplicationAsset('wasm-grain-lsp/'));
 	const grainLspWorkspaceFiles = $derived(
 		files
@@ -848,36 +846,77 @@
 			? runtimeAssets.typescript?.libUrl
 			: undefined
 	);
-	const typescriptLspExtraLibs = $derived(
-		typescriptLspLibUrl
-			? Object.fromEntries(
-					files
-						.filter(
-							(file) =>
-								file.path !== activePath &&
-								isRuntimeWorkspacePath(file.path) &&
-								!isBinaryWorkspaceFile(file) &&
-								/\.(?:[cm]?[jt]s|[jt]sx)$/iu.test(file.path)
-						)
-						.map((file) => ['/workspace/' + file.path, file.content])
-				)
-			: {}
-	);
+	const projectLspFiles = $derived.by(() => {
+		const include = typescriptLspLibUrl
+			? /\.(?:[cm]?[jt]s|[jt]sx)$/iu
+			: ocamlLspEnabled
+				? /\.mli?$/u
+				: haskellLspEnabled
+					? /\.lhs$|\.hs$/u
+					: zigLspEnabled
+						? /\.zig$/u
+						: null;
+		if (!include) return [];
+		return files
+			.filter(
+				(file) =>
+					file.path !== activePath &&
+					isRuntimeWorkspacePath(file.path) &&
+					!isBinaryWorkspaceFile(file) &&
+					include.test(file.path)
+			)
+			.map(({ path, content }) => ({ path, content }));
+	});
 	const compact = $derived(examplePaneWidth > 0 && examplePaneWidth <= 760);
 	const activeFile = $derived(files.find((file) => file.path === activePath) ?? files[0]);
 	const activeFileIsBinary = $derived(!!activeFile && isBinaryWorkspaceFile(activeFile));
 	const activeDebugSourcePath = $derived(`/workspace/${activePath || defaultPathForLanguage()}`);
 	const editorFilePaths = $derived(files.map((file) => file.path));
 	const sortedFiles = $derived([...files].sort((a, b) => a.path.localeCompare(b.path)));
-	const activeLines = $derived(activeFile ? activeFile.content.split(/\r\n|\r|\n/).length : 0);
-	const activeBytes = $derived(activeFile ? new Blob([activeFile.content]).size : 0);
+	let editedMetrics = $state.raw<{ text: string; bytes: number; lines: number }>();
+	const activeMetrics = $derived(
+		!activeFile
+			? { lines: 0, bytes: 0 }
+			: editedMetrics?.text === activeFile.content
+				? editedMetrics
+				: documentMetrics(activeFile.content)
+	);
+	const activeLines = $derived(activeMetrics.lines);
+	const activeBytes = $derived(activeMetrics.bytes);
+	// Inactive workspaces and option records are replaced atomically. Only the
+	// active file's name and content mutate in place while typing or renaming.
+	const projectRevisions = $derived(Object.values(languageWorkspaces));
 	const workspaceSaveKey = $derived.by(() => {
-		try {
-			return serializeStoredWorkspace(snapshot(), savedDirectories);
-		} catch {
-			// A refresh can briefly pair incoming files with the outgoing folder list.
-			return undefined;
-		}
+		void [
+			activePath,
+			activeFile?.content,
+			files,
+			openTabs,
+			projectRevisions,
+			savedDirectories,
+			argsInput,
+			compilerOptions,
+			cppVersion,
+			goTarget,
+			language,
+			log,
+			lspEnabled,
+			ocamlBackend,
+			ocamlWasmBinaryenMode,
+			pythonInvalidationMode,
+			pythonTimestampInput,
+			rustTargetTriple,
+			rustOptimizationProfile,
+			sidebarOpen
+		];
+		return () => {
+			try {
+				return serializeStoredWorkspace(snapshot(), savedDirectories);
+			} catch {
+				// A refresh can briefly pair incoming files with the outgoing folder list.
+				return undefined;
+			}
+		};
 	});
 
 	const loadingProgress = createLoadingProgressController({
@@ -1577,8 +1616,9 @@
 	}
 
 	function workspaceMapForSnapshot() {
-		const workspaces = createDefaultLanguageWorkspaces();
+		const workspaces = {} as Record<PlaygroundLanguage, LanguageWorkspace>;
 		for (const nextLanguage of playgroundLanguages) {
+			if (nextLanguage === language) continue;
 			workspaces[nextLanguage] = cloneWorkspace(
 				languageWorkspaces[nextLanguage] ?? createDefaultWorkspace(nextLanguage)
 			);
@@ -1970,15 +2010,17 @@
 
 	function sanitizeFiles(value: unknown) {
 		if (!Array.isArray(value)) return [];
-		const seen: string[] = [];
+		// A local validation index, discarded before this function returns.
+		// eslint-disable-next-line svelte/prefer-svelte-reactivity
+		const seen = new Set<string>();
 		const nextFiles: WorkspaceFile[] = [];
 		for (const file of value) {
 			if (!file || typeof file.path !== 'string' || typeof file.content !== 'string')
 				continue;
 			const safePath = normalizeWorkspaceFilePath(file.path, file.pathStyle);
 			if (!safePath) throw new Error('Workspace file path cannot be empty');
-			if (seen.includes(safePath)) throw new Error(`Duplicate workspace path: ${safePath}`);
-			seen.push(safePath);
+			if (seen.has(safePath)) throw new Error(`Duplicate workspace path: ${safePath}`);
+			seen.add(safePath);
 			nextFiles.push({
 				path: safePath,
 				...(file.pathStyle === 'posix' ? { pathStyle: 'posix' as const } : {}),
@@ -1993,13 +2035,19 @@
 		return nextFiles;
 	}
 
-	function updateActiveContent(value: string) {
+	function updateActiveContent(value: string, edit?: DocumentEdit) {
 		const file = activeFile;
 		if (!file) {
 			if (value) addWorkspaceFile(defaultPathForLanguage(), value);
 			return;
 		}
 		if (activeFileIsBinary || file.content === value) return;
+		editedMetrics = edit
+			? {
+					text: value,
+					...updateDocumentMetrics(file.content, activeBytes, value, edit)
+				}
+			: undefined;
 		file.content = value;
 		if (debug.active) {
 			debug.markSourceRevisionStale(`/workspace/${file.path}`);
@@ -2137,6 +2185,7 @@
 		project: LanguageWorkspace = { activePath, files, openTabs },
 		workspaces = workspaceMapForSnapshot()
 	): WorkspaceSnapshot {
+		const paths = new Set(project.files.map(({ path }) => path));
 		return {
 			activePath: project.activePath,
 			argsInput,
@@ -2151,9 +2200,7 @@
 			lspEnabled,
 			ocamlBackend,
 			ocamlWasmBinaryenMode,
-			openTabs: project.openTabs.filter((tab) =>
-				project.files.some((file) => file.path === tab)
-			),
+			openTabs: project.openTabs.filter((tab) => paths.has(tab)),
 			pythonInvalidationMode,
 			pythonTimestampInput,
 			rustTargetTriple,
@@ -4841,6 +4888,10 @@
 				bind:terminal
 				{playground}
 				{programInputMode}
+				captureOutput={browser &&
+					(import.meta.env.DEV ||
+						navigator.webdriver ||
+						new URLSearchParams(location.search).has('terminalTranscript'))}
 				shell={shellAvailable ? playground.shell : undefined}
 				font={terminalFont}
 				dark={darkMode}
@@ -5516,7 +5567,7 @@
 							clangdRuntimeAssets={runtimeAssets}
 							clangdCppVersion={cppVersion}
 							clangdCVersion={languageExecutionOptions.cVersion}
-							clangdCompileArgs={clangdCompilerArgs}
+							{diagnosticCompileArgs}
 							clangdSourceLanguage={compilerSourceLanguage === 'C'
 								? 'C'
 								: compilerSourceLanguage === 'OBJC'
@@ -5617,9 +5668,11 @@
 							{perlLspEnabled}
 							{perlLspRuntime}
 							{fennelLspBaseUrl}
-							{pythonLspBaseUrl}
 							{typescriptLspLibUrl}
-							{typescriptLspExtraLibs}
+							{projectLspFiles}
+							diagnosticsPaused={runningMode !== null}
+							{ocamlBackend}
+							{ocamlWasmBinaryenMode}
 							breakpoints={debug.effectiveBreakpoints}
 							debugLocals={debug.locals}
 							{debugLanguage}

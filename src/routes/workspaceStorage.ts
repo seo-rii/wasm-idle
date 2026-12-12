@@ -7,6 +7,13 @@ export interface WorkspaceSaveState {
 
 export type WorkspaceSaveResult = 'saved' | 'superseded' | 'failed';
 
+// A new thunk identifies a new editor revision; only saves and external
+// conflict checks need to materialize its JSON.
+type SnapshotSource = string | undefined | (() => string | undefined);
+function materialize(source: SnapshotSource) {
+	return typeof source === 'function' ? source() : source;
+}
+
 interface WorkspaceStorageOptions {
 	read: (storageIdentity: string) => string | null;
 	initialStorageIdentity: string;
@@ -26,7 +33,7 @@ export function createWorkspaceStorage(
 	onChange: (state: WorkspaceSaveState) => void,
 	options?: WorkspaceStorageOptions
 ) {
-	let currentSnapshot: string | undefined;
+	let currentSnapshot: SnapshotSource;
 	let currentStorageIdentity: string | undefined;
 	const storedSnapshots = new Map<string, string | null>();
 	const sameContents = (left: string | null, right: string | null) =>
@@ -37,14 +44,14 @@ export function createWorkspaceStorage(
 		state = { ...state, ...next };
 		onChange({ ...state });
 	}
-	function observe(snapshot: string | undefined, storageIdentity = '') {
+	function observe(snapshot: SnapshotSource, storageIdentity = '') {
 		const identityChanged = storageIdentity !== currentStorageIdentity;
 		if (snapshot === currentSnapshot && !identityChanged) return;
 		currentSnapshot = snapshot;
 		currentStorageIdentity = storageIdentity;
 		const revision = state.revision + 1;
 		const savedRevision = identityChanged ? -1 : state.savedRevision;
-		if (!isSnapshot(snapshot)) {
+		if (typeof snapshot !== 'function' && !isSnapshot(snapshot)) {
 			publish({ revision, savedRevision, phase: 'error', error: serializationError });
 			return;
 		}
@@ -59,11 +66,15 @@ export function createWorkspaceStorage(
 		});
 	}
 	async function saveRevision(
-		snapshot: string | undefined,
+		source: SnapshotSource,
 		storageIdentity = ''
 	): Promise<WorkspaceSaveResult> {
-		observe(snapshot, storageIdentity);
-		if (!isSnapshot(snapshot)) return 'failed';
+		observe(source, storageIdentity);
+		const snapshot = materialize(source);
+		if (!isSnapshot(snapshot)) {
+			publish({ phase: 'error', error: serializationError });
+			return 'failed';
+		}
 		const revision = state.revision;
 		const isCurrent = () =>
 			currentStorageIdentity === storageIdentity && state.revision === revision;
@@ -134,7 +145,7 @@ export function createWorkspaceStorage(
 				const stored = options.read(storageIdentity);
 				const baseline = storedSnapshots.get(storageIdentity) ?? null;
 				if (stored !== baseline) {
-					if (sameContents(stored, currentSnapshot ?? null)) {
+					if (sameContents(stored, materialize(currentSnapshot) ?? null)) {
 						storedSnapshots.set(storageIdentity, stored);
 						publish({ phase: 'saved', savedRevision: state.revision, error: null });
 					} else if (sameContents(stored, baseline)) {

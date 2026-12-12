@@ -168,3 +168,31 @@ describe('workspace changes from other tabs', () => {
 		expect(write).not.toHaveBeenCalled();
 	});
 });
+
+it('observes rapid edits without serializing and preserves the lock revision', async () => {
+	const snapshots = [vi.fn(() => 'stale'), vi.fn(() => 'newer'), vi.fn(() => 'latest')];
+	const write = vi.fn();
+	let acquire!: () => void;
+	const lock = new Promise<void>((resolve) => {
+		acquire = resolve;
+	});
+	const storage = createWorkspaceStorage(write, vi.fn(), {
+		read: () => null,
+		initialStorageIdentity: 'a',
+		initialSnapshot: null,
+		withLock: async (_, persist) => {
+			await lock;
+			return persist();
+		}
+	});
+	storage.observe(snapshots[0], 'a');
+	storage.observe(snapshots[1], 'a');
+	for (const serialize of snapshots) expect(serialize).not.toHaveBeenCalled();
+	const saving = storage.saveRevision(snapshots[1], 'a');
+	storage.observe(snapshots[2], 'a');
+	acquire();
+	expect(await saving).toBe('superseded');
+	expect(write).not.toHaveBeenCalled();
+	expect(await storage.saveRevision(snapshots[2], 'a')).toBe('saved');
+	expect(write).toHaveBeenCalledExactlyOnceWith('latest', 'a');
+});
