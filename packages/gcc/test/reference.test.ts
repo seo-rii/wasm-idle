@@ -1,0 +1,431 @@
+import { createHash } from 'node:crypto';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createCrossGccCompiler } from '../src/compiler.js';
+import { parseCrossGccManifest } from '../src/manifest.js';
+import { gccCompilePlan, gccReferencePlan } from '../src/plan.js';
+
+interface FixtureNode {
+	mode: number;
+	node_ops: {
+		readdir(node: FixtureNode): string[];
+		lookup(node: FixtureNode, name: string): FixtureNode;
+	};
+}
+
+const host = vi.hoisted(() => ({
+	calls: [] as { tool: string; argv: string[]; cwd: string; files: string[]; mounts: string[] }[],
+	fail: undefined as string | undefined
+}));
+
+/** Synthetic tools: they record how they were run and never compile anything. */
+vi.mock('../src/module-loader.js', () => ({
+	loadGccModuleFactory: vi.fn(async (source: Uint8Array) => ({
+		revoke: vi.fn(),
+		factory: async (options: {
+			printErr(line: string): void;
+			instantiateWasm(
+				imports: WebAssembly.Imports,
+				ready: (instance: WebAssembly.Instance) => void
+			): void;
+		}) => {
+			const tool = new TextDecoder().decode(source).replace('synthetic-fixture:', '');
+			const files = new Map<string, Uint8Array>();
+			const mounts: string[] = [];
+			let cwd = '/';
+			const instance = await new Promise<WebAssembly.Instance>((resolve) => {
+				options.instantiateWasm({}, resolve);
+			});
+			return {
+				HEAPU8: new Uint8Array((instance.exports.memory as WebAssembly.Memory).buffer),
+				FS: {
+					mkdirTree() {},
+					lookupPath: () => ({ node: { mode: 0o40755, node_ops: {}, stream_ops: {} } }),
+					chdir(path: string) {
+						cwd = path;
+					},
+					utime() {},
+					writeFile(path: string, bytes: Uint8Array) {
+						files.set(path, Uint8Array.from(bytes));
+					},
+					readFile: (path: string) => files.get(path)!,
+					ErrnoError: class {
+						constructor(readonly errno: number) {}
+					},
+					createNode: (_parent: unknown, name: string, mode: number) => ({ name, mode }),
+					mount(type: { mount(mount: object): FixtureNode }, _: object, path: string) {
+						const visit = (node: FixtureNode, directory: string) => {
+							for (const name of node.node_ops.readdir(node).slice(2)) {
+								const child = node.node_ops.lookup(node, name);
+								if (child.mode & 0o40000) visit(child, `${directory}/${name}`);
+								else mounts.push(`${directory}/${name}`);
+							}
+						};
+						visit(type.mount({}), path);
+					}
+				},
+				callMain(argv: string[]) {
+					host.calls.push({ tool, argv, cwd, files: [...files.keys()], mounts });
+					if (host.fail === tool) {
+						options.printErr('synthetic failure');
+						return 1;
+					}
+					files.set(
+						argv[argv.indexOf('-o') + 1],
+						tool.startsWith('cc1')
+							? encoder.encode('# synthetic assembly\n.text\n')
+							: elf(tool === 'as' ? 1 : 2)
+					);
+					return 0;
+				}
+			};
+		}
+	}))
+}));
+
+const encoder = new TextEncoder();
+const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+const wasm = Uint8Array.from([
+	0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 0, 1, 7, 10, 1, 6, 109, 101, 109, 111, 114, 121, 2, 0
+]);
+
+function elf(type: number) {
+	const bytes = new Uint8Array(type === 1 ? 64 : 121),
+		view = new DataView(bytes.buffer);
+	bytes.set([0x7f, 69, 76, 70, 2, 1, 1]);
+	view.setUint16(16, type, true);
+	view.setUint16(18, 62, true);
+	view.setUint32(20, 1, true);
+	view.setUint16(52, 64, true);
+	if (type === 2) {
+		view.setBigUint64(32, 64n, true);
+		view.setUint16(54, 56, true);
+		view.setUint16(56, 1, true);
+		view.setUint32(64, 1, true);
+		view.setUint32(68, 5, true);
+		view.setBigUint64(24, 0x400078n, true);
+		view.setBigUint64(80, 0x400000n, true);
+		view.setBigUint64(96, BigInt(bytes.length), true);
+		view.setBigUint64(104, BigInt(bytes.length), true);
+	}
+	return bytes;
+}
+
+function tar(path: string) {
+	const bytes = new Uint8Array(2048);
+	bytes.set(encoder.encode(path));
+	for (const offset of [100, 108, 116]) bytes.set(encoder.encode('0000000\0'), offset);
+	bytes.set(encoder.encode('00000000000\0'), 136);
+	bytes.set(encoder.encode('00000000001\0'), 124);
+	bytes[156] = 48;
+	bytes.set(encoder.encode('ustar\0'), 257);
+	bytes[512] = 10;
+	bytes.fill(32, 148, 156);
+	const checksum = bytes.subarray(0, 512).reduce((sum, value) => sum + value, 0);
+	bytes.set(encoder.encode(`${checksum.toString(8).padStart(6, '0')}\0 `), 148);
+	return bytes;
+}
+
+const G = '/usr/lib/gcc/x86_64-linux-gnu/16';
+const referenceDriver = {
+	schemaVersion: 1,
+	profile: 'judge',
+	workDirectory: '/tmp/judge-compile-0000000000',
+	languages: {
+		c: {
+			source: 'Main.c',
+			standards: { c11: '-std=c11' },
+			stages: [
+				{
+					tool: 'cc1',
+					argv: ['-quiet', '{source}', '-O2', '{standard}', '-o', '{assembly}']
+				},
+				{ tool: 'as', argv: ['--64', '-o', '{object}', '{assembly}'] },
+				{
+					tool: 'ld',
+					argv: ['-static', '-o', '{output}', `${G}/crtbeginT.o`, '{object}', '-lc']
+				}
+			]
+		},
+		cpp: {
+			source: 'Main.cpp',
+			standards: { 'c++03': '-std=c++98', 'c++17': '-std=c++17' },
+			stages: [
+				{
+					tool: 'cc1plus',
+					argv: [
+						'-quiet',
+						'-D_GNU_SOURCE',
+						'{source}',
+						'-O2',
+						'{standard}',
+						'-o',
+						'{assembly}'
+					]
+				},
+				{ tool: 'as', argv: ['--64', '-o', '{object}', '{assembly}'] },
+				{
+					tool: 'ld',
+					argv: [
+						'--build-id',
+						'-static',
+						'-o',
+						'{output}',
+						`-L${G}`,
+						'{object}',
+						'-lstdc++'
+					]
+				}
+			]
+		}
+	}
+};
+
+function manifest(driver: unknown = referenceDriver, files?: Map<string, Uint8Array>) {
+	// null: an ordinary bundle, which has no reference driver.
+	const assets = Object.fromEntries(
+		[...(files ?? new Map<string, Uint8Array>())].map(([path, bytes]) => [
+			path === 'sysroot.tar'
+				? 'sysroot'
+				: path.replace('.mjs', 'Js').replace('.wasm', 'Wasm'),
+			{ path, sha256: hash(bytes), bytes: bytes.length }
+		])
+	);
+	if (!files)
+		for (const name of ['cc1', 'cc1plus', 'as', 'ld']) {
+			assets[`${name}Js`] = { path: `${name}.mjs`, sha256: '0'.repeat(64), bytes: 8 };
+			assets[`${name}Wasm`] = { path: `${name}.wasm`, sha256: '0'.repeat(64), bytes: 8 };
+			assets.sysroot = { path: 'sysroot.tar', sha256: '0'.repeat(64), bytes: 8 };
+		}
+	return {
+		schemaVersion: 1,
+		kind: 'gcc-x86_64-linux-gnu',
+		host: 'wasm32-emscripten',
+		target: 'x86_64-linux-gnu',
+		compiler: { family: 'gcc', version: '16.2.0' },
+		cpuProfiles: ['x86-64', 'avx2-fma'],
+		linkMode: 'static',
+		sysrootPath: '/sysroot',
+		gccInstallation: '/sysroot/usr/lib/gcc/x86_64-linux-gnu/16',
+		resourceDir: '/sysroot/usr/lib/gcc/x86_64-linux-gnu/16/include',
+		assets,
+		gnu: { gccVersion: '16', glibcVersion: '2.43', distribution: 'Synthetic test fixture' },
+		...(driver === null ? {} : { referenceDriver: driver }),
+		qualification: { status: 'unverified' }
+	};
+}
+
+function bundle(driver: unknown = referenceDriver) {
+	const files = new Map<string, Uint8Array>([['sysroot.tar', tar('usr/include/stdio.h')]]);
+	for (const tool of ['cc1', 'cc1plus', 'as', 'ld']) {
+		files.set(`${tool}.mjs`, encoder.encode(`synthetic-fixture:${tool}`));
+		files.set(`${tool}.wasm`, Uint8Array.from(wasm));
+	}
+	const manifestBytes = encoder.encode(JSON.stringify(manifest(driver, files)));
+	files.set('gcc-toolchain.v1.json', manifestBytes);
+	return {
+		manifestUrl: 'https://example.test/gcc/gcc-toolchain.v1.json',
+		manifestSha256: hash(manifestBytes),
+		fetchImpl: (async (url: string | URL | Request) => {
+			const bytes = files.get(new URL(String(url)).pathname.split('/').at(-1)!);
+			return bytes
+				? new Response(Uint8Array.from(bytes))
+				: new Response(null, { status: 404 });
+		}) as typeof fetch
+	};
+}
+
+beforeEach(() => {
+	host.calls.length = 0;
+	host.fail = undefined;
+});
+
+describe('GCC reference driver manifest', () => {
+	it('keeps the captured commands and is absent from ordinary bundles', () => {
+		expect(parseCrossGccManifest(manifest(null)).referenceDriver).toBeUndefined();
+		const driver = parseCrossGccManifest(manifest()).referenceDriver!;
+		expect(driver.workDirectory).toBe('/tmp/judge-compile-0000000000');
+		expect(driver.languages.cpp!.standards['c++03']).toBe('-std=c++98');
+		expect(driver.languages.c!.stages.map((stage) => stage.tool)).toEqual(['cc1', 'as', 'ld']);
+		expect(Object.isFrozen(driver.languages.cpp!.stages[0].argv)).toBe(true);
+	});
+
+	it('refuses commands this host cannot run as captured', () => {
+		const broken = (edit: (driver: typeof referenceDriver) => void) => {
+			const driver = structuredClone(referenceDriver);
+			edit(driver);
+			return () => parseCrossGccManifest(manifest(driver));
+		};
+		expect(broken((driver) => (driver.workDirectory = '/usr'))).toThrow('work directory');
+		expect(broken((driver) => (driver.workDirectory = '/tmp/../etc'))).toThrow(
+			'work directory'
+		);
+		expect(broken((driver) => (driver.languages.c.stages[0].tool = 'cc1plus'))).toThrow(
+			'reference stage'
+		);
+		expect(broken((driver) => driver.languages.c.stages.pop())).toThrow('reference stages');
+		expect(broken((driver) => driver.languages.cpp.stages[2].argv.push('{object}'))).toThrow(
+			'reference stage'
+		);
+		expect(
+			broken((driver) => (driver.languages.cpp.standards['c++17'] = '-std=c++17 -fplugin=x'))
+		).toThrow('reference standards');
+		expect(broken((driver) => (driver.languages.c.source = '../Main.c'))).toThrow(
+			'source name'
+		);
+		expect(() =>
+			parseCrossGccManifest(manifest({ ...referenceDriver, schemaVersion: 2 }))
+		).toThrow('Unsupported GCC reference driver');
+	});
+});
+
+describe('GCC reference plan', () => {
+	const parsed = parseCrossGccManifest(manifest());
+
+	it('fills only the placeholders of the captured commands', () => {
+		const plan = gccReferencePlan(
+			{ code: 'int main(){}', language: 'cpp', standard: 'c++03', reference: true },
+			parsed
+		);
+		expect(plan.files.map((file) => file.path)).toEqual([
+			'/tmp/judge-compile-0000000000/Main.cpp'
+		]);
+		expect(plan.stages.map((stage) => [stage.tool, ...stage.argv])).toEqual([
+			[
+				'cc1plus',
+				'-quiet',
+				'-D_GNU_SOURCE',
+				'/tmp/judge-compile-0000000000/Main.cpp',
+				'-O2',
+				'-std=c++98',
+				'-o',
+				'/tmp/program.s'
+			],
+			['as', '--64', '-o', '/tmp/program.o', '/tmp/program.s'],
+			[
+				'ld',
+				'--build-id',
+				'-static',
+				'-o',
+				'/tmp/program.elf',
+				`-L${G}`,
+				'/tmp/program.o',
+				'-lstdc++'
+			]
+		]);
+		expect(
+			plan.stages.every(
+				(stage) => stage.reference.workDirectory === parsed.referenceDriver!.workDirectory
+			)
+		).toBe(true);
+	});
+
+	it('leaves every other choice to the reference command', () => {
+		expect(() => gccReferencePlan({ code: '', reference: true }, parsed)).toThrow(
+			'language standard'
+		);
+		expect(() =>
+			gccReferencePlan({ code: '', standard: 'gnu++17', reference: true }, parsed)
+		).toThrow('language standard');
+		expect(() =>
+			gccReferencePlan(
+				{ code: '', standard: 'c++17', optimization: '3', reference: true },
+				parsed
+			)
+		).toThrow('accepts only code, language and standard');
+		expect(() =>
+			gccReferencePlan(
+				{ code: '', standard: 'c++17', reference: true },
+				parseCrossGccManifest(manifest(null))
+			)
+		).toThrow('does not reproduce a reference system');
+		expect(() => gccCompilePlan({ code: '', reference: 'yes' as never }, parsed)).toThrow(
+			'Invalid GCC reference option'
+		);
+		expect(gccCompilePlan({ code: '', reference: false }, parsed).stages).toHaveLength(3);
+	});
+});
+
+describe('GCC reference compilation (synthetic host, not compiler qualification)', () => {
+	it('runs each tool at the reference paths, in the reference work directory', async () => {
+		const compiler = await createCrossGccCompiler(bundle());
+		try {
+			const result = await compiler.compile({
+				code: 'int main(void){return 0;}',
+				language: 'c',
+				standard: 'c11',
+				reference: true
+			});
+			expect(result.exitCode).toBe(0);
+			expect(result.artifact).toMatchObject({
+				format: 'elf-executable',
+				fileName: 'program.elf',
+				cpu: 'x86-64'
+			});
+			expect(host.calls.map((call) => call.tool)).toEqual(['cc1', 'as', 'ld']);
+			for (const call of host.calls) {
+				expect(call.cwd).toBe('/tmp/judge-compile-0000000000');
+				expect(call.mounts).toEqual(['/usr/include/stdio.h']);
+				// Every tool runs where the source is, as under the reference driver.
+				expect(call.files).toContain('/tmp/judge-compile-0000000000/Main.c');
+				// No tool gets the generic /workspace view: that directory is not
+				// created for a reference stage, and the reference system has none.
+				expect(call.files.filter((file) => file.startsWith('/workspace'))).toEqual([]);
+			}
+			expect(host.calls[0].argv).toEqual([
+				'-quiet',
+				'/tmp/judge-compile-0000000000/Main.c',
+				'-O2',
+				'-std=c11',
+				'-o',
+				'/tmp/program.s'
+			]);
+			expect(host.calls[2].argv).toEqual([
+				'-static',
+				'-o',
+				'/tmp/program.elf',
+				`${G}/crtbeginT.o`,
+				'/tmp/program.o',
+				'-lc'
+			]);
+
+			host.calls.length = 0;
+			await compiler.compile({ code: 'int main(){}', language: 'cpp' });
+			expect(host.calls.every((call) => call.cwd === '/workspace')).toBe(true);
+			expect(host.calls[0].mounts).toEqual(['/sysroot/usr/include/stdio.h']);
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it('does not offer a precompiled header to a reference compilation', async () => {
+		const compiler = await createCrossGccCompiler(bundle());
+		try {
+			host.fail = 'cc1plus';
+			const result = await compiler.compile({
+				code: '!',
+				language: 'cpp',
+				standard: 'c++17',
+				reference: true
+			});
+			expect(result.exitCode).toBe(1);
+			expect(result.artifact).toBeUndefined();
+			expect(result.stderr).toContain('synthetic failure');
+			expect(host.calls).toHaveLength(1);
+			expect(host.calls[0].argv).not.toContain('-isystem');
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it('refuses a reference compilation on a bundle without a reference driver', async () => {
+		const compiler = await createCrossGccCompiler(bundle(null));
+		try {
+			await expect(
+				compiler.compile({ code: '', language: 'c', standard: 'c11', reference: true })
+			).rejects.toThrow('does not reproduce a reference system');
+			expect(host.calls).toHaveLength(0);
+		} finally {
+			compiler.dispose();
+		}
+	});
+});

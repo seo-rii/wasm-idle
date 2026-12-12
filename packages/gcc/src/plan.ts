@@ -290,7 +290,14 @@ export function gccCompilePlan(
 	const gcc16 = manifest.compiler?.version === '16.2.0';
 	const dialects = { c23: gcc16, cpp26: gcc16, linux: true };
 	const { language, emit, optimization, standard, main, files, sources, definitions } =
-		gccCompileInputs(request, ['cpu', 'traceIncludes', 'includePaths'], [], dialects);
+		gccCompileInputs(
+			request,
+			['cpu', 'traceIncludes', 'includePaths', 'reference'],
+			[],
+			dialects
+		);
+	if (request.reference !== undefined && request.reference !== false)
+		throw new Error('Invalid GCC reference option');
 	if (
 		request.includePaths !== undefined &&
 		(!Array.isArray(request.includePaths) || request.includePaths.length > 64)
@@ -469,5 +476,51 @@ export function gccCompilePlan(
 		// A precompiled header is valid only for these exact front-end flags.
 		frontEndFlags,
 		includePaths
+	};
+}
+
+/**
+ * The reference system's own commands for this source. Nothing is chosen here:
+ * the bundle's captured driver output supplies every argument, and the request
+ * only selects the language and one of the standards that system accepts.
+ */
+export function gccReferencePlan(request: CrossGccCompileRequest, manifest: CrossGccManifest) {
+	const driver = manifest.referenceDriver;
+	if (!driver) throw new Error('This GCC bundle does not reproduce a reference system');
+	if (!request || typeof request !== 'object' || typeof request.code !== 'string')
+		throw new Error('GCC requires source text');
+	if (
+		Object.keys(request).some(
+			(key) => !['code', 'language', 'standard', 'reference'].includes(key)
+		)
+	)
+		throw new Error('A GCC reference compilation accepts only code, language and standard');
+	const language = request.language ?? 'cpp';
+	const entry = language === 'c' || language === 'cpp' ? driver.languages[language] : undefined;
+	if (!entry) throw new Error('Invalid GCC compilation profile');
+	const standard = request.standard;
+	if (typeof standard !== 'string' || !Object.hasOwn(entry.standards, standard))
+		throw new Error('Unsupported GCC language standard');
+	if (gccUtf8ByteLength(request.code, maxWorkspaceBytes) > maxWorkspaceBytes)
+		throw new Error('GCC workspace exceeds its limit');
+	const values: Record<string, string> = {
+		'{source}': `${driver.workDirectory}/${entry.source}`,
+		'{standard}': entry.standards[standard],
+		'{assembly}': '/tmp/program.s',
+		'{object}': '/tmp/program.o',
+		'{output}': '/tmp/program.elf'
+	};
+	const outputs = ['/tmp/program.s', '/tmp/program.o', '/tmp/program.elf'];
+	return {
+		files: [{ path: values['{source}'], contents: encoder.encode(request.code) }],
+		stages: entry.stages.map(({ tool, argv }, index) => ({
+			tool,
+			argv: argv.map((argument) => values[argument] ?? argument),
+			output: outputs[index],
+			reference: { workDirectory: driver.workDirectory }
+		})),
+		cpu: 'x86-64' as const,
+		emit: 'executable' as const,
+		fileName: 'program.elf'
 	};
 }

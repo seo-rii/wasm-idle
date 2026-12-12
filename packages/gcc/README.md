@@ -809,6 +809,36 @@ read by the compiler/linker. Source revisions, file hashes and licenses belong t
 producer bundle's provenance files. The common sysroot contract is shared with the
 Clang cross compiler, with GCC's own internal headers added by the GCC producer.
 
+### Reproducing one server's build
+
+A bundle may carry `manifest.referenceDriver`: the commands one particular native GCC
+driver runs, captured from that system, together with that system's own headers and
+libraries at their own paths (see the producer's
+[reference recipe](https://github.com/seo-rii/wasm-llvm/tree/main/producer/gcc-browser/reference)).
+With such a bundle, `reference: true` compiles exactly as that system does, so the
+executable has the same bytes as the one its driver produces from the same source:
+
+```ts
+const result = await compiler.compile({
+	code,
+	language: 'cpp',
+	standard: 'c++17',
+	reference: true
+});
+```
+
+A reference request takes only `code`, `language` and `standard` (one the reference
+offers; it is required). Optimization, defines, CPU, include paths and the output kind
+come from the captured commands, and any of those options in the request is rejected
+rather than ignored. The source is written under the reference's own work directory and
+every tool runs there, with the bundle's `usr/` tree mounted at `/usr` instead of
+`/sysroot`; `/workspace` does not exist. A precompiled header is never used, because the
+reference system does not use one. Bundles without `referenceDriver` reject the request.
+
+The result is only as close as the bundle is to its reference. Programs that embed their
+own path (`__FILE__`, `assert`) get the bundle's fixed work directory, which a server
+that compiles in a per-job directory does not reproduce either.
+
 ## Integrity, state and measurements
 
 Manifest bytes are pinned before parsing; all loaders, Wasm modules and sysroot

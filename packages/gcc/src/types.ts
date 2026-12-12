@@ -34,7 +34,34 @@ export interface CrossGccManifest {
 	readonly gnu: Readonly<{ gccVersion: string; glibcVersion: string; distribution: string }>;
 	/** Optional producer capabilities; absent fields are false for older bundles. */
 	readonly capabilities: Readonly<{ precompiledHeaders: boolean }>;
+	/** Present when the bundle reproduces one system's own compiler. See `reference`. */
+	readonly referenceDriver?: CrossGccReferenceDriver;
 	readonly qualification: Readonly<{ status: 'unverified' | 'verified' }>;
+}
+
+/**
+ * The commands a reference system's own gcc/g++ driver runs for its compile
+ * command, captured on that system. `{source}`, `{standard}`, `{assembly}`,
+ * `{object}` and `{output}` stand for what differs between two compilations.
+ */
+export interface CrossGccReferenceDriver {
+	readonly schemaVersion: 1;
+	readonly profile: string;
+	/** Where the reference system keeps the source; also the working directory. */
+	readonly workDirectory: string;
+	readonly languages: Readonly<
+		Partial<
+			Record<
+				'c' | 'cpp',
+				Readonly<{
+					source: string;
+					/** Accepted `standard` values and the argument the driver passes for each. */
+					standards: Readonly<Record<string, string>>;
+					stages: readonly Readonly<{ tool: CrossGccTool; argv: readonly string[] }>[];
+				}>
+			>
+		>
+	>;
 }
 
 export interface CreateCrossGccCompilerOptions {
@@ -76,6 +103,14 @@ export interface CrossGccCompileRequest {
 	readonly includePaths?: readonly string[];
 	/** Object-like macro definitions passed as real -D arguments, e.g. ONLINE_JUDGE=1. */
 	readonly defines?: readonly string[];
+	/**
+	 * Compile as the bundle's reference system does: its driver's own commands,
+	 * with the bundle's files at that system's paths. Requires
+	 * `manifest.referenceDriver`. Only `code`, `language` and `standard` (one of
+	 * the reference standards, required) may accompany it; every other choice
+	 * belongs to the reference command.
+	 */
+	readonly reference?: boolean;
 }
 
 /** The C++ profile a precompiled header serves; defaults match compile(). */
