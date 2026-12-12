@@ -650,6 +650,15 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 		return pattern.test(code);
 	}
 
+	private explicitStdin(options: SandboxExecutionOptions, limit: number) {
+		const input = options.stdin;
+		this.assertOperationNotDisposed();
+		if (typeof input !== 'string') return;
+		const size = outputEncoder.encode(input).byteLength;
+		if (size > limit) throw new StaticStdinRingOverflowError(size, limit);
+		return input;
+	}
+
 	private async collectStdinForRun(
 		code: string,
 		options: SandboxExecutionOptions,
@@ -659,9 +668,10 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 			this.clearPendingStdin();
 			return { stdin: undefined, stdinEof: false };
 		}
-		if (typeof options.stdin === 'string') {
+		const fixed = this.explicitStdin(options, activeRun.limits.maxWorkspaceBytes);
+		if (fixed !== undefined) {
 			this.clearPendingStdin();
-			return { stdin: options.stdin, stdinEof: true };
+			return { stdin: fixed, stdinEof: true };
 		}
 		if (!this.sourceMayReadStdin(code) && this.pendingInput.length === 0 && !this.pendingEof) {
 			return { stdin: undefined, stdinEof: false };
@@ -2426,16 +2436,6 @@ self.postMessage = (message, transferOrOptions) => {
 				});
 		}
 
-		if (typeof options.stdin === 'string') {
-			const size = new TextEncoder().encode(options.stdin).byteLength;
-			if (size > controls.limits.maxWorkspaceBytes) {
-				this.startingRunId = null;
-				lifecycle.end();
-				return Promise.reject(
-					new StaticStdinRingOverflowError(size, controls.limits.maxWorkspaceBytes)
-				);
-			}
-		}
 		this.exit = false;
 		return new Promise<boolean | string>((resolve, reject) => {
 			let stdinRing: StaticStdinRingHost | StaticPullStdinHost | undefined;
@@ -2468,10 +2468,9 @@ self.postMessage = (message, transferOrOptions) => {
 						if (!url) throw new Error('Static stdin service worker is unavailable.');
 						stdinRing = new StaticServiceStdinHost(url, maxBufferedBytes);
 					}
-					const explicitStdin = typeof options.stdin === 'string';
-					const initialInput = explicitStdin
-						? (options.stdin ?? '')
-						: this.pendingInput.join('');
+					const input = this.explicitStdin(options, controls.limits.maxWorkspaceBytes);
+					const explicitStdin = input !== undefined;
+					const initialInput = input ?? this.pendingInput.join('');
 					const initialEof = explicitStdin || this.pendingEof;
 					this.assertOperationNotDisposed();
 					this.clearPendingStdin();
