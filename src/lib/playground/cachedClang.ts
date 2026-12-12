@@ -21,8 +21,8 @@ import type {
 	BrowserClangPrecompiledHeader
 } from '@wasm-idle/llvm-core/clang';
 import type { CompilerDiagnostic } from '@wasm-idle/llvm-core/clang';
-import { CompiledArtifactCache, clangCompileKey } from './compiledArtifactCache';
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { CompiledArtifactCache, ClangObjectCache, clangCompileKey } from './compiledArtifactCache';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { isSharedArrayBufferAvailable } from './sharedBuffer';
 import { CLANG_STDIN_DATA, CLANG_STDIN_EOF, CLANG_STDIN_HEADER_BYTES } from './clangWorkerProtocol';
 
@@ -49,12 +49,14 @@ export function createCachedClangSandbox(
 	cache = new CompiledArtifactCache(),
 	factories = workers
 ): Sandbox {
+	const objects = new ClangObjectCache();
 	let cached = false;
 	let loadedAssets: SandboxRuntimeAssets = '';
 	let runtimeBaseUrl = '';
 	let assetConfig: ResolvedRuntimeAssetConfig;
 	let maxAssetBytes = 0;
 	let maxWasmMemoryBytes = 0;
+	let loadedMaxOutputBytes = 0;
 	let languageSysroots = false;
 	let activeWorker: Worker | undefined;
 	let cancelWorker: ((error: Error) => void) | undefined;
@@ -188,7 +190,8 @@ export function createCachedClangSandbox(
 		progress?: SandboxProgress,
 		compileLimit = 0,
 		signal?: AbortSignal,
-		executionAssetConfig = assetConfig
+		executionAssetConfig = assetConfig,
+		transfer?: Transferable[]
 	) {
 		// The background compiler and the next foreground Worker share one budget.
 		if (headerWorker && maxWorkers < 2) headerWorker.dispose();
@@ -242,7 +245,15 @@ export function createCachedClangSandbox(
 				try {
 					if (bridge?.handleMessage(event)) return;
 					const { data } = event;
-					if (data.type === 'output') legacy.output?.(data.output);
+					if (compileLimit && data.type === 'object-lookup') {
+						worker.postMessage({
+							type: 'object-result',
+							key: data.key,
+							entry: objects.get(data.key)
+						});
+					} else if (compileLimit && data.type === 'object-store') {
+						objects.set(data.key, data.entry);
+					} else if (data.type === 'output') legacy.output?.(data.output);
 					else if (data.type === 'progress') {
 						progress?.set?.(data.progress.percent / 100);
 						progress?.report?.({
@@ -266,7 +277,7 @@ export function createCachedClangSandbox(
 								new OutputLimitError(data.error, {
 									limit: data.limit,
 									actual: data.actual,
-									phase: 'compile'
+									phase: compileLimit ? 'compile' : 'execute'
 								})
 							);
 							return;
@@ -298,7 +309,8 @@ export function createCachedClangSandbox(
 				}
 			};
 			try {
-				worker.postMessage(message);
+				if (transfer?.length) worker.postMessage(message, transfer);
+				else worker.postMessage(message);
 			} catch (error) {
 				finish(error instanceof Error ? error : new Error(String(error)));
 			}
@@ -340,6 +352,7 @@ export function createCachedClangSandbox(
 			if (!cached) return legacy.load(assets, code, log, args, options, progress);
 			runtimeBaseUrl = assetConfig.baseUrl;
 			maxAssetBytes = resolveExecutionLimits(options.limits).maxAssetBytes;
+			loadedMaxOutputBytes = resolveExecutionLimits(options.limits).maxOutputBytes;
 			maxWasmMemoryBytes = resolveExecutionLimits(options.limits).maxWasmMemoryBytes;
 			loadedMaxInputBytes = Math.min(
 				MAX_BUFFERED_INPUT_BYTES,
@@ -445,6 +458,10 @@ export function createCachedClangSandbox(
 				maxAssetBytes,
 				resolveExecutionLimits(options.limits).maxAssetBytes
 			);
+			const maxOutputBytes = Math.min(
+				loadedMaxOutputBytes,
+				resolveExecutionLimits(options.limits).maxOutputBytes
+			);
 			const key = clangCompileKey(runtimeBaseUrl, limit, request, languageSysroots);
 			let artifact = cache.get(key);
 			// Per-run backpressure starts only after admission and ends with this run.
@@ -463,9 +480,10 @@ export function createCachedClangSandbox(
 						() => factories.compile(),
 						{
 							request,
+							translationUnits: !!request.workspaceFiles?.length,
 							runtimeBaseUrl,
 							maxAssetBytes: limit,
-							maxOutputBytes: resolveExecutionLimits(options.limits).maxOutputBytes,
+							maxOutputBytes,
 							languageSysroots,
 							log,
 							persistentCache: executionAssetConfig.persistentCache,
@@ -500,11 +518,15 @@ export function createCachedClangSandbox(
 						Math.min(65536, maxBufferedInputBytes) + CLANG_STDIN_HEADER_BYTES
 					);
 				}
+				// The cache owns a defensive copy. Only the execution snapshot may be detached.
+				const bytes = artifact.bytes;
+				const buffer = ArrayBuffer.isView(bytes) ? bytes.buffer : bytes;
 				return await workerOperation<boolean>(
 					() => factories.execute(),
 					{
 						artifact,
 						maxWasmMemoryBytes: request.maxWasmMemoryBytes,
+						maxOutputBytes,
 						code,
 						activePath: request.activePath,
 						workspaceFiles: request.workspaceFiles,
@@ -516,7 +538,11 @@ export function createCachedClangSandbox(
 					token,
 					progress,
 					0,
-					options.signal
+					options.signal,
+					executionAssetConfig,
+					buffer instanceof ArrayBuffer && bytes.byteLength === buffer.byteLength
+						? [buffer]
+						: []
 				);
 			} finally {
 				if (token === generation) {
@@ -562,6 +588,7 @@ export function createCachedClangSandbox(
 		dispose() {
 			if (disposal) return disposal;
 			disposed = true;
+			objects.clear();
 			stop();
 			headerWorker?.dispose();
 			precompiledHeader = undefined;

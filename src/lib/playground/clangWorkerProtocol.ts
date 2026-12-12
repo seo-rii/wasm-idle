@@ -8,7 +8,11 @@ import type {
 import type { CompilerDiagnostic } from '@wasm-idle/llvm-core/clang';
 import type { WorkerRuntimeAssetConfig } from './worker/assets';
 
+export type ClangObjectEntry = { bytes: Uint8Array; diagnostics: string };
+export type ClangObjectReply = { type: 'object-result'; key: string; entry?: ClangObjectEntry };
+
 export type ClangCompileWorkerRequest = {
+	translationUnits?: boolean;
 	request: Omit<BrowserClangCompileRequest, 'onProgress'>;
 	runtimeBaseUrl: string;
 	maxAssetBytes?: number;
@@ -26,6 +30,8 @@ export type ClangCompileWorkerRequest = {
  * one `precompiled-header` message, with no header when Clang could not build it.
  */
 export type ClangCompileWorkerResponse =
+	| { type: 'object-lookup'; key: string }
+	| { type: 'object-store'; key: string; entry: ClangObjectEntry }
 	| { type: 'progress'; progress: BrowserClangCompileProgress }
 	| {
 			type: 'compiled';
@@ -47,6 +53,7 @@ export type ClangCompileWorkerResponse =
 
 export type ClangExecuteWorkerRequest = {
 	maxWasmMemoryBytes?: number;
+	maxOutputBytes?: number;
 	artifact: BrowserClangArtifact;
 	programArgs?: string[];
 	env?: Record<string, string>;
@@ -64,7 +71,7 @@ export type ClangExecuteWorkerResponse =
 	| { type: 'stdin' }
 	| { type: 'output'; output: string }
 	| { type: 'done'; exitCode: number | null }
-	| { type: 'error'; error: string };
+	| { type: 'error'; error: string; code?: 'output-limit'; limit?: number; actual?: number };
 
 /**
  * One stdin response occupies two Int32 control words followed by UTF-8 bytes.

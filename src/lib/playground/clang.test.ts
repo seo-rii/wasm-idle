@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { acceptSyncWorkerRelay, syncChannelUrl } from './syncWorkerChannel';
 import { flushQueuedStdin } from './stdinBuffer';
 import { RuntimeAssetCache } from './runtimeAssetCache';
 
@@ -558,6 +559,37 @@ int main() {
 		expect(worker.terminate).toHaveBeenCalledTimes(1);
 		expect(disposeAssetBridge).toHaveBeenCalledOnce();
 		expect(sandbox.assetBridge).toBeNull();
+	});
+
+	it('prepares a fresh service worker input channel and respects load and run limits', async () => {
+		const sandbox = new Clang('C');
+		sandbox.output = vi.fn();
+		const { port1, port2 } = new MessageChannel();
+		acceptSyncWorkerRelay({ port: port1, endpoint: 'https://playground.test/io?owner=1' });
+		vi.stubGlobal('crossOriginIsolated', false);
+		try {
+			await sandbox.load('/', '', false, [], {
+				limits: { maxWasmMemoryBytes: 131072, maxOutputBytes: 256 }
+			});
+			await sandbox.run('int main() {}', true);
+			const worker = workerInstances[0];
+			const prepare = worker.postMessage.mock.calls.at(-1)![0];
+			expect(prepare).toMatchObject({ maxWasmMemoryBytes: 131072, maxOutputBytes: 256 });
+			const channel = syncChannelUrl(prepare.buffer);
+			expect(channel).toContain('https://playground.test/io?owner=1&channel=');
+			await sandbox.run('int main() {}', false, false, undefined, [], {
+				limits: { maxWasmMemoryBytes: 65536, maxOutputBytes: 512 }
+			});
+			const run = worker.postMessage.mock.calls.at(-1)![0];
+			expect(run).toMatchObject({ maxWasmMemoryBytes: 65536, maxOutputBytes: 256 });
+			expect(syncChannelUrl(run.buffer)).not.toBe(channel);
+		} finally {
+			acceptSyncWorkerRelay({ port: port1 });
+			port1.close();
+			port2.close();
+			vi.unstubAllGlobals();
+			await sandbox.dispose();
+		}
 	});
 
 	it('keeps a suspended run and its stdin intact when another JSPI run is requested', async () => {

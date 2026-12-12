@@ -92,10 +92,21 @@ describe('native guest Wasm memory ceilings', () => {
 			prepareLongDoubleLinkArgs: vi.fn(async () => []),
 			hostLogAsync: async (_label: string, operation: Promise<unknown>) => operation
 		}) as ArtifactRuntime;
-		await runtime.compileArtifact('int main(void) { return 0; }', {
+		const artifact = await runtime.compileArtifact('int main(void) { return 0; }', {
 			language: 'C',
 			maxWasmMemoryBytes: page * 2 + 100
 		});
+		const compile = vi.spyOn(WebAssembly, 'compile');
+		for (let pass = 0; pass < 2; pass++) {
+			await executeBrowserClangArtifact(artifact, { maxWasmMemoryBytes: page * 2 });
+		}
+		expect(compile).not.toHaveBeenCalled();
+		(artifact.bytes as Uint8Array)[0] = 0x01;
+		await expect(
+			executeBrowserClangArtifact(artifact, { maxWasmMemoryBytes: page * 2 })
+		).rejects.toThrow();
+		expect(compile).toHaveBeenCalledOnce();
+		compile.mockRestore();
 		expect(invoke.mock.calls[0]).toContain(`--max-memory=${page * 2}`);
 		await runtime.compileArtifact('int main(void) { return 0; }', {
 			language: 'C',

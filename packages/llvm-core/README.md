@@ -17,6 +17,16 @@ const compiler = await createClangCompiler({
 });
 ```
 
+Set `reuseRuntime: true` on `createClangCompiler` to initialize the runtime before the factory
+returns and queue builds on the same compiler. Use a separate handle per project. The default
+factory and `compileClang` create fresh runtime state per call and skip extra object-cache
+preprocessing. `preloadBrowserClangRuntime` warms shared asset caches only.
+
+`BrowserClangRuntime.compileLinkRun` creates a separate filesystem and descriptor table for each
+guest. To execute elsewhere, request `bytesOnly: true` from `compileArtifact`. To stream output
+without accumulating a second copy, pass `captureOutput: false`, `stdout` and `stderr` to
+`executeBrowserClangArtifact`. The optional `maxOutputBytes` caps their combined bytes.
+
 When executing a linked artifact, pass a `stdin` callback to `executeBrowserClangArtifact`.
 The callback can return a string, bytes, or `null` for EOF. On an engine with WebAssembly JSPI,
 it can also return a Promise, so a Worker can wait for input delivered by `postMessage` while the

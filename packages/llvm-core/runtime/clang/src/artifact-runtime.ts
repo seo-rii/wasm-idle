@@ -1,3 +1,4 @@
+import { compileArtifactModule } from './artifact-module.js';
 import Runtime from './incremental-runtime.js';
 import { clangWorkspaceBuildSources } from '../../core/src/clang-profile.js';
 import { createDwarfDebugDescriptor } from './dwarf.js';
@@ -118,7 +119,7 @@ export default class ArtifactRuntime extends Runtime {
 		const normalize =
 			debugMode === 'lldb' ? normalizeDwarfWorkspacePath : normalizeWorkspacePath;
 		const files = workspaceFiles.map((file) => ({ ...file, path: normalize(file.path) }));
-		const { input, obj, wasm } = resolveBuildArtifactNames(
+		const { input, wasm } = resolveBuildArtifactNames(
 			language,
 			normalize(activePath || '') || normalize(fileName || '') || undefined
 		);
@@ -135,6 +136,7 @@ export default class ArtifactRuntime extends Runtime {
 		const snapshot = [...byPath.values()].sort((a, b) =>
 			a.path < b.path ? -1 : a.path > b.path ? 1 : 0
 		);
+		this.guestFiles = snapshot;
 		const { units, cOnly } = clangWorkspaceBuildSources(snapshot, input, language, compileArgs);
 		if (debugMode === 'trace' && units.length > 1) {
 			throw new Error('Trace debug mode does not support multiple C/C++ translation units');
@@ -199,7 +201,11 @@ export default class ArtifactRuntime extends Runtime {
 				);
 			}
 		}
+		this.memfs.addDirectory(buildRoot);
+		this.memfs.addDirectory(`${buildRoot}/objects`);
+		const output = `${buildRoot}/${wasm}`;
 		if (units.length === 1) {
+			const obj = `${buildRoot}/objects/0000.o`;
 			await this.compile({
 				...common,
 				input,
@@ -211,10 +217,9 @@ export default class ArtifactRuntime extends Runtime {
 			objects.push(obj);
 		} else {
 			this.addWorkspaceFiles(snapshot);
-			this.memfs.addDirectory(buildRoot);
-			this.memfs.addDirectory(`${buildRoot}/objects`);
 			// Single-file edit-on-every-run workloads pay no extra preprocessing pass.
 			// PCH, debugging, transformations and unknown arguments retain the base path.
+			const previous = this.objectCacheEnabled;
 			try {
 				for (const [index, unit] of units.entries()) {
 					// The pinned browser corpus showed a preprocessing penalty for tiny C units.
@@ -235,19 +240,19 @@ export default class ArtifactRuntime extends Runtime {
 					objects.push(object);
 				}
 			} finally {
-				this.objectCacheEnabled = false;
+				this.objectCacheEnabled = previous;
 			}
 		}
 		// Clear the previous output so close-time/link failures cannot expose stale bytes.
-		this.memfs.addFile(wasm, new Uint8Array(0));
+		this.memfs.addFile(output, new Uint8Array(0));
 		const previousLimit = this.memoryLimit;
 		this.memoryLimit = memoryLimit;
 		try {
-			await this.link(objects, wasm, debugMode, cOnly ? 'C' : 'CPP');
+			await this.link(objects, output, debugMode, cOnly ? 'C' : 'CPP');
 		} finally {
 			this.memoryLimit = previousLimit;
 		}
-		const bytes = Uint8Array.from(this.memfs.getFileContents(wasm));
+		const bytes = Uint8Array.from(this.memfs.getFileContents(output));
 		if (!bytes.length) throw new Error(`Linker produced an empty artifact: ${wasm}`);
 		this.lastArtifactPath = wasm;
 		this.lastBuildKey = key;
@@ -263,7 +268,7 @@ export default class ArtifactRuntime extends Runtime {
 			if (!linked.module) {
 				linked.module = await this.hostLogAsync(
 					`Compiling ${this.lastArtifactPath}`,
-					WebAssembly.compile(linked.bytes)
+					compileArtifactModule(linked.bytes)
 				);
 			}
 			this.wasm = linked.module;
@@ -283,7 +288,7 @@ export default class ArtifactRuntime extends Runtime {
 		const linked = await this.buildBytes(code, options);
 		const debugMode = resolveDebugMode(options);
 		let wasm: WebAssembly.Module | undefined;
-		if (debugMode !== 'lldb') {
+		if (debugMode !== 'lldb' && !options.bytesOnly) {
 			// BrowserClangRuntime is public. Preserve dispatch for custom compileLink overrides.
 			wasm =
 				this.compileLink === ArtifactRuntime.prototype.compileLink

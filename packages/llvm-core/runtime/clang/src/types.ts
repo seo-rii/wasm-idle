@@ -201,6 +201,8 @@ export interface BrowserClangBitcodeCompileOptions {
 }
 
 export interface BrowserClangRuntimeRunOptions {
+	/** For compileArtifact consumers that instantiate the returned bytes in a separate worker. */
+	bytesOnly?: boolean;
 	/** Check cumulative UTF-8 bytes before temporarily retaining PCH diagnostics. */
 	onBufferedOutput?: (byteLength: number) => void;
 	maxWasmMemoryBytes?: number;

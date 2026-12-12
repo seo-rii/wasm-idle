@@ -1,4 +1,10 @@
-import { WorkspaceValidationError } from '@wasm-idle/core';
+import {
+	createWasiClockPoll,
+	wasiStringImports,
+	OutputLimitError,
+	WorkspaceValidationError,
+	RuntimeConfigurationError
+} from '@wasm-idle/core';
 import {
 	Directory,
 	Fd,
@@ -10,10 +16,10 @@ import {
 	wasi
 } from '@bjorn3/browser_wasi_shim';
 
-import { getJspi, suspendingWasiImports } from './jspi.js';
+import { getJspi, importsClockPoll, suspendingWasiImports } from './jspi.js';
 import { BufferedExecutionInput, type ReadExecutionInput } from './execution-input.js';
 import type { BrowserClangArtifact } from './types.js';
-import { RuntimeConfigurationError } from '@wasm-idle/core';
+import { matchingArtifactBytes } from './artifact-module.js';
 import { assertWasmMemoryLimit, resolveWasmMemoryLimit } from './memory-limit.js';
 
 export interface BrowserExecutionResult {
@@ -23,6 +29,12 @@ export interface BrowserExecutionResult {
 }
 
 export interface BrowserExecutionOptions {
+	/** Pass false to forward stdout/stderr exclusively through callbacks. */
+	captureOutput?: boolean;
+	/** Combined raw stdout/stderr bytes, checked before decoding and buffering. */
+	maxOutputBytes?: number;
+	/** Cancels clock waits on engines with JSPI. */
+	signal?: AbortSignal;
 	/** Native maximum for the guest program's linear memory. Unsupported modules are rejected. */
 	maxWasmMemoryBytes?: number;
 	args?: string[];
@@ -84,7 +96,11 @@ export class CaptureFd extends Fd {
 	private readonly chunks: string[] = [];
 	private readonly output: ((chunk: string) => void) | undefined;
 
-	constructor(output?: (chunk: string) => void) {
+	constructor(
+		output?: (chunk: string) => void,
+		private readonly capture = true,
+		private readonly reserve?: (bytes: number) => void
+	) {
 		super();
 		this.output = output;
 	}
@@ -106,8 +122,9 @@ export class CaptureFd extends Fd {
 	}
 
 	fd_write(data: Uint8Array) {
+		this.reserve?.(data.byteLength);
 		const chunk = this.decoder.decode(data, { stream: true });
-		this.chunks.push(chunk);
+		if (this.capture && chunk) this.chunks.push(chunk);
 		this.output?.(chunk);
 		return {
 			ret: wasi.ERRNO_SUCCESS,
@@ -118,7 +135,7 @@ export class CaptureFd extends Fd {
 	getText() {
 		const trailing = this.decoder.decode();
 		if (trailing) {
-			this.chunks.push(trailing);
+			if (this.capture) this.chunks.push(trailing);
 			this.output?.(trailing);
 		}
 		return this.chunks.join('');
@@ -238,8 +255,19 @@ export function createBrowserWasiHost(options: BrowserExecutionOptions = {}): Br
 		directory.contents.set(segments.at(-1)!, new File(toStandaloneBytes(file.contents)));
 	}
 	const stdin = new BufferedExecutionInput(options.stdin);
-	const stdout = new CaptureFd(options.stdout);
-	const stderr = new CaptureFd(options.stderr);
+	const limit = options.maxOutputBytes;
+	if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) {
+		throw new RuntimeConfigurationError('Invalid Clang output byte limit');
+	}
+	let actual = 0;
+	const reserve = (bytes: number) => {
+		actual += bytes;
+		if (limit !== undefined && actual > limit) {
+			throw new OutputLimitError(`Program output exceeded ${limit} bytes`, { limit, actual });
+		}
+	};
+	const stdout = new CaptureFd(options.stdout, options.captureOutput, reserve);
+	const stderr = new CaptureFd(options.stderr, options.captureOutput, reserve);
 	const env = new Map<string, string>([['PWD', '/']]);
 	for (const [key, value] of Object.entries(options.env || {})) {
 		env.set(key, value);
@@ -268,29 +296,22 @@ export async function executeBrowserClangArtifact(
 		programName: options.programName || artifact.fileName
 	});
 	const wasiInstance = new WASI(host.args, host.envEntries, host.fds, { debug: false });
-	// Preview 1 allocates argv in encoded bytes, including each trailing NUL.
-	const encoder = new TextEncoder();
-	wasiInstance.wasiImport.args_sizes_get = (argc: number, size: number) => {
-		const view = new DataView(wasiInstance.inst.exports.memory.buffer);
-		view.setUint32(argc, host.args.length, true);
-		view.setUint32(
-			size,
-			host.args.reduce((sum, arg) => sum + encoder.encode(arg).length + 1, 0),
-			true
-		);
-		return wasi.ERRNO_SUCCESS;
-	};
-	const bytes =
-		artifact.bytes instanceof Uint8Array
-			? new Uint8Array(artifact.bytes)
-			: new Uint8Array(artifact.bytes);
+	Object.assign(
+		wasiInstance.wasiImport,
+		wasiStringImports(() => wasiInstance.inst.exports.memory.buffer, host.args, host.envEntries)
+	);
 	const memoryLimit = resolveWasmMemoryLimit(options.maxWasmMemoryBytes);
-	if (memoryLimit !== undefined) assertWasmMemoryLimit(bytes, memoryLimit);
-	// A caller-provided Module may not match the bytes whose memory declaration was checked.
-	const module =
-		memoryLimit === undefined && artifact.wasm
-			? artifact.wasm
-			: await WebAssembly.compile(bytes);
+	let module = artifact.wasm;
+	if (memoryLimit !== undefined || !module) {
+		// Validate and compile the same private bytes, even if callers replace the
+		// advertised module or mutate the public view of its bytecode.
+		const source = artifact.bytes;
+		const bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
+		const original = module && matchingArtifactBytes(module, bytes);
+		const snapshot = original ?? Uint8Array.from(bytes);
+		if (memoryLimit !== undefined) assertWasmMemoryLimit(snapshot, memoryLimit);
+		if (!module || !original) module = await WebAssembly.compile(snapshot);
+	}
 	if (
 		memoryLimit !== undefined &&
 		WebAssembly.Module.imports(module).some((item) => item.kind === 'memory')
@@ -302,11 +323,24 @@ export async function executeBrowserClangArtifact(
 		typeof options.extraImports === 'function'
 			? await options.extraImports({ host, module, instance: instanceRef })
 			: options.extraImports || {};
-	const stdin = host.fds[0] as StdinFd;
-	const jspi = stdin instanceof StdinFd && options.stdin ? getJspi() : undefined;
-	const imports = jspi
-		? suspendingWasiImports(jspi, wasiInstance, stdin, stdin.source)
-		: wasiInstance.wasiImport;
+	const stdin = host.fds[0];
+	const clock = importsClockPoll(module);
+	const liveInput = stdin instanceof StdinFd && options.stdin ? stdin : undefined;
+	const jspi = clock || liveInput ? getJspi() : undefined;
+	// A clock-only guest may install its own fd 0 through extraImports.
+	const imports: WebAssembly.ModuleImports =
+		jspi && liveInput
+			? suspendingWasiImports(jspi, wasiInstance, liveInput, liveInput.source)
+			: { ...wasiInstance.wasiImport };
+	if (jspi && clock) {
+		imports.poll_oneoff = new jspi.Suspending(
+			createWasiClockPoll(
+				() => wasiInstance.inst.exports.memory.buffer,
+				wasiInstance.wasiImport.poll_oneoff,
+				options.signal
+			)
+		);
+	}
 	const instance = await WebAssembly.instantiate(module, {
 		...extraImports,
 		wasi_unstable: imports,

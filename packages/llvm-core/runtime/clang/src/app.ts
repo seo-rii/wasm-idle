@@ -1,3 +1,4 @@
+import { createWasiClockPoll, wasiStringImports } from '@wasm-idle/core';
 import type {
 	DebugCommand,
 	DebugFrame,
@@ -15,7 +16,7 @@ import {
 	parseStoredDebugValue,
 	type DebugExpressionValue
 } from './debug/expression.js';
-import { getJspi } from './jspi.js';
+import { getJspi, importsClockPoll } from './jspi.js';
 import { BufferedExecutionInput, type ReadExecutionInput } from './execution-input.js';
 import { flushQueuedStdin, readBufferedStdin } from './stdin-buffer.js';
 
@@ -81,6 +82,7 @@ interface DebugSession {
 }
 
 interface AppInstantiationOptions {
+	signal?: AbortSignal;
 	stdinAsync?: ReadExecutionInput;
 	suspendDebug?: boolean;
 	extraImports?: WebAssembly.Imports;
@@ -196,8 +198,13 @@ export default class App {
 				return result;
 			};
 		}
+		const jspi = getJspi();
+		if (jspi && importsClockPoll(module)) {
+			this.jspi = jspi;
+			wasi.poll_oneoff = new jspi.Suspending(createWasiClockPoll(() => this.exports.memory.buffer, undefined, options.signal));
+		}
 		if (options.stdinAsync || options.suspendDebug) {
-			this.jspi = getJspi();
+			this.jspi = jspi;
 			if (!this.jspi)
 				throw new Error('Asynchronous Clang execution requires WebAssembly JSPI.');
 			if (options.stdinAsync) {
@@ -420,7 +427,7 @@ export default class App {
 		openedFd: number
 	) {
 		this.mem.check();
-		const path = this.mem.readStr(pathPtr, pathLen);
+		const path = this.mem.readStrR(pathPtr, pathLen);
 		const rights = this.toNumber(fsRightsBase);
 		const writesFile =
 			(rights & WASI_RIGHT_FD_WRITE) !== 0 || (oflags & (WASI_O_CREAT | WASI_O_TRUNC)) !== 0;
@@ -513,7 +520,7 @@ export default class App {
 		statPtr: number
 	) {
 		this.mem.check();
-		const path = this.mem.readStr(pathPtr, pathLen);
+		const path = this.mem.readStrR(pathPtr, pathLen);
 		if (!this.shouldUseJsReadForPath(path)) {
 			return this.memfs.exports.path_filestat_get(dirfd, flags, pathPtr, pathLen, statPtr);
 		}
@@ -688,14 +695,14 @@ export default class App {
 		this.writeU32(bytesUsed, 0);
 		if (this.isTraceEnabled?.() !== false)
 			this.trace(
-				`path_readlink(path=${JSON.stringify(this.mem.readStr(pathPointer, pathLength))})`
+				`path_readlink(path=${JSON.stringify(this.mem.readStrR(pathPointer, pathLength))})`
 			);
 		return ENOENT;
 	}
 
 	path_unlink_file(_fd: number, pathPointer: number, pathLength: number) {
 		this.mem.check();
-		const path = this.mem.readStr(pathPointer, pathLength);
+		const path = this.mem.readStrR(pathPointer, pathLength);
 		if (this.isTraceEnabled?.() !== false)
 			this.trace(`path_unlink_file(path=${JSON.stringify(path)})`);
 		return this.memfs.removeFile(path) ? ESUCCESS : ENOENT;
@@ -1373,7 +1380,7 @@ export default class App {
 		const session = this.debugSession;
 		if (!session || (!session.buffer && !session.commands)) return ESUCCESS;
 		this.mem?.check?.();
-		const text = this.mem?.readStr ? this.mem.readStr(ptr, len) : '?';
+		const text = this.mem?.readStrR ? this.mem.readStrR(ptr, len) : '?';
 		if (functionId === 0) {
 			session.globalValues.set(slot, text);
 			return ESUCCESS;
@@ -1434,58 +1441,34 @@ export default class App {
 		return this.pauseDebugSession(session, functionId, line, reason);
 	}
 
-	environ_sizes_get(environ_count_out: number, environ_buf_size_out: number) {
-		this.mem.check();
-		let size = 0;
-		const names = Object.getOwnPropertyNames(this.environ);
-		for (const name of names) {
-			const value = this.environ[name];
-			// +2 to account for = and \0 in "name=value\0".
-			size += name.length + value.length + 2;
-		}
-		this.mem.write32(environ_count_out, names.length);
-		this.mem.write32(environ_buf_size_out, size);
-		if (this.isTraceEnabled?.() !== false)
-			this.trace(`environ_sizes_get(count=${names.length}, bytes=${size})`);
-		return ESUCCESS;
+	private strings?: ReturnType<typeof wasiStringImports>;
+
+	// The host sets environ after construction, before the guest starts.
+	private processStrings() {
+		return this.strings ??= wasiStringImports(
+			() => {
+				this.mem.check();
+				return this.mem.buffer;
+			},
+			this.argv || [],
+			Object.entries(this.environ || {}).map(([name, value]) => name + '=' + value)
+		);
 	}
 
-	environ_get(environ_ptrs: number, environ_buf: number) {
-		this.mem.check();
-		const names = Object.getOwnPropertyNames(this.environ);
-		if (this.isTraceEnabled?.() !== false)
-			this.trace(`environ_get(entries=${JSON.stringify(names)})`);
-		for (const name of names) {
-			this.mem.write32(environ_ptrs, environ_buf);
-			environ_ptrs += 4;
-			environ_buf += this.mem.writeStr(environ_buf, `${name}=${this.environ[name]}`);
-		}
-		return ESUCCESS;
+	environ_sizes_get(count: number, size: number) {
+		return this.processStrings().environ_sizes_get(count, size);
 	}
 
-	args_sizes_get(argc_out: number, argv_buf_size_out: number) {
-		this.mem.check();
-		let size = 0;
-		for (let arg of this.argv) {
-			size += arg.length + 1; // "arg\0".
-		}
-		this.mem.write32(argc_out, this.argv.length);
-		this.mem.write32(argv_buf_size_out, size);
-		if (this.isTraceEnabled?.() !== false)
-			this.trace(`args_sizes_get(count=${this.argv.length}, bytes=${size})`);
-		return ESUCCESS;
+	environ_get(pointers: number, buffer: number) {
+		return this.processStrings().environ_get(pointers, buffer);
 	}
 
-	args_get(argv_ptrs: number, argv_buf: number) {
-		this.mem.check();
-		if (this.isTraceEnabled?.() !== false)
-			this.trace(`args_get(argv=${JSON.stringify(this.argv)})`);
-		for (let arg of this.argv) {
-			this.mem.write32(argv_ptrs, argv_buf);
-			argv_ptrs += 4;
-			argv_buf += this.mem.writeStr(argv_buf, arg);
-		}
-		return ESUCCESS;
+	args_sizes_get(count: number, size: number) {
+		return this.processStrings().args_sizes_get(count, size);
+	}
+
+	args_get(pointers: number, buffer: number) {
+		return this.processStrings().args_get(pointers, buffer);
 	}
 
 	random_get(buf: number, buf_len: number) {
@@ -1549,11 +1532,11 @@ export default class App {
 	) {
 		this.mem.check();
 		const source = this.mem
-			.readStr(oldPath, oldPathLen)
+			.readStrR(oldPath, oldPathLen)
 			.replace(/^\/+/, '')
 			.replace(/^\.\//, '');
 		const target = this.mem
-			.readStr(newPath, newPathLen)
+			.readStrR(newPath, newPathLen)
 			.replace(/^\/+/, '')
 			.replace(/^\.\//, '');
 		if (this.isTraceEnabled?.() !== false)
@@ -1574,11 +1557,11 @@ export default class App {
 	) {
 		this.mem.check();
 		const source = this.mem
-			.readStr(oldPath, oldPathLen)
+			.readStrR(oldPath, oldPathLen)
 			.replace(/^\/+/, '')
 			.replace(/^\.\//, '');
 		const target = this.mem
-			.readStr(newPath, newPathLen)
+			.readStrR(newPath, newPathLen)
 			.replace(/^\/+/, '')
 			.replace(/^\.\//, '');
 		if (this.isTraceEnabled?.() !== false)

@@ -49,6 +49,35 @@ beforeAll(async () => {
 });
 
 describe.skipIf(!supportsJspi())('JSPI WASI execution', () => {
+	it('suspends on a single clock without stdin and cancels an outstanding wait', async () => {
+		const assembler = await wabt();
+		const wat = assembler.parseWat(
+			'sleep.wat',
+			`(module
+			(import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
+			(memory (export "memory") 1)
+			(func (export "_start")
+				(i64.store (i32.const 24) (i64.const 3000000000))
+				(if (call $poll (i32.const 0) (i32.const 48) (i32.const 1) (i32.const 80)) (then unreachable))))`
+		);
+		try {
+			const abort = new AbortController();
+			const operation = executeBrowserClangArtifact(
+				{ ...artifact, bytes: wat.toBinary({}).buffer },
+				{
+					signal: abort.signal,
+					extraImports: () => {
+						setTimeout(() => abort.abort(new Error('clock cancelled')), 1);
+						return {};
+					}
+				}
+			);
+			await expect(operation).rejects.toThrow('clock cancelled');
+		} finally {
+			wat.destroy();
+		}
+	});
+
 	it('resumes the actual guest after async input, preserving memory growth, short reads, EOF and exit status', async () => {
 		let guest!: BrowserExecutionImportContext['instance'];
 		let signalRead!: () => void;

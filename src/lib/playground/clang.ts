@@ -35,6 +35,7 @@ import {
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin,
+	prepareStdinBuffer,
 	waitForBufferedSequenceChange
 } from '$lib/playground/stdinBuffer';
 import {
@@ -119,6 +120,8 @@ class Clang implements Sandbox {
 	private loadedRuntime?: {
 		assetConfig: ReturnType<typeof resolveRuntimeAssetConfig>;
 		maxAssetBytes: number;
+		maxWasmMemoryBytes: number;
+		maxOutputBytes: number;
 		languageSysrootProfiles: boolean;
 		verifiedStreaming: boolean;
 	};
@@ -194,6 +197,8 @@ class Clang implements Sandbox {
 			this.loadedRuntime = {
 				assetConfig,
 				maxAssetBytes: limits.maxAssetBytes,
+				maxWasmMemoryBytes: limits.maxWasmMemoryBytes,
+				maxOutputBytes: limits.maxOutputBytes,
 				languageSysrootProfiles,
 				verifiedStreaming: bundledAssets
 			};
@@ -541,6 +546,7 @@ class Clang implements Sandbox {
 					: undefined;
 			if (precompiledHeader)
 				this.precompiledHeaderSent = { worker: this.worker, header: precompiledHeader };
+			const limits = resolveExecutionLimits(options.limits);
 			if (this.messageIo) this.messageRunId = _uid;
 			this.worker?.postMessage({
 				runId: this.messageRunId,
@@ -548,10 +554,18 @@ class Clang implements Sandbox {
 				...(precompiledHeader ? { precompiledHeader } : {}),
 				code,
 				prepare,
+				maxWasmMemoryBytes: Math.min(
+					this.loadedRuntime?.maxWasmMemoryBytes ?? Infinity,
+					limits.maxWasmMemoryBytes
+				),
+				maxOutputBytes: Math.min(
+					this.loadedRuntime?.maxOutputBytes ?? Infinity,
+					limits.maxOutputBytes
+				),
 				...(this.messageIo
 					? {}
 					: {
-							buffer: this.buffer,
+							buffer: prepareStdinBuffer(this.buffer),
 							debugBuffer: this.debugBuffer,
 							watchBuffer: this.watchBuffer,
 							watchResultBuffer: this.watchResultBuffer,

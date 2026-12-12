@@ -8,7 +8,8 @@ import { normalizeWorkspacePath } from './workspace.js';
 import {
 	IncrementalCompilationCache,
 	incrementalArgumentsEligible,
-	type IncrementalCompilationOptions
+	type IncrementalCompilationOptions,
+	type TranslationUnitStore
 } from './incremental-compilation.js';
 
 export interface ExperimentalIncrementalClangRuntimeOptions extends BrowserClangRuntimeOptions {
@@ -21,9 +22,10 @@ export interface ExperimentalIncrementalClangRuntimeOptions extends BrowserClang
  * The compiler, linker, asset-integrity, existing PCH and debugging implementations
  * remain the real inherited implementations. Only eligible object invocations are intercepted.
  */
-export default class ExperimentalIncrementalClangRuntime extends Runtime {
+export default class IncrementalRuntime extends Runtime {
 	/** Artifact orchestration enables this only for supported multi-file builds. */
 	protected objectCacheEnabled = true;
+	protected translationUnitStore?: TranslationUnitStore;
 	private readonly objects: IncrementalCompilationCache;
 	private readonly cacheSignal?: AbortSignal;
 	private readonly compilerIds = new WeakMap<WebAssembly.Module, string>();
@@ -114,6 +116,7 @@ export default class ExperimentalIncrementalClangRuntime extends Runtime {
 		return this.objects.compile(
 			{
 				signal: this.cacheSignal,
+				store: this.translationUnitStore,
 				read: (path) => this.memfs.getFileContents(path.replace(/^\/+/, '')),
 				write: (path, bytes) => {
 					this.addWorkspaceDirectories(path);
