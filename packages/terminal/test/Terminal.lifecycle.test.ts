@@ -123,7 +123,7 @@ describe('Terminal optional renderer readiness', () => {
 			flushSync();
 			const terminal = await ready.promise;
 			await expect(terminal.clear()).rejects.toBe(failed);
-			await expect(terminal.stop()).rejects.toBe(failed);
+			await expect(terminal.stop!()).rejects.toBe(failed);
 		} finally {
 			error.mockRestore();
 		}
