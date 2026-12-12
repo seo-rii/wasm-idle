@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { createContainer } from '../../dist/container.js';
 import { createLiveClangAdapter } from '../../dist/adapters/clang-live/index.js';
 import { workerFactory as nodeWorker } from './node-worker.mjs';
@@ -79,8 +80,8 @@ test('the built-in matching Worker enables module reuse by default', { timeout: 
     for (const frame of frames) {
       assert.equal(Object.hasOwn(frame.command, 'bytes'), false);
       assert.ok(frame.configuration.services);
-      assert.ok(frame.ioPort instanceof MessagePort);
-      assert.equal(frame.buffer, undefined);
+      assert.equal(frame.ioPort instanceof MessagePort, supportsJspi());
+      assert.equal(frame.buffer instanceof SharedArrayBuffer, !supportsJspi());
       assert.equal(frame.ioUrl, undefined);
     }
   } finally {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { createContainer } from '../../dist/container.js';
 import { createLiveWasiAdapter } from '../../dist/adapters/wasi-live/index.js';
 import { createWasiAdapter } from '../../dist/adapters/wasi/index.js';
@@ -15,16 +16,23 @@ const make = (options = {}, adapterOptions = {}) => createContainer({
 const encode = (value) => new TextEncoder().encode(value), decode = (value) => new TextDecoder().decode(value);
 async function drain(stream) { return new Uint8Array(await new Response(stream).arrayBuffer()); }
 
-test('JSPI on an isolated owner transfers a port and keeps the full live worker lifecycle', { timeout: 30000 }, async () => {
-  let direct = 0;
+test('live workers prefer JSPI and keep the shared fallback for engines without it', { timeout: 30000 }, async () => {
+  let prepared = 0;
   const c = make({}, { jspi: true, pipeBytes: 37, workerFactory: () => {
     const worker = liveWorker(), post = worker.postMessage;
     worker.postMessage = (data, transfer) => {
       if (data.type === 'prepare') {
-        assert.ok(data.ioPort instanceof MessagePort);
-        assert.deepEqual(transfer, [data.ioPort]);
-        assert.equal('ioUrl' in data || 'buffer' in data, false);
-        direct++;
+        assert.equal(data.ioUrl, undefined);
+        if (supportsJspi()) {
+          assert.ok(data.ioPort instanceof MessagePort);
+          assert.deepEqual(transfer, [data.ioPort]);
+          assert.equal(data.buffer, undefined);
+        } else {
+          assert.ok(data.buffer instanceof SharedArrayBuffer);
+          assert.deepEqual(transfer, []);
+          assert.equal(data.ioPort, undefined);
+        }
+        prepared++;
       }
       post(data, transfer);
     };
@@ -38,7 +46,7 @@ test('JSPI on an isolated owner transfers a port and keeps the full live worker 
     assert.equal((await first.exited).reason, 'terminated');
     const input = Uint8Array.from({ length: 401 }, (_, i) => i & 255);
     assert.deepEqual((await c.run('tool', [], { stdin: input })).stdout, input);
-    assert.equal(direct, 3);
+    assert.equal(prepared, 3);
     assert.equal((await c.inspect()).processes.length, 0);
   } finally { await c.dispose(); }
 });

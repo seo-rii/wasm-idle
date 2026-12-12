@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { createContainer } from '../../dist/container.js';
 import { createWasiAdapter } from '../../dist/adapters/wasi/index.js';
 import { createLiveWasiAdapter } from '../../dist/adapters/wasi-live/index.js';
@@ -12,7 +13,7 @@ const encode = value => new TextEncoder().encode(value);
 for (const [profile, makeAdapter] of [
   ['snapshot', () => createWasiAdapter({ workerFactory })],
   ['live', () => createLiveWasiAdapter({ workerFactory: () => workerFactory('../../dist/adapters/wasi-live/worker.js') })],
-  ['JSPI', () => createLiveWasiAdapter({ jspi: true, workerFactory: () => workerFactory('../../dist/adapters/wasi-live/worker.js') })]
+  [supportsJspi() ? 'JSPI' : 'JSPI requested with shared fallback', () => createLiveWasiAdapter({ jspi: true, workerFactory: () => workerFactory('../../dist/adapters/wasi-live/worker.js') })]
 ]) {
   for (const [mode, syscall] of ['fd_write', 'fd_pwrite'].entries()) {
     test(`${profile}: ${syscall} reports accepted iovecs before quota failure and preserves retry offsets`, { timeout: 10000 }, async () => {
