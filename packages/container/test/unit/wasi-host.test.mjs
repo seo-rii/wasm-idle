@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
 import { MemoryFileSystem, FsError } from '../../dist/fs/index.js';
 import { createWasiHost } from '../../dist/adapters/wasi/host.js';
 
@@ -257,4 +258,27 @@ test('the WASI realtime clock preserves host milliseconds exactly', t => {
     assert.equal(w.clock_time_get(0, 1n, 0), 0);
     assert.equal(new DataView(memory.buffer).getBigUint64(0, true), 1700000000001000000n);
   });
+});
+
+test('interactive WASI accepts buffered input, suspends for a delayed chunk and reads files synchronously', {
+  skip: typeof WebAssembly.Suspending !== 'function'
+}, async () => {
+  const module = await WebAssembly.compile(await readFile(new URL('../fixtures/live.wasm', import.meta.url)));
+  const fs = new MemoryFileSystem();
+  fs.writeFile('/workspace/visible', Uint8Array.of(42));
+  for (const mode of ['copy', 'read']) {
+    const host = createWasiHost({ fs, args: ['tool', mode], env: {}, cwd: '/workspace', stdin: new Uint8Array(), maxOutputBytes: 128 });
+    try {
+      let reads = 0;
+      const result = await host.runInteractive(module, () => {
+        reads++;
+        if (reads === 1) return Uint8Array.of(1);
+        if (reads === 2) return new Promise(resolve => setImmediate(() => resolve(Uint8Array.of(255))));
+        return new Uint8Array();
+      });
+      assert.equal(result.code, 0);
+      assert.equal(reads, mode === 'copy' ? 3 : 0);
+      assert.deepEqual(result.stdout, mode === 'copy' ? Uint8Array.of(1, 255) : Uint8Array.of(42));
+    } finally { host.dispose(); }
+  }
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { MemoryFileSystem, FsError } from '../../dist/fs/index.js';
 import { createRpcBuffer, createRpcClient, createRpcRevisionPublisher, createRpcServer, Operation, RPC_BYTES } from '../../dist/transport/rpc.js';
 import { createLiveIo, createRemoteFileSystem } from '../../dist/adapters/wasi-live/io.js';
-import { createMessageRpcServer } from '../../dist/transport/message-rpc.js';
+import { createMessageRpcServer, decodeRpcFrame } from '../../dist/transport/message-rpc.js';
 const limits = { maxInputBytes: 1024, maxOutputBytes: 1024 };
 function request(buffer, generation, id, op, args = [], payload = new Uint8Array()) {
   const header = new Int32Array(buffer, 0, 16), encoded = new TextEncoder().encode(JSON.stringify(args));
@@ -45,6 +45,26 @@ test('message RPC enforces the worker generation, byte limit, sequence and lifet
   resume({});
   await second;
   assert.equal(replies.length, 1);
+});
+
+test('binary message RPC preserves a full payload and validates generation, id and packet bounds', async () => {
+  const payload = Uint8Array.from({ length: RPC_BYTES }, (_, i) => i & 255);
+  const generation = 2 ** 32 + 17;
+  const notice = { type: 'io', version: 1, generation, id: 1, operation: Operation.Read, args: [4, RPC_BYTES], bytes: new Uint8Array(), binary: true };
+  let frame, legacy;
+  const server = createMessageRpcServer(generation, 5000,
+    async () => ({ value: '한글', bytes: payload }), assert.fail,
+    (buffer, fallback) => { frame = buffer; legacy = fallback; });
+  await server.accept(notice);
+  assert.ok(frame.byteLength < RPC_BYTES + 128);
+  assert.deepEqual(decodeRpcFrame(frame, generation, 1), { value: '한글', bytes: payload });
+  assert.deepEqual(JSON.parse(legacy()), { id: 1, value: '한글', bytes: Array.from(payload) });
+  assert.throws(() => decodeRpcFrame(frame, 17, 1));
+  assert.throws(() => decodeRpcFrame(frame, generation, 2));
+  assert.throws(() => decodeRpcFrame(frame.slice(0, -1), generation, 1));
+  assert.throws(() => decodeRpcFrame(frame.slice(0, 3), generation, 1));
+  new DataView(frame).setUint32(0, RPC_BYTES + 129, true);
+  assert.throws(() => decodeRpcFrame(frame, generation, 1));
 });
 
 test('message RPC preserves filesystem error codes and limits blocked calls', async () => {

@@ -715,8 +715,12 @@ async function readWorkerChannel(url) {
 				}
 			}, 15000);
 			port1.onmessage = ({ data }) => resolve(data);
-			client.postMessage({ type: 'wasm-idle:read-sync-io', url: url.href, poll }, [port2]);
+			client.postMessage({ type: 'wasm-idle:read-sync-io', url: url.href, poll, binary: true }, [port2]);
 		});
+		if (reply.status === 200 && reply.value instanceof ArrayBuffer)
+			return new Response(reply.value, {
+				headers: { ...headers, 'Content-Type': 'application/octet-stream' }
+			});
 		return new Response(reply.status === 200 ? JSON.stringify(reply.value) : null, {
 			status: reply.status,
 			headers

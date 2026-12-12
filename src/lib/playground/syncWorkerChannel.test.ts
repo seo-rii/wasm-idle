@@ -6,7 +6,8 @@ import {
 	closeSyncChannel,
 	resetSyncChannel,
 	syncChannelUrl,
-	writeSyncChannel
+	writeSyncChannel,
+	writeSyncChannelFrame
 } from './syncWorkerChannel';
 
 it('keeps queued input and EOF with their run when a container reuses its buffer', async () => {
@@ -65,5 +66,39 @@ it('uses the service-worker-unavailable path in an origin-sandboxed frame', () =
 		expect(getServiceWorkerContainer()).toBeUndefined();
 	} finally {
 		vi.unstubAllGlobals();
+	}
+});
+
+it('negotiates transferred frames per read, including a controller change with queued replies', async () => {
+	const { port1, port2 } = new MessageChannel();
+	acceptSyncWorkerRelay({ port: port1, endpoint: 'https://playground.test/io?owner=2' });
+	const buffer = new ArrayBuffer(256);
+	resetSyncChannel(buffer);
+	const url = syncChannelUrl(buffer)!;
+	const read = (binary: boolean) => {
+		const reply = new MessageChannel();
+		const result = new Promise((resolve) => {
+			reply.port1.onmessage = ({ data }) => {
+				reply.port1.close();
+				resolve(data);
+			};
+		});
+		port2.postMessage({ type: 'wasm-idle:read-sync-io', url, binary }, [reply.port2]);
+		return result;
+	};
+	try {
+		const first = Uint8Array.of(1, 255).buffer;
+		const legacy = vi.fn(() => 'legacy');
+		writeSyncChannelFrame(url, first, legacy);
+		expect(await read(true)).toEqual({ status: 200, value: Uint8Array.of(1, 255).buffer });
+		expect(first.byteLength).toBe(0);
+		expect(legacy).not.toHaveBeenCalled();
+		writeSyncChannelFrame(url, Uint8Array.of(2).buffer, legacy);
+		expect(await read(false)).toEqual({ status: 200, value: 'legacy' });
+		expect(legacy).toHaveBeenCalledOnce();
+	} finally {
+		closeSyncChannel(buffer);
+		port1.close();
+		port2.close();
 	}
 });

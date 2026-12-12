@@ -42,6 +42,9 @@ async function openMessageChannel(signal: AbortSignal) {
   return {
     ioUrl,
     write: (text: string) => broker.writeSyncChannel(ioUrl, text),
+    writeFrame: typeof broker.writeSyncChannelFrame === 'function'
+      ? (buffer: ArrayBuffer, legacy: () => string) => broker.writeSyncChannelFrame(ioUrl, buffer, legacy)
+      : undefined,
     close: () => broker.closeSyncChannel(ioUrl)
   };
 }
@@ -101,7 +104,7 @@ export function createLiveWorkerAdapter(options: LiveWorkerAdapterOptions): Live
           catch (error) { if (!(error instanceof FsError)) throw error; }
         } else {
           // Without a shared revision counter, each lookup observes the live owner filesystem.
-          server = createMessageRpcServer(request.generation, maxBlockedIoMs, dispatch, transport.write);
+          server = createMessageRpcServer(request.generation, maxBlockedIoMs, dispatch, transport.write, transport.writeFrame);
         }
         worker = workerFactory();
         worker.onmessage = ({ data }) => {
