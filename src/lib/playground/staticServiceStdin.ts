@@ -5,7 +5,7 @@ const encoder = new TextEncoder();
 
 /** The worker pulls one UTF-8 chunk at a time, including when input preceded the run. */
 export class StaticPullStdinHost {
-	private queue: { text: string; bytes: number }[] = [];
+	private queue: ({ text: string; bytes: number } | undefined)[] = [];
 	private queuedBytes = 0;
 	private head = 0;
 	private preloaded = '';
@@ -78,7 +78,8 @@ export class StaticPullStdinHost {
 			return;
 		}
 		const chunk = this.queue[this.head];
-		if (chunk && ++this.head >= 256 && this.head * 2 >= this.queue.length) {
+		if (chunk) this.queue[this.head++] = undefined;
+		if (this.head >= 256 && this.head * 2 >= this.queue.length) {
 			this.queue = this.queue.slice(this.head);
 			this.head = 0;
 		}

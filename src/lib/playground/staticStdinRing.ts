@@ -45,7 +45,7 @@ export class StaticStdinRingHost {
 	private readonly control: Int32Array;
 	private readonly data: Uint8Array;
 	private readonly counterRange: number;
-	private readonly pending: Uint8Array[] = [];
+	private readonly pending: (Uint8Array | undefined)[] = [];
 	private pendingBytes = 0;
 	private head = 0;
 	private preloaded = '';
@@ -192,7 +192,7 @@ export class StaticStdinRingHost {
 				this.pendingBytes = written;
 			}
 			if (!this.pendingBytes) break;
-			const chunk = this.pending[this.head];
+			const chunk = this.pending[this.head]!;
 			const remaining = chunk.byteLength - this.pendingOffset;
 			const count = Math.min(available, remaining);
 			const start = write % this.data.byteLength;
@@ -211,7 +211,7 @@ export class StaticStdinRingHost {
 			this.pendingBytes -= count;
 			published = true;
 			if (this.pendingOffset === chunk.byteLength) {
-				this.head++;
+				this.pending[this.head++] = undefined;
 				if (
 					this.head === this.pending.length ||
 					(this.head >= 256 && this.head * 2 >= this.pending.length)

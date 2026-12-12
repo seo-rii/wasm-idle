@@ -861,6 +861,8 @@
 		},
 		async clear() {
 			await wait();
+			// Disposal may have drained pendingLineWrites while readiness yielded.
+			if (terminalDisposed) throw new Error('Terminal has been disposed');
 			lastExecutionError = undefined;
 			const generation = invalidatePreparedExecution();
 			discardPendingSandboxInput();
