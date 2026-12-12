@@ -11,7 +11,8 @@ it('returns an interactive input line without waiting for another line or EOF', 
 	const io = createPythonStdio(runtime, {
 		readInput: () => {
 			reads++;
-			if (reads !== 1) throw new Error('input requested another line before returning the first');
+			if (reads !== 1)
+				throw new Error('input requested another line before returning the first');
 			return '한글🙂\n';
 		},
 		emit: (text) => output.push(text)
@@ -23,40 +24,66 @@ it('returns an interactive input line without waiting for another line or EOF', 
 		expect(output.join('')).toBe('한글🙂\n');
 		expect(reads).toBe(1);
 	} finally {
-		try { restore(); }
-		finally { restore.destroy(); io.close(); install.destroy(); }
+		try {
+			restore();
+		} finally {
+			restore.destroy();
+			io.close();
+			install.destroy();
+		}
 	}
 }, 120_000);
 
 it('preserves native streams, explicit flushes and binary input on real Pyodide', async () => {
 	const runtime = await loadPyodide();
 	const install = runtime.runPython(PYTHON_FLUSH_HOOK_FACTORY);
-	const original = runtime.runPython('str((id(__import__("builtins").print), id(__import__("sys").stdout)))');
+	const original = runtime.runPython(
+		'str((id(__import__("builtins").print), id(__import__("sys").stdout)))'
+	);
 	try {
 		for (const input of ['', '한글🙂\n', '12345\n'.repeat(10000)]) {
 			const output: string[] = [];
 			const io = createPythonStdio(runtime, {
 				initialInput: input,
-				readInput: () => { throw new Error('unexpected interactive input'); },
-				emit: (text) => output.push(text), maxChars: 64
+				readInput: () => {
+					throw new Error('unexpected interactive input');
+				},
+				emit: (text) => output.push(text),
+				maxChars: 64
 			});
 			let restore: any;
 			try {
 				restore = install(io.flush);
 				runtime.runPython('print("prompt", end="", flush=True)');
 				expect(output.join('')).toBe('prompt');
-				runtime.runPython('import sys\nraw=sys.stdin.buffer.read()\nprint(len(raw), sum(raw), sep=":")\nsys.stdout.buffer.write(bytes([0xe9, 0x9f]))\nsys.stdout.buffer.write(bytes([0x93]))\nsys.stdout.buffer.flush()');
+				runtime.runPython(
+					'import sys\nraw=sys.stdin.buffer.read()\nprint(len(raw), sum(raw), sep=":")\nsys.stdout.buffer.write(bytes([0xe9, 0x9f]))\nsys.stdout.buffer.write(bytes([0x93]))\nsys.stdout.buffer.flush()'
+				);
 				const bytes = new TextEncoder().encode(input);
-				expect(output.join('')).toBe(`prompt${bytes.length}:${bytes.reduce((a, b) => a + b, 0)}\n韓`);
+				expect(output.join('')).toBe(
+					`prompt${bytes.length}:${bytes.reduce((a, b) => a + b, 0)}\n韓`
+				);
 				expect(output.every((text) => text.length <= 64)).toBe(true);
-				expect(runtime.runPython('str((id(__import__("builtins").print), id(__import__("sys").stdout)))')).toBe(original);
-				expect(() => runtime.runPython('raise ValueError("test failure")')).toThrow('test failure');
+				expect(
+					runtime.runPython(
+						'str((id(__import__("builtins").print), id(__import__("sys").stdout)))'
+					)
+				).toBe(original);
+				expect(() => runtime.runPython('raise ValueError("test failure")')).toThrow(
+					'test failure'
+				);
 			} finally {
-				try { restore?.(); }
-				finally { restore?.destroy(); io.close(); }
+				try {
+					restore?.();
+				} finally {
+					restore?.destroy();
+					io.close();
+				}
 			}
 		}
-	} finally { install.destroy(); }
+	} finally {
+		install.destroy();
+	}
 }, 120_000);
 
 it('recovers native stdout and stderr after a program closes them', async () => {
@@ -69,21 +96,35 @@ it('recovers native stdout and stderr after a program closes them', async () => 
 			'import sys\nprint("한글🙂")\nprint("오류", file=sys.stderr)'
 		]) {
 			const io = createPythonStdio(runtime, {
-				initialInput: '', readInput: () => null, emit: (text) => output.push(text)
+				initialInput: '',
+				readInput: () => null,
+				emit: (text) => output.push(text)
 			});
 			const restore = install(io.flush);
-			try { runtime.runPython(code); }
-			finally { try { restore(); } finally { restore.destroy(); io.close(); } }
+			try {
+				runtime.runPython(code);
+			} finally {
+				try {
+					restore();
+				} finally {
+					restore.destroy();
+					io.close();
+				}
+			}
 		}
 		expect(output.join('')).toBe('before\n한글🙂\n오류\n');
 		expect(runtime.runPython('not sys.stdout.closed and not sys.stderr.closed')).toBe(true);
-	} finally { install.destroy(); }
+	} finally {
+		install.destroy();
+	}
 }, 120_000);
 
 it('restores native output stream configuration without replacing open streams', async () => {
 	const runtime = await loadPyodide();
 	const install = runtime.runPython(PYTHON_FLUSH_HOOK_FACTORY);
-	const original = runtime.runPython('import sys\nstr([(id(s), s.encoding, s.errors, s.line_buffering, s.write_through) for s in (sys.stdout, sys.stderr)])');
+	const original = runtime.runPython(
+		'import sys\nstr([(id(s), s.encoding, s.errors, s.line_buffering, s.write_through) for s in (sys.stdout, sys.stderr)])'
+	);
 	const output: string[] = [];
 	try {
 		for (const code of [
@@ -91,15 +132,31 @@ it('restores native output stream configuration without replacing open streams',
 			'import sys\nprint("한글🙂")\nprint("오류", file=sys.stderr)'
 		]) {
 			const io = createPythonStdio(runtime, {
-				initialInput: '', readInput: () => null, emit: (text) => output.push(text)
+				initialInput: '',
+				readInput: () => null,
+				emit: (text) => output.push(text)
 			});
 			const restore = install(io.flush);
-			try { runtime.runPython(code); }
-			finally { try { restore(); } finally { restore.destroy(); io.close(); } }
-			expect(runtime.runPython('str([(id(s), s.encoding, s.errors, s.line_buffering, s.write_through) for s in (sys.stdout, sys.stderr)])')).toBe(original);
+			try {
+				runtime.runPython(code);
+			} finally {
+				try {
+					restore();
+				} finally {
+					restore.destroy();
+					io.close();
+				}
+			}
+			expect(
+				runtime.runPython(
+					'str([(id(s), s.encoding, s.errors, s.line_buffering, s.write_through) for s in (sys.stdout, sys.stderr)])'
+				)
+			).toBe(original);
 		}
 		expect(output.join('')).toBe('changed\r\n한글🙂\n오류\n');
-	} finally { install.destroy(); }
+	} finally {
+		install.destroy();
+	}
 }, 120_000);
 
 it('discards unread Python input buffers between executions', async () => {
@@ -114,18 +171,27 @@ it('discards unread Python input buffers between executions', async () => {
 			['recovered\n', 'print(input())']
 		]) {
 			const io = createPythonStdio(runtime, {
-				initialInput: input, readInput: () => null, emit: (text) => output.push(text)
+				initialInput: input,
+				readInput: () => null,
+				emit: (text) => output.push(text)
 			});
 			const restore = install(io.flush);
 			try {
 				if (input === 'unused\n') expect(() => runtime.runPython(code)).toThrow('expected');
 				else runtime.runPython(code);
 			} finally {
-				try { restore(); } finally { restore.destroy(); io.close(); }
+				try {
+					restore();
+				} finally {
+					restore.destroy();
+					io.close();
+				}
 			}
 		}
 		expect(output.join('')).toBe('o\nfresh\nrecovered\n');
-	} finally { install.destroy(); }
+	} finally {
+		install.destroy();
+	}
 }, 120_000);
 
 it('emits one stream per batch only when streams are separated', () => {
@@ -171,3 +237,40 @@ it('emits one stream per batch only when streams are separated', () => {
 		'stderr:€d'
 	]);
 });
+
+it.runIf(typeof (WebAssembly as any).Suspending === 'function')(
+	'shares unread JSPI bytes between os.read and sys.stdin and restores os.read',
+	async () => {
+		const runtime = await loadPyodide();
+		const install = runtime.runPython(PYTHON_FLUSH_HOOK_FACTORY);
+		const io = createPythonStdio(runtime, {
+			readInput: () => {
+				throw Error('unexpected native read');
+			},
+			emit: () => {}
+		});
+		const original = runtime.runPython('import os; id(os.read)');
+		const chunks = ['A한💻\n', ''];
+		const restore = install(io.flush, async () => chunks.shift() ?? '');
+		try {
+			expect(
+				await runtime.runPythonAsync(`import sys,os
+a = os.read(0,1)
+b = sys.stdin.readline()
+(a + b.encode()).decode()`)
+			).toBe('A한💻\n');
+			expect(await runtime.runPythonAsync('os.read(0,8) == b""')).toBe(true);
+			expect(chunks).toHaveLength(0);
+		} finally {
+			try {
+				restore();
+			} finally {
+				restore.destroy();
+				io.close();
+				install.destroy();
+			}
+		}
+		expect(runtime.runPython('id(os.read)')).toBe(original);
+	},
+	120000
+);

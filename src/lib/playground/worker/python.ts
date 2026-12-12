@@ -1,5 +1,5 @@
 import type { Lockfile, PyodideConfig, PyodideInterface } from 'pyodide';
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import {
 	flushQueuedStdin,
 	readBufferedStdin,

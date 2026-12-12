@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { PYTHON_FLUSH_HOOK_FACTORY } from './pythonStdio';
 import { PYTHON_SNAPSHOT_RESTORE_SOURCE } from './pythonSnapshot';
 
