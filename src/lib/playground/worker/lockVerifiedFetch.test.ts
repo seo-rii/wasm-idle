@@ -206,3 +206,15 @@ describe('lock-verified runtime fetch', () => {
 		storage.read.mockReset();
 	});
 });
+
+it('joins simultaneous misses before storage resolves, with independent caller bodies', async () => {
+	storage.read.mockResolvedValue(undefined);
+	storage.write.mockResolvedValue(true);
+	const f = fixture();
+	const url = root + 'runtime/tools/compile.wasm.gz';
+	const responses = await Promise.all(Array.from({ length: 4 }, () => f.fetch(url)));
+	expect(f.network).toHaveBeenCalledOnce();
+	const bodies = await Promise.all(responses.map((r) => r.arrayBuffer()));
+	expect(new Set(bodies).size).toBe(4);
+	for (const body of bodies) expect(new Uint8Array(body)).toEqual(bytes);
+});
