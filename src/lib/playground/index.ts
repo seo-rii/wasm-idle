@@ -645,12 +645,12 @@ export const supportedLanguages = [...supportedLanguageIds];
 
 export function createPlaygroundBinding(
 	runtimeAssets: SandboxRuntimeAssets,
-	options: PlaygroundBindingOptions = {}
+	options: PlaygroundBindingOptions & { runtimeAssetCache?: RuntimeAssetCache } = {}
 ): PlaygroundBinding {
-	// One owner cache per binding, as createRuntimeSession provides. Without it, runtimes that
+	// A container can own a single bounded cache across binding lifetimes. Without it, runtimes that
 	// compile their toolchain through a host module service (TinyGo, Nim, LFortran, C3, ...)
 	// recompile it for every disposable worker, and each sandbox re-verifies bootstrap bytes.
-	const cache = new RuntimeAssetCache();
+	const cache = options.runtimeAssetCache ?? new RuntimeAssetCache();
 	const binding = createCorePlaygroundBinding(
 		runtimeAssets as never,
 		(async (language: string) => {
@@ -665,8 +665,10 @@ export function createPlaygroundBinding(
 		}) as never,
 		options
 	) as PlaygroundBinding & { dispose(): Promise<void> };
-	const dispose = binding.dispose.bind(binding);
-	binding.dispose = () => dispose().finally(() => cache.dispose());
+	if (!options.runtimeAssetCache) {
+		const dispose = binding.dispose.bind(binding);
+		binding.dispose = () => dispose().finally(() => cache.dispose());
+	}
 	return binding;
 }
 

@@ -27,6 +27,7 @@ export type ContainerOwnerWorker = Pick<
 export interface ContainerWorkerClientOptions extends ContainerWorkerInitialization {
 	/** The application owns and bundles the worker entry module. */
 	workerFactory: () => ContainerOwnerWorker;
+	workerReady?: Promise<void>;
 	initializationTimeoutMs?: number;
 	cleanupDeadlineMs?: number;
 }
@@ -35,8 +36,8 @@ export function createContainerWorkerClient(
 	options: ContainerWorkerClientOptions
 ): ContainerWorkerClient {
 	const channel = crypto.randomUUID();
-	const worker = options.workerFactory();
-	const syncIO = createSyncWorkerRelay();
+	let worker: ContainerOwnerWorker;
+	let syncIO: ReturnType<typeof createSyncWorkerRelay>;
 	const listeners = new Set<(event: ContainerWorkerEvent) => void>();
 	const pending = new Map<
 		number,
@@ -62,11 +63,11 @@ export function createContainerWorkerClient(
 		if (disposed) return;
 		retirementError = error;
 		disposed = true;
-		worker.removeEventListener('message', message);
-		worker.removeEventListener('error', crash);
-		worker.removeEventListener('messageerror', crash);
+		worker?.removeEventListener('message', message);
+		worker?.removeEventListener('error', crash);
+		worker?.removeEventListener('messageerror', crash);
 		syncIO?.close();
-		worker.terminate();
+		worker?.terminate();
 		for (const entry of pending.values()) {
 			entry.cleanup();
 			entry.reject(error);
@@ -120,35 +121,42 @@ export function createContainerWorkerClient(
 			entry.reject(error);
 		} else entry.resolve(data.value);
 	};
-	worker.addEventListener('message', message as EventListener);
-	worker.addEventListener('error', crash);
-	worker.addEventListener('messageerror', crash);
-
 	const initialized = new Promise<void>((resolve, reject) => {
 		const timer = setTimeout(
 			() => retire(new Error('Container owner initialization timed out')),
 			options.initializationTimeoutMs ?? 60_000
 		);
 		pending.set(0, { resolve: () => resolve(), reject, cleanup: () => clearTimeout(timer) });
-		try {
-			post({
-				version: CONTAINER_WORKER_PROTOCOL,
-				channel,
-				id: 0,
-				type: 'init',
-				...(syncIO ? { syncIO: syncIO.connection } : {}),
-				settings: snapshotContainerArguments({
-					runtimeAssets: options.runtimeAssets,
-					applicationRootURL: options.applicationRootURL,
-					workspaceId: options.workspaceId,
-					...(options.emptyDirectories?.length
-						? { emptyDirectories: options.emptyDirectories }
-						: {})
-				})
-			});
-		} catch (error) {
-			retire(error);
-		}
+		const settings = snapshotContainerArguments({
+			runtimeAssets: options.runtimeAssets,
+			applicationRootURL: options.applicationRootURL,
+			workspaceId: options.workspaceId,
+			...(options.emptyDirectories?.length
+				? { emptyDirectories: options.emptyDirectories }
+				: {})
+		});
+		const start = () => {
+			if (disposed) return;
+			try {
+				worker = options.workerFactory();
+				syncIO = createSyncWorkerRelay();
+				worker.addEventListener('message', message as EventListener);
+				worker.addEventListener('error', crash);
+				worker.addEventListener('messageerror', crash);
+				post({
+					version: CONTAINER_WORKER_PROTOCOL,
+					channel,
+					id: 0,
+					type: 'init',
+					...(syncIO ? { syncIO: syncIO.connection } : {}),
+					settings
+				});
+			} catch (error) {
+				retire(error);
+			}
+		};
+		if (options.workerReady) void options.workerReady.then(start, retire);
+		else start();
 	});
 	void initialized.catch(() => {});
 
@@ -160,7 +168,8 @@ export function createContainerWorkerClient(
 		if (disposed) throw retirementError;
 		if (settings.signal?.aborted) throw abortError();
 		// Snapshot before the first await; caller mutation never changes a pending request.
-		const values = snapshotContainerArguments(args);
+		const transfer: ArrayBuffer[] = [];
+		const values = snapshotContainerArguments(args, transfer);
 		await initialized;
 		if (disposed) throw retirementError;
 		if (settings.signal?.aborted) throw abortError();
@@ -198,14 +207,17 @@ export function createContainerWorkerClient(
 			});
 			settings.signal?.addEventListener('abort', cancel, { once: true });
 			try {
-				post({
-					version: CONTAINER_WORKER_PROTOCOL,
-					channel,
-					id,
-					type: 'call',
-					method,
-					args: values
-				});
+				worker.postMessage(
+					{
+						version: CONTAINER_WORKER_PROTOCOL,
+						channel,
+						id,
+						type: 'call',
+						method,
+						args: values
+					},
+					transfer
+				);
 			} catch (error) {
 				const entry = pending.get(id);
 				entry?.cleanup();
@@ -224,6 +236,7 @@ export function createContainerWorkerClient(
 		dispose() {
 			return (disposal ??= (async () => {
 				if (disposed) return;
+				if (!worker) return retire(new Error('Container owner has been disposed'));
 				const timer = setTimeout(
 					() => retire(new Error('Container owner disposal deadline expired')),
 					cleanupDeadlineMs

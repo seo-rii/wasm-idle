@@ -34,6 +34,7 @@ export type ContainerPlaygroundBindingOptions = {
 	getLanguage?: () => string;
 	/** The app bundles this worker entry; no worker is created until first use. */
 	workerFactory?: () => ContainerOwnerWorker;
+	workerReady?: Promise<void>;
 	/** Deterministic transport contract tests only. */
 	clientFactory?: () => ContainerWorkerClient;
 	/** Deterministic tests only; defaults to the browser's idle and data-saving signals. */
@@ -192,7 +193,8 @@ export function createContainerPlaygroundBinding(
 				applicationRootURL: options.applicationRootURL,
 				workspaceId: options.workspaceId,
 				emptyDirectories: options.getInitialDirectories?.(),
-				workerFactory: options.workerFactory!
+				workerFactory: options.workerFactory!,
+				workerReady: options.workerReady
 			});
 		client.onEvent((event) => {
 			if (event.name === 'workspace') {
@@ -425,6 +427,24 @@ export function createContainerPlaygroundBinding(
 					signal: execution?.signal,
 					progress
 				});
+			const executionArguments = (
+				code: string | undefined,
+				log: boolean,
+				args: string[],
+				execution: SandboxExecutionOptions
+			) => {
+				// Resolve only after the publication queue settles. Keep the caller's
+				// snapshot intact for the terminal's preparation key and direct runs.
+				if (
+					execution.activePath &&
+					published.get(language)?.some((file) => file.path === execution.activePath)
+				) {
+					const ownerOptions = { ...execution };
+					delete ownerOptions.workspaceFiles;
+					return [null, log, args, ownerOptions];
+				}
+				return [code, log, args, execution];
+			};
 			const record = {
 				runtimeAssets,
 				elapse: 0,
@@ -436,7 +456,12 @@ export function createContainerPlaygroundBinding(
 					progress?: Parameters<BoundSandbox['run']>[3]
 				) {
 					await queues.get(language);
-					await invoke('load', [code, log, args, execution], execution, progress);
+					await invoke(
+						'load',
+						executionArguments(code, log, args, execution),
+						execution,
+						progress
+					);
 				},
 				async run(
 					code: string,
@@ -451,7 +476,7 @@ export function createContainerPlaygroundBinding(
 					try {
 						return await invoke<boolean | string>(
 							prepare ? 'prepare' : 'run',
-							[code, log, args, execution],
+							executionArguments(code, log, args, execution),
 							execution,
 							progress
 						);

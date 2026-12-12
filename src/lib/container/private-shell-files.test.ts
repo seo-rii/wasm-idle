@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createMemfsSnapshotCache } from './private-shell-memfs';
 import { MemoryFileSystem } from '@wasm-idle/container';
 import {
 	applyShellChanges,
@@ -56,5 +57,76 @@ describe('GNU Bash workspace exchange', () => {
 		).toThrow();
 		expect(new TextDecoder().decode(disk.readFile(a))).toBe('backup');
 		expect(disk.readdir('/workspace')).toEqual(['a']);
+	});
+});
+
+describe('incremental shell snapshots', () => {
+	it('does not copy unchanged contents even when another file advances the VFS generation', () => {
+		const { disk, tree, fs } = fixture();
+		const read = vi.spyOn(disk, 'readFile');
+		const first = tree();
+		expect(read).toHaveBeenCalledOnce();
+		disk.writeFile('/workspace/sibling', bytes('same size'));
+		read.mockClear();
+		const second = readShellTree(containerFiles(disk), roots);
+		expect(read).toHaveBeenCalledOnce();
+		expect(second.get('/workspace/src/source')).toBe(first.get('/workspace/src/source'));
+		const fd = disk.open('/workspace/src/source', { write: true });
+		disk.pwrite(fd, bytes('new'), 0);
+		disk.close(fd);
+		const changed = shellChanges(second, tree());
+		expect(changed).toHaveLength(1);
+		expect(changed[0].path).toBe('/workspace/src/source');
+		expect(new TextDecoder().decode(changed[0].before?.data)).toBe('old');
+		expect(new TextDecoder().decode(changed[0].after?.data)).toBe('new');
+		const third = tree();
+		read.mockClear();
+		applyShellChanges(
+			fs,
+			third,
+			[
+				{
+					path: '/workspace/src/source',
+					before: third.get('/workspace/src/source'),
+					after: { type: 'file', path: '/workspace/src/source', data: bytes('put') }
+				}
+			],
+			roots
+		);
+		expect(tree().get('/workspace/src/source')?.data).toEqual(bytes('put'));
+		expect(read).not.toHaveBeenCalled();
+	});
+
+	it('invalidates the changed MEMFS inode on write, truncation and mapped writes', () => {
+		const cache = createMemfsSnapshotCache();
+		const node = {
+			mode: 0o100644,
+			stream_ops: { write: vi.fn(), msync: vi.fn(), mmap: vi.fn() },
+			node_ops: { setattr: vi.fn() }
+		};
+		const other = { ...node };
+		const read = vi.fn(() => bytes('abc'));
+		const first = cache.read(node, '/a', read);
+		const sibling = cache.read(other, '/b', read);
+		expect(cache.read(node, '/a', read)).toBe(first);
+		node.stream_ops.write({ node });
+		const modified = cache.read(node, '/a', read);
+		expect(modified).not.toBe(first);
+		expect(cache.read(other, '/b', read)).toBe(sibling);
+		node.node_ops.setattr(node, { size: 2 });
+		const resized = cache.read(node, '/a', read);
+		expect(resized).not.toBe(modified);
+		node.stream_ops.msync({ node });
+		expect(cache.read(node, '/a', read)).not.toBe(resized);
+		node.stream_ops.mmap({ node });
+		expect(cache.read(node, '/a', read)).not.toBe(cache.read(node, '/a', read));
+		expect(cache.read(other, '/renamed', read).path).toBe('/renamed');
+	});
+
+	it('does not trust unrecognized MEMFS backends', () => {
+		const cache = createMemfsSnapshotCache();
+		const node = { mode: 0o100644 };
+		const read = vi.fn(() => bytes('abc'));
+		expect(cache.read(node, '/a', read)).not.toBe(cache.read(node, '/a', read));
 	});
 });
