@@ -1,3 +1,5 @@
+import { privateToolProfile } from '../private-profile.js';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { BrowserMessageReader, BrowserMessageWriter } from '../jsonrpc.js';
 import {
 	CLANGD_ASSETS,
@@ -23,6 +25,8 @@ import { decompressGzip } from '@wasm-idle/llvm-core';
 import { verifyRuntimeAssetIntegrity } from '@wasm-idle/core';
 
 export interface ClangdLanguageServerOptions extends EditorLanguageServerRuntimeOptions {
+	/** Set by the bundled page for the private profiles produced alongside its clangd assets. */
+	bundledPrivateProfile?: boolean;
 	createWorker?: () => Worker;
 	currentUrl?: string;
 	onStatus?: (status: ClangdStatus) => void;
@@ -59,7 +63,8 @@ function transferBuffer(bytes: Uint8Array) {
 async function preloadClangdAssets(
 	assetConfig: ResolvedLanguageToolAssetConfig,
 	onStatus: ((status: ClangdStatus) => void) | undefined,
-	lifecycle: Pick<EditorLanguageServerRuntimeOptions, 'signal' | 'assetTimeoutMs'>
+	lifecycle: Pick<EditorLanguageServerRuntimeOptions, 'signal' | 'assetTimeoutMs'>,
+	bundled = false
 ): Promise<{ assets: ClangdPreloadedAssets; transfer: Transferable[] }> {
 	const fractions = new Map<string, number>();
 	for (const asset of CLANGD_ASSETS) fractions.set(asset, 0);
@@ -97,8 +102,32 @@ async function preloadClangdAssets(
 		fractions.set(asset, total && total > 0 ? Math.min(value / total, 1) : value > 0 ? 1 : 0);
 		emitProgress();
 	};
+	const profile =
+		bundled &&
+		!legacyWasm &&
+		!assetConfig.loader &&
+		!assetConfig.integrity &&
+		globalThis.crossOriginIsolated === false
+			? privateToolProfile('clangd')
+			: undefined;
+	const mode = supportsJspi() ? 'jspi' : 'sync';
+	const wasmConfig = profile
+		? {
+				...assetConfig,
+				baseUrl: new URL('private/', assetConfig.baseUrl).href,
+				integrity: { 'clangd.wasm.gz': profile.wasm }
+			}
+		: assetConfig;
 	const load = async (asset: string) => {
-		const loaded = await loadLanguageToolAsset('clangd', asset, assetConfig, progress(asset), {
+		const config =
+			profile && asset === 'clangd.js'
+				? {
+						...assetConfig,
+						baseUrl: new URL(`private/${mode}/`, assetConfig.baseUrl).href,
+						integrity: { 'clangd.js': profile[mode] }
+					}
+				: assetConfig;
+		const loaded = await loadLanguageToolAsset('clangd', asset, config, progress(asset), {
 			signal,
 			timeoutMs: lifecycle.assetTimeoutMs
 		});
@@ -110,7 +139,7 @@ async function preloadClangdAssets(
 			load('clangd.js'),
 			legacyWasm
 				? load('clangd.wasm.gz').then((bytes) => ({ compressed: transferBuffer(bytes) }))
-				: prepareClangdWasm(assetConfig, progress('clangd.wasm.gz'), {
+				: prepareClangdWasm(wasmConfig, progress('clangd.wasm.gz'), {
 						signal,
 						timeoutMs: lifecycle.assetTimeoutMs
 					}),
@@ -148,7 +177,16 @@ async function preloadClangdAssets(
 					? { clangdWasmGz: wasm.compressed }
 					: {
 							clangdModule: wasm.module,
-							...(wasm.privateMemory ? { clangdPrivateMemory: true } : {}),
+							...(wasm.privateMemory || profile ? { clangdPrivateMemory: true } : {}),
+							...(profile
+								? {
+										clangdPrebuilt: {
+											wasmSha256: profile.wasm.uncompressedSha256,
+											scriptSha256: profile[mode].sha256,
+											jspi: mode === 'jspi'
+										}
+									}
+								: {}),
 							clangdWasmBytes: wasm.bytes,
 							clangdWasmSha256: wasm.sha256
 						}),
@@ -190,7 +228,12 @@ async function createServer(
 	status.loading();
 	let preloaded: Awaited<ReturnType<typeof preloadClangdAssets>>;
 	try {
-		preloaded = await preloadClangdAssets(assetConfig, onStatus, lifecycle);
+		preloaded = await preloadClangdAssets(
+			assetConfig,
+			onStatus,
+			lifecycle,
+			hostOptions?.bundledPrivateProfile
+		);
 		if (hostOptions?.objectiveC) {
 			const config = hostOptions.objectiveC;
 			const headers: Record<string, string> = Object.create(null);
@@ -232,16 +275,20 @@ async function createServer(
 					const readyListener = (event: MessageEvent<ClangdWorkerOutboundMessage>) => {
 						switch (event.data?.type) {
 							case 'progress': {
-								status.progress({
-									stage: event.data.stage,
-									loaded: event.data.value,
-									total: event.data.max
-								});
+								try {
+									status.progress({
+										stage: event.data.stage,
+										loaded: event.data.value,
+										total: event.data.max
+									});
+								} catch (error) {
+									cleanup();
+									reject(error);
+								}
 								break;
 							}
 							case 'ready': {
 								cleanup();
-								status.ready();
 								resolve();
 								break;
 							}
@@ -278,6 +325,9 @@ async function createServer(
 				}),
 			{ signal: lifecycle.signal, timeoutMs: lifecycle.startupTimeoutMs }
 		);
+		lifecycle.signal?.throwIfAborted();
+		status.ready();
+		lifecycle.signal?.throwIfAborted();
 	} catch (error) {
 		worker?.terminate();
 		status.error(error instanceof Error ? error.message : String(error));

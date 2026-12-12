@@ -11,6 +11,7 @@ export interface ClangdPreloadedAssets {
 	/** Only supplied after both transport and logical integrity gates have passed. */
 	clangdModule?: WebAssembly.Module;
 	clangdPrivateMemory?: boolean;
+	clangdPrebuilt?: { wasmSha256: string; scriptSha256: string; jspi: boolean };
 	clangdWasmBytes?: number;
 	clangdWasmSha256?: string;
 	clangdHeaders?: ClangdHeaderAsset;

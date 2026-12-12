@@ -35,6 +35,8 @@ export interface LspDocument {
 }
 
 export interface LspDocumentContext {
+	/** Aborted for a cancelled request or when its document becomes stale. */
+	signal?: AbortSignal;
 	/** Project root supplied by the LSP client during initialization. */
 	rootUri?: string;
 	documents: ReadonlyMap<string, LspDocument>;
@@ -61,9 +63,16 @@ export interface WorkerLanguageService {
 		document: LspDocument,
 		context: LspDocumentContext
 	) => Promise<ReadonlyMap<string, LspDiagnostic[]>> | ReadonlyMap<string, LspDiagnostic[]>;
+	/** For clients selecting a single entry while keeping its dependencies open. */
+	entryDiagnostics?: WorkerLanguageService['diagnosticsByUri'];
 	completion?: (
 		document: LspDocument,
 		position: LspPosition,
+		context: LspDocumentContext
+	) => unknown | Promise<unknown>;
+	resolveCompletion?: (
+		document: LspDocument,
+		item: Record<string, unknown>,
 		context: LspDocumentContext
 	) => unknown | Promise<unknown>;
 	hover?: (
@@ -231,11 +240,27 @@ export function startWorkerLanguageServer(
 		}
 	};
 
+	const requests = new Map<
+		string | number | null,
+		{ controller: AbortController; document: LspDocument }
+	>();
+	const cancelRequest = (id: string | number | null, stale = false) => {
+		const request = requests.get(id);
+		if (!request) return;
+		requests.delete(id);
+		request.controller.abort();
+		respondError(id, stale ? -32801 : -32800, stale ? 'Content modified' : 'Request cancelled');
+	};
+
 	const diagnosticTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const pendingDiagnostics = new Map<string, { document: LspDocument; version: number }>();
+	const dirtyDiagnostics = new Set<string>();
+	let diagnosticEntry: string | undefined;
+	let diagnosticsPaused = false;
 	let diagnosticsActive = false;
 	const isCurrentDiagnostic = (document: LspDocument, version: number) =>
 		!shutdown &&
+		!diagnosticsPaused &&
 		diagnosticVersions.get(document.uri) === version &&
 		documents.get(document.uri) === document;
 
@@ -246,7 +271,7 @@ export function startWorkerLanguageServer(
 		result: LspDiagnostic[] | ReadonlyMap<string, LspDiagnostic[]>
 	) => {
 		if (Array.isArray(result)) {
-			if (!service.diagnosticsByUri) {
+			if (!service.diagnosticsByUri && !diagnosticEntry) {
 				publishDiagnostics(entry, result);
 				return;
 			}
@@ -271,8 +296,9 @@ export function startWorkerLanguageServer(
 	const runDiagnostics = async (document: LspDocument, version: number) => {
 		if (!isCurrentDiagnostic(document, version)) return;
 		try {
-			const diagnostics = service.diagnosticsByUri
-				? await service.diagnosticsByUri(document, context)
+			const byUri = diagnosticEntry ? service.entryDiagnostics : service.diagnosticsByUri;
+			const diagnostics = byUri
+				? await byUri.call(service, document, context)
 				: await service.diagnostics?.(document, context);
 			if (isCurrentDiagnostic(document, version))
 				publishResult(document.uri, diagnostics || []);
@@ -288,6 +314,8 @@ export function startWorkerLanguageServer(
 					message: error instanceof Error ? error.message : String(error)
 				}
 			]);
+		} finally {
+			if (isCurrentDiagnostic(document, version)) dirtyDiagnostics.delete(document.uri);
 		}
 	};
 
@@ -314,12 +342,20 @@ export function startWorkerLanguageServer(
 	const dispose = () => {
 		shutdown = true;
 		clearDiagnosticWork();
+		dirtyDiagnostics.clear();
+		for (const id of requests.keys()) cancelRequest(id);
 		projectReports.clear();
 		return (disposal ??= Promise.resolve(initialization).then(() => service.dispose?.()));
 	};
 
 	const scheduleDiagnostics = (document: LspDocument) => {
-		if ((!service.diagnostics && !service.diagnosticsByUri) || shutdown) return;
+		if (
+			(!service.diagnostics && !service.diagnosticsByUri && !service.entryDiagnostics) ||
+			shutdown
+		)
+			return;
+		dirtyDiagnostics.add(document.uri);
+		if (diagnosticsPaused) return;
 		const version = (diagnosticVersions.get(document.uri) || 0) + 1;
 		diagnosticVersions.set(document.uri, version);
 		clearTimeout(diagnosticTimers.get(document.uri));
@@ -351,6 +387,7 @@ export function startWorkerLanguageServer(
 	const handleRequest = async (message: JsonRpcMessage) => {
 		const id = message.id ?? null;
 		const params = message.params || {};
+		let controller: AbortController | undefined;
 		try {
 			if (shutdown && message.method !== 'shutdown') {
 				respondError(id, -32600, 'Language server has shut down');
@@ -382,7 +419,18 @@ export function startWorkerLanguageServer(
 					return;
 			}
 
-			const document = getDocument(params);
+			const resolving =
+				message.method === 'completionItem/resolve' && service.resolveCompletion;
+			// Already-resolved items (e.g. TypeScript auto-imports) carry no data.
+			if (resolving && !params.data) {
+				respond(id, params);
+				return;
+			}
+			const document = resolving ? documents.get(params.data?.uri) : getDocument(params);
+			if (resolving && (!document || document.version !== params.data?.version)) {
+				respondError(id, -32801, 'Content modified');
+				return;
+			}
 			if (!document) {
 				switch (message.method) {
 					case 'textDocument/completion':
@@ -400,41 +448,71 @@ export function startWorkerLanguageServer(
 				return;
 			}
 			const position = params.position as LspPosition;
+			controller = new AbortController();
+			requests.set(id, { controller, document });
+			const requestContext = { ...context, signal: controller.signal };
+			let result: unknown;
 			switch (message.method) {
+				case 'completionItem/resolve':
+					result =
+						(await service.resolveCompletion?.(document, params, requestContext)) ??
+						params;
+					break;
 				case 'textDocument/completion':
-					respond(id, (await service.completion?.(document, position, context)) ?? null);
-					return;
+					result =
+						(await service.completion?.(document, position, requestContext)) ?? null;
+					break;
 				case 'textDocument/hover':
-					respond(id, (await service.hover?.(document, position, context)) ?? null);
-					return;
+					result = (await service.hover?.(document, position, requestContext)) ?? null;
+					break;
 				case 'textDocument/definition':
-					respond(id, (await service.definition?.(document, position, context)) ?? null);
-					return;
+					result =
+						(await service.definition?.(document, position, requestContext)) ?? null;
+					break;
 				case 'textDocument/signatureHelp':
-					respond(
-						id,
-						(await service.signatureHelp?.(document, position, context)) ?? null
-					);
-					return;
+					result =
+						(await service.signatureHelp?.(document, position, requestContext)) ?? null;
+					break;
 				case 'textDocument/documentSymbol':
-					respond(id, (await service.documentSymbols?.(document, context)) ?? []);
-					return;
+					result = (await service.documentSymbols?.(document, requestContext)) ?? [];
+					break;
 				case 'textDocument/formatting':
-					respond(
-						id,
-						(await service.formatting?.(document, params.options || {}, context)) ?? []
-					);
-					return;
+					result =
+						(await service.formatting?.(
+							document,
+							params.options || {},
+							requestContext
+						)) ?? [];
+					break;
 				default:
 					respondError(id, -32601, `Method not found: ${message.method}`);
+					return;
 			}
+			if (controller.signal.aborted) return;
+			if (documents.get(document.uri) !== document) cancelRequest(id, true);
+			else respond(id, result);
 		} catch (error) {
-			respondError(id, -32603, error instanceof Error ? error.message : String(error));
+			if (!controller?.signal.aborted)
+				respondError(id, -32603, error instanceof Error ? error.message : String(error));
+		} finally {
+			if (controller && requests.get(id)?.controller === controller) requests.delete(id);
 		}
 	};
 
 	const refreshDiagnostics = (changed?: LspDocument) => {
-		if (service.workspaceDiagnostics) {
+		for (const [id, { document }] of requests) {
+			if (
+				diagnosticEntry ||
+				service.workspaceDiagnostics ||
+				documents.get(document.uri) !== document
+			)
+				cancelRequest(id, true);
+		}
+		if (diagnosticEntry) {
+			// A dependency edit changes the entry's diagnostics too.
+			const entry = documents.get(diagnosticEntry);
+			if (entry) scheduleDiagnostics(entry);
+		} else if (service.workspaceDiagnostics) {
 			for (const document of documents.values()) scheduleDiagnostics(document);
 		} else if (changed) scheduleDiagnostics(changed);
 	};
@@ -443,6 +521,43 @@ export function startWorkerLanguageServer(
 		const params = message.params || {};
 		if (shutdown) return;
 		switch (message.method) {
+			case '$/wasmIdle/diagnosticEntry': {
+				const uri = params.uri;
+				if (
+					!service.entryDiagnostics ||
+					!uri ||
+					typeof uri !== 'string' ||
+					uri === diagnosticEntry
+				)
+					return;
+				clearDiagnosticWork();
+				dirtyDiagnostics.clear();
+				for (const [entry, version] of diagnosticVersions) {
+					diagnosticVersions.set(entry, version + 1);
+				}
+				if (diagnosticEntry) publishResult(diagnosticEntry, []);
+				diagnosticEntry = uri;
+				refreshDiagnostics();
+				return;
+			}
+			case '$/wasmIdle/diagnosticsPaused': {
+				if (diagnosticsPaused === params.paused) return;
+				diagnosticsPaused = params.paused === true;
+				if (diagnosticsPaused) {
+					clearDiagnosticWork();
+				} else {
+					// Increment the affected versions before an old compiler promise
+					// can publish. Leave the separate foreground worker untouched.
+					for (const uri of dirtyDiagnostics) {
+						const document = documents.get(uri);
+						if (document) scheduleDiagnostics(document);
+					}
+				}
+				return;
+			}
+			case '$/cancelRequest':
+				cancelRequest(params.id);
+				return;
 			case 'initialized':
 				return;
 			case 'exit':
@@ -489,8 +604,8 @@ export function startWorkerLanguageServer(
 			case 'textDocument/didSave': {
 				const current = getDocument(params);
 				if (!current) return;
-				const document =
-					typeof params.text === 'string' ? { ...current, text: params.text } : current;
+				if (typeof params.text !== 'string' || params.text === current.text) return;
+				const document = { ...current, text: params.text };
 				documents.set(document.uri, document);
 				refreshDiagnostics(document);
 				return;
@@ -500,6 +615,7 @@ export function startWorkerLanguageServer(
 				if (!document) return;
 				documents.delete(document.uri);
 				diagnosticVersions.delete(document.uri);
+				dirtyDiagnostics.delete(document.uri);
 				clearTimeout(diagnosticTimers.get(document.uri));
 				diagnosticTimers.delete(document.uri);
 				pendingDiagnostics.delete(document.uri);

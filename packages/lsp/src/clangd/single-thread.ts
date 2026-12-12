@@ -1,3 +1,4 @@
+import { patchGlue } from '../private-profile.js';
 // These two LLVM 22 release modules have the same Emscripten 6 glue and imports.
 // The compiler and all AST, diagnostic and completion code stay byte-for-byte
 // identical. The single changed byte is the limits flag of import a.a (memory).
@@ -36,31 +37,24 @@ export const singleThreadClangdArgs = [
 export async function singleThreadClangdSource(bytes: Uint8Array<ArrayBuffer>, jspi: boolean) {
 	if ((await clangdDigest(bytes)) !== glueDigest)
 		throw new Error('Single-thread clangd requires the glue matching the pinned Wasm module');
-	let source = new TextDecoder()
-		.decode(bytes)
-		.replace('maximum:65536,shared:true', 'maximum:65536,shared:false')
-		.replace(
-			'var pthreadPoolSize=Math.max(navigator.hardwareConcurrency,8)',
-			'var pthreadPoolSize=0'
-		)
+	const source = patchGlue(new TextDecoder().decode(bytes), [
+		['maximum:65536,shared:true', 'maximum:65536,shared:false'],
+		['var pthreadPoolSize=Math.max(navigator.hardwareConcurrency,8)', 'var pthreadPoolSize=0'],
 		// Emscripten's main-thread mailbox has no senders in this profile.
-		.replace(/var waitAsyncPolyfilled=[^;]+;/, 'var waitAsyncPolyfilled=true;');
-	if (jspi) {
-		// The release also contains Asyncify. Use the engine's promise boundary
-		// directly at its stdin import and guest main export when available.
-		source = source
-			.replace(
-				'ca:__asyncjs__waitForStdin',
-				'ca:new WebAssembly.Suspending(()=>Module.stdinReady())'
-			)
-			.replace(
-				'registerTLSInit(wasmExports[',
-				'wasmExports.fa=WebAssembly.promising(instance.exports.fa);registerTLSInit(wasmExports['
-			)
-			.replace(
-				'exitJS(ret,true);return ret',
-				'if(ret instanceof Promise)return ret.then(code=>exitJS(code,true)).catch(handleException);exitJS(ret,true);return ret'
-			);
-	}
-	return source;
+		[/var waitAsyncPolyfilled=[^;]+;/, 'var waitAsyncPolyfilled=true;']
+	]);
+	if (!jspi) return source;
+	// The release also contains Asyncify. Use the engine's promise boundary directly
+	// at its stdin import and guest main export when available.
+	return patchGlue(source, [
+		['ca:__asyncjs__waitForStdin', 'ca:new WebAssembly.Suspending(()=>Module.stdinReady())'],
+		[
+			'registerTLSInit(wasmExports[',
+			'wasmExports.fa=WebAssembly.promising(instance.exports.fa);registerTLSInit(wasmExports['
+		],
+		[
+			'exitJS(ret,true);return ret',
+			'if(ret instanceof Promise)return ret.then(code=>exitJS(code,true)).catch(handleException);exitJS(ret,true);return ret'
+		]
+	]);
 }

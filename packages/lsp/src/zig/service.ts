@@ -1,3 +1,4 @@
+import { createEntryDiagnostics } from '../diagnostic-path.js';
 import {
 	ConsoleStdout,
 	Directory,
@@ -10,10 +11,7 @@ import {
 import { decompressGzip, untar } from '@wasm-idle/llvm-core';
 import { fetchBoundedExternalAsset } from '../external-asset.js';
 import {
-	positionAt,
-	uriToPath,
 	type LspDiagnostic,
-	type LspDocument,
 	type LspDocumentContext,
 	type LspPosition,
 	type WorkerLanguageService
@@ -212,12 +210,6 @@ const normalizeWorkspacePath = (value: string, fallback = 'main.zig') => {
 		.filter((part) => part && part !== '.' && part !== '..')
 		.join('/');
 	return normalized || fallback;
-};
-
-const basename = (value: string) => {
-	const normalized = normalizeWorkspacePath(value);
-	const slashIndex = normalized.lastIndexOf('/');
-	return slashIndex === -1 ? normalized : normalized.slice(slashIndex + 1);
 };
 
 const addFileToDirectory = (root: Directory, filePath: string, data: Uint8Array) => {
@@ -576,7 +568,7 @@ async function loadDefaultZigCompilerHost(
 					'-fno-lld',
 					'-O',
 					'fast',
-					'-femit-bin=output.wasm',
+					'-fno-emit-bin',
 					...request.compileArgs
 				],
 				['ZIG_LOCAL_CACHE_DIR=.zig-cache/local'],
@@ -627,33 +619,33 @@ export function createZigWorkerService(
 	let compiler: ZigCompilerHost | null = null;
 	let targetTriple: ZigLanguageServerTargetTriple = 'wasm32-wasi';
 	let compileArgs: string[] = [];
-	let lastKey = '';
-	let lastDiagnostics: LspDiagnostic[] = [];
-
-	const collectWorkspaceFiles = (document: LspDocument, context: LspDocumentContext) => {
-		const activePath = normalizeWorkspacePath(uriToPath(document.uri));
-		const files = new Map<string, string>();
-		for (const nextDocument of context.documents.values()) {
-			const path = normalizeWorkspacePath(uriToPath(nextDocument.uri));
-			files.set(path, path === activePath ? document.text : nextDocument.text);
+	const analysis = createEntryDiagnostics(
+		'zig',
+		normalizeWorkspacePath,
+		diagnosticFor,
+		async (document, context, activePath, workspaceFiles) => {
+			if (!compiler) return;
+			context.reportProgress('zig-diagnostics');
+			return compiler.compile({
+				code: document.text,
+				activePath,
+				workspaceFiles,
+				targetTriple,
+				compileArgs,
+				log: false,
+				onProgress(progress) {
+					context.reportProgress(
+						progress.stage || 'zig-diagnostics',
+						progress.completed,
+						progress.total
+					);
+				}
+			});
 		}
-		files.set(activePath, document.text);
-		return {
-			activePath,
-			workspaceFiles: Array.from(files, ([path, content]) => ({ path, content })).sort(
-				(a, b) => a.path.localeCompare(b.path)
-			)
-		};
-	};
-
-	const isCurrentDocumentDiagnostic = (diagnostic: ZigCompilerDiagnostic, activePath: string) => {
-		if (!diagnostic.fileName) return true;
-		const normalized = normalizeWorkspacePath(diagnostic.fileName);
-		return normalized === activePath || basename(normalized) === basename(activePath);
-	};
-
+	);
 	return {
 		name: 'wasm-idle-zig-lsp',
+		diagnosticScheduling: 'latest-only',
 		diagnosticDelay: 900,
 		capabilities: {
 			completionProvider: { triggerCharacters: ['.', '@'] },
@@ -675,51 +667,10 @@ export function createZigWorkerService(
 				},
 				context
 			);
+			analysis.clear();
 		},
-		async diagnostics(document, context) {
-			if (!compiler || !document.text.trim()) return [];
-			const { activePath, workspaceFiles } = collectWorkspaceFiles(document, context);
-			const key = JSON.stringify({ targetTriple, compileArgs, activePath, workspaceFiles });
-			if (key === lastKey) return lastDiagnostics;
-			context.reportProgress('zig-diagnostics');
-			const result = await compiler.compile({
-				code: document.text,
-				activePath,
-				workspaceFiles,
-				targetTriple,
-				compileArgs,
-				log: false,
-				onProgress(progress) {
-					context.reportProgress(
-						progress.stage || 'zig-diagnostics',
-						progress.completed,
-						progress.total
-					);
-				}
-			});
-			const diagnostics = (result.diagnostics || [])
-				.filter((diagnostic) => isCurrentDocumentDiagnostic(diagnostic, activePath))
-				.map(diagnosticFor);
-			lastKey = key;
-			lastDiagnostics =
-				diagnostics.length || result.success
-					? diagnostics
-					: [
-							{
-								range: {
-									start: positionAt(document.text, 0),
-									end: positionAt(
-										document.text,
-										Math.min(document.text.length, 1)
-									)
-								},
-								severity: 1,
-								source: 'zig',
-								message: result.stderr || result.stdout || 'Zig compilation failed'
-							}
-						];
-			return lastDiagnostics;
-		},
+		entryDiagnostics: analysis.diagnosticsByUri,
+		diagnostics: analysis.diagnostics,
 		completion() {
 			return {
 				isIncomplete: false,

@@ -253,7 +253,7 @@ describe('Monaco route debug sync', () => {
 		);
 		expect(source).toMatch(/context\?\.signal\?\.aborted \|\| key !== lspConnectionKey/);
 		expect(source).toMatch(
-			/const connection = await route\.load\(currentUrl, context\?\.signal\);/
+			/const load = \(\) => route\.load\(currentUrl, context\.signal, onStatus\);/
 		);
 		expect(source).toMatch(/connection\.dispose\(\);/);
 		expect(source).toMatch(/return connection as unknown as Exclude/);
@@ -365,7 +365,7 @@ describe('Monaco route debug sync', () => {
 			/monacoApi\.languages\.setMonarchTokensProvider\('toml', tomlMonarchTokens\);/
 		);
 		expect(source).toContain('libUrl: typescriptLspLibUrl');
-		expect(source).toContain('extraLibs: $state.snapshot(typescriptLspExtraLibs)');
+		expect(source).toContain('new ProjectLanguageServer(server)');
 		expect(source).toContain('typescript: config');
 		expect(source).toContain('javascript: config');
 		expect(source).toMatch(/moduleUrl: duckDbLspModuleUrl \|\| ''/);

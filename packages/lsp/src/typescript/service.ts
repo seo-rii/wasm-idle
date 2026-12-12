@@ -35,10 +35,40 @@ const normalizePath = (value: string) => {
 const displayParts = (parts: readonly ts.SymbolDisplayPart[] | undefined) =>
 	ts.displayPartsToString(parts ? [...parts] : undefined);
 
-const rangeForSpan = (text: string, span: ts.TextSpan) => ({
-	start: positionAt(text, span.start),
-	end: positionAt(text, span.start + span.length)
+// LSP positions use UTF-16 offsets and treat a CRLF pair as one break. Scanning
+// from line one for each completion/diagnostic is quadratic in a large document.
+const lineIndex = new WeakMap<LspDocument, { text: string; starts: number[] }>();
+function documentPosition(document: LspDocument, offset: number): LspPosition {
+	const { text } = document;
+	let index = lineIndex.get(document);
+	if (!index || index.text !== text) {
+		const starts = [0];
+		const breaks = /\r\n|[\r\n]/gu;
+		while (breaks.exec(text)) starts.push(breaks.lastIndex);
+		lineIndex.set(document, (index = { text, starts }));
+	}
+	const { starts } = index;
+	const bounded = Math.max(0, Math.min(offset, text.length));
+	let line = 0;
+	let high = starts.length;
+	while (line + 1 < high) {
+		const middle = Math.floor((line + high) / 2);
+		if (starts[middle] <= bounded) line = middle;
+		else high = middle;
+	}
+	const insideCRLF = text[bounded - 1] === '\r' && text[bounded] === '\n';
+	return { line, character: bounded - starts[line] - Number(insideCRLF) };
+}
+
+const rangeForSpan = (document: LspDocument, span: ts.TextSpan) => ({
+	start: documentPosition(document, span.start),
+	end: documentPosition(document, span.start + span.length)
 });
+
+const preferences: ts.UserPreferences = {
+	includeCompletionsForModuleExports: true,
+	includeCompletionsWithInsertText: true
+};
 
 const diagnosticSeverity = (category: ts.DiagnosticCategory): 1 | 2 | 3 | 4 => {
 	switch (category) {
@@ -186,8 +216,8 @@ export function createTypeScriptWorkerService(
 		const length = diagnostic.length ?? 1;
 		return {
 			range: {
-				start: positionAt(document.text, start),
-				end: positionAt(document.text, start + Math.max(length, 1))
+				start: documentPosition(document, start),
+				end: documentPosition(document, start + Math.max(length, 1))
 			},
 			severity: diagnosticSeverity(diagnostic.category),
 			code: diagnostic.code,
@@ -213,10 +243,11 @@ export function createTypeScriptWorkerService(
 				? 'wasm-idle-typescript-lsp'
 				: 'wasm-idle-javascript-lsp',
 		workspaceDiagnostics: true,
+		diagnosticScheduling: 'latest-only',
 		version: ts.version,
 		capabilities: {
 			completionProvider: {
-				resolveProvider: false,
+				resolveProvider: true,
 				triggerCharacters: ['.', '"', "'", '/', '@', '<']
 			},
 			hoverProvider: true,
@@ -274,10 +305,6 @@ export function createTypeScriptWorkerService(
 		completion(document, position) {
 			const fileName = normalizePath(uriToPath(document.uri));
 			const offset = offsetAt(document.text, position);
-			const preferences: ts.UserPreferences = {
-				includeCompletionsForModuleExports: true,
-				includeCompletionsWithInsertText: true
-			};
 			const completions = languageService.getCompletionsAtPosition(
 				fileName,
 				offset,
@@ -287,18 +314,23 @@ export function createTypeScriptWorkerService(
 			const format = ts.getDefaultFormatCodeSettings(
 				document.text.includes('\r\n') ? '\r\n' : '\n'
 			);
+			const revision = host.getScriptVersion(fileName);
 			return {
 				isIncomplete: false,
 				items: completions.entries.map((entry) => {
-					const details = languageService.getCompletionEntryDetails(
-						fileName,
-						offset,
-						entry.name,
-						format,
-						entry.source,
-						preferences,
-						entry.data
-					);
+					// Clients may commit without resolving. Compute import edits eagerly.
+					const details =
+						entry.hasAction || entry.source
+							? languageService.getCompletionEntryDetails(
+									fileName,
+									offset,
+									entry.name,
+									format,
+									entry.source,
+									preferences,
+									entry.data
+								)
+							: undefined;
 					const replacementSpan = entry.replacementSpan ??
 						completions.optionalReplacementSpan ?? { start: offset, length: 0 };
 					let newText = entry.insertText ?? entry.name;
@@ -317,7 +349,7 @@ export function createTypeScriptWorkerService(
 								newText = change.newText + newText;
 							} else {
 								additionalTextEdits.push({
-									range: rangeForSpan(document.text, change.span),
+									range: rangeForSpan(document, change.span),
 									newText: change.newText
 								});
 							}
@@ -328,13 +360,54 @@ export function createTypeScriptWorkerService(
 						kind: completionKind(entry.kind),
 						sortText: entry.sortText,
 						insertText: entry.insertText,
-						textEdit: { range: rangeForSpan(document.text, replacementSpan), newText },
+						textEdit: { range: rangeForSpan(document, replacementSpan), newText },
 						...(additionalTextEdits.length ? { additionalTextEdits } : {}),
-						detail: details ? displayParts(details.displayParts) : undefined,
-						documentation: details ? displayParts(details.documentation) : undefined
+						...(details
+							? {
+									detail: displayParts(details.displayParts),
+									documentation: displayParts(details.documentation)
+								}
+							: {
+									data: {
+										uri: document.uri,
+										version: document.version,
+										revision,
+										offset
+									}
+								})
 					};
 				})
 			};
+		},
+		resolveCompletion(document, item) {
+			const data = item.data as { revision?: string; offset?: number } | undefined;
+			const fileName = normalizePath(uriToPath(document.uri));
+			if (
+				!data ||
+				data.revision !== host.getScriptVersion(fileName) ||
+				typeof item.label !== 'string' ||
+				typeof data.offset !== 'number' ||
+				!Number.isSafeInteger(data.offset) ||
+				data.offset < 0 ||
+				data.offset > document.text.length
+			)
+				return item;
+			const details = languageService.getCompletionEntryDetails(
+				fileName,
+				data.offset,
+				item.label,
+				undefined,
+				undefined,
+				preferences,
+				undefined
+			);
+			return details
+				? {
+						...item,
+						detail: displayParts(details.displayParts),
+						documentation: displayParts(details.documentation)
+					}
+				: item;
 		},
 		hover(document, position) {
 			const fileName = normalizePath(uriToPath(document.uri));
@@ -349,8 +422,8 @@ export function createTypeScriptWorkerService(
 					value: `\`\`\`${language === 'typescript' ? 'typescript' : 'javascript'}\n${displayParts(info.displayParts)}\n\`\`\`${displayParts(info.documentation) ? `\n\n${displayParts(info.documentation)}` : ''}`
 				},
 				range: {
-					start: positionAt(document.text, info.textSpan.start),
-					end: positionAt(document.text, info.textSpan.start + info.textSpan.length)
+					start: documentPosition(document, info.textSpan.start),
+					end: documentPosition(document, info.textSpan.start + info.textSpan.length)
 				}
 			};
 		},
@@ -397,14 +470,14 @@ export function createTypeScriptWorkerService(
 					name: child.text,
 					kind: symbolKind(child.kind),
 					range: {
-						start: positionAt(
-							document.text,
+						start: documentPosition(
+							document,
 							child.spans.length
 								? Math.min(...child.spans.map((span) => span.start))
 								: 0
 						),
-						end: positionAt(
-							document.text,
+						end: documentPosition(
+							document,
 							child.spans.reduce(
 								(end, span) => Math.max(end, span.start + span.length),
 								0
@@ -412,12 +485,12 @@ export function createTypeScriptWorkerService(
 						)
 					},
 					selectionRange: {
-						start: positionAt(
-							document.text,
+						start: documentPosition(
+							document,
 							child.nameSpan?.start || child.spans[0]?.start || 0
 						),
-						end: positionAt(
-							document.text,
+						end: documentPosition(
+							document,
 							(child.nameSpan?.start || child.spans[0]?.start || 0) +
 								(child.nameSpan?.length || child.spans[0]?.length || 0)
 						)
@@ -438,8 +511,8 @@ export function createTypeScriptWorkerService(
 				})
 				.map((edit) => ({
 					range: {
-						start: positionAt(document.text, edit.span.start),
-						end: positionAt(document.text, edit.span.start + edit.span.length)
+						start: documentPosition(document, edit.span.start),
+						end: documentPosition(document, edit.span.start + edit.span.length)
 					},
 					newText: edit.newText
 				}));

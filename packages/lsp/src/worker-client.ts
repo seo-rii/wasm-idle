@@ -89,11 +89,16 @@ export async function createWorkerLanguageServerClient(
 					const handleMessage = (event: MessageEvent<WorkerControlMessage>) => {
 						switch (event.data?.type) {
 							case 'progress':
-								status.progress({
-									stage: event.data.stage,
-									loaded: event.data.loaded,
-									total: event.data.total
-								});
+								try {
+									status.progress({
+										stage: event.data.stage,
+										loaded: event.data.loaded,
+										total: event.data.total
+									});
+								} catch (error) {
+									cleanup();
+									reject(error);
+								}
 								return;
 							case 'ready':
 								cleanup();
@@ -147,6 +152,18 @@ export async function createWorkerLanguageServerClient(
 				timeoutMs: options.lifecycle?.startupTimeoutMs
 			}
 		);
+		options.lifecycle?.signal?.throwIfAborted();
+		if (!worker) throw new Error('Language server worker did not start');
+		const handle = createWorkerHandle(worker, status);
+		try {
+			status.ready();
+			options.lifecycle?.signal?.throwIfAborted();
+			return handle;
+		} catch (error) {
+			worker = undefined;
+			handle.dispose();
+			throw error;
+		}
 	} catch (error) {
 		worker?.terminate();
 		const message = error instanceof Error ? error.message : String(error);
@@ -155,9 +172,12 @@ export async function createWorkerLanguageServerClient(
 	} finally {
 		cleanup();
 	}
-	if (!worker) throw new Error('Language server worker did not start');
-	const activeWorker = worker;
+}
 
+function createWorkerHandle(
+	activeWorker: Worker,
+	status: ReturnType<typeof createLanguageServerProgressReporter>
+): EditorLanguageServerHandle {
 	const reader = new BrowserMessageReader(activeWorker);
 	const filteredReader: MessageReader = {
 		onError: reader.onError,
@@ -176,7 +196,6 @@ export async function createWorkerLanguageServerClient(
 		}
 	};
 	const writer = new BrowserMessageWriter(activeWorker);
-	status.ready();
 	let disposed = false;
 	return {
 		transport: { reader: filteredReader, writer },

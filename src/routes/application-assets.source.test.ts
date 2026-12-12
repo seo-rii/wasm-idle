@@ -10,13 +10,14 @@ describe('page application asset root', () => {
 		expect(source).toMatch(
 			/const resolveApplicationAsset = createApplicationAssetResolver\(applicationRootUrl\);/
 		);
-		expect(source).toMatch(/applyExampleRuntimeEnvironment\(\s*createApplicationRuntimeAssets\(applicationRootUrl\),/);
+		expect(source).toMatch(
+			/applyExampleRuntimeEnvironment\(\s*createApplicationRuntimeAssets\(applicationRootUrl\),/
+		);
 		expect(source).toMatch(
 			/let clangdBaseUrl = \$derived\(resolveApplicationAsset\('clangd\/'\)\);/
 		);
-		expect(source).toMatch(
-			/const pythonLspBaseUrl = \$derived\(resolveApplicationAsset\('pyodide\/'\)\);/
-		);
+		expect(source).toContain('{lspAssetRootUrl}');
+		expect(source).not.toContain('{pythonLspBaseUrl}');
 		expect(source).toMatch(
 			/const manifestUrl = runtimeAssets\.rust\?\.manifestUrl;\s+if \(!manifestUrl\) return;/s
 		);

@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
 	createGraphqlWorkerService,
+	createHaskellWorkerService,
+	createZigWorkerService,
 	createTypeScriptWorkerService,
 	startWorkerLanguageServer,
 	type WorkerLanguageService
@@ -27,6 +29,199 @@ class FakeWorkerScope {
 }
 
 describe('startWorkerLanguageServer', () => {
+	it.each(['zig', 'haskell'] as const)(
+		'compiles only the selected %s entry and rechecks it when a dependency changes',
+		async (language) => {
+			const scope = new FakeWorkerScope();
+			const ext = language === 'zig' ? 'zig' : 'hs';
+			const main = 'file:///workspace/main.' + ext;
+			const sibling = 'file:///workspace/src/Helper.' + ext;
+			const ambiguous = 'file:///workspace/other/Helper.' + ext;
+			const error = {
+				fileName: 'src/Helper.' + ext,
+				message: 'in dependency',
+				severity: 'error' as const
+			};
+			const compile = vi.fn(async () => ({
+				success: false,
+				diagnostics: [error, { ...error, fileName: 'Helper.' + ext, message: 'ambiguous' }]
+			}));
+			const host = async () => ({ compile });
+			const service =
+				language === 'zig'
+					? createZigWorkerService(host)
+					: createHaskellWorkerService(host);
+			service.diagnosticDelay = 0;
+			startWorkerLanguageServer(service, scope);
+			scope.dispatch({
+				type: 'init',
+				options: {
+					compilerUrl: 'zig',
+					stdlibUrl: 'stdlib',
+					moduleUrl: 'ghc',
+					rootfsUrl: 'rootfs',
+					bsdtarUrl: 'tar'
+				}
+			});
+			await vi.waitFor(() => expect(scope.messages).toContainEqual({ type: 'ready' }));
+			const notify = (method: string, params: unknown) =>
+				scope.dispatch({ jsonrpc: '2.0', method, params });
+			const select = (uri: string) => notify('$/wasmIdle/diagnosticEntry', { uri });
+			select(main);
+			for (const uri of [sibling, ambiguous, main])
+				notify('textDocument/didOpen', {
+					textDocument: { uri, languageId: language, version: 1, text: 'original' }
+				});
+			await vi.waitFor(() =>
+				expect(scope.messages).toContainEqual({
+					jsonrpc: '2.0',
+					method: 'textDocument/publishDiagnostics',
+					params: {
+						uri: sibling,
+						diagnostics: [expect.objectContaining({ message: 'in dependency' })]
+					}
+				})
+			);
+			expect(compile).toHaveBeenCalledOnce();
+			expect(compile).toHaveBeenCalledWith(
+				expect.objectContaining({ activePath: 'main.' + ext })
+			);
+			notify('textDocument/didChange', {
+				textDocument: { uri: sibling, version: 2 },
+				contentChanges: [{ text: 'fixed' }]
+			});
+			await vi.waitFor(() => expect(compile).toHaveBeenCalledTimes(2));
+			expect(compile).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					activePath: 'main.' + ext,
+					workspaceFiles: expect.arrayContaining([
+						{ path: 'src/Helper.' + ext, content: 'fixed' }
+					])
+				})
+			);
+			select(sibling);
+			await vi.waitFor(() => expect(compile).toHaveBeenCalledTimes(3));
+			expect(compile).toHaveBeenLastCalledWith(
+				expect.objectContaining({ activePath: 'src/Helper.' + ext })
+			);
+			notify('exit', {});
+		}
+	);
+
+	it('drops a late entry report after switching active files', async () => {
+		const scope = new FakeWorkerScope();
+		const first = 'file:///a.zig';
+		const second = 'file:///b.zig';
+		const error = {
+			range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+			message: 'obsolete'
+		};
+		let finish!: () => void;
+		const pending = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		const entryDiagnostics = vi.fn(async ({ uri }: { uri: string }) => {
+			if (uri === first) await pending;
+			return new Map([[uri, uri === first ? [error] : []]]);
+		});
+		startWorkerLanguageServer(
+			{ name: 'test', entryDiagnostics, diagnosticScheduling: 'latest-only' },
+			scope
+		);
+		scope.dispatch({ type: 'init' });
+		await vi.waitFor(() => expect(scope.messages).toContainEqual({ type: 'ready' }));
+		for (const uri of [first, second]) {
+			scope.dispatch({
+				jsonrpc: '2.0',
+				method: '$/wasmIdle/diagnosticEntry',
+				params: { uri }
+			});
+			scope.dispatch({
+				jsonrpc: '2.0',
+				method: 'textDocument/didOpen',
+				params: { textDocument: { uri, text: 'source' } }
+			});
+			if (uri === first)
+				await vi.waitFor(() => expect(entryDiagnostics).toHaveBeenCalledOnce());
+		}
+		finish();
+		await vi.waitFor(() => expect(entryDiagnostics).toHaveBeenCalledTimes(2));
+		expect(JSON.stringify(scope.messages)).not.toContain('obsolete');
+		scope.dispatch({ jsonrpc: '2.0', method: 'exit' });
+	});
+
+	it('defers background diagnostics during Run, keeps requests live and resumes only dirty documents', async () => {
+		const scope = new FakeWorkerScope();
+		let finish!: (result: []) => void;
+		const diagnostics = vi
+			.fn(() => Promise.resolve([] as []))
+			.mockImplementationOnce(
+				() =>
+					new Promise<[]>((resolve) => {
+						finish = resolve;
+					})
+			);
+		const uri = 'file:///main.ts';
+		const textDocument = { uri, languageId: 'typescript', version: 1, text: 'first' };
+		startWorkerLanguageServer(
+			{
+				name: 'example',
+				diagnosticScheduling: 'latest-only',
+				diagnostics,
+				hover: () => ({ contents: 'available' })
+			},
+			scope
+		);
+		scope.dispatch({ type: 'init', options: {} });
+		await vi.waitFor(() => expect(scope.messages).toContainEqual({ type: 'ready' }));
+		const pause = (paused: boolean) =>
+			scope.dispatch({
+				jsonrpc: '2.0',
+				method: '$/wasmIdle/diagnosticsPaused',
+				params: { paused }
+			});
+		scope.dispatch({
+			jsonrpc: '2.0',
+			method: 'textDocument/didOpen',
+			params: { textDocument }
+		});
+		await vi.waitFor(() => expect(diagnostics).toHaveBeenCalledOnce());
+		pause(true);
+		scope.dispatch({
+			jsonrpc: '2.0',
+			method: 'textDocument/didChange',
+			params: { textDocument: { uri, version: 2 }, contentChanges: [{ text: 'latest' }] }
+		});
+		scope.dispatch({
+			jsonrpc: '2.0',
+			method: 'textDocument/hover',
+			id: 1,
+			params: { textDocument: { uri }, position: { line: 0, character: 1 } }
+		});
+		finish([]);
+		await vi.waitFor(() =>
+			expect(scope.messages).toContainEqual({
+				jsonrpc: '2.0',
+				id: 1,
+				result: { contents: 'available' }
+			})
+		);
+		expect(scope.messages).not.toContainEqual(
+			expect.objectContaining({ method: 'textDocument/publishDiagnostics' })
+		);
+		pause(false);
+		await vi.waitFor(() => expect(diagnostics).toHaveBeenCalledTimes(2));
+		expect(diagnostics).toHaveBeenLastCalledWith(
+			expect.objectContaining({ text: 'latest' }),
+			expect.anything()
+		);
+		pause(true);
+		pause(false);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(diagnostics).toHaveBeenCalledTimes(2);
+		scope.dispatch({ jsonrpc: '2.0', method: 'exit' });
+	});
+
 	it('reports method not found for unimplemented workspace requests without a document', async () => {
 		const scope = new FakeWorkerScope();
 		startWorkerLanguageServer({ name: 'example' }, scope);
@@ -453,3 +648,48 @@ describe('startWorkerLanguageServer', () => {
 		);
 	});
 });
+
+it.each(['cancel', 'edit', 'close'] as const)(
+	'answers exactly once for stale completion after %s',
+	async (reason) => {
+		const scope = new FakeWorkerScope();
+		const uri = 'file:///workspace/main.ts';
+		let release!: (result: string[]) => void;
+		let signal!: AbortSignal;
+		startWorkerLanguageServer(
+			{
+				name: 'slow',
+				completion(_document, _position, context) {
+					signal = context.signal!;
+					return new Promise<string[]>((resolve) => {
+						release = resolve;
+					});
+				}
+			},
+			scope
+		);
+		const dispatch = (method: string, params: unknown, id?: number) =>
+			scope.dispatch({ jsonrpc: '2.0', method, params, id });
+		dispatch('textDocument/didOpen', { textDocument: { uri, text: 'abc', version: 1 } });
+		dispatch(
+			'textDocument/completion',
+			{ textDocument: { uri }, position: { line: 0, character: 1 } },
+			4
+		);
+		if (reason === 'cancel') dispatch('$/cancelRequest', { id: 4 });
+		if (reason === 'edit')
+			dispatch('textDocument/didChange', {
+				textDocument: { uri, version: 2 },
+				contentChanges: [{ text: 'def' }]
+			});
+		if (reason === 'close') dispatch('textDocument/didClose', { textDocument: { uri } });
+		expect(signal.aborted).toBe(true);
+		release(['stale']);
+		await Promise.resolve();
+		expect(scope.messages.filter((m) => (m as { id?: number }).id === 4)).toEqual([
+			expect.objectContaining({
+				error: expect.objectContaining({ code: reason === 'cancel' ? -32800 : -32801 })
+			})
+		]);
+	}
+);

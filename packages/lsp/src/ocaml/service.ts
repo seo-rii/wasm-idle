@@ -1,3 +1,4 @@
+import { matchesDiagnosticPath } from '../diagnostic-path.js';
 import {
 	positionAt,
 	uriToPath,
@@ -227,12 +228,6 @@ const normalizeWorkspacePath = (value: string, fallback = 'main.ml') => {
 	return normalized || fallback;
 };
 
-const basename = (value: string) => {
-	const normalized = normalizeWorkspacePath(value);
-	const slashIndex = normalized.lastIndexOf('/');
-	return slashIndex === -1 ? normalized : normalized.slice(slashIndex + 1);
-};
-
 const diagnosticSeverity = (severity: OcamlCompilerDiagnostic['severity']): 1 | 2 | 3 =>
 	severity === 'warning' ? 2 : severity === 'other' ? 3 : 1;
 
@@ -427,8 +422,16 @@ export function createOcamlWorkerService(
 	let effectsMode: OcamlLanguageServerEffectsMode = 'cps';
 	let wasmBinaryenMode: OcamlLanguageServerBinaryenMode = 'fast';
 	let packages: string[] = [];
-	let lastKey = '';
-	let lastDiagnostics: LspDiagnostic[] = [];
+	// The bundled OCaml compiler builds every .ml/.mli in one invocation.
+	// Use one stable entry (the linker places the entry module last), and
+	// distribute its result to every open document in this project revision.
+	let project:
+		| {
+				entry: string;
+				files: readonly { path: string; content: string }[];
+				result: Promise<OcamlCompilerResult>;
+		  }
+		| undefined;
 
 	const collectWorkspaceFiles = (document: LspDocument, context: LspDocumentContext) => {
 		const activePath = normalizeWorkspacePath(uriToPath(document.uri));
@@ -449,19 +452,17 @@ export function createOcamlWorkerService(
 
 	const isCurrentDocumentDiagnostic = (
 		diagnostic: OcamlCompilerDiagnostic,
-		activePath: string
+		activePath: string,
+		workspaceFiles: readonly { path: string }[]
 	) => {
 		const fileName = diagnostic.fileName ?? diagnostic.file;
 		if (!fileName) return true;
-		const normalized = normalizeWorkspacePath(fileName);
-		return (
-			normalized === activePath ||
-			(!normalized.includes('/') && normalized === basename(activePath))
-		);
+		return matchesDiagnosticPath(normalizeWorkspacePath(fileName), activePath, workspaceFiles);
 	};
 
 	return {
 		name: 'wasm-idle-ocaml-lsp',
+		diagnosticScheduling: 'latest-only',
 		diagnosticDelay: 900,
 		workspaceDiagnostics: true,
 		capabilities: {
@@ -477,6 +478,7 @@ export function createOcamlWorkerService(
 			effectsMode = config.effectsMode || effectsMode;
 			wasmBinaryenMode = config.wasmBinaryenMode || wasmBinaryenMode;
 			packages = config.packages || [];
+			project = undefined;
 			compiler = await loadCompilerHost(
 				{
 					...config,
@@ -491,47 +493,54 @@ export function createOcamlWorkerService(
 		async diagnostics(document, context) {
 			if (!compiler || !document.text.trim()) return [];
 			const { activePath, workspaceFiles } = collectWorkspaceFiles(document, context);
-			const key = JSON.stringify({
-				target,
-				effectsMode,
-				wasmBinaryenMode,
-				packages,
-				activePath,
-				workspaceFiles
-			});
-			if (key === lastKey) return lastDiagnostics;
-			context.reportProgress('ocaml-diagnostics');
-			const result = await compiler.compile({
-				activePath,
-				workspaceFiles,
-				target,
-				effectsMode,
-				wasmBinaryenMode,
-				packages
-			});
+			if (
+				!project ||
+				workspaceFiles.length !== project.files.length ||
+				workspaceFiles.some(
+					({ path, content }, i) =>
+						path !== project!.files[i].path || content !== project!.files[i].content
+				)
+			) {
+				const entry =
+					workspaceFiles.find(({ path }) => /(?:^|\/)main\.ml$/iu.test(path))?.path ??
+					workspaceFiles.filter(({ path }) => path.endsWith('.ml')).at(-1)?.path ??
+					activePath;
+				context.reportProgress('ocaml-diagnostics');
+				const result = compiler.compile({
+					activePath: entry,
+					workspaceFiles,
+					target,
+					effectsMode,
+					wasmBinaryenMode,
+					packages
+				});
+				project = { entry, files: workspaceFiles, result };
+				void result.catch(() => {
+					if (project?.result === result) project = undefined;
+				});
+			}
+			const { entry, result: pending } = project;
+			const result = await pending;
 			const diagnostics = (result.diagnostics || [])
-				.filter((diagnostic) => isCurrentDocumentDiagnostic(diagnostic, activePath))
+				.filter((diagnostic) =>
+					diagnostic.fileName || diagnostic.file
+						? isCurrentDocumentDiagnostic(diagnostic, activePath, workspaceFiles)
+						: entry === activePath
+				)
 				.map(diagnosticFor);
-			lastKey = key;
-			lastDiagnostics =
-				result.diagnostics?.length || result.success
-					? diagnostics
-					: [
-							{
-								range: {
-									start: positionAt(document.text, 0),
-									end: positionAt(
-										document.text,
-										Math.min(document.text.length, 1)
-									)
-								},
-								severity: 1,
-								source: 'ocaml',
-								message:
-									result.stderr || result.stdout || 'OCaml compilation failed'
-							}
-						];
-			return lastDiagnostics;
+			return result.diagnostics?.length || result.success || entry !== activePath
+				? diagnostics
+				: [
+						{
+							range: {
+								start: positionAt(document.text, 0),
+								end: positionAt(document.text, Math.min(document.text.length, 1))
+							},
+							severity: 1,
+							source: 'ocaml',
+							message: result.stderr || result.stdout || 'OCaml compilation failed'
+						}
+					];
 		},
 		completion() {
 			return {

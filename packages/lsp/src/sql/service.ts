@@ -22,7 +22,10 @@ export interface SqlWorkerOptions {
 
 interface SqlJsDatabase {
 	exec(code: string): unknown;
-	iterateStatements?(code: string): Iterable<{ step(): boolean }> & { getRemainingSQL(): string };
+	iterateStatements?(code: string): Iterable<{
+		step(): boolean;
+		getColumnNames?(): string[];
+	}> & { getRemainingSQL(): string };
 	close(): void;
 }
 
@@ -43,6 +46,7 @@ interface DuckDBSelectedBundle {
 
 interface DuckDBConnection {
 	query(code: string): Promise<unknown>;
+	prepare?(code: string): Promise<{ close(): Promise<void> }>;
 	close(): Promise<void>;
 }
 
@@ -253,9 +257,17 @@ async function loadSqlJsEngine(options: SqlWorkerOptions): Promise<SqlEngine> {
 				type: 'text/javascript'
 			})
 		);
-		const worker = new Worker(workerUrl);
-		const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
-		await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+		let worker: Worker | undefined;
+		let db: DuckDBDatabase;
+		try {
+			worker = new Worker(workerUrl);
+			db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
+			await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+		} catch (error) {
+			URL.revokeObjectURL(workerUrl);
+			worker?.terminate();
+			throw error;
+		}
 
 		return {
 			async validate(code, _fileName, setupFiles = [], workspaceFiles = []) {
@@ -286,7 +298,14 @@ async function loadSqlJsEngine(options: SqlWorkerOptions): Promise<SqlEngine> {
 						await connection.query(file.content);
 					}
 					setupFile = undefined;
-					await connection.query(code);
+					// Let DuckDB bind a single query without materializing its result.
+					// Older external bundles or SQL scripts require query().
+					if (connection.prepare && !code.trimEnd().replace(/;$/u, '').includes(';')) {
+						const prepared = await connection.prepare(code);
+						await prepared.close();
+					} else {
+						await connection.query(code);
+					}
 					return [];
 				} catch (error) {
 					return [{ ...duckDbDiagnostic(error, code), setupFile, severity: 'error' }];
@@ -295,8 +314,11 @@ async function loadSqlJsEngine(options: SqlWorkerOptions): Promise<SqlEngine> {
 				}
 			},
 			async dispose() {
-				await db.terminate();
-				URL.revokeObjectURL(workerUrl);
+				try {
+					await db.terminate();
+				} finally {
+					URL.revokeObjectURL(workerUrl);
+				}
 			}
 		};
 	}
@@ -322,48 +344,55 @@ async function loadSqlJsEngine(options: SqlWorkerOptions): Promise<SqlEngine> {
 		validate(code, _fileName, setupFiles = []) {
 			if (!code.trim()) return [];
 			const db = new SQL.Database();
-			let setupFile: string | undefined;
-			try {
-				for (const file of setupFiles) {
-					setupFile = file.path;
-					db.exec(file.content);
-				}
-				setupFile = undefined;
-				const statements = db.iterateStatements?.(code);
+			const deadline = performance.now() + 200;
+			const validate = (
+				source: string,
+				setupFile?: string
+			): SqlEngineDiagnostic | undefined => {
+				const statements = db.iterateStatements?.(source);
 				if (!statements) {
-					db.exec(code);
-					return [];
+					// Old external bundles expose only exec().
+					try {
+						db.exec(source);
+					} catch (error) {
+						return {
+							message: error instanceof Error ? error.message : String(error),
+							setupFile
+						};
+					}
+					return;
 				}
 				try {
 					for (const statement of statements) {
+						// Preparing resolves names and syntax. Execute statements with no
+						// result set (including DDL needed by subsequent statements). The
+						// budget applies between statements, not inside a synchronous call.
+						if (performance.now() >= deadline) return;
 						try {
-							while (statement.step()) {
-								/* Validate all rows. */
-							}
+							if (!statement.getColumnNames?.().length) statement.step();
 						} catch (error) {
-							return [
-								{ message: error instanceof Error ? error.message : String(error) }
-							];
+							return {
+								message: error instanceof Error ? error.message : String(error),
+								setupFile
+							};
 						}
 					}
 				} catch (error) {
-					// On a prepare error the iterator retains the suffix beginning at the failed statement.
-					return [
-						{
-							message: error instanceof Error ? error.message : String(error),
-							statementOffset: code.length - statements.getRemainingSQL().length
-						}
-					];
-				}
-				return [];
-			} catch (error) {
-				return [
-					{
+					return {
 						message: error instanceof Error ? error.message : String(error),
-						severity: 'error',
-						setupFile
-					}
-				];
+						setupFile,
+						statementOffset: source.length - statements.getRemainingSQL().length
+					};
+				}
+			};
+			try {
+				for (const file of setupFiles) {
+					const error = validate(file.content, file.path);
+					if (error) return [error];
+					if (performance.now() >= deadline) return [];
+				}
+				const error = validate(code);
+				return error ? [error] : [];
 			} finally {
 				db.close();
 			}
@@ -383,6 +412,7 @@ export function createSqlWorkerService(
 	return {
 		name: 'wasm-idle-sql-lsp',
 		workspaceDiagnostics: true,
+		diagnosticScheduling: 'latest-only',
 		diagnosticDelay: 250,
 		capabilities: {
 			completionProvider: { triggerCharacters: [' ', '.'] },
@@ -391,7 +421,8 @@ export function createSqlWorkerService(
 		async initialize(options, context) {
 			const config = (options || {}) as SqlWorkerOptions;
 			dialect = config.dialect || dialect;
-			workspace = config.workspaceFiles ?? [];
+			workspace = config.workspaceFiles?.map((file) => ({ ...file })) ?? [];
+			cached = undefined;
 			context.reportProgress(
 				dialect === 'duckdb'
 					? 'load-duckdb-language-service'
@@ -408,6 +439,15 @@ export function createSqlWorkerService(
 				: uri.slice(0, uri.lastIndexOf('/') + 1);
 			const rootPath = uriToPath(root);
 			const active = uriToPath(uri).slice(rootPath.length);
+			// The configured workspace is immutable for the lifetime of this engine.
+			// Check the smaller open-document overlay before decoding binary files.
+			const key = JSON.stringify([
+				dialect,
+				uri,
+				text,
+				Array.from(context.documents.values(), (open) => [open.uri, open.text])
+			]);
+			if (cached?.key === key) return cached.result;
 			const files = new Map(workspace.map((file) => [file.path, file]));
 			for (const open of context.documents.values()) {
 				if (open.uri.startsWith(root)) {
@@ -444,8 +484,6 @@ export function createSqlWorkerService(
 			}
 			if (dialect === 'duckdb')
 				setupFiles.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-			const key = JSON.stringify([dialect, uri, workspaceFiles ?? [text, setupFiles]]);
-			if (cached?.key === key) return cached.result;
 			const result = pending.then(async () => {
 				const diagnostics = await current.validate(
 					text,

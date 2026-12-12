@@ -373,3 +373,39 @@ describe('TypeScript worker service', () => {
 		}
 	});
 });
+
+it('resolves completion documentation on demand only for the originating revision', async () => {
+	const document = {
+		uri: 'file:///workspace/index.ts',
+		languageId: 'typescript',
+		version: 1,
+		text: '/** 설명 */\r\nconst alpha = 123;\r\nconst beta = al'
+	};
+	const context = {
+		documents: new Map([[document.uri, document]]),
+		reportProgress: vi.fn(),
+		publishDiagnostics: vi.fn()
+	};
+	const service = createTypeScriptWorkerService('typescript', async () => ({}));
+	await service.initialize?.({ compilerOptions: { noLib: true } }, context);
+	try {
+		const list = (await service.completion?.(
+			document,
+			positionAt(document.text, document.text.length),
+			context
+		)) as {
+			items: Array<Record<string, unknown>>;
+		};
+		const item = list.items.find(({ label }) => label === 'alpha')!;
+		expect(item).toMatchObject({ data: { uri: document.uri, version: 1 } });
+		expect(item).not.toHaveProperty('detail');
+		expect(await service.resolveCompletion?.(document, item, context)).toMatchObject({
+			detail: expect.stringContaining('alpha'),
+			documentation: '설명'
+		});
+		document.version++;
+		expect(await service.resolveCompletion?.(document, item, context)).toBe(item);
+	} finally {
+		service.dispose?.();
+	}
+});

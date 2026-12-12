@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
 import { createReleasePreviewSecurityHeaders } from './scripts/content-security-policy.mjs';
+import { privateLspProfiles } from './scripts/private-lsp-profiles';
 import { createBuildIdentity } from './scripts/build-identity.mjs';
 import { createCoreSourceAliases } from './scripts/core-source-aliases.mjs';
 import { verifyMoonbitServicePolicy } from './scripts/verify-moonbit-service-policy.mjs';
@@ -15,6 +16,7 @@ export const releasePreviewSecurityHeaders = createReleasePreviewSecurityHeaders
 export default defineConfig({
 	define: { __WASM_IDLE_BUILD__: JSON.stringify(createBuildIdentity()) },
 	plugins: [
+		privateLspProfiles(root),
 		{
 			name: 'wasm-idle-moonbit-service-policy',
 			apply: 'build',

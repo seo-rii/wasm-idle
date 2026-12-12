@@ -51,6 +51,8 @@
 		restoreModelHistory,
 		type ProjectModelHistories
 	} from './workspace-model-history';
+	import type { DocumentEdit } from './document-metrics';
+	import { ProjectLanguageServer } from './project-lsp';
 	import { adaptMonacoFullDocumentSync } from './lsp-full-sync';
 	import {
 		isEditorDefaultSource,
@@ -82,7 +84,11 @@
 		languages: readonly string[];
 		isEnabled: () => boolean;
 		setStatus: (status: LanguageServerStatus) => void;
-		load: (currentUrl: string, signal?: AbortSignal) => Promise<EditorLanguageServerHandle>;
+		load: (
+			currentUrl: string,
+			signal: AbortSignal,
+			onStatus: (status: LanguageServerStatus) => void
+		) => Promise<EditorLanguageServerHandle>;
 	}
 	type PerlLspRuntimeConfig = NonNullable<EditorLanguageServerRuntimeOptions['perl']>;
 	type JavaLspRuntimeConfig = Pick<
@@ -2390,7 +2396,7 @@
 		onOpenFile?: (path: string) => void;
 		projectHistory?: ProjectModelHistories;
 		value?: string;
-		onChange?: (value: string) => void;
+		onChange?: (value: string, edit?: DocumentEdit) => void;
 		rustTargetTriple?: RustTargetTriple;
 		goTarget?: GoTarget;
 		lspEnabled?: boolean;
@@ -2403,7 +2409,7 @@
 		clangdRuntimeAssets?: PlaygroundRuntimeAssets;
 		clangdCppVersion?: string;
 		clangdCVersion?: string;
-		clangdCompileArgs?: string[];
+		diagnosticCompileArgs?: string[];
 		clangdSourceLanguage?: 'C' | 'CPP' | 'OBJC' | 'OBJCXX';
 		dotnetLspEnabled?: boolean;
 		dotnetLspModuleUrl?: string;
@@ -2446,7 +2452,10 @@
 		rustLspEnabled?: boolean;
 		rustLspCompilerUrl?: string;
 		typescriptLspLibUrl?: string;
-		typescriptLspExtraLibs?: Record<string, string>;
+		diagnosticsPaused?: boolean;
+		projectLspFiles?: readonly { path: string; content: string }[];
+		ocamlBackend?: 'js' | 'wasm';
+		ocamlWasmBinaryenMode?: 'fast' | 'full';
 		zigLspEnabled?: boolean;
 		zigLspCompilerUrl?: string;
 		zigLspStdlibUrl?: string;
@@ -2547,7 +2556,7 @@
 		clangdRuntimeAssets,
 		clangdCppVersion,
 		clangdCVersion,
-		clangdCompileArgs = [],
+		diagnosticCompileArgs = [],
 		clangdSourceLanguage,
 		dotnetLspEnabled = false,
 		dotnetLspModuleUrl,
@@ -2589,7 +2598,10 @@
 		rustLspEnabled = false,
 		rustLspCompilerUrl,
 		typescriptLspLibUrl,
-		typescriptLspExtraLibs = {},
+		diagnosticsPaused = false,
+		projectLspFiles = [],
+		ocamlBackend = 'js',
+		ocamlWasmBinaryenMode = 'fast',
 		zigLspEnabled = false,
 		zigLspCompilerUrl,
 		zigLspStdlibUrl,
@@ -2755,10 +2767,11 @@
 		},
 		wordWrap: compact ? 'on' : 'off'
 	});
-	let settledClangdCompileArgs = $state<string[]>(untrack(() => [...clangdCompileArgs]));
+	// Plain arrays must cross the worker structured-clone boundary.
+	let settledDiagnosticArgs = $state.raw<string[]>(untrack(() => [...diagnosticCompileArgs]));
 	$effect(() => {
-		const next = [...clangdCompileArgs];
-		const timeout = setTimeout(() => (settledClangdCompileArgs = next), 300);
+		const next = [...diagnosticCompileArgs];
+		const timeout = setTimeout(() => (settledDiagnosticArgs = next), 300);
 		return () => clearTimeout(timeout);
 	});
 	const lspConnectionKey = $derived(
@@ -2772,7 +2785,9 @@
 			clangdCppVersion || '',
 			clangdCVersion || '',
 			clangdSourceLanguage || '',
-			clangdEnabled ? JSON.stringify(settledClangdCompileArgs) : '',
+			clangdEnabled || haskellLspEnabled || zigLspEnabled
+				? JSON.stringify(settledDiagnosticArgs)
+				: '',
 			dotnetLspEnabled ? dotnetLspModuleUrl || '' : '',
 			elixirLspEnabled ? elixirLspBundleUrl || '' : '',
 			elixirLspEnabled ? elixirLspWorkerUrl || '' : '',
@@ -2848,7 +2863,9 @@
 			activeLspLanguage,
 			lspEnabled ? 'lsp-on' : 'lsp-off',
 			typescriptLspLibUrl || '',
-			typescriptLspLibUrl ? JSON.stringify(typescriptLspExtraLibs) : ''
+			ocamlLspEnabled ? ocamlBackend : '',
+			ocamlLspEnabled ? ocamlWasmBinaryenMode : '',
+			JSON.stringify(projectLspFiles)
 		].join('\n')
 	);
 	const activeLspStatusView = $derived.by<MonacoLspStatusView | null>(() => {
@@ -3127,7 +3144,7 @@
 			languages: ['java'],
 			isEnabled: () => javaLspEnabled && !!javaLspRuntime?.baseUrl,
 			setStatus: (status) => (javaLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getJavaLanguageServer } = await import('@wasm-idle/lsp/java');
 				const monacoApi = Monaco;
 				if (!monacoApi) throw new Error('Java LSP requires the Monaco URI factory');
@@ -3148,7 +3165,7 @@
 						...javaLspRuntime,
 						initialFiles
 					},
-					onStatus: (status) => (javaLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3156,13 +3173,13 @@
 			languages: ['php'],
 			isEnabled: () => phpLspEnabled && !!phpLspWasmUrl,
 			setStatus: (status) => (phpLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getPhpLanguageServer } = await import('@wasm-idle/lsp/php');
 				return await getPhpLanguageServer({
 					currentUrl,
 					signal,
 					php: { wasmUrl: phpLspWasmUrl },
-					onStatus: (status) => (phpLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3170,13 +3187,13 @@
 			languages: ['fennel'],
 			isEnabled: () => !!fennelLspBaseUrl,
 			setStatus: (status) => (fennelLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getFennelLanguageServer } = await import('@wasm-idle/lsp/fennel');
 				return getFennelLanguageServer({
 					currentUrl,
 					signal,
 					fennel: { baseUrl: fennelLspBaseUrl },
-					onStatus: (status) => (fennelLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3184,13 +3201,13 @@
 			languages: ['forth'],
 			isEnabled: () => forthLspEnabled && !!forthLspWasmUrl,
 			setStatus: (status) => (forthLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getForthLanguageServer } = await import('@wasm-idle/lsp/forth');
 				return await getForthLanguageServer({
 					currentUrl,
 					signal,
 					forth: { wasmUrl: forthLspWasmUrl },
-					onStatus: (status) => (forthLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3198,13 +3215,13 @@
 			languages: ['grain'],
 			isEnabled: () => !!grainLspBaseUrl,
 			setStatus: (status) => (grainLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getGrainLanguageServer } = await import('@wasm-idle/lsp/grain');
 				return getGrainLanguageServer({
 					currentUrl,
 					signal,
 					grain: { baseUrl: grainLspBaseUrl, workspaceFiles: grainLspWorkspaceFiles },
-					onStatus: (status) => (grainLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3212,13 +3229,13 @@
 			languages: ['c3'],
 			isEnabled: () => c3LspEnabled && !!c3LspBaseUrl,
 			setStatus: (status) => (c3LspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getC3LanguageServer } = await import('@wasm-idle/lsp/c3');
 				return await getC3LanguageServer({
 					currentUrl,
 					signal,
 					c3: { baseUrl: c3LspBaseUrl },
-					onStatus: (status) => (c3LspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3226,7 +3243,7 @@
 			languages: ['rescript'],
 			isEnabled: () => !!rescriptLspBaseUrl,
 			setStatus: (status) => (rescriptLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getReScriptLanguageServer } = await import('@wasm-idle/lsp/rescript');
 				return getReScriptLanguageServer({
 					currentUrl,
@@ -3238,7 +3255,7 @@
 							{ path: normalizedFilePath, content: model?.getValue() ?? value ?? '' }
 						]
 					},
-					onStatus: (status) => (rescriptLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3246,13 +3263,13 @@
 			languages: ['v'],
 			isEnabled: () => vLspEnabled && !!vLspBaseUrl,
 			setStatus: (status) => (vLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getVLanguageServer } = await import('@wasm-idle/lsp/v');
 				return await getVLanguageServer({
 					currentUrl,
 					signal,
 					v: { baseUrl: vLspBaseUrl },
-					onStatus: (status) => (vLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3260,13 +3277,13 @@
 			languages: ['lean4'],
 			isEnabled: () => lean4LspEnabled,
 			setStatus: (status) => (lean4LspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getLean4LanguageServer } = await import('@wasm-idle/lsp/lean4');
 				return getLean4LanguageServer({
 					currentUrl,
 					signal,
 					lean4: { baseUrl: lean4LspBaseUrl },
-					onStatus: (status) => (lean4LspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3274,17 +3291,23 @@
 			languages: ['c', 'cpp', 'objective-c'],
 			isEnabled: () => clangdEnabled && !!clangdBaseUrl,
 			setStatus: (status) => (clangdStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getCppLanguageServer } = await import('@wasm-idle/lsp/clangd');
 				const handle = await getCppLanguageServer({
 					cpp: { baseUrl: clangdBaseUrl || '' },
+					bundledPrivateProfile: Boolean(
+						lspAssetRootUrl &&
+						clangdBaseUrl &&
+						new URL(clangdBaseUrl, currentUrl).href ===
+							new URL('clangd/', lspAssetRootUrl).href
+					),
 					workspaceFiles: clangdWorkspaceFiles,
 					currentUrl,
 					signal,
 					compileProfile: {
 						cppVersion: clangdCppVersion,
 						cVersion: clangdCVersion,
-						compileArgs: settledClangdCompileArgs,
+						compileArgs: settledDiagnosticArgs,
 						sourceLanguage: clangdSourceLanguage
 					},
 					...(activeLspLanguage === 'objective-c'
@@ -3295,8 +3318,10 @@
 								)
 							}
 						: {}),
-					onRequestDelay: (method) => (clangdRequestDelay = method),
-					onStatus: (status) => (clangdStatus = status)
+					onRequestDelay: (method) => {
+						if (!signal.aborted) clangdRequestDelay = method;
+					},
+					onStatus
 				});
 				if (monacoTestHooksEnabled())
 					Reflect.set(globalThis, '__wasmIdleClangdTrace', handle.getDiagnosticTrace);
@@ -3317,12 +3342,15 @@
 			languages: ['python'],
 			isEnabled: () => true,
 			setStatus: (status) => (pythonLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getPythonLanguageServer } = await import('@wasm-idle/lsp/python');
 				return await getPythonLanguageServer({
 					currentUrl,
-					python: { baseUrl: pythonLspBaseUrl },
-					onStatus: (status) => (pythonLspStatus = status)
+					signal,
+					...(pythonLspBaseUrl
+						? { python: { baseUrl: pythonLspBaseUrl } }
+						: { rootUrl: lspAssetRootUrl }),
+					onStatus
 				});
 			}
 		},
@@ -3330,7 +3358,7 @@
 			languages: ['csharp', 'fsharp', 'vb'],
 			isEnabled: () => dotnetLspEnabled && !!dotnetLspModuleUrl && !!dotnetLspLanguage,
 			setStatus: (status) => (dotnetLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const activeDotnetLanguage = dotnetLspLanguage;
 				if (!activeDotnetLanguage)
 					throw new Error(`Unsupported .NET LSP language: ${language}`);
@@ -3346,9 +3374,10 @@
 				}[activeDotnetLanguage];
 				return await load({
 					currentUrl,
+					signal,
 					rootUrl: lspAssetRootUrl,
 					dotnet: { moduleUrl: dotnetLspModuleUrl || '' },
-					onStatus: (status) => (dotnetLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3356,16 +3385,17 @@
 			languages: ['elixir'],
 			isEnabled: () => elixirLspEnabled && !!elixirLspBundleUrl && !!elixirLspWorkerUrl,
 			setStatus: (status) => (elixirLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getElixirLanguageServer } = await import('@wasm-idle/lsp/elixir');
 				return await getElixirLanguageServer({
 					currentUrl,
+					signal,
 					elixir: {
 						bundleUrl: elixirLspBundleUrl || '',
 						workerUrl: elixirLspWorkerUrl || '',
 						integrity: elixirLspIntegrity
 					},
-					onStatus: (status) => (elixirLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3373,16 +3403,17 @@
 			languages: ['erlang'],
 			isEnabled: () => erlangLspEnabled && !!erlangLspBundleUrl && !!erlangLspWorkerUrl,
 			setStatus: (status) => (erlangLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getErlangLanguageServer } = await import('@wasm-idle/lsp/erlang');
 				return await getErlangLanguageServer({
 					currentUrl,
+					signal,
 					erlang: {
 						bundleUrl: erlangLspBundleUrl || '',
 						workerUrl: erlangLspWorkerUrl || '',
 						integrity: erlangLspIntegrity
 					},
-					onStatus: (status) => (erlangLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3390,16 +3421,17 @@
 			languages: ['gleam'],
 			isEnabled: () => gleamLspEnabled && !!gleamLspBaseUrl,
 			setStatus: (status) => (gleamLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getGleamLanguageServer } = await import('@wasm-idle/lsp/gleam');
 				return await getGleamLanguageServer({
 					currentUrl,
+					signal,
 					gleam: {
 						baseUrl: gleamLspBaseUrl || '',
 						manifestUrl: gleamLspManifestUrl,
 						manifestFingerprint: gleamLspManifestFingerprint
 					},
-					onStatus: (status) => (gleamLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3407,7 +3439,7 @@
 			languages: ['d'],
 			isEnabled: () => dLspEnabled && !!dLspModuleUrl,
 			setStatus: (status) => (dLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getDLanguageServer } = await import('@wasm-idle/lsp/d');
 				const moduleUrl = new URL(dLspModuleUrl || '', currentUrl);
 				const manifestUrl = dLspManifestUrl
@@ -3416,12 +3448,13 @@
 				if (!dLspManifestUrl) manifestUrl.search = moduleUrl.search;
 				return await getDLanguageServer({
 					currentUrl,
+					signal,
 					d: {
 						moduleUrl: moduleUrl.href,
 						manifestUrl: manifestUrl.href,
 						integrity: dLspIntegrity
 					},
-					onStatus: (status) => (dLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3429,15 +3462,16 @@
 			languages: ['tcl'],
 			isEnabled: () => tclLspEnabled && !!tclLspBaseUrl && !!tclLspWorkerUrl,
 			setStatus: (status) => (tclLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getTclLanguageServer } = await import('@wasm-idle/lsp/tcl');
 				return await getTclLanguageServer({
 					currentUrl,
+					signal,
 					tcl: {
 						baseUrl: tclLspBaseUrl || '',
 						workerUrl: tclLspWorkerUrl || ''
 					},
-					onStatus: (status) => (tclLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3445,14 +3479,15 @@
 			languages: ['pascal'],
 			isEnabled: () => pascalLspEnabled && !!pascalLspRuntime,
 			setStatus: (status) => (pascalLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const runtime = pascalLspRuntime;
 				if (!runtime) throw new Error('Pascal LSP runtime assets are unavailable');
 				const { getPascalLanguageServer } = await import('@wasm-idle/lsp/pascal');
 				return await getPascalLanguageServer({
 					currentUrl,
+					signal,
 					pascal: runtime,
-					onStatus: (status) => (pascalLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3460,17 +3495,18 @@
 			languages: ['go'],
 			isEnabled: () => goLspEnabled && !!goLspCompilerUrl,
 			setStatus: (status) => (goLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getGoLanguageServer } = await import('@wasm-idle/lsp/go');
 				return await getGoLanguageServer({
 					currentUrl,
+					signal,
 					rootUrl: lspAssetRootUrl,
 					go: {
 						compilerUrl: goLspCompilerUrl || '',
 						runtimeManifestUrl: goLspManifestUrl,
 						target: goTarget
 					},
-					onStatus: (status) => (goLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3478,7 +3514,7 @@
 			languages: ['rust'],
 			isEnabled: () => rustLspEnabled && !!rustLspCompilerUrl,
 			setStatus: (status) => (rustLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const graph = await loadVerifiedRustExecutableGraph({
 					moduleUrl: rustLspCompilerUrl || '',
 					currentUrl,
@@ -3499,7 +3535,7 @@
 							runtimeProfile: graph.runtimeProfile,
 							targetTriple: rustTargetTriple
 						},
-						onStatus: (status) => (rustLspStatus = status)
+						onStatus
 					});
 					let disposed = false;
 					return {
@@ -3524,19 +3560,16 @@
 			languages: ['typescript', 'javascript'],
 			isEnabled: () => true,
 			setStatus: (status) => (typescriptLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getJavaScriptLanguageServer, getTypeScriptLanguageServer } =
 					await import('@wasm-idle/lsp/typescript/client');
 				const config = {
-					libUrl: typescriptLspLibUrl,
-					extraLibs: $state.snapshot(typescriptLspExtraLibs)
+					libUrl: typescriptLspLibUrl
 				};
 				const options = {
 					currentUrl,
 					signal,
-					onStatus: (status: LanguageServerStatus) => {
-						if (!signal?.aborted) typescriptLspStatus = status;
-					}
+					onStatus
 				};
 				return activeLspLanguage === 'javascript'
 					? getJavaScriptLanguageServer({ ...options, javascript: config })
@@ -3547,13 +3580,14 @@
 			languages: ['assemblyscript'],
 			isEnabled: () => true,
 			setStatus: (status) => (assemblyScriptLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getAssemblyScriptLanguageServer } =
 					await import('@wasm-idle/lsp/assemblyscript');
 				return await getAssemblyScriptLanguageServer({
 					currentUrl,
+					signal,
 					assemblyscript: { moduleUrl: assemblyScriptLspModuleUrl || '' },
-					onStatus: (status) => (assemblyScriptLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3561,11 +3595,12 @@
 			languages: ['wat'],
 			isEnabled: () => true,
 			setStatus: (status) => (watLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getWatLanguageServer } = await import('@wasm-idle/lsp/wat/client');
 				return await getWatLanguageServer({
 					currentUrl,
-					onStatus: (status) => (watLspStatus = status)
+					signal,
+					onStatus
 				});
 			}
 		},
@@ -3573,11 +3608,12 @@
 			languages: ['wasm'],
 			isEnabled: () => true,
 			setStatus: (status) => (wasmLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getWasmLanguageServer } = await import('@wasm-idle/lsp/wasm');
 				return await getWasmLanguageServer({
 					currentUrl,
-					onStatus: (status) => (wasmLspStatus = status)
+					signal,
+					onStatus
 				});
 			}
 		},
@@ -3585,15 +3621,17 @@
 			languages: ['zig'],
 			isEnabled: () => zigLspEnabled && !!zigLspCompilerUrl && !!zigLspStdlibUrl,
 			setStatus: (status) => (zigLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getZigLanguageServer } = await import('@wasm-idle/lsp/zig');
 				return await getZigLanguageServer({
 					currentUrl,
+					signal,
 					zig: {
 						compilerUrl: zigLspCompilerUrl || '',
-						stdlibUrl: zigLspStdlibUrl || ''
+						stdlibUrl: zigLspStdlibUrl || '',
+						compileArgs: settledDiagnosticArgs
 					},
-					onStatus: (status) => (zigLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3601,14 +3639,15 @@
 			languages: ['lua'],
 			isEnabled: () => luaLspEnabled && !!luaLspModuleUrl,
 			setStatus: (status) => (luaLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getLuaLanguageServer } = await import('@wasm-idle/lsp/lua');
 				return await getLuaLanguageServer({
 					currentUrl,
+					signal,
 					lua: {
 						moduleUrl: luaLspModuleUrl || ''
 					},
-					onStatus: (status) => (luaLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3616,14 +3655,15 @@
 			languages: ['janet'],
 			isEnabled: () => janetLspEnabled && !!janetLspRuntime,
 			setStatus: (status) => (janetLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const runtime = janetLspRuntime;
 				if (!runtime) throw new Error('Janet LSP runtime assets are unavailable');
 				const { getJanetLanguageServer } = await import('@wasm-idle/lsp/janet');
 				return await getJanetLanguageServer({
 					currentUrl,
+					signal,
 					janet: runtime,
-					onStatus: (status) => (janetLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3635,16 +3675,17 @@
 				!!lispLspManifestUrl &&
 				!!lispLspManifestFingerprint,
 			setStatus: (status) => (lispLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getLispLanguageServer } = await import('@wasm-idle/lsp/lisp');
 				return await getLispLanguageServer({
 					currentUrl,
+					signal,
 					lisp: {
 						moduleUrl: lispLspModuleUrl || '',
 						manifestUrl: lispLspManifestUrl || '',
 						manifestFingerprint: lispLspManifestFingerprint || ''
 					},
-					onStatus: (status) => (lispLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3652,15 +3693,18 @@
 			languages: ['ocaml'],
 			isEnabled: () => ocamlLspEnabled && !!ocamlLspModuleUrl && !!ocamlLspManifestUrl,
 			setStatus: (status) => (ocamlLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getOcamlLanguageServer } = await import('@wasm-idle/lsp/ocaml');
 				return await getOcamlLanguageServer({
 					currentUrl,
+					signal,
 					ocaml: {
 						moduleUrl: ocamlLspModuleUrl || '',
-						manifestUrl: ocamlLspManifestUrl || ''
+						manifestUrl: ocamlLspManifestUrl || '',
+						target: ocamlBackend,
+						wasmBinaryenMode: ocamlWasmBinaryenMode
 					},
-					onStatus: (status) => (ocamlLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3672,17 +3716,19 @@
 				!!haskellLspRootfsUrl &&
 				!!haskellLspBsdtarUrl,
 			setStatus: (status) => (haskellLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getHaskellLanguageServer } = await import('@wasm-idle/lsp/haskell');
 				return await getHaskellLanguageServer({
 					currentUrl,
+					signal,
 					haskell: {
 						moduleUrl: haskellLspModuleUrl || '',
 						rootfsUrl: haskellLspRootfsUrl || '',
 						bsdtarUrl: haskellLspBsdtarUrl || '',
-						integrity: haskellLspIntegrity
+						integrity: haskellLspIntegrity,
+						ghcArgs: settledDiagnosticArgs.join(' ')
 					},
-					onStatus: (status) => (haskellLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3690,14 +3736,15 @@
 			languages: ['fortran'],
 			isEnabled: () => !!fortranLspAnalyzerUrl,
 			setStatus: (status) => (fortranLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getFortranLanguageServer } = await import('@wasm-idle/lsp/fortran');
 				return await getFortranLanguageServer({
 					currentUrl,
+					signal,
 					fortran: {
 						analyzerUrl: fortranLspAnalyzerUrl
 					},
-					onStatus: (status) => (fortranLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3705,15 +3752,16 @@
 			languages: ['graphql'],
 			isEnabled: () => true,
 			setStatus: (status) => (graphqlLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getGraphqlLanguageServer } = await import('@wasm-idle/lsp/graphql');
 				return await getGraphqlLanguageServer({
 					currentUrl,
+					signal,
 					graphql: {
 						workspaceRootUri: 'file:///workspace',
 						workspaceFiles: $state.snapshot(graphqlLspWorkspaceFiles)
 					},
-					onStatus: (status) => (graphqlLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3721,16 +3769,17 @@
 			languages: ['duckdb'],
 			isEnabled: () => true,
 			setStatus: (status) => (duckdbLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getDuckDbLanguageServer } = await import('@wasm-idle/lsp/sql');
 				return await getDuckDbLanguageServer({
 					currentUrl,
+					signal,
 					sql: {
 						dialect: 'duckdb',
 						moduleUrl: duckDbLspModuleUrl || '',
 						workspaceFiles: $state.snapshot(sqlLspWorkspaceFiles)
 					},
-					onStatus: (status) => (duckdbLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3738,16 +3787,17 @@
 			languages: ['sql'],
 			isEnabled: () => sqlLspEnabled && !!sqlLspModuleUrl,
 			setStatus: (status) => (sqlLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getSqlLanguageServer } = await import('@wasm-idle/lsp/sql');
 				return await getSqlLanguageServer({
 					currentUrl,
+					signal,
 					sql: {
 						dialect: 'sqlite',
 						moduleUrl: sqlLspModuleUrl || '',
 						workspaceFiles: $state.snapshot(sqlLspWorkspaceFiles)
 					},
-					onStatus: (status) => (sqlLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3755,13 +3805,13 @@
 			languages: ['postgresql', 'pgsql', 'postgres'],
 			isEnabled: () => postgresqlLspEnabled && !!postgresqlLspModuleUrl,
 			setStatus: (status) => (postgresqlLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getPostgresqlLanguageServer } = await import('@wasm-idle/lsp/postgresql');
 				return await getPostgresqlLanguageServer({
 					currentUrl,
 					signal,
 					postgresql: { moduleUrl: postgresqlLspModuleUrl },
-					onStatus: (status) => (postgresqlLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3769,13 +3819,13 @@
 			languages: ['bash', 'shell', 'sh'],
 			isEnabled: () => bashLspEnabled && !!bashLspModuleUrl,
 			setStatus: (status) => (bashLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getBashLanguageServer } = await import('@wasm-idle/lsp/bash');
 				return await getBashLanguageServer({
 					currentUrl,
 					signal,
 					bash: { moduleUrl: bashLspModuleUrl, files: $state.snapshot(bashLspFiles) },
-					onStatus: (status) => (bashLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3783,7 +3833,7 @@
 			languages: ['cobol', 'cob', 'cbl'],
 			isEnabled: () => cobolLspEnabled && !!cobolLspBaseUrl,
 			setStatus: (status) => (cobolLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getCobolLanguageServer } = await import('@wasm-idle/lsp/cobol');
 				return await getCobolLanguageServer({
 					currentUrl,
@@ -3792,7 +3842,7 @@
 						baseUrl: cobolLspBaseUrl,
 						workspaceFiles: $state.snapshot(cobolLspWorkspaceFiles)
 					},
-					onStatus: (status) => (cobolLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3800,17 +3850,23 @@
 			languages: ['nim'],
 			isEnabled: () => nimLspEnabled && !!nimLspBaseUrl,
 			setStatus: (status) => (nimLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getNimLanguageServer } = await import('@wasm-idle/lsp/nim');
 				return await getNimLanguageServer({
 					currentUrl,
 					signal,
 					nim: {
 						baseUrl: nimLspBaseUrl,
+						bundledPrivateProfile: Boolean(
+							lspAssetRootUrl &&
+							nimLspBaseUrl &&
+							new URL(nimLspBaseUrl, currentUrl).href ===
+								new URL('wasm-nim-lsp/', lspAssetRootUrl).href
+						),
 						workspaceFiles: $state.snapshot(nimLspWorkspaceFiles),
 						autoSave: true
 					},
-					onStatus: (status) => (nimLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3818,15 +3874,16 @@
 			languages: ['prolog'],
 			isEnabled: () => prologLspEnabled && !!prologLspBaseUrl && !!prologLspWorkerUrl,
 			setStatus: (status) => (prologLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getPrologLanguageServer } = await import('@wasm-idle/lsp/prolog');
 				return await getPrologLanguageServer({
 					currentUrl,
+					signal,
 					prolog: {
 						baseUrl: prologLspBaseUrl || '',
 						workerUrl: prologLspWorkerUrl || ''
 					},
-					onStatus: (status) => (prologLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3834,7 +3891,7 @@
 			languages: ['ruby'],
 			isEnabled: () => rubyLspEnabled && !!rubyLspRuntime,
 			setStatus: (status) => (rubyLspStatus = status),
-			load: async (currentUrl, signal) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getRubyLanguageServer } = await import('@wasm-idle/lsp/ruby');
 				const runtime = rubyLspRuntime;
 				if (!runtime) throw new Error('Ruby LSP runtime assets are not configured');
@@ -3842,7 +3899,7 @@
 					currentUrl,
 					signal,
 					ruby: runtime,
-					onStatus: (status) => (rubyLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3850,14 +3907,15 @@
 			languages: ['r'],
 			isEnabled: () => rLspEnabled && !!rLspBaseUrl,
 			setStatus: (status) => (rLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getRLanguageServer } = await import('@wasm-idle/lsp/r');
 				return await getRLanguageServer({
 					currentUrl,
+					signal,
 					r: {
 						baseUrl: rLspBaseUrl || ''
 					},
-					onStatus: (status) => (rLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3869,16 +3927,17 @@
 				!!octaveLspWorkerUrl &&
 				!!octaveLspManifestUrl,
 			setStatus: (status) => (octaveLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getOctaveLanguageServer } = await import('@wasm-idle/lsp/octave');
 				return await getOctaveLanguageServer({
 					currentUrl,
+					signal,
 					octave: {
 						baseUrl: octaveLspBaseUrl || '',
 						workerUrl: octaveLspWorkerUrl || '',
 						manifestUrl: octaveLspManifestUrl || ''
 					},
-					onStatus: (status) => (octaveLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3886,15 +3945,16 @@
 			languages: ['awk'],
 			isEnabled: () => awkLspEnabled && !!awkLspBaseUrl && !!awkLspWorkerUrl,
 			setStatus: (status) => (awkLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const { getAwkLanguageServer } = await import('@wasm-idle/lsp/awk');
 				return await getAwkLanguageServer({
 					currentUrl,
+					signal,
 					awk: {
 						baseUrl: awkLspBaseUrl || '',
 						workerUrl: awkLspWorkerUrl || ''
 					},
-					onStatus: (status) => (awkLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3902,14 +3962,15 @@
 			languages: ['perl'],
 			isEnabled: () => perlLspEnabled && !!perlLspRuntime,
 			setStatus: (status) => (perlLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const runtime = perlLspRuntime;
 				if (!runtime) throw new Error('Perl LSP runtime configuration is unavailable');
 				const { getPerlLanguageServer } = await import('@wasm-idle/lsp/perl');
 				return await getPerlLanguageServer({
 					currentUrl,
+					signal,
 					perl: runtime,
-					onStatus: (status) => (perlLspStatus = status)
+					onStatus
 				});
 			}
 		},
@@ -3917,7 +3978,7 @@
 			languages: ['json', 'yaml', 'toml', 'html', 'css', 'markdown'],
 			isEnabled: () => true,
 			setStatus: (status) => (documentLspStatus = status),
-			load: async (currentUrl) => {
+			load: async (currentUrl, signal, onStatus) => {
 				const {
 					getCssLanguageServer,
 					getHtmlLanguageServer,
@@ -3938,7 +3999,8 @@
 					throw new Error(`Unsupported document LSP language: ${activeLspLanguage}`);
 				return await load({
 					currentUrl,
-					onStatus: (status) => (documentLspStatus = status)
+					signal,
+					onStatus
 				});
 			}
 		}
@@ -3980,6 +4042,87 @@
 	function disableAllLspStatuses() {
 		for (const route of lspRoutes) route.setStatus({ state: 'disabled' });
 	}
+	// These workers implement incremental multi-document sync and never own
+	// a user Run. Model switches close a view, not the project compiler.
+	const projectKey = $derived.by(() => {
+		if (!lspEnabled) return null;
+		switch (activeLspLanguage) {
+			case 'typescript':
+			case 'javascript':
+				return JSON.stringify([activeLspLanguage, typescriptLspLibUrl]);
+			case 'ocaml':
+				return JSON.stringify([
+					activeLspLanguage,
+					ocamlLspModuleUrl,
+					ocamlLspManifestUrl,
+					ocamlBackend,
+					ocamlWasmBinaryenMode
+				]);
+			case 'haskell':
+				return JSON.stringify([
+					activeLspLanguage,
+					haskellLspModuleUrl,
+					haskellLspRootfsUrl,
+					haskellLspBsdtarUrl,
+					haskellLspIntegrity,
+					settledDiagnosticArgs
+				]);
+			case 'zig':
+				return JSON.stringify([
+					activeLspLanguage,
+					zigLspCompilerUrl,
+					zigLspStdlibUrl,
+					settledDiagnosticArgs
+				]);
+			default:
+				return null;
+		}
+	});
+	const project = $derived<{ server?: ProjectLanguageServer } | undefined>(
+		projectKey ? {} : undefined
+	);
+	$effect(() => {
+		const owner = project;
+		return () => owner?.server?.dispose();
+	});
+	$effect(() => {
+		const paused = diagnosticsPaused;
+		project?.server?.pauseDiagnostics(paused);
+	});
+
+	async function connectProject(
+		context: IMonacoLspProviderContext,
+		load: () => Promise<EditorLanguageServerHandle>,
+		onStatus: (status: LanguageServerStatus) => void
+	) {
+		const owner = project;
+		if (!owner || !Monaco) return load();
+		const api = Monaco;
+		if (!owner.server) {
+			const server = await load();
+			if (context.signal.aborted || owner !== project) {
+				server.dispose();
+				throw new DOMException('Language server startup cancelled', 'AbortError');
+			}
+			if (owner.server) server.dispose();
+			else owner.server = new ProjectLanguageServer(server);
+		}
+		const files = new Map(
+			projectLspFiles.map(({ path, content }) => [
+				createWorkspaceModelUri(api.Uri, path).toString(true),
+				content
+			])
+		);
+		owner.server.pauseDiagnostics(untrack(() => diagnosticsPaused));
+		const view = owner.server.connect(
+			activeLspLanguage,
+			context.model.uri.toString(true),
+			files
+		);
+		onStatus({ state: 'ready' });
+		return view;
+	}
+
 	const resolveLspConnection = $derived<IMonacoLspProvider>(
 		((key) => async (_providerLanguage: string, context: IMonacoLspProviderContext) => {
 			if (context?.signal?.aborted || key !== lspConnectionKey) return null;
@@ -4000,7 +4143,14 @@
 				// This connection owns one model, including while startup is pending.
 				const sessionModel = context.model;
 				route.setStatus({ state: 'loading', stage: 'startup', loaded: 0, total: 1 });
-				const connection = await route.load(currentUrl, context?.signal);
+				const onStatus = (status: LanguageServerStatus) => {
+					if (!context.signal.aborted && key === lspConnectionKey)
+						route.setStatus(status);
+				};
+				const load = () => route.load(currentUrl, context.signal, onStatus);
+				const connection = project
+					? await connectProject(context, load, onStatus)
+					: await load();
 				if (context?.signal?.aborted || key !== lspConnectionKey) {
 					connection.dispose();
 					return null;
@@ -4279,7 +4429,14 @@
 		onChange?.(
 			endings && event.event
 				? endings.change(event.model, event.event)
-				: event.model.getValue(undefined, true)
+				: event.model.getValue(undefined, true),
+			{
+				lines: event.model.getLineCount(),
+				changes:
+					endings || event.event?.isFlush || event.event?.isEolChange
+						? undefined
+						: event.event?.changes
+			}
 		);
 	};
 

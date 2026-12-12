@@ -78,6 +78,8 @@ export interface EditorLanguageServerRuntimeOptions {
 		maxMemoryBytes?: number;
 	};
 	nim?: {
+		/** Use the bundled page build's private-memory profiles when available. */
+		bundledPrivateProfile?: boolean;
 		/** External, pinned nimlsp/nimsuggest browser assets. */
 		baseUrl?: string;
 		workspaceFiles?: Array<{ path: string; content: string }>;

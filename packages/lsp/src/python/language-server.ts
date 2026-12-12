@@ -93,12 +93,16 @@ async function createServer(
 								break;
 							}
 							case 'progress': {
-								status.progress({ stage: event.data.stage });
+								try {
+									status.progress({ stage: event.data.stage });
+								} catch (error) {
+									cleanup();
+									reject(error);
+								}
 								break;
 							}
 							case 'ready': {
 								cleanup();
-								status.ready();
 								resolve();
 								break;
 							}
@@ -145,6 +149,9 @@ async function createServer(
 			},
 			{ signal: lifecycle.signal, timeoutMs: lifecycle.startupTimeoutMs }
 		);
+		lifecycle.signal?.throwIfAborted();
+		status.ready();
+		lifecycle.signal?.throwIfAborted();
 	} catch (error) {
 		controller.abort(error);
 		worker?.terminate();
