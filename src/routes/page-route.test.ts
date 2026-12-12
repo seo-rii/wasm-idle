@@ -1571,7 +1571,10 @@ describe('example route debug actions', () => {
 
 	it('keeps the default debugger on isolated pages unless shared transport is explicitly requested', () => {
 		const start = source.indexOf('const assets = applyExampleRuntimeEnvironment(');
-		const selection = source.slice(start, source.indexOf('return assets;', start) + 'return assets;'.length);
+		const selection = source.slice(
+			start,
+			source.indexOf('return assets;', start) + 'return assets;'.length
+		);
 		const select = (query: string, shared = true, debug?: object) =>
 			runInNewContext(`(() => { ${selection} })()`, {
 				applicationRootUrl: '/',

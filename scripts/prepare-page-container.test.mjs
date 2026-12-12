@@ -204,7 +204,9 @@ for (const capability of [true, false, undefined]) {
 				distribution: { packages: [] },
 				config: {
 					clangFilesystem: 'live',
-					...(capability === undefined ? {} : { clangModuleServices: capability, liveJspi: capability })
+					...(capability === undefined
+						? {}
+						: { clangModuleServices: capability, liveJspi: capability })
 				}
 			}),
 			{ loader: 'ts', format: 'esm' }
