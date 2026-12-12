@@ -111,6 +111,7 @@ export async function selectPageContainerSource({
 		entryPoints,
 		// The qualified legacy package predates owner module-service preparation.
 		clangModuleServices: selected === 'workspace',
+		liveJspi: selected === 'workspace',
 		identity: {
 			source: selected,
 			profile: selected === 'workspace' ? 'virtual-metadata-v1' : 'published-0.1.0',

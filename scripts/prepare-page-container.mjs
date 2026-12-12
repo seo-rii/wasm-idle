@@ -286,6 +286,7 @@ export async function preparePageContainer(configuration, options = {}) {
 		commandTimeoutMs: COMMAND_TIMEOUT_MS,
 		clangFilesystem: 'live',
 		clangModuleServices: container.clangModuleServices,
+		liveJspi: container.liveJspi,
 		sysrootProfile,
 		...(layers ? { sysrootLayers: layers.config } : {})
 	};

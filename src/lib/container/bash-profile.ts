@@ -93,6 +93,8 @@ export interface BashProfileConfiguration {
 	clangFilesystem?: string;
 	/** Requires a matching host Worker with module reuse services. */
 	clangModuleServices?: boolean;
+	/** Set only when both bundled live workers accept the JSPI port protocol. */
+	liveJspi?: boolean;
 	sysrootProfile?: 'full' | 'c-base-v1';
 	sysrootLayers?: {
 		schemaVersion: 1;
@@ -243,7 +245,7 @@ export async function createBashProfile({
 			linkerPath: `${TOOLCHAIN}/bin/wasm-ld`,
 			compilerPaths: [`${TOOLCHAIN}/bin/llvm`],
 			...(filesystem === 'live'
-				? { moduleServices: config.clangModuleServices === true }
+				? { moduleServices: config.clangModuleServices === true, jspi: config.liveJspi === true }
 				: {}),
 			executableOutputProfile: 'wasi-preview1-process',
 			workerFactory: () => new Worker(config.clangWorkerUrl, { type: 'module' })
@@ -256,6 +258,7 @@ export async function createBashProfile({
 			adapters: [
 				...adapters,
 				createLiveWasiAdapter({
+					jspi: config.liveJspi === true,
 					maxBlockedIoMs: 120000,
 					workerFactory: () => new Worker(config.liveWorkerUrl, { type: 'module' })
 				}),

@@ -6,6 +6,8 @@ import {
 	type ContainerProcess,
 	type SnapshotEntry
 } from '@wasm-idle/container';
+import { createLiveClangAdapter } from '@wasm-idle/container/adapters/clang-live';
+import { createLiveWasiAdapter } from '@wasm-idle/container/adapters/wasi-live';
 import { clangSimdDriverArgs } from '@wasm-idle/llvm-core/core/clang-simd';
 import {
 	createWasixShellSession,
@@ -20,6 +22,8 @@ import {
 	type BashProfileConfiguration
 } from './bash-profile.js';
 
+vi.mock('@wasm-idle/container/adapters/clang-live', { spy: true });
+vi.mock('@wasm-idle/container/adapters/wasi-live', { spy: true });
 vi.mock('@wasm-idle/container/adapters/wasix', async (original) => ({
 	...(await original<typeof import('@wasm-idle/container/adapters/wasix')>()),
 	createWasixShellSession: vi.fn()
@@ -126,6 +130,27 @@ describe('canonical WASI compiler runtime paths', () => {
 });
 
 describe('shared Bash profile configuration', () => {
+	it.each([true, false, undefined])(
+		'passes the pinned JSPI capability (%s) to both live workers',
+		async (liveJspi) => {
+			const { config, workerGroup, fetcher } = await fixture('live');
+			if (liveJspi !== undefined) config.liveJspi = liveJspi;
+			const profile = await createBashProfile({
+				config,
+				workerGroup,
+				fetch: fetcher,
+				sdk: {} as WasixSdk
+			});
+			try {
+				const expected = expect.objectContaining({ jspi: liveJspi === true });
+				expect(createLiveClangAdapter).toHaveBeenLastCalledWith(expected);
+				expect(createLiveWasiAdapter).toHaveBeenLastCalledWith(expected);
+			} finally {
+				await profile.dispose();
+			}
+		}
+	);
+
 	it('retires a shared profile while the optional shell SDK import is pending', async () => {
 		const { config, workerGroup, fetcher } = await fixture('live');
 		const sdk = Promise.withResolvers<WasixSdk>();
