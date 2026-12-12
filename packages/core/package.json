@@ -11,6 +11,11 @@
 			"import": "./dist/index.js",
 			"default": "./dist/index.js"
 		},
+		"./wasi-host": {
+			"types": "./dist/wasi-host.d.ts",
+			"import": "./dist/wasi-host.js",
+			"default": "./dist/wasi-host.js"
+		},
 		"./runtime-wasm-module-service": {
 			"types": "./dist/runtime-wasm-module-service.d.ts",
 			"import": "./dist/runtime-wasm-module-service.js",
