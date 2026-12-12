@@ -70,14 +70,14 @@ const exactResponseUrlAssetPaths = new Set([
 const exactResponseUrlAssetReceipts = new Map([
 	['wasm-rust/asset-url.js.bin', '0cfc9638ca814251f9ddf117a5cef1832a1ee1c5035226f6538cdf739c55772a'],
 	['wasm-rust/browser-component-tools.js.bin', '9770d2fffb914557ec2728728271ce7c66794fd4e8b8e3f93c7a9cba4fa3bc9f'],
-	['wasm-rust/browser-execution.js.bin', '877464ecc52c0b936c7a5c138ca7afd989b0c7f8c20904c9bcf6c97938ea0f0f'],
+	['wasm-rust/browser-execution.js.bin', '2a64b8608d1b5c1507a228dfbc01b19b04a0927b1721783b23bdbe55da7a6d02'],
 	['wasm-rust/browser-linker.js.bin', 'e01a93da60e7901416a57dfdbd71b299f92aa42382ded5371bf1a9ff8a33d009'],
 	['wasm-rust/browser-stdin.js.bin', '940e152613c0f7a6fc2bdf0cfbee8ecb447e1e7208201ae972271322ce68e29b'],
 	['wasm-rust/compiler-preload.js.bin', '8bcfe3a288fcd7f84196afbc6e6e5c591adae5f8e19f36168554401488d20e5f'],
 	['wasm-rust/compiler-runtime.js.bin', '86f2b34128ce97c050f8c9245781b211e229073cef6a3ed4c6cfef92652902c7'],
 	['wasm-rust/compiler-support.js.bin', '8933c8f043fb3dbee28d4f61d8a3ea16a372b2c833b1071a6531071388fed730'],
-	['wasm-rust/compiler-worker.js.bin', '0d853913b673a5c4be63d7374d59b861ee17408f7c8279c0bbd2b9e576f5f7fc'],
-	['wasm-rust/compiler.js.bin', 'c5516814857c750151ef61cdc83ed732ed56d5a768f0917b66f41f26484698ce'],
+	['wasm-rust/compiler-worker.js.bin', 'dea0b8ea0af0b1f7886bf8880162f30f840a4179c2b8e641e351d409e949b253'],
+	['wasm-rust/compiler.js.bin', '7d06674fee0bc0c5f7c49a911d2865316cba97ea1c5acdad44b25d0f2bca45eb'],
 	['wasm-rust/cooperative-rustc.js.bin', '851ae2d4c28202117eb84ad973ae45c65483acd9326fff6fc3255e35814b2430'],
 	['wasm-rust/index.js.bin', '4d3e122259c17411fcb356bdfb2c97996a84302a5742c487870d5cceeaad1d83'],
 	['wasm-rust/module-worker.js.bin', '317eee43c55be3923ffc9630342deeac9ff1030abb2cb2d222e1036ca796b3fc'],
@@ -90,9 +90,9 @@ const exactResponseUrlAssetReceipts = new Map([
 	['wasm-rust/runtime-manifest.js.bin', 'b9737acf6e1768e83d74f6879f973a91972526b75d14be7eb31a02cfe4baf4ad'],
 	['wasm-rust/rustc-module-service.js.bin', '61c6806aedef576cc38bbb2492122d036faf13996b21f69f60c7cd2960c06740'],
 	['wasm-rust/rustc-module.js.bin', '81dee74032dd10187e9b576f2d2fe9291cee1ea6a829d0db37429dabd06c0d1e'],
-	['wasm-rust/rustc-runtime.js.bin', '37fc8e58f552e731b7744c92bf963b003a8ed1eae129ce010109a6e7e9cb22fc'],
+	['wasm-rust/rustc-runtime.js.bin', '6b95fd597689897a91a68910de8573c5ef7e9d20928b0968224b37fbf174d104'],
 	['wasm-rust/rustc-thread-worker.js.bin', '0b41ccb2c0053b860ac4297545e5f3ffcbb4a11525dfca6f495bd43b7e2a7bb6'],
-	['wasm-rust/shared-workspace.js.bin', 'a522f740cac9d237cedb54ad4aaeb68e595a08073259a1e603f5dec3d7274469'],
+	['wasm-rust/shared-workspace.js.bin', '3c2fc2ef6af3ae54274742aac504b6e7a4e45703817e69e11e3634a057a7af53'],
 	['wasm-rust/thread-startup.js.bin', '2c407a04ed387991ff4c770d3ba8af6f493217ba48c57df381ab13909799e258'],
 	['wasm-rust/thread-worker-budget.js.bin', '3e188eda32c36119716a85164da79451a3283574464db0bfbd8016363c5f5129'],
 	['wasm-rust/vendor/browser_wasi_shim/debug.js.bin', 'a91848ee180529e2a60c05dfb9584cad19cd4e1c6f391fdb76a938bcae4c0328'],
@@ -115,6 +115,7 @@ const exactResponseUrlAssetReceipts = new Map([
 	['wasm-rust/vendor/preview2-shim/lib/browser/io.js.bin', 'c2429defe2de286efe7579c76e17a627d68846fb9c100260b1f5ea4ddb370096'],
 	['wasm-rust/vendor/preview2-shim/lib/browser/random.js.bin', '10ca591c575a43051f205ef953861e2bcba3a917e1ffbb40d74c0bc6985c4eb2'],
 	['wasm-rust/vendor/preview2-shim/lib/browser/sockets.js.bin', 'a9a6ba4c7847c8109924447d36ec3087d410237e0728832f1de14625d03969e3'],
+	['wasm-rust/vendor/wasi-host.js.bin', '72c078917d66c4254a213d1ce7c0abb914b8a223961b17f0cb45c37e3455c4bc'],
 	['wasm-rust/worker-status.js.bin', '8c345945f87eb1305fca69d4b99cca7a3df90a8f5b4ac334cd04e5d5b5be7041']
 ]);
 const runtimeAssetAliases = [
