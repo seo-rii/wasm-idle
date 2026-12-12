@@ -90,8 +90,8 @@ requests index unopened source files on demand. The isolated profile also suppor
 threaded background index. The Nim, Grain and COBOL language servers also run on the
 ordinary page. The .NET language servers use the same single-threaded profiles as their compilers.
 
-Choose **Open isolated mode** (or visit `/wasm-idle/?isolated=1`) to use the legacy shared-memory
-profiles. The bundled Lean 4 compiler and language server use private memory and JSPI on the ordinary page.
+Choose **Open isolated mode** (or visit `/wasm-idle/?isolated=1`) to enable shared memory for threaded tools.
+The bundled Lean 4 compiler and language server use private memory and JSPI on the ordinary page.
 Lean, Rust, Elixir and Erlang have threaded fallbacks for isolated browsers that lack JSPI. On static hosting
 the asset service worker handles this navigation and adds COEP to worker entry scripts so nested pthread workers can start.
 For local development or preview, `WASM_IDLE_CROSS_ORIGIN_ISOLATED=1` also enables
@@ -289,7 +289,7 @@ On JSPI browsers, LLDB and WAMR run in separate ordinary workers. Each native
 runtime schedules its own helper instances against private linear memory. DAP, GDB RSP
 and target stdin travel over separate message ports. A WAMR interpreter checkpoint lets
 the debugger interrupt a compute-bound program. The default page needs no COEP header.
-Choosing **Open isolated mode** explicitly selects the shared-ring debugger.
+The isolated page also prefers JSPI. Use `?isolated=1&debugger=shared` to select the shared-ring debugger.
 
 Debug sessions load the manifest on demand and verify its release receipt before parsing it.
 The private profile verifies two module factories and two Wasm modules. The shared profile

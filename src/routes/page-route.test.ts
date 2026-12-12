@@ -1569,6 +1569,27 @@ describe('example route debug actions', () => {
 		}
 	});
 
+	it('keeps the default debugger on isolated pages unless shared transport is explicitly requested', () => {
+		const start = source.indexOf('const assets = applyExampleRuntimeEnvironment(');
+		const selection = source.slice(start, source.indexOf('return assets;', start) + 'return assets;'.length);
+		const select = (query: string, shared = true, debug?: object) =>
+			runInNewContext(`(() => { ${selection} })()`, {
+				applicationRootUrl: '/',
+				publicEnvironment: {},
+				createApplicationRuntimeAssets: () => ({ debug }),
+				applyExampleRuntimeEnvironment: (assets: unknown) => assets,
+				resolveApplicationAsset: (path: string) => '/' + path,
+				page: { url: new URL('https://example.com/' + query) },
+				sharedBufferAvailable: shared,
+				browser: true
+			}).debug;
+		expect(select('?isolated=1')).toBeUndefined();
+		expect(select('?isolated=1&debugger=shared')).toEqual({ baseUrl: '/wasm-debug/' });
+		expect(select('?debugger=shared', false)).toBeUndefined();
+		const pinned = { manifestUrl: 'https://example.com/custom.json' };
+		expect(select('?isolated=1&debugger=shared', true, pinned)).toBe(pinned);
+	});
+
 	it('derives bundled assets from the deployed application base and honors isolated mode', () => {
 		expect(source).toContain("from '$lib/playground/applicationAssets';");
 		expect(source).toContain("const applicationRootUrl = resolve('');");

@@ -292,7 +292,14 @@
 			createApplicationRuntimeAssets(applicationRootUrl),
 			publicEnvironment
 		);
-		if (!assets.debug && browser && sharedBufferAvailable && page.url.searchParams.get('isolated') === '1') {
+		// Isolation enables threaded tools. Keep the debugger on its default JSPI
+		// profile unless the user explicitly requests the shared transport.
+		if (
+			!assets.debug &&
+			browser &&
+			sharedBufferAvailable &&
+			page.url.searchParams.get('debugger') === 'shared'
+		) {
 			assets.debug = { baseUrl: resolveApplicationAsset('wasm-debug/') };
 		}
 		return assets;
@@ -5982,7 +5989,7 @@
 				<a
 					href={isolationUrl()}
 					data-sveltekit-reload
-					title="Use the shared-memory runtime profiles">Open isolated mode</a
+					title="Enable shared memory for threaded tools">Open isolated mode</a
 				>
 			{/if}
 			<label class="switch" for="lsp-toggle" title="Language server features in the editor">

@@ -10,34 +10,40 @@ import { isStdinEditorReady } from '../../../scripts/stdin-browser-probe-lib.mjs
 
 const enabled = process.env.WASM_IDLE_RUN_JSPI_BROWSER === '1';
 it.each([
-	{ language: 'C', fileName: 'main.c', initializer: '4', backend: 'LLDB' },
-	{ language: 'RUST', fileName: 'main.rs', initializer: '', backend: 'trace' },
-	{ language: 'C', fileName: 'main.c', initializer: '4', backend: 'trace' },
+	{ language: 'C', fileName: 'main.c', initializer: '4', backend: 'LLDB', isolated: true },
+	{ language: 'C', fileName: 'main.c', initializer: '4', backend: 'LLDB', isolated: false },
+	{ language: 'RUST', fileName: 'main.rs', initializer: '', backend: 'trace', isolated: false },
+	{ language: 'C', fileName: 'main.c', initializer: '4', backend: 'trace', isolated: false },
 	{
 		language: 'OBJC',
 		fileName: 'main.m',
 		initializer: "(@encode(int)[0] == 'i' ? 4 : 0)",
-		backend: 'trace'
+		backend: 'trace',
+		isolated: false
 	},
 	{
 		language: 'OBJECTIVECXX',
 		fileName: 'main.mm',
 		initializer: "static_cast<int>(@encode(int)[0] == 'i' ? 4 : 0)",
-		backend: 'trace'
+		backend: 'trace',
+		isolated: false
 	}
 ])(
-	'debugs $language with $backend at a breakpoint, steps, and reads stdin without isolation',
+	'debugs $language with $backend at a breakpoint, steps, and reads stdin (isolated=$isolated)',
 	{
 		skip: !enabled,
 		timeout: 240_000,
 		meta: { browser: true, requiredBrowser: enabled }
 	},
-	async ({ language, fileName, initializer, backend }) => {
-		const server = process.env.WASM_IDLE_BROWSER_URL
-			? { browserUrl: process.env.WASM_IDLE_BROWSER_URL, close: async () => {} }
+	async ({ language, fileName, initializer, backend, isolated }) => {
+		const provided = isolated
+			? process.env.WASM_IDLE_ISOLATED_BROWSER_URL
+			: process.env.WASM_IDLE_BROWSER_URL;
+		const server = provided
+			? { browserUrl: provided, close: async () => {} }
 			: await startBrowserPreviewServer({
-					origin: 'http://127.0.0.1:48673',
-					isolated: false
+					origin: isolated ? 'http://127.0.0.1:48674' : 'http://127.0.0.1:48673',
+					isolated
 				});
 		const browser = await chromium.launch({
 			executablePath: await resolveChromiumExecutable(
@@ -91,13 +97,19 @@ it.each([
 				{ content: code, language, fileName }
 			);
 			const page = await context.newPage();
-			expect(
-				(await page.goto(server.browserUrl, { waitUntil: 'domcontentloaded' }))?.ok()
-			).toBe(true);
+			const url = new URL(server.browserUrl);
+			if (isolated) url.searchParams.set('isolated', '1');
+			const manifests = new Set<string>();
+			context.on('request', (request) => {
+				const path = new URL(request.url()).pathname;
+				const match = /\/(wasm-debug(?:-private)?)\/runtime-manifest\.v2\.json$/.exec(path);
+				if (match) manifests.add(match[1]);
+			});
+			expect((await page.goto(url.href, { waitUntil: 'domcontentloaded' }))?.ok()).toBe(true);
 			await page.waitForFunction(isStdinEditorReady, language, { timeout: 120_000 });
 			expect(
 				await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
-			).toEqual([false, 'undefined']);
+			).toEqual([isolated, isolated ? 'function' : 'undefined']);
 			await page.evaluate(() => (window as any).__wasmIdleDebug.setBreakpoints([4]));
 			await page.getByRole('button', { name: 'Debug', exact: true }).click();
 			const stopped = async (line?: number) => {
@@ -135,6 +147,7 @@ it.each([
 				}
 			};
 			await stopped();
+			if (backend === 'LLDB') expect([...manifests]).toEqual(['wasm-debug-private']);
 			await page.getByRole('button', { name: 'Continue', exact: true }).click();
 			await stopped(4);
 			if (language === 'RUST') {

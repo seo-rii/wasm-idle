@@ -1714,6 +1714,7 @@ describe('native-source browser debugging in Chromium', () => {
 			// This suite exercises ring queues, shared buffer backpressure, and pthread cleanup.
 			const isolatedUrl = new URL(server.browserUrl);
 			isolatedUrl.searchParams.set('isolated', '1');
+			isolatedUrl.searchParams.set('debugger', 'shared');
 			const previewServer = { ...server, browserUrl: isolatedUrl.href };
 			const browser = await chromium.launch({
 				headless: true,
