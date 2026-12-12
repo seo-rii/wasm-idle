@@ -1,7 +1,7 @@
 import { Directory, Fd, File, Inode, wasi } from './vendor/browser_wasi_shim/index.js';
 export class CaptureFd extends Fd {
     ino = Inode.issue_ino();
-    decoder = new TextDecoder();
+    decoder = new TextDecoder('utf-8', { ignoreBOM: true });
     chunks = [];
     output;
     constructor(output) {

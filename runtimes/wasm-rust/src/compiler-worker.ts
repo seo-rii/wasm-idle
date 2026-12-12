@@ -1,3 +1,4 @@
+import { createPrivateCompilerBuffer } from './shared-workspace.js';
 import { runCooperativeRustc } from './cooperative-rustc.js';
 import { resolveVersionedAssetUrl } from './asset-url.js';
 import { obtainRustcThroughPort } from './rustc-module-service.js';
@@ -189,7 +190,7 @@ async function compileRustInWorker(
 	}
 	if (request.type === 'compile-private') {
 		const compiler = request.manifest.compiler;
-		const outputBuffer = new ArrayBuffer(
+		const outputBuffer = createPrivateCompilerBuffer(
 			16 + (request.request.checkOnly ? 0 : compiler.workerSharedOutputBytes)
 		);
 		const { fds, stdout, stderr } = await buildPreopenedDirectories(
@@ -197,7 +198,7 @@ async function compileRustInWorker(
 			request.sysroot,
 			request.request.code,
 			outputBuffer,
-			new ArrayBuffer(compiler.workerSharedWorkspaceBytes)
+			createPrivateCompilerBuffer(compiler.workerSharedWorkspaceBytes)
 		);
 		emitCompileWorkerProgress(request, {
 			stage: 'rustc-main',

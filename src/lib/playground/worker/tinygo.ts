@@ -1,10 +1,11 @@
+import { createWasiClockPoll, wasiStringImports } from '@wasm-idle/core/wasi-host';
 import { ConsoleStdout, Fd, WASI, WASIProcExit, wasi } from '@bjorn3/browser_wasi_shim';
 import {
 	BufferedExecutionInput,
 	getJspi,
 	supportsJspi,
 	suspendingWasiImports
-} from '@wasm-idle/llvm-core/clang/jspi';
+} from '@wasm-idle/core/jspi';
 import { WorkerProgramInput } from './programInput';
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
 
@@ -107,11 +108,12 @@ self.onmessage = async (event: { data: any }) => {
 			throw new Error('TinyGo worker expected stdin to be a string');
 		}
 		stdinBufferTinyGo = buffer && stdin === undefined ? new Int32Array(buffer) : null;
-		stdinChunkTinyGo = stdin === undefined || runId !== undefined ? new Uint8Array(0) : encoder.encode(stdin);
+		stdinChunkTinyGo =
+			stdin === undefined || runId !== undefined ? new Uint8Array(0) : encoder.encode(stdin);
 		stdinChunkOffsetTinyGo = 0;
 
-		const stdoutDecoder = new TextDecoder();
-		const stderrDecoder = new TextDecoder();
+		const stdoutDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+		const stderrDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 		const stdout = new ConsoleStdout((chunk) => {
 			const text = stdoutDecoder.decode(chunk, { stream: true });
 			if (text) postMessage({ output: text });
@@ -122,15 +124,28 @@ self.onmessage = async (event: { data: any }) => {
 		});
 		const stdinFd = new TinyGoStdin();
 		const wasiRuntime = new WASI(args, ['USER=jungol'], [stdinFd, stdout, stderr]);
-		const jspi = runId === undefined ? undefined : getJspi();
-		const imports = jspi
-			? suspendingWasiImports(
-					jspi,
-					wasiRuntime,
-					stdinFd,
-					new BufferedExecutionInput(programInput.forRun(stdin, undefined, runId))
-				)
-			: wasiRuntime.wasiImport;
+		const jspi =
+			runId !== undefined || typeof wasiRuntime.wasiImport.poll_oneoff === 'function'
+				? getJspi()
+				: undefined;
+		const memory = () => wasiRuntime.inst.exports.memory.buffer;
+		Object.assign(
+			wasiRuntime.wasiImport,
+			wasiStringImports(memory, wasiRuntime.args, wasiRuntime.env)
+		);
+		const imports: WebAssembly.ModuleImports =
+			jspi && runId !== undefined
+				? suspendingWasiImports(
+						jspi,
+						wasiRuntime,
+						stdinFd,
+						new BufferedExecutionInput(programInput.forRun(stdin, undefined, runId))
+					)
+				: { ...wasiRuntime.wasiImport };
+		if (jspi)
+			imports.poll_oneoff = new jspi.Suspending(
+				createWasiClockPoll(memory, wasiRuntime.wasiImport.poll_oneoff)
+			);
 		const wasmModule = (await WebAssembly.instantiate(bytes, {
 			wasi_snapshot_preview1: imports,
 			wasi_unstable: imports
@@ -143,7 +158,7 @@ self.onmessage = async (event: { data: any }) => {
 					: wasmModule;
 		const exportsObject = instance.exports as Record<string, unknown>;
 
-		const invoke = (entry: Function) => {
+		const invoke = (entry: unknown) => {
 			const fn = entry as () => unknown;
 			return jspi ? jspi.promising(fn)() : fn();
 		};

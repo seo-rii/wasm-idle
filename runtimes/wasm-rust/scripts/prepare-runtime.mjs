@@ -243,7 +243,11 @@ async function isReusablePrebuiltRuntimeBundle(runtimeRootPath) {
 		}
 		referencedAssets.add(manifest.compiler.rustcWasm);
 		if (manifest.compiler.privateRustcWasm !== undefined) {
-			if (typeof manifest.compiler.privateRustcWasm !== 'string' || !manifest.compiler.privateRustcWasm) return false;
+			if (
+				typeof manifest.compiler.privateRustcWasm !== 'string' ||
+				!manifest.compiler.privateRustcWasm
+			)
+				return false;
 			referencedAssets.add(manifest.compiler.privateRustcWasm);
 		}
 		for (const targetConfig of targets) {
@@ -484,6 +488,10 @@ async function copyBrowserVendorAssets() {
 	await fs.rm(jcoVendorRoot, { recursive: true, force: true });
 
 	await copyTree(browserWasiShimRoot, browserWasiShimVendorRoot);
+	await copyFileIfNeeded(
+		fileURLToPath(import.meta.resolve('@wasm-idle/core/wasi-host')),
+		path.join(vendorRoot, 'wasi-host.js')
+	);
 	await copyTree(preview2ShimRoot, path.join(preview2ShimVendorRoot, 'lib'));
 	await copyTree(path.join(jcoRoot, 'obj'), path.join(jcoVendorRoot, 'obj'));
 	await copyFileIfNeeded(
@@ -513,6 +521,10 @@ async function copyBrowserVendorAssets() {
 
 	const distFiles = await listFiles(distRoot);
 	const replacementTargets = [
+		{
+			specifier: '@wasm-idle/core/wasi-host',
+			targetPath: path.join(vendorRoot, 'wasi-host.js')
+		},
 		{
 			specifier: '@bjorn3/browser_wasi_shim',
 			targetPath: path.join(browserWasiShimVendorRoot, 'index.js')

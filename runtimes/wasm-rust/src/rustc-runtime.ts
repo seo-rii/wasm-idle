@@ -11,7 +11,12 @@ import {
 } from '@bjorn3/browser_wasi_shim';
 
 import type { NormalizedRuntimeManifest } from './runtime-manifest.js';
-import { SharedWorkspaceFile, SharedWorkspaceStore } from './shared-workspace.js';
+import {
+	compilerBufferLimit,
+	ensureCompilerBuffer,
+	SharedWorkspaceFile,
+	SharedWorkspaceStore
+} from './shared-workspace.js';
 
 const BITCODE_LENGTH_INDEX = 0;
 const BITCODE_OVERFLOW_INDEX = 1;
@@ -102,7 +107,7 @@ class OpenMirroredBitcodeFile extends Fd {
 	}
 
 	fd_filestat_set_size(size: bigint) {
-		if (Number(size) > this.file.capacity) {
+		if (!this.file.reserve(Number(size))) {
 			Atomics.store(this.file.state, BITCODE_OVERFLOW_INDEX, 1);
 			return wasi.ERRNO_NOSPC;
 		}
@@ -174,7 +179,7 @@ class OpenMirroredBitcodeFile extends Fd {
 
 	fd_write(data: Uint8Array) {
 		const nextLength = Number(this.position) + data.byteLength;
-		if (nextLength > this.file.capacity) {
+		if (!this.file.reserve(nextLength)) {
 			Atomics.store(this.file.state, BITCODE_OVERFLOW_INDEX, 1);
 			return {
 				ret: wasi.ERRNO_NOSPC,
@@ -196,7 +201,7 @@ class OpenMirroredBitcodeFile extends Fd {
 
 	fd_pwrite(data: Uint8Array, offset: bigint) {
 		const nextLength = Number(offset) + data.byteLength;
-		if (nextLength > this.file.capacity) {
+		if (!this.file.reserve(nextLength)) {
 			Atomics.store(this.file.state, BITCODE_OVERFLOW_INDEX, 1);
 			return {
 				ret: wasi.ERRNO_NOSPC,
@@ -230,11 +235,15 @@ export class MirroredBitcodeFile extends Inode {
 		super();
 		this.state = new Int32Array(sharedBuffer, 0, BITCODE_HEADER_LENGTH / 4);
 		this.bytes = new Uint8Array(sharedBuffer, BITCODE_HEADER_LENGTH);
-		this.capacity = this.bytes.byteLength;
+		this.capacity = compilerBufferLimit(sharedBuffer) - BITCODE_HEADER_LENGTH;
+	}
+
+	reserve(length: number) {
+		return ensureCompilerBuffer(this.bytes.buffer, BITCODE_HEADER_LENGTH + length);
 	}
 
 	replaceWith(data: Uint8Array) {
-		if (data.byteLength > this.capacity) {
+		if (!this.reserve(data.byteLength)) {
 			Atomics.store(this.state, BITCODE_OVERFLOW_INDEX, 1);
 			return wasi.ERRNO_NOSPC;
 		}
@@ -270,15 +279,20 @@ export class MirroredBitcodeFile extends Inode {
 	}
 }
 
-export function readMirroredBitcode(sharedBuffer: ArrayBufferLike) {
+export function readMirroredBitcodeStatus(sharedBuffer: ArrayBufferLike) {
 	const state = new Int32Array(sharedBuffer, 0, BITCODE_HEADER_LENGTH / 4);
-	const bytes = new Uint8Array(sharedBuffer, BITCODE_HEADER_LENGTH);
-	const length = Atomics.load(state, BITCODE_LENGTH_INDEX);
 	return {
-		length,
+		length: Atomics.load(state, BITCODE_LENGTH_INDEX),
 		overflowed: Atomics.load(state, BITCODE_OVERFLOW_INDEX) === 1,
-		writeSequence: Atomics.load(state, BITCODE_WRITE_SEQUENCE_INDEX),
-		bytes: bytes.slice(0, length)
+		writeSequence: Atomics.load(state, BITCODE_WRITE_SEQUENCE_INDEX)
+	};
+}
+
+export function readMirroredBitcode(sharedBuffer: ArrayBufferLike) {
+	const status = readMirroredBitcodeStatus(sharedBuffer);
+	return {
+		...status,
+		bytes: new Uint8Array(sharedBuffer, BITCODE_HEADER_LENGTH).slice(0, status.length)
 	};
 }
 
@@ -656,9 +670,14 @@ export async function buildPreopenedDirectories(
 			directory.contents.set(segment, nextDirectory);
 			directory = nextDirectory;
 		}
+		// The private worker already owns each transferred buffer. The shim
+		// copies a Uint8Array but only views an ArrayBuffer. Keep shared inputs isolated.
 		directory.contents.set(
 			runtimeSegments.at(-1)!,
-			new File(new Uint8Array(entry.buffer), { readonly: true })
+			new File(
+				entry.buffer instanceof ArrayBuffer ? entry.buffer : new Uint8Array(entry.buffer),
+				{ readonly: true }
+			)
 		);
 	}
 

@@ -23,6 +23,7 @@
 		"validate:runtime": "npm run build && npm run prepare:runtime && npm run probe:runtime"
 	},
 	"dependencies": {
+		"@wasm-idle/core": "workspace:*",
 		"@bjorn3/browser_wasi_shim": "^0.4.2"
 	},
 	"devDependencies": {

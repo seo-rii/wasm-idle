@@ -442,6 +442,7 @@ class Rust implements Sandbox {
 	}
 
 	write(input: string) {
+		if (!input) return;
 		if (this.lldbSession) {
 			void this.lldbSession.write(input);
 			return;

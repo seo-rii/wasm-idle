@@ -47,25 +47,28 @@ async function copyBrowserWasiShim() {
 	}
 }
 
-async function rewriteBareImports() {
+async function rewriteBareImports(specifier, target) {
 	for (const absolutePath of await listFilesRecursive(distDir)) {
 		if (!absolutePath.endsWith('.js')) {
 			continue;
 		}
 		const source = await readFile(absolutePath, 'utf8');
-		if (!source.includes(BARE_SPECIFIER)) {
+		if (!source.includes(specifier)) {
 			continue;
 		}
 		const replacementPath = path
-			.relative(path.dirname(absolutePath), path.join(browserWasiShimTargetDir, 'index.js'))
+			.relative(path.dirname(absolutePath), target)
 			.replace(/\\/g, '/');
 		const normalizedReplacement = replacementPath.startsWith('.')
 			? replacementPath
 			: `./${replacementPath}`;
-		const rewritten = source.replaceAll(BARE_SPECIFIER, normalizedReplacement);
+		const rewritten = source.replaceAll(specifier, normalizedReplacement);
 		await writeFile(absolutePath, rewritten, 'utf8');
 	}
 }
 
 await copyBrowserWasiShim();
-await rewriteBareImports();
+await rewriteBareImports(BARE_SPECIFIER, path.join(browserWasiShimTargetDir, 'index.js'));
+const host = path.join(distDir, 'vendor', 'wasi-host.js');
+await cp(fileURLToPath(import.meta.resolve('@wasm-idle/core/wasi-host')), host);
+await rewriteBareImports('@wasm-idle/core/wasi-host', host);

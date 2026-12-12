@@ -1,3 +1,4 @@
+import { createWasiClockPoll, wasiStringImports } from '@wasm-idle/core/wasi-host';
 import {
 	ConsoleStdout,
 	Directory,
@@ -14,7 +15,7 @@ import {
 	getJspi,
 	supportsJspi,
 	suspendingWasiImports
-} from '@wasm-idle/llvm-core/clang/jspi';
+} from '@wasm-idle/core/jspi';
 import { WorkerProgramInput } from './programInput';
 import { decompressGzip, untar } from '@wasm-idle/llvm-core';
 import {
@@ -806,8 +807,8 @@ async function runZigArtifact({
 }) {
 	stdinChunkZig = new Uint8Array(0);
 	stdinChunkOffsetZig = 0;
-	const stdoutDecoder = new TextDecoder();
-	const stderrDecoder = new TextDecoder();
+	const stdoutDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+	const stderrDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	const stdout = new ZigStdout((chunk) => {
 		const text = stdoutDecoder.decode(chunk, { stream: true });
 		if (text) postMessage({ output: text });
@@ -823,15 +824,25 @@ async function runZigArtifact({
 		[stdinFd, stdout, stderr, new PreopenDirectory('.', new Map())],
 		{ debug: false }
 	);
-	const jspi = runId === undefined ? undefined : getJspi();
-	const imports = jspi
-		? suspendingWasiImports(
-				jspi,
-				zigWasi,
-				stdinFd,
-				new BufferedExecutionInput(programInput.forRun(stdin, undefined, runId))
-			)
-		: zigWasi.wasiImport;
+	const jspi =
+		runId !== undefined || typeof zigWasi.wasiImport.poll_oneoff === 'function'
+			? getJspi()
+			: undefined;
+	const memory = () => zigWasi.inst.exports.memory.buffer;
+	Object.assign(zigWasi.wasiImport, wasiStringImports(memory, zigWasi.args, zigWasi.env));
+	const imports: WebAssembly.ModuleImports =
+		jspi && runId !== undefined
+			? suspendingWasiImports(
+					jspi,
+					zigWasi,
+					stdinFd,
+					new BufferedExecutionInput(programInput.forRun(stdin, undefined, runId))
+				)
+			: { ...zigWasi.wasiImport };
+	if (jspi)
+		imports.poll_oneoff = new jspi.Suspending(
+			createWasiClockPoll(memory, zigWasi.wasiImport.poll_oneoff)
+		);
 	const instance = instantiateResult(
 		await WebAssembly.instantiate(artifact, {
 			wasi_snapshot_preview1: imports,

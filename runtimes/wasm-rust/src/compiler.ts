@@ -31,7 +31,11 @@ import {
 	registerRuntimeManifestAssetReceipts,
 	type WasmRustRuntimeProfile
 } from './runtime-manifest.js';
-import { readMirroredBitcode, validateRuntimeAssetBytes } from './rustc-runtime.js';
+import {
+	readMirroredBitcode,
+	readMirroredBitcodeStatus,
+	validateRuntimeAssetBytes
+} from './rustc-runtime.js';
 import { readWorkerFailure, WORKER_STATUS_BUFFER_BYTES } from './worker-status.js';
 import {
 	assertRuntimeAssetDeliveryBudgetAvailable,
@@ -131,6 +135,51 @@ const PROGRESS_STAGE_RANGES: Record<BrowserRustCompileStage, readonly [number, n
 	retry: [0, 99],
 	done: [100, 100]
 };
+type WorkerEvent =
+	| { type: 'message'; message: SettledCompileWorkerMessage }
+	| { type: 'worker-error'; error: unknown }
+	| { type: 'tick' };
+
+/** Subscribe once, including while the private compiler's assets are being fetched.
+ * A threaded compiler also observes progress ticks. The private compiler only needs
+ * one deadline. A worker result between two ticks remains available to the next read.
+ */
+function waitForWorker(
+	result: Promise<SettledCompileWorkerMessage>,
+	sleep: CompileRustDependencies['sleep']
+) {
+	let pending: WorkerEvent | undefined;
+	let waiting: ((event: WorkerEvent) => void) | undefined;
+	const publish = (event: WorkerEvent) => {
+		if (waiting) waiting(event);
+		else pending = event;
+	};
+	void result.then(
+		(message) => publish({ type: 'message', message }),
+		(error) => publish({ type: 'worker-error', error })
+	);
+	return (timeout: number) => {
+		if (pending) {
+			const event = pending;
+			pending = undefined;
+			return Promise.resolve(event);
+		}
+		return new Promise<WorkerEvent>((resolve, reject) => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const finish = (event: WorkerEvent) => {
+				if (waiting !== finish) return;
+				waiting = undefined;
+				clearTimeout(timer);
+				resolve(event);
+			};
+			waiting = finish;
+			const tick = () => finish({ type: 'tick' });
+			if (sleep) void sleep(timeout).then(tick, reject);
+			else timer = setTimeout(tick, timeout);
+		});
+	};
+}
+
 async function runRustCompiler(
 	request: BrowserRustCompileRequest,
 	dependencies: CompileRustDependencies = {},
@@ -258,10 +307,6 @@ async function runRustCompiler(
 		} catch {}
 	};
 	const now = dependencies.now || (() => Date.now());
-	const sleep =
-		dependencies.sleep ||
-		((milliseconds: number) =>
-			new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
 	const readCompileLogs = () => (request.log ? compileLogs.map((entry) => entry.message) : []);
 	const readCompileLogRecords = () => (request.log ? [...compileLogs] : []);
 	let activeWorkerCleanup: (() => void) | undefined;
@@ -406,9 +451,11 @@ async function runRustCompiler(
 						)
 					: undefined;
 			let stopped = false;
+			let unsubscribe: (() => void) | undefined;
 			const stopWorker = () => {
 				if (stopped) return;
 				stopped = true;
+				unsubscribe?.();
 				moduleService?.close();
 				assetCacheService?.close();
 				worker.terminate();
@@ -449,8 +496,7 @@ async function runRustCompiler(
 						);
 						return;
 					}
-					worker.removeEventListener('message', handleMessage);
-					worker.removeEventListener('error', handleError);
+					unsubscribe?.();
 					if (
 						privateCompiler &&
 						event.data.type === 'result' &&
@@ -470,18 +516,23 @@ async function runRustCompiler(
 					resolve(event.data);
 				};
 				const handleError = (event: ErrorEvent) => {
-					worker.removeEventListener('message', handleMessage);
-					worker.removeEventListener('error', handleError);
+					unsubscribe?.();
 					reject(
 						new Error(
 							`${describeWorkerErrorEvent(event)} [worker=${workerUrl.toString()}]`
 						)
 					);
 				};
+				unsubscribe = () => {
+					worker.removeEventListener('message', handleMessage);
+					worker.removeEventListener('error', handleError);
+					unsubscribe = undefined;
+				};
 				worker.addEventListener('message', handleMessage);
 				worker.addEventListener('error', handleError);
 			});
 
+			const nextWorkerEvent = waitForWorker(workerResult, dependencies.sleep);
 			const common = {
 				compilerWorkerUrl: workerUrl.toString(),
 				...(executableGraph
@@ -593,7 +644,7 @@ async function runRustCompiler(
 			let lastSequence = 0;
 			let lastSequenceChange = now();
 			let settledMessage: SettledCompileWorkerMessage | null = null;
-			let workerResultConsumed = false;
+			let idleOutput = false;
 			let workerBootstrapError: Error | null = null;
 			let attemptResult: BrowserRustCompilerResult | null = null;
 			let pendingHelperThreadFailure: string | null = null;
@@ -603,25 +654,19 @@ async function runRustCompiler(
 				{ type: 'error' }
 			> | null = null;
 
-			while (!settledMessage && !workerBootstrapError && now() < deadline) {
-				const raced = await Promise.race([
-					...(!workerResultConsumed
-						? [
-								workerResult
-									.then((message) => ({ type: 'message' as const, message }))
-									.catch((error) => ({ type: 'worker-error' as const, error }))
-							]
-						: []),
-					sleep(250).then(() => ({ type: 'tick' as const }))
-				]);
+			for (;;) {
+				const remaining = deadline - now();
+				if (remaining <= 0) break;
+				const raced = await nextWorkerEvent(
+					threaded ? Math.min(250, remaining) : remaining
+				);
 				if (raced.type === 'message') {
-					workerResultConsumed = true;
-					if (checkOnly) {
+					if (!threaded || checkOnly) {
 						settledMessage = raced.message;
 						break;
 					}
-					const mirrored = readOutput();
 					if (raced.message.type === 'error') {
+						const mirrored = readMirroredBitcodeStatus(threaded.sharedBitcodeBuffer);
 						const workerFailureKind = classifyRetryableFailureKind(
 							[raced.message.message || '', raced.message.stderr || ''].join('\n')
 						);
@@ -649,10 +694,9 @@ async function runRustCompiler(
 						raced.error instanceof Error ? raced.error : new Error(String(raced.error));
 					break;
 				}
-				if (!threaded) continue;
-				const mirrored = readOutput();
-				const helperThreadFailure =
-					threaded && readWorkerFailure(threaded.sharedStatusBuffer);
+				if (!threaded) break;
+				const mirrored = readMirroredBitcodeStatus(threaded.sharedBitcodeBuffer);
+				const helperThreadFailure = readWorkerFailure(threaded.sharedStatusBuffer);
 				if (helperThreadFailure && !pendingHelperThreadFailure) {
 					pendingHelperThreadFailure = helperThreadFailure;
 					pendingHelperThreadFailureObservedAt = now();
@@ -699,83 +743,8 @@ async function runRustCompiler(
 					mirrored.length > 0 &&
 					now() - lastSequenceChange >= manifest.compiler.artifactIdleMs
 				) {
-					stopWorker();
-					if (mirrored.overflowed) {
-						attemptResult = makeFailure(
-							`wasm-rust mirrored output buffer overflowed before ${outputFinalizationName}`
-						);
-						break;
-					}
-					recordAttemptCompileLog(
-						integratedCompilerOutput
-							? '[wasm-rust] mirrored linked WebAssembly artifact settled; finalizing integrated rustc output'
-							: '[wasm-rust] mirrored bitcode settled; linking through llvm-wasm'
-					);
-					emitCompileProgress('await-bitcode', attempt, {
-						completed: 1,
-						total: 1,
-						message: `mirrored ${mirroredOutputName} ready`
-					});
-					emitCompileProgress('link', attempt, {
-						completed: 0,
-						total: 1,
-						message: `running ${outputFinalizationName}`
-					});
-					let artifact: NonNullable<BrowserRustCompilerResult['artifact']>;
-					try {
-						artifact = await (dependencies.linkBitcode || linkBitcodeWithLlvmWasm)(
-							mirrored.bytes,
-							manifest,
-							targetConfig,
-							versionedRuntimeBaseUrl.toString(),
-							{
-								fetchImpl,
-								onProgress: (progress) =>
-									emitCompileProgress(progress.stage, attempt, progress),
-								...(deliveryBudget ? { deliveryBudget } : {})
-							}
-						);
-					} catch (error) {
-						recordAttemptCompileLog(
-							`[wasm-rust] ${outputFinalizationName} failed after mirrored output: ${error instanceof Error ? error.message : String(error)}`,
-							'error'
-						);
-						attemptResult = makeFailure(
-							`browser rustc emitted ${mirroredOutputName} but ${outputFinalizationName} failed: ${error instanceof Error ? error.message : String(error)}`
-						);
-						break;
-					}
-					if (dwarfDebugDescriptorBase) {
-						if (!artifact.wasm) {
-							throw new Error(
-								'wasm-rust LLDB compilation completed without WebAssembly module bytes'
-							);
-						}
-						const moduleDigest = await globalThis.crypto.subtle.digest(
-							'SHA-256',
-							new Uint8Array(artifact.wasm)
-						);
-						artifact.debug = {
-							...dwarfDebugDescriptorBase,
-							moduleSha256: Array.from(new Uint8Array(moduleDigest), (byte) =>
-								byte.toString(16).padStart(2, '0')
-							).join('')
-						};
-					}
-					flushAttemptCompileLogs(attemptCompileLogs);
-					emitCompileProgress('done', attempt, {
-						completed: 1,
-						total: 1,
-						message: 'compile artifact ready'
-					});
-					return attachCompileLogs(
-						{
-							success: true,
-							artifact
-						},
-						readCompileLogs(),
-						readCompileLogRecords()
-					);
+					idleOutput = true;
+					break;
 				}
 			}
 
@@ -824,242 +793,96 @@ async function runRustCompiler(
 				attemptResult = makeFailure(workerBootstrapError.message);
 			}
 
-			if (!attemptResult && !settledMessage) {
+			if (!attemptResult) {
+				// Freeze the writer before copying the artifact. Timeout, idle progress,
+				// reported failures with valid bytes and normal completion share this path.
 				stopWorker();
 				const mirrored = readOutput();
-				if (mirrored.length > 0 && !mirrored.overflowed) {
-					recordAttemptCompileLog(
-						`[wasm-rust] compile timeout reached after mirrored ${mirroredOutputName} appeared; proceeding to ${outputFinalizationName}`,
-						'debug'
-					);
-					emitCompileProgress('await-bitcode', attempt, {
-						completed: 1,
-						total: 1,
-						message: `mirrored ${mirroredOutputName} ready after timeout`
-					});
-					emitCompileProgress('link', attempt, {
-						completed: 0,
-						total: 1,
-						message: `running ${outputFinalizationName}`
-					});
-					let artifact: NonNullable<BrowserRustCompilerResult['artifact']>;
-					try {
-						artifact = await (dependencies.linkBitcode || linkBitcodeWithLlvmWasm)(
-							mirrored.bytes,
-							manifest,
-							targetConfig,
-							versionedRuntimeBaseUrl.toString(),
-							{
-								onProgress: (progress) =>
-									emitCompileProgress(progress.stage, attempt, progress),
-								...(deliveryBudget ? { deliveryBudget } : {})
-							}
-						);
-					} catch (error) {
-						recordAttemptCompileLog(
-							`[wasm-rust] ${outputFinalizationName} failed after timeout fallback: ${error instanceof Error ? error.message : String(error)}`,
-							'error'
-						);
-						attemptResult = makeFailure(
-							`browser rustc emitted ${mirroredOutputName} but ${outputFinalizationName} failed: ${error instanceof Error ? error.message : String(error)}`
-						);
-						break;
-					}
-					if (dwarfDebugDescriptorBase) {
-						if (!artifact.wasm) {
-							throw new Error(
-								'wasm-rust LLDB compilation completed without WebAssembly module bytes'
-							);
-						}
-						const moduleDigest = await globalThis.crypto.subtle.digest(
-							'SHA-256',
-							new Uint8Array(artifact.wasm)
-						);
-						artifact.debug = {
-							...dwarfDebugDescriptorBase,
-							moduleSha256: Array.from(new Uint8Array(moduleDigest), (byte) =>
-								byte.toString(16).padStart(2, '0')
-							).join('')
-						};
-					}
-					flushAttemptCompileLogs(attemptCompileLogs);
-					emitCompileProgress('done', attempt, {
-						completed: 1,
-						total: 1,
-						message: 'compile artifact ready'
-					});
-					return attachCompileLogs(
-						{
-							success: true,
-							artifact
-						},
-						readCompileLogs(),
-						readCompileLogRecords()
-					);
-				}
+				const diagnostics = settledMessage?.diagnostics;
+				const stdout = settledMessage?.stdout;
 				if (mirrored.overflowed) {
 					attemptResult = makeFailure(
-						`wasm-rust mirrored output buffer overflowed before ${outputFinalizationName}`
+						`wasm-rust mirrored output buffer overflowed before ${outputFinalizationName}`,
+						diagnostics,
+						stdout
+					);
+				} else if (!mirrored.length) {
+					if (!settledMessage)
+						recordAttemptCompileLog(
+							`[wasm-rust] compile timed out before mirrored ${mirroredOutputName} appeared`,
+							'debug'
+						);
+					attemptResult = makeFailure(
+						!settledMessage
+							? `browser rustc timed out before producing ${mirroredOutputName}`
+							: settledMessage.stderr ||
+									(settledMessage.type === 'error'
+										? settledMessage.message
+										: `browser rustc failed before emitting ${mirroredOutputName}`),
+						diagnostics,
+						stdout
 					);
 				} else {
-					recordAttemptCompileLog(
-						`[wasm-rust] compile timed out before mirrored ${mirroredOutputName} appeared`,
-						'debug'
-					);
-					attemptResult = makeFailure(
-						`browser rustc timed out before producing ${mirroredOutputName}`
-					);
-				}
-			}
-
-			if (!attemptResult && settledMessage) {
-				stopWorker();
-				const mirrored = readOutput();
-				if (settledMessage.type === 'error') {
-					if (mirrored.length > 0 && !mirrored.overflowed) {
+					const reason = idleOutput
+						? ''
+						: !settledMessage
+							? ' after timeout'
+							: settledMessage.type === 'error'
+								? ' after worker error'
+								: ' after worker exit';
+					if (idleOutput) {
+						recordAttemptCompileLog(
+							integratedCompilerOutput
+								? '[wasm-rust] mirrored linked WebAssembly artifact settled; finalizing integrated rustc output'
+								: '[wasm-rust] mirrored bitcode settled; linking through llvm-wasm'
+						);
+					} else if (!settledMessage) {
+						recordAttemptCompileLog(
+							`[wasm-rust] compile timeout reached after mirrored ${mirroredOutputName} appeared; proceeding to ${outputFinalizationName}`,
+							'debug'
+						);
+					} else if (settledMessage.type === 'error') {
 						recordAttemptCompileLog(
 							`[wasm-rust] worker errored with mirrored ${mirroredOutputName} present; proceeding to ${outputFinalizationName}`
 						);
-						emitCompileProgress('await-bitcode', attempt, {
-							completed: 1,
-							total: 1,
-							message: `mirrored ${mirroredOutputName} ready after worker error`
-						});
-						emitCompileProgress('link', attempt, {
-							completed: 0,
-							total: 1,
-							message: `running ${outputFinalizationName}`
-						});
-						try {
-							const artifact = await (
-								dependencies.linkBitcode || linkBitcodeWithLlvmWasm
-							)(
-								mirrored.bytes,
-								manifest,
-								targetConfig,
-								versionedRuntimeBaseUrl.toString(),
-								{
-									onProgress: (progress) =>
-										emitCompileProgress(progress.stage, attempt, progress),
-									...(deliveryBudget ? { deliveryBudget } : {})
-								}
-							);
-							if (dwarfDebugDescriptorBase) {
-								if (!artifact.wasm) {
-									throw new Error(
-										'wasm-rust LLDB compilation completed without WebAssembly module bytes'
-									);
-								}
-								const moduleDigest = await globalThis.crypto.subtle.digest(
-									'SHA-256',
-									new Uint8Array(artifact.wasm)
-								);
-								artifact.debug = {
-									...dwarfDebugDescriptorBase,
-									moduleSha256: Array.from(new Uint8Array(moduleDigest), (byte) =>
-										byte.toString(16).padStart(2, '0')
-									).join('')
-								};
-							}
-							flushAttemptCompileLogs(attemptCompileLogs);
-							emitCompileProgress('done', attempt, {
-								completed: 1,
-								total: 1,
-								message: 'compile artifact ready'
-							});
-							return attachCompileLogs(
-								{
-									success: true,
-									artifact,
-									...(settledMessage.stdout !== undefined
-										? { stdout: settledMessage.stdout }
-										: {}),
-									...(settledMessage.diagnostics
-										? { diagnostics: settledMessage.diagnostics }
-										: {})
-								},
-								readCompileLogs(),
-								readCompileLogRecords()
-							);
-						} catch (error) {
-							recordAttemptCompileLog(
-								`[wasm-rust] ${outputFinalizationName} failed after worker error: ${error instanceof Error ? error.message : String(error)}`,
-								'error'
-							);
-							attemptResult = makeFailure(
-								`browser rustc emitted ${mirroredOutputName} but ${outputFinalizationName} failed: ${error instanceof Error ? error.message : String(error)}`,
-								settledMessage.diagnostics,
-								settledMessage.stdout
-							);
-						}
-					} else if (mirrored.overflowed) {
-						attemptResult = makeFailure(
-							`wasm-rust mirrored output buffer overflowed before ${outputFinalizationName}`,
-							undefined,
-							settledMessage.stdout
-						);
 					} else {
-						attemptResult = makeFailure(
-							settledMessage.stderr || settledMessage.message,
-							settledMessage.diagnostics,
-							settledMessage.stdout
+						recordAttemptCompileLog(
+							integratedCompilerOutput
+								? '[wasm-rust] worker settled with mirrored linked WebAssembly artifact; finalizing integrated rustc output'
+								: '[wasm-rust] worker settled with mirrored bitcode; linking through llvm-wasm'
 						);
 					}
-				} else if (mirrored.length > 0 && !mirrored.overflowed) {
-					recordAttemptCompileLog(
-						integratedCompilerOutput
-							? '[wasm-rust] worker settled with mirrored linked WebAssembly artifact; finalizing integrated rustc output'
-							: '[wasm-rust] worker settled with mirrored bitcode; linking through llvm-wasm'
-					);
 					emitCompileProgress('await-bitcode', attempt, {
 						completed: 1,
 						total: 1,
-						message: `mirrored ${mirroredOutputName} ready after worker exit`
+						message: `mirrored ${mirroredOutputName} ready${reason}`
 					});
 					emitCompileProgress('link', attempt, {
 						completed: 0,
 						total: 1,
 						message: `running ${outputFinalizationName}`
 					});
-					let artifact: NonNullable<BrowserRustCompilerResult['artifact']> | null = null;
 					try {
-						artifact = await (dependencies.linkBitcode || linkBitcodeWithLlvmWasm)(
+						const artifact = await (
+							dependencies.linkBitcode || linkBitcodeWithLlvmWasm
+						)(
 							mirrored.bytes,
 							manifest,
 							targetConfig,
 							versionedRuntimeBaseUrl.toString(),
 							{
+								fetchImpl,
 								onProgress: (progress) =>
 									emitCompileProgress(progress.stage, attempt, progress),
 								...(deliveryBudget ? { deliveryBudget } : {})
 							}
 						);
-					} catch (error) {
-						recordAttemptCompileLog(
-							`[wasm-rust] ${outputFinalizationName} failed after worker settled: ${error instanceof Error ? error.message : String(error)}`,
-							'error'
-						);
-						attemptResult = makeFailure(
-							`browser rustc emitted ${mirroredOutputName} but ${outputFinalizationName} failed: ${error instanceof Error ? error.message : String(error)}`,
-							settledMessage.diagnostics,
-							settledMessage.stdout
-						);
-					}
-					if (!attemptResult) {
-						if (!artifact) {
-							attemptResult = makeFailure(
-								`browser rustc emitted ${mirroredOutputName} but ${outputFinalizationName} returned no wasm artifact`,
-								settledMessage.diagnostics,
-								settledMessage.stdout
-							);
-							continue;
-						}
+						if (!artifact) throw new Error('linker returned no wasm artifact');
 						if (dwarfDebugDescriptorBase) {
-							if (!artifact.wasm) {
+							if (!artifact.wasm)
 								throw new Error(
 									'wasm-rust LLDB compilation completed without WebAssembly module bytes'
 								);
-							}
 							const moduleDigest = await globalThis.crypto.subtle.digest(
 								'SHA-256',
 								new Uint8Array(artifact.wasm)
@@ -1081,37 +904,25 @@ async function runRustCompiler(
 							{
 								success: true,
 								artifact,
-								...(settledMessage.stdout !== undefined
-									? { stdout: settledMessage.stdout }
-									: {}),
-								...(settledMessage.diagnostics
-									? { diagnostics: settledMessage.diagnostics }
-									: {})
+								...(stdout !== undefined ? { stdout } : {}),
+								...(diagnostics ? { diagnostics } : {})
 							},
 							readCompileLogs(),
 							readCompileLogRecords()
 						);
+					} catch (error) {
+						const message = error instanceof Error ? error.message : String(error);
+						recordAttemptCompileLog(
+							`[wasm-rust] ${outputFinalizationName} failed${reason}: ${message}`,
+							'error'
+						);
+						attemptResult = makeFailure(
+							`browser rustc emitted ${mirroredOutputName} but ${outputFinalizationName} failed: ${message}`,
+							diagnostics,
+							stdout
+						);
 					}
-				} else if (mirrored.overflowed) {
-					attemptResult = makeFailure(
-						`wasm-rust mirrored output buffer overflowed before ${outputFinalizationName}`,
-						undefined,
-						settledMessage.stdout
-					);
-				} else {
-					attemptResult = makeFailure(
-						settledMessage.stderr ||
-							`browser rustc failed before emitting ${mirroredOutputName}`,
-						settledMessage.diagnostics,
-						settledMessage.stdout
-					);
 				}
-			}
-
-			if (!attemptResult) {
-				attemptResult = makeFailure(
-					`browser rustc failed before emitting ${mirroredOutputName}`
-				);
 			}
 
 			lastFailure = attemptResult;

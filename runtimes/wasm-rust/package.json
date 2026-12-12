@@ -75,6 +75,7 @@
 		"wabt": "^1.0.39"
 	},
 	"dependencies": {
+		"@wasm-idle/core": "workspace:*",
 		"@bjorn3/browser_wasi_shim": "^0.4.2",
 		"@bytecodealliance/jco": "^1.37.0",
 		"@bytecodealliance/preview2-shim": "^0.28.0"
