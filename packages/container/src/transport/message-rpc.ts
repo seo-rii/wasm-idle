@@ -1,5 +1,5 @@
-// The worker sends bounded syscall arguments to the owner. Its synchronous WASI host
-// reads the matching reply through the service worker while the owner dispatches it.
+// The guest sends bounded syscall arguments to the owner. JSPI receives binary
+// replies over a private port. Older guests read them through the service worker.
 import { FsError } from '../fs/index.js';
 import { createRpcClient, Operation, RPC_BYTES, RPC_VERSION, type RpcCall, type RpcNotice, type RpcReply } from './rpc.js';
 
@@ -25,9 +25,47 @@ export function decodeRpcFrame(buffer: ArrayBuffer, generation: number, id: numb
   return { value: reply.value, bytes: new Uint8Array(buffer, 4 + length) };
 }
 
-export type LiveRpcTransport = { buffer: SharedArrayBuffer } | { ioUrl: string };
+export type SyncRpcTransport = { buffer: SharedArrayBuffer } | { ioUrl: string };
+export type LiveRpcTransport = SyncRpcTransport | { ioPort: MessagePort };
+export type AsyncRpcCall = ((operation: Operation, args: readonly unknown[], bytes?: Uint8Array) => Promise<RpcReply>) & { revision?: undefined };
 
-export function createLiveRpcClient(transport: LiveRpcTransport, generation: number, post: Post, maxBlockedIoMs: number) {
+function messageRequest(generation: number, id: number, operation: Operation, args: readonly unknown[], bytes: Uint8Array): MessageRequest {
+  if (id > 0x7fffffff || bytes.byteLength > RPC_BYTES || encoder.encode(JSON.stringify(args)).length > RPC_BYTES)
+    throw new FsError('ENOSPC', 'RPC request exceeds bounded channel');
+  return { type: 'io', version: RPC_VERSION, generation, id, operation, args: [...args], bytes: new Uint8Array(bytes), binary: true };
+}
+
+/** Every guest and nested tool shares one serial request sequence. Transfer
+ * owned chunks only. A timeout is fatal: never reissue a committed syscall. */
+export function createPortRpcClient(port: MessagePort, generation: number, maxBlockedIoMs: number): AsyncRpcCall {
+  let sequence = 0, busy = false, stopped = false;
+  return async (operation, args, bytes = new Uint8Array()) => {
+    if (busy || stopped) throw new Error('RPC channel unavailable');
+    const notice = messageRequest(generation, sequence + 1, operation, args, bytes);
+    sequence = notice.id;
+    busy = true;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const frame = await new Promise<ArrayBuffer>((resolve, reject) => {
+        deadline = setTimeout(() => reject(new Error('RPC wait deadline exceeded')), maxBlockedIoMs);
+        port.onmessage = event => resolve(event.data);
+        port.onmessageerror = () => reject(new Error('RPC reply cannot be decoded'));
+        port.postMessage(notice, notice.bytes.length ? [notice.bytes.buffer] : []);
+      });
+      if (!(frame instanceof ArrayBuffer)) throw new Error('Invalid live RPC frame');
+      return decodeRpcFrame(frame, generation, sequence);
+    } catch (error) {
+      if (!(error instanceof FsError)) { stopped = true; port.close(); }
+      throw error;
+    } finally {
+      clearTimeout(deadline);
+      port.onmessage = port.onmessageerror = null;
+      busy = false;
+    }
+  };
+}
+
+export function createLiveRpcClient(transport: SyncRpcTransport, generation: number, post: Post, maxBlockedIoMs: number) {
   return 'buffer' in transport
     ? createRpcClient(transport.buffer, generation, post, maxBlockedIoMs)
     : createMessageRpcClient(transport.ioUrl, generation, post, maxBlockedIoMs);
@@ -36,12 +74,9 @@ export function createLiveRpcClient(transport: LiveRpcTransport, generation: num
 function createMessageRpcClient(url: string, generation: number, post: Post, maxBlockedIoMs: number): RpcCall {
   let sequence = 0;
   return (operation, args, bytes = new Uint8Array()) => {
-    if (sequence === 0x7fffffff || bytes.byteLength > RPC_BYTES || encoder.encode(JSON.stringify(args)).length > RPC_BYTES)
-      throw new FsError('ENOSPC', 'RPC request exceeds bounded channel');
-    const id = ++sequence;
-    const payload = new Uint8Array(bytes);
-    const notice: MessageRequest = { type: 'io', version: RPC_VERSION, generation, id, operation, args: [...args], bytes: payload, binary: true };
-    post(notice, payload.length ? [payload.buffer] : []);
+    const notice = messageRequest(generation, sequence + 1, operation, args, bytes);
+    const id = sequence = notice.id;
+    post(notice, notice.bytes.length ? [notice.bytes.buffer] : []);
     // This worker entry is also distributed as native, unbundled ESM. Dedicated workers
     // do not inherit a document import map. Only the owner imports the core channel SDK.
     const deadline = performance.now() + maxBlockedIoMs;
@@ -70,8 +105,9 @@ function createMessageRpcClient(url: string, generation: number, post: Post, max
 
 export function createMessageRpcServer(generation: number, maxBlockedIoMs: number, dispatch: Dispatch, write: (text: string) => void, writeFrame?: WriteFrame) {
   let sequence = 0, stopped = false, busy = false;
+  let releaseWait: (() => void) | undefined;
   return {
-    stop() { stopped = true; },
+    stop() { stopped = true; releaseWait?.(); },
     async accept(raw: RpcNotice) {
       if (stopped) return;
       const notice = raw as MessageRequest;
@@ -96,11 +132,14 @@ export function createMessageRpcServer(generation: number, maxBlockedIoMs: numbe
       };
       let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
-        const reply = await Promise.race([
-          dispatch(notice.operation, notice.args, notice.bytes),
-          new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error('RPC wait deadline exceeded')), maxBlockedIoMs); })
-        ]);
-        if (stopped) return;
+        // A delegated read can outlive this process. Retire its timer and
+        // response slot immediately, even when the endpoint never settles.
+        const timeout = new Promise<undefined>((resolve, reject) => {
+          releaseWait = () => resolve(undefined);
+          deadline = setTimeout(() => reject(new Error('RPC wait deadline exceeded')), maxBlockedIoMs);
+        });
+        const reply = await Promise.race([dispatch(notice.operation, notice.args, notice.bytes), timeout]);
+        if (stopped || !reply) return;
         const value = reply.value ?? null;
         if (encoder.encode(JSON.stringify(value)).length > RPC_BYTES || (reply.bytes?.length ?? 0) > RPC_BYTES)
           throw new Error('RPC response exceeds bounded channel');
@@ -110,6 +149,7 @@ export function createMessageRpcServer(generation: number, maxBlockedIoMs: numbe
         if (!stopped) send({ error: error.code });
       } finally {
         clearTimeout(deadline);
+        releaseWait = undefined;
         busy = false;
       }
     }

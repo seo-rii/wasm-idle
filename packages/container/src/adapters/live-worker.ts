@@ -8,6 +8,8 @@ import { createLiveIo } from './wasi-live/io.js';
 
 export interface LiveWorkerOptions {
   workerFactory?: () => CommandWorker;
+  /** Prefer JSPI and a private MessagePort. Set false for legacy worker bundles. */
+  jspi?: boolean;
   /** Capacity per stdin/stdout/stderr endpoint; 1..65536, default 65536. */
   pipeBytes?: number;
   /** Per blocked syscall deadline, including idle stdin; default two minutes. */
@@ -28,8 +30,19 @@ export interface LiveWorkerSetup {
 }
 interface LiveWorkerAdapterOptions extends LiveWorkerOptions {
   readonly id: string;
+  readonly builtIn?: boolean;
   readonly workerFactory: () => CommandWorker;
   readonly configure?: (request: LiveStartRequest) => LiveWorkerSetup;
+}
+
+function openJspiChannel() {
+  const { port1, port2 } = new MessageChannel();
+  return {
+    owner: port1, ioPort: port2,
+    write: () => { throw new Error('JSPI workers require binary RPC'); },
+    writeFrame: (buffer: ArrayBuffer) => port1.postMessage(buffer, [buffer]),
+    close: () => { port1.close(); port2.close(); }
+  };
 }
 
 async function openMessageChannel(signal: AbortSignal) {
@@ -55,12 +68,19 @@ export function createLiveWorkerAdapter(options: LiveWorkerAdapterOptions): Live
   if (!Number.isSafeInteger(pipeBytes) || pipeBytes < 1 || pipeBytes > 65536 || !Number.isSafeInteger(maxBlockedIoMs) || maxBlockedIoMs < 1 || maxBlockedIoMs > 3600000) throw new ContainerError('INVALID_ARGUMENT', 'Invalid live channel limits');
   const workerFactory = options.workerFactory;
   const configure = options.configure;
+  const jspi = options.jspi;
+  if (jspi !== undefined && typeof jspi !== 'boolean') throw new ContainerError('INVALID_ARGUMENT', 'jspi must be boolean');
   return {
     id: options.id, filesystem: 'live',
     async start(request) {
       request.signal.throwIfAborted();
       const shared = typeof SharedArrayBuffer === 'function' && globalThis.crossOriginIsolated !== false && globalThis.isSecureContext !== false;
-      const transport = shared ? { buffer: createRpcBuffer(request.generation) } : await openMessageChannel(request.signal);
+      // A custom Worker may predate the JSPI protocol or use a proxy that
+      // cannot transfer MessagePorts. Its owner must explicitly opt in.
+      const wasm = WebAssembly as typeof WebAssembly & { Suspending?: unknown; promising?: unknown };
+      const direct = (jspi ?? options.builtIn) && typeof MessageChannel === 'function' &&
+        typeof wasm.Suspending === 'function' && typeof wasm.promising === 'function';
+      const transport = direct ? openJspiChannel() : shared ? { buffer: createRpcBuffer(request.generation) } : await openMessageChannel(request.signal);
       const lifetime = new AbortController();
       let readyResolve!: () => void, readyReject!: (error: unknown) => void;
       const ready = new Promise<void>((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
@@ -105,12 +125,16 @@ export function createLiveWorkerAdapter(options: LiveWorkerAdapterOptions): Live
         } else {
           // Without a shared revision counter, each lookup observes the live owner filesystem.
           server = createMessageRpcServer(request.generation, maxBlockedIoMs, dispatch, transport.write, transport.writeFrame);
+          if ('owner' in transport) {
+            transport.owner.onmessage = event => { void server!.accept(event.data).catch(fail); };
+            transport.owner.onmessageerror = () => fail(new Error('RPC request cannot be decoded'));
+          }
         }
         worker = workerFactory();
         worker.onmessage = ({ data }) => {
           if (dead) return;
           if (!data || data.version !== 1 || data.generation !== request.generation) { fail(new ContainerError('STARTUP_FAILED', 'Invalid live worker generation')); return; }
-          if (data.type === 'io') { void server!.accept(data).catch(fail); return; }
+          if (data.type === 'io' && !('owner' in transport)) { void server!.accept(data).catch(fail); return; }
           if (data.type === 'ready' && !isReady) { isReady = true; readyResolve(); }
           else if (data.type === 'complete' && running && !completed && Number.isSafeInteger(data.code) && data.code >= 0 && data.code <= 0xffffffff) {
             completed = true;
@@ -127,11 +151,12 @@ export function createLiveWorkerAdapter(options: LiveWorkerAdapterOptions): Live
         request.signal.addEventListener('abort', abort, { once: true });
         if (request.signal.aborted) abort();
         if (!dead) {
-          const message = { type: 'prepare', version: 1, generation: request.generation, command: setup?.command ?? request.command, invocation: request.invocation, limits: request.limits, ...('buffer' in transport ? { buffer: transport.buffer } : { ioUrl: transport.ioUrl }), maxBlockedIoMs, openStdio: io.openStdio, configuration: setup?.configuration };
-          try { worker.postMessage(message, setup?.transfer ?? []); }
+          const message = { type: 'prepare', version: 1, generation: request.generation, command: setup?.command ?? request.command, invocation: request.invocation, limits: request.limits, ...('buffer' in transport ? { buffer: transport.buffer } : 'ioPort' in transport ? { ioPort: transport.ioPort } : { ioUrl: transport.ioUrl }), maxBlockedIoMs, openStdio: io.openStdio, configuration: setup?.configuration };
+          const ports = 'ioPort' in transport ? [transport.ioPort] : [];
+          try { worker.postMessage(message, [...ports, ...(setup?.transfer ?? [])]); }
           catch (error) {
             if (!(error && typeof error === 'object' && 'name' in error && error.name === 'DataCloneError') || !setup?.fallback) throw error;
-            worker.postMessage({ ...message, ...setup.fallback() });
+            worker.postMessage({ ...message, ...setup.fallback() }, ports);
           }
         }
         await ready;

@@ -128,7 +128,7 @@ try {
     const { createLiveWasiAdapter } = await import('/dist/adapters/wasi-live/index.js');
     const bytes = new Uint8Array(await (await fetch('/test/fixtures/live.wasm')).arrayBuffer());
     let workers = 0;
-    const adapter = createLiveWasiAdapter({ workerFactory: () => { workers++; throw new Error('Must reject before Worker allocation'); } });
+    const adapter = createLiveWasiAdapter({ jspi: false, workerFactory: () => { workers++; throw new Error('Must reject before Worker allocation'); } });
     const c = createContainer({ adapters: [adapter], commands: { tool: { adapter: adapter.id, bytes } } });
     try {
       let errorCode; try { await c.run('tool'); } catch (error) { errorCode = error.code; }
@@ -136,17 +136,11 @@ try {
     } finally { await c.dispose(); }
   });
   assert.deepEqual(batch, { isolated: false, errorCode: 'UNSUPPORTED_PROFILE', workers: 0, processes: 0 });
-  await page.evaluate(async () => {
-    await navigator.serviceWorker.register('/worker.js', { scope: '/' });
-    await navigator.serviceWorker.ready;
-  });
-  await page.waitForFunction(async () =>
-    (await import('/core/sync-worker-channel.js')).syncChannelAvailable(), undefined, { timeout: 30000 });
-  const ordinary = await page.evaluate(async () => {
+  const runOrdinary = async jspi => page.evaluate(async jspi => {
     const { createContainer } = await import('/dist/index.js');
     const { createLiveWasiAdapter } = await import('/dist/adapters/wasi-live/index.js');
     const bytes = new Uint8Array(await (await fetch('/test/fixtures/live.wasm')).arrayBuffer());
-    const adapter = createLiveWasiAdapter({ pipeBytes: 7 });
+    const adapter = createLiveWasiAdapter({ jspi, pipeBytes: 7 });
     const c = createContainer({ adapters: [adapter], commands: { tool: { adapter: adapter.id, bytes } } });
     const encode = text => new TextEncoder().encode(text);
     try {
@@ -170,8 +164,20 @@ try {
       return { ready, changed, code: (await child.exited).code, echo: Array.from(echoed.stdout), isolated: crossOriginIsolated,
         sab: typeof SharedArrayBuffer, processes: (await c.inspect()).processes.length };
     } finally { await c.dispose(); }
+  }, jspi);
+  // No isolation headers or service worker. The built-in workers must complete
+  // the whole invocation through JSPI, including live file and stream operations.
+  assert.equal(await page.evaluate(() => navigator.serviceWorker.controller), null);
+  const direct = await runOrdinary(undefined);
+  assert.deepEqual(direct, { ready: 'ready', changed: '한글🙂', code: 0, echo: [0, 255, 128, 10], isolated: false, sab: 'undefined', processes: 0 });
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register('/worker.js', { scope: '/' });
+    await navigator.serviceWorker.ready;
   });
-  assert.deepEqual(ordinary, { ready: 'ready', changed: '한글🙂', code: 0, echo: [0, 255, 128, 10], isolated: false, sab: 'undefined', processes: 0 });
+  await page.waitForFunction(async () =>
+    (await import('/core/sync-worker-channel.js')).syncChannelAvailable(), undefined, { timeout: 30000 });
+  const ordinary = await runOrdinary(false);
+  assert.deepEqual(ordinary, direct);
   assert.deepEqual(faults, []);
   const sourceHashes = {};
   for (const file of (await readdir(resolve(root, 'src'), { recursive: true })).filter(file => file.endsWith('.ts')).sort()) sourceHashes[file] = createHash('sha256').update(await readFile(resolve(root, 'src', file))).digest('hex');
@@ -181,7 +187,7 @@ try {
     schemaVersion: 1, applicationCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(), sourceHashes, testHashes,
     browser: browser.version(), platform: process.platform, kernel: release(), arch: process.arch, image: process.env.ImageVersion,
     contentSecurityPolicy: csp, fixtureSha256: createHash('sha256').update(await readFile(resolve(root, 'test/fixtures/live.wasm'))).digest('hex'),
-    result, batch, ordinary, faults
+    result, batch, direct, ordinary, faults
   };
   if (process.env.CONTAINER_EVIDENCE) { await mkdir(dirname(process.env.CONTAINER_EVIDENCE), { recursive: true }); await writeFile(process.env.CONTAINER_EVIDENCE, JSON.stringify(evidence, null, 2) + '\n'); }
   console.log(JSON.stringify(evidence));

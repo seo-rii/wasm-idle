@@ -11,7 +11,8 @@ const encode = value => new TextEncoder().encode(value);
 
 for (const [profile, makeAdapter] of [
   ['snapshot', () => createWasiAdapter({ workerFactory })],
-  ['live', () => createLiveWasiAdapter({ workerFactory: () => workerFactory('../../dist/adapters/wasi-live/worker.js') })]
+  ['live', () => createLiveWasiAdapter({ workerFactory: () => workerFactory('../../dist/adapters/wasi-live/worker.js') })],
+  ['JSPI', () => createLiveWasiAdapter({ jspi: true, workerFactory: () => workerFactory('../../dist/adapters/wasi-live/worker.js') })]
 ]) {
   for (const [mode, syscall] of ['fd_write', 'fd_pwrite'].entries()) {
     test(`${profile}: ${syscall} reports accepted iovecs before quota failure and preserves retry offsets`, { timeout: 10000 }, async () => {

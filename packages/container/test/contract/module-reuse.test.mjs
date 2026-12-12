@@ -76,7 +76,13 @@ test('the built-in matching Worker enables module reuse by default', { timeout: 
   try {
     assert.equal((await f.run()).code, 0); assert.equal((await f.run()).code, 0);
     assert.equal(toolCompiles(compile), 2);
-    for (const frame of frames) { assert.equal(Object.hasOwn(frame.command, 'bytes'), false); assert.ok(frame.configuration.services); }
+    for (const frame of frames) {
+      assert.equal(Object.hasOwn(frame.command, 'bytes'), false);
+      assert.ok(frame.configuration.services);
+      assert.ok(frame.ioPort instanceof MessagePort);
+      assert.equal(frame.buffer, undefined);
+      assert.equal(frame.ioUrl, undefined);
+    }
   } finally {
     await f.container.dispose(); f.adapter.clearModuleCache();
     if (original) Object.defineProperty(globalThis, 'Worker', original); else delete globalThis.Worker;

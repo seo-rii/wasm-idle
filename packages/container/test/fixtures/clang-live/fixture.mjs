@@ -25,8 +25,8 @@ export async function runLiveClangFixture(input, factory, progress = () => {}) {
   };
   const adapter = createLiveClangAdapter({ clangSha256: input.clangSha256, linkerSha256: input.linkerSha256,
     linkerPath: '/opt/toolchains/llvm/bin/wasm-ld', compilerPaths: [executable], executableOutputProfile: 'wasi-preview1-process',
-    pipeBytes: 4093, workerFactory: worker('clang-worker') });
-  const artifact = createLiveWasiAdapter({ workerFactory: worker('wasi-worker') });
+    pipeBytes: 4093, jspi: input.jspi, moduleServices: input.jspi, workerFactory: worker('clang-worker') });
+  const artifact = createLiveWasiAdapter({ jspi: input.jspi, workerFactory: worker('wasi-worker') });
   const c = createContainer({ adapters: [adapter, artifact], artifactAdapter: artifact.id,
     commands: { clang: { adapter: adapter.id, argv0: executable, bytes: input.clang } },
     maxBytes: 256 * 1024 * 1024, maxInodes: 16384, maxMemoryBytes: 2 ** 32 });

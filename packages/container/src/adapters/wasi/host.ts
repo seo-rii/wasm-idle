@@ -1,5 +1,6 @@
 import { type MemoryFileSystem, type OpenOptions, type FileStat, type FileTimes, FsError } from '../../fs/index.js';
 import { createBatchStdio, type WasiStdio } from './stdio.js';
+import { afterIo, transferChunks, type IoMethods, type IoResult } from './operations.js';
 
 const encoder = new TextEncoder();
 // In a guest path the initial UTF-8 bytes for U+FEFF are part of the filename.
@@ -35,17 +36,97 @@ const hasRights = (granted: bigint, requested: bigint) => {
   return (effective & requested) === requested;
 };
 
-/** Synchronous WASI imports. A live binding may block only its dedicated guest Worker. */
+export type LiveFileSystem = IoMethods<Omit<WasiFileSystem, 'paths'>> & { paths: IoMethods<WasiPathBinding> };
+export type LiveStdio = IoMethods<Pick<WasiStdio, 'read' | 'write' | 'close'>> & Pick<WasiStdio, 'capture' | 'isOpen'>;
+type LiveOptions = Omit<HostOptions, 'fs' | 'stdio'> & { fs: LiveFileSystem; stdio: LiveStdio };
+
+function localPaths(fs: WasiFileSystem): WasiPathBinding {
+  const pathOptions = (reference: WasiPathReference) => ({ cwd: fs.getDirectoryPath(reference.directory), root: reference.root });
+  // Batch bindings are synchronous, so resolution and mutation cannot interleave.
+  // Live bindings replace the whole operation, including lookup flags and metadata.
+  return fs.paths ?? {
+    open(reference, flags, follow) {
+      const context = pathOptions(reference);
+      if (!follow) {
+        try { if (fs.lstat(reference.path, context).type === 'symlink') throw new FsError('ELOOP', 'Final symlink requires follow permission'); }
+        catch (error) { if (!(error instanceof FsError) || error.code !== 'ENOENT') throw error; }
+      }
+      return fs.open(reference.path, { ...flags, ...context });
+    },
+    stat: (reference, follow) => follow ? fs.stat(reference.path, pathOptions(reference)) : fs.lstat(reference.path, pathOptions(reference)),
+    setTimes: (reference, times, follow) => fs.setTimes(reference.path, times, pathOptions(reference), follow),
+    mkdir: reference => fs.mkdir(reference.path, pathOptions(reference)),
+    unlink: reference => fs.unlink(reference.path, pathOptions(reference)),
+    rmdir: reference => fs.rmdir(reference.path, pathOptions(reference)),
+    readlink: reference => fs.readlink(reference.path, pathOptions(reference)),
+    symlink: (target, reference) => fs.symlink(target, reference.path, pathOptions(reference)),
+    rename(from, to) {
+      if (from.root !== to.root) throw new FsError('EACCES', 'Rename requires a common root capability');
+      const a = pathOptions(from), b = pathOptions(to);
+      fs.rename(`${a.cwd}/${from.path}`, `${b.cwd}/${to.path}`, { root: from.root, cwd: from.root });
+    },
+    entries(directory) {
+      const path = fs.getDirectoryPath(directory);
+      return fs.readdir(path).map(name => ({ name, stat: fs.lstat(`${path}/${name}`) }));
+    }
+  };
+}
+
+const preopen = { directory: true, read: true };
+/** Synchronous bindings for batch, shared memory and legacy service-worker I/O. */
 export function createWasiHost(options: HostOptions) {
+  const host = createBindings(options, options.fs, localPaths(options.fs),
+    options.stdio ?? createBatchStdio(options.stdin, options.maxOutputBytes),
+    options.fs.open(options.cwd, preopen), options.fs.open('/', preopen));
+  return {
+    // These factories exclusively accept synchronous filesystem and stdio bindings.
+    imports: host.imports as Record<string, (...args: any[]) => number>,
+    filesystemImports: host.filesystemImports as Record<string, (...args: number[]) => number>,
+    processImports: host.processImports,
+    run: host.run, runInteractive: host.runInteractive,
+    dispose() { for (const fd of host.takeDescriptors()) options.fs.close(fd); }
+  };
+}
+
+/** A live process owns only its directory descriptors, never the owner's VFS.
+ * The guest sees the same Preview1 values when one of its imports suspends. */
+export async function createJspiWasiHost(options: LiveOptions) {
+  const jspi = WebAssembly as typeof WebAssembly & {
+    Suspending: new (fn: (...args: any[]) => IoResult<number>) => WebAssembly.ImportValue;
+    promising(fn: () => unknown): () => Promise<unknown>;
+  };
+  if (typeof jspi.Suspending !== 'function' || typeof jspi.promising !== 'function')
+    throw new Error('Live worker requires JSPI');
+  const { fs, stdio } = options;
+  const cwd = await fs.open(options.cwd, preopen);
+  let root: number;
+  try { root = await fs.open('/', preopen); }
+  catch (error) { await fs.close(cwd); throw error; }
+  const host = createBindings(options, fs, fs.paths, stdio, cwd, root);
+  const suspend = (imports: typeof host.imports) => Object.fromEntries(
+    Object.entries(imports).map(([name, fn]) => [name, new jspi.Suspending(fn)])
+  );
+  return {
+    imports: suspend(host.imports), filesystemImports: suspend(host.filesystemImports), processImports: host.processImports,
+    async run(instance: WebAssembly.Instance) {
+      host.bindMemory(instance);
+      let code = 0;
+      try { await jspi.promising(instance.exports._start as () => void)(); }
+      catch (error) { if (error instanceof WasiExit) code = error.code; else throw error; }
+      return { code, ...stdio.capture() };
+    },
+    async dispose() { for (const fd of host.takeDescriptors()) await fs.close(fd); }
+  };
+}
+
+function createBindings(options: Pick<HostOptions, 'args' | 'env' | 'cwd'>,
+  fs: IoMethods<Omit<WasiFileSystem, 'paths'>>, paths: IoMethods<WasiPathBinding>, stdio: LiveStdio, cwd: number, root: number) {
   let memory: WebAssembly.Memory;
-  const stdio: WasiStdio = options.stdio ?? createBatchStdio(options.stdin, options.maxOutputBytes);
+  const bindMemory = (instance: WebAssembly.Instance) => { memory = instance.exports.memory as WebAssembly.Memory; };
   const handles = new Map<number, Handle>();
   const standard = new Set([0, 1, 2].filter(fd => stdio.isOpen?.(fd) ?? true));
-  let nextFd = 3;
-  // Real relative file access is rooted at cwd. Absolute paths use the root preopen.
-  for (const [label, path] of [['.', options.cwd], ['/', '/']] as const) {
-    handles.set(nextFd++, { fd: options.fs.open(path, { directory: true, read: true }), root: '/', label, flags: 0, rights: RIGHTS, inherited: RIGHTS });
-  }
+  for (const [index, fd, label] of [[3, cwd, '.'], [4, root, '/']] as const)
+    handles.set(index, { fd, root: '/', label, flags: 0, rights: RIGHTS, inherited: RIGHTS });
   const span = (ptr: number, length: number) => {
     ptr >>>= 0; length >>>= 0;
     if (!memory || ptr + length > memory.buffer.byteLength) throw new WasiFault(21);
@@ -68,35 +149,6 @@ export function createWasiHost(options: HostOptions) {
     const h = handle(fd, right), path = text(ptr, len);
     if (path.startsWith('/')) throw new WasiFault(76);
     return { path, directory: h.fd, root: h.root };
-  };
-  const pathOptions = (reference: WasiPathReference) => ({ cwd: options.fs.getDirectoryPath(reference.directory), root: reference.root });
-  // Batch bindings are synchronous, so resolution and mutation cannot interleave.
-  // Live bindings replace the whole operation, including lookup flags and metadata.
-  const paths: WasiPathBinding = options.fs.paths ?? {
-    open(reference, flags, follow) {
-      const context = pathOptions(reference);
-      if (!follow) {
-        try { if (options.fs.lstat(reference.path, context).type === 'symlink') throw new FsError('ELOOP', 'Final symlink requires follow permission'); }
-        catch (error) { if (!(error instanceof FsError) || error.code !== 'ENOENT') throw error; }
-      }
-      return options.fs.open(reference.path, { ...flags, ...context });
-    },
-    stat: (reference, follow) => follow ? options.fs.stat(reference.path, pathOptions(reference)) : options.fs.lstat(reference.path, pathOptions(reference)),
-    setTimes: (reference, times, follow) => options.fs.setTimes(reference.path, times, pathOptions(reference), follow),
-    mkdir: reference => options.fs.mkdir(reference.path, pathOptions(reference)),
-    unlink: reference => options.fs.unlink(reference.path, pathOptions(reference)),
-    rmdir: reference => options.fs.rmdir(reference.path, pathOptions(reference)),
-    readlink: reference => options.fs.readlink(reference.path, pathOptions(reference)),
-    symlink: (target, reference) => options.fs.symlink(target, reference.path, pathOptions(reference)),
-    rename(from, to) {
-      if (from.root !== to.root) throw new FsError('EACCES', 'Rename requires a common root capability');
-      const a = pathOptions(from), b = pathOptions(to);
-      options.fs.rename(`${a.cwd}/${from.path}`, `${b.cwd}/${to.path}`, { root: from.root, cwd: from.root });
-    },
-    entries(directory) {
-      const path = options.fs.getDirectoryPath(directory);
-      return options.fs.readdir(path).map(name => ({ name, stat: options.fs.lstat(`${path}/${name}`) }));
-    }
   };
   const iovecs = (ptr: number, count: number) => {
     count >>>= 0;
@@ -149,63 +201,67 @@ export function createWasiHost(options: HostOptions) {
     // A stream read must return bytes already available without blocking again on
     // the next iovec. Perform one bounded read, then scatter its partial result.
     const bytes = input ? resumedInput ?? stdio.read(length) : offset === undefined
-      ? options.fs.read(h!.fd, length)
-      : options.fs.pread(h!.fd, length, safeOffset(offset));
-    if (bytes.length > length) throw new WasiFault(29);
-    let copied = 0;
-    for (const buffer of buffers) {
-      const n = Math.min(buffer.length, bytes.length - copied);
-      buffer.set(bytes.subarray(copied, copied + n)); copied += n;
-      if (copied === bytes.length) break;
-    }
-    put32(result, copied); return 0;
+      ? fs.read(h!.fd, length)
+      : fs.pread(h!.fd, length, safeOffset(offset));
+    return afterIo(bytes, data => {
+      if (data.length > length) throw new WasiFault(29);
+      let copied = 0;
+      for (const buffer of buffers) {
+        const n = Math.min(buffer.length, data.length - copied);
+        buffer.set(data.subarray(copied, copied + n)); copied += n;
+        if (copied === data.length) break;
+      }
+      put32(result, copied); return 0;
+    });
   };
   const fdWrite = (fd: number, ptr: number, count: number, result: number, offset?: bigint) => {
-    span(result, 4); const buffers = iovecs(ptr, count); let total = 0;
+    span(result, 4); const buffers = iovecs(ptr, count);
     const output = (fd === 1 || fd === 2) && standard.has(fd);
     const h = output ? undefined : handle(fd, FD_WRITE | (offset === undefined ? 0n : FD_SEEK));
     if (output && offset !== undefined) throw new WasiFault(70);
-    try {
-      for (const buffer of buffers) {
-        const bytes = buffer.subarray(0, Math.min(buffer.length, 1024 * 1024 - total));
-        if (!bytes.length) { if (total === 1024 * 1024) break; continue; }
-        if (output) {
-          const n = stdio.write(fd as 1 | 2, bytes);
-          total += n; if (n < bytes.length) break;
-        } else {
-          const n = offset === undefined ? options.fs.write(h!.fd, bytes) : options.fs.pwrite(h!.fd, bytes, safeOffset(offset) + total);
-          total += n; if (n < bytes.length) break;
-        }
+    let index = 0;
+    const total = transferChunks(done => {
+      while (index < buffers.length && done < 1024 * 1024) {
+        const bytes = buffers[index++]!.subarray(0, 1024 * 1024 - done);
+        if (!bytes.length) continue;
+        const count = output ? stdio.write(fd, bytes) : offset === undefined
+          ? fs.write(h!.fd, bytes) : fs.pwrite(h!.fd, bytes, safeOffset(offset) + done);
+        return { length: bytes.length, count };
       }
-    } catch (error) {
-      // Earlier iovecs are already committed. Report that progress so the guest
-      // can retry the remainder; only guest I/O errno may become a short write.
-      // Fatal host/channel failures must still terminate the invocation.
-      if (!total || !(error instanceof FsError)) throw error;
-    }
-    put32(result, total); return 0;
+    });
+    return afterIo(total, n => { put32(result, n); return 0; });
   };
-  const funcs: Record<string, (...args: any[]) => number | never> = {
+  const success = () => 0;
+  const funcs: Record<string, (...args: any[]) => IoResult<number>> = {
     args_sizes_get: (a, b) => sizes(options.args, a, b), args_get: (a, b) => strings(options.args, a, b),
     environ_sizes_get: (a, b) => sizes(env, a, b), environ_get: (a, b) => strings(env, a, b),
     proc_exit: (code) => { throw new WasiExit(code >>> 0); },
     fd_read: fdRead, fd_pread: (fd, ptr, count, offset, result) => fdRead(fd, ptr, count, result, offset),
     fd_write: fdWrite, fd_pwrite: (fd, ptr, count, offset, result) => fdWrite(fd, ptr, count, result, offset),
-    fd_close: (fd) => { if (standard.delete(fd)) { stdio.close?.(fd); return 0; } options.fs.close(handle(fd).fd); handles.delete(fd); return 0; },
+    fd_close: (fd) => {
+      if (standard.delete(fd)) return afterIo(stdio.close?.(fd), success);
+      return afterIo(fs.close(handle(fd).fd), () => { handles.delete(fd); return 0; });
+    },
     fd_seek: (fd, offset, whence, ptr) => {
       span(ptr, 8); if (whence < 0 || whence > 2) throw new WasiFault(28);
       if (standard.has(fd)) return 70; // ESPIPE: an open byte stream has no position.
       const right = whence === 1 && offset === 0n ? FD_TELL : FD_SEEK;
-      const position = options.fs.seek(handle(fd, right).fd, safeOffset(offset), (['set', 'cur', 'end'] as const)[whence]!);
-      view(ptr, 8).setBigUint64(0, BigInt(position), true); return 0;
+      const position = fs.seek(handle(fd, right).fd, safeOffset(offset), (['set', 'cur', 'end'] as const)[whence]!);
+      return afterIo(position, value => { view(ptr, 8).setBigUint64(0, BigInt(value), true); return 0; });
     },
-    fd_tell: (fd, ptr) => { if (standard.has(fd)) return 70; view(ptr, 8).setBigUint64(0, BigInt(options.fs.tell(handle(fd, FD_TELL).fd)), true); return 0; },
+    fd_tell: (fd, ptr) => {
+      if (standard.has(fd)) return 70;
+      span(ptr, 8);
+      return afterIo(fs.tell(handle(fd, FD_TELL).fd), pos => { view(ptr, 8).setBigUint64(0, BigInt(pos), true); return 0; });
+    },
     fd_fdstat_get: (fd, ptr) => {
       span(ptr, 24); const h = standard.has(fd) ? undefined : handle(fd);
-      const v = view(ptr, 24); span(ptr, 24).fill(0);
-      // Preview1 has no FIFO type. Byte streams are not terminal character devices.
-      v.setUint8(0, h ? filetype(options.fs.fstat(h.fd).type) : 0); v.setUint16(2, h?.flags ?? 0, true);
-      v.setBigUint64(8, h?.rights ?? (fd === 0 ? 2n : 64n), true); v.setBigUint64(16, h?.inherited ?? 0n, true); return 0;
+      return afterIo(h ? fs.fstat(h.fd) : undefined, info => {
+        const v = view(ptr, 24); span(ptr, 24).fill(0);
+        // Preview1 has no FIFO type. Byte streams are not terminal character devices.
+        v.setUint8(0, info ? filetype(info.type) : 0); v.setUint16(2, h?.flags ?? 0, true);
+        v.setBigUint64(8, h?.rights ?? (fd === 0 ? 2n : 64n), true); v.setBigUint64(16, h?.inherited ?? 0n, true); return 0;
+      });
     },
     fd_fdstat_set_rights: (fd, base, inherited) => { const h = handle(fd); if (!hasRights(h.rights, base) || !hasRights(h.inherited, inherited)) return 76; h.rights = base; h.inherited = inherited; return 0; },
     fd_fdstat_set_flags: (fd, flags) => {
@@ -218,13 +274,13 @@ export function createWasiHost(options: HostOptions) {
       h.flags = flags; return 0;
     },
     fd_filestat_get: (fd, ptr) => {
-      if (!standard.has(fd)) return stat(ptr, options.fs.fstat(handle(fd, 1n << 21n).fd));
+      if (!standard.has(fd)) return afterIo(fs.fstat(handle(fd, 1n << 21n).fd), info => stat(ptr, info));
       span(ptr, 64).fill(0); return 0;
     },
-    fd_filestat_set_size: (fd, length) => { const h = handle(fd, 1n << 22n); options.fs.ftruncate(h.fd, safeOffset(length)); return 0; },
+    fd_filestat_set_size: (fd, length) => { const h = handle(fd, 1n << 22n); return afterIo(fs.ftruncate(h.fd, safeOffset(length)), success); },
     fd_filestat_set_times: (fd, atime, mtime, flags) => {
       const values = times(atime, mtime, flags), h = handle(fd, 1n << 23n);
-      options.fs.fsetTimes(h.fd, values); return 0;
+      return afterIo(fs.fsetTimes(h.fd, values), success);
     },
     fd_prestat_get: (fd, ptr) => { const h = handle(fd); if (h.label === undefined) return 8; span(ptr, 8).fill(0); put32(ptr + 4, encoder.encode(h.label).length); return 0; },
     fd_prestat_dir_name: (fd, ptr, length) => { const h = handle(fd); if (h.label === undefined) return 8; const bytes = encoder.encode(h.label); if ((length >>> 0) < bytes.length) return 37; span(ptr, bytes.length).set(bytes); return 0; },
@@ -239,22 +295,30 @@ export function createWasiHost(options: HostOptions) {
       // Resize is independent of byte writes and does not turn directory opens into writable files.
       const write = Boolean(rights & 64n), resize = Boolean(rights & (1n << 22n));
       const opened = paths.open(p, { read: Boolean(rights & 2n) || !(write || resize), write, resize, create: Boolean(oflags & 1), directory: Boolean(oflags & 2), exclusive: Boolean(oflags & 4), truncate: Boolean(oflags & 8), append: Boolean(fdflags & 1) }, Boolean(flags & 1));
-      handles.set(newFd, { fd: opened, root: parent.root, flags: fdflags, rights, inherited }); put32(result, newFd); return 0;
+      return afterIo(opened, descriptor => {
+        handles.set(newFd, { fd: descriptor, root: parent.root, flags: fdflags, rights, inherited }); put32(result, newFd); return 0;
+      });
     },
-    path_filestat_get: (fd, flags, ptr, len, result) => { span(result, 64); if (flags & ~1) return 28; const p = relative(fd, ptr, len, 1n << 18n); return stat(result, paths.stat(p, Boolean(flags & 1))); },
+    path_filestat_get: (fd, flags, ptr, len, result) => { span(result, 64); if (flags & ~1) return 28; const p = relative(fd, ptr, len, 1n << 18n); return afterIo(paths.stat(p, Boolean(flags & 1)), info => stat(result, info)); },
     path_filestat_set_times: (fd, lookup, ptr, len, atime, mtime, flags) => {
       if (lookup & ~1) return 28;
       const values = times(atime, mtime, flags), p = relative(fd, ptr, len, 1n << 20n);
-      paths.setTimes(p, values, Boolean(lookup & 1)); return 0;
+      return afterIo(paths.setTimes(p, values, Boolean(lookup & 1)), success);
     },
-    path_create_directory: (fd, ptr, len) => { const p = relative(fd, ptr, len, 1n << 9n); paths.mkdir(p); return 0; },
-    path_unlink_file: (fd, ptr, len) => { const p = relative(fd, ptr, len, 1n << 26n); paths.unlink(p); return 0; },
-    path_remove_directory: (fd, ptr, len) => { const p = relative(fd, ptr, len, 1n << 25n); paths.rmdir(p); return 0; },
-    path_readlink: (fd, ptr, len, buf, length, result) => { span(result, 4); span(buf, length); const p = relative(fd, ptr, len, 1n << 15n); const bytes = encoder.encode(paths.readlink(p)).subarray(0, length >>> 0); span(buf, bytes.length).set(bytes); put32(result, bytes.length); return 0; },
-    path_symlink: (ptr, len, fd, newPtr, newLen) => { const target = text(ptr, len), p = relative(fd, newPtr, newLen, 1n << 24n); paths.symlink(target, p); return 0; },
+    path_create_directory: (fd, ptr, len) => { const p = relative(fd, ptr, len, 1n << 9n); return afterIo(paths.mkdir(p), success); },
+    path_unlink_file: (fd, ptr, len) => { const p = relative(fd, ptr, len, 1n << 26n); return afterIo(paths.unlink(p), success); },
+    path_remove_directory: (fd, ptr, len) => { const p = relative(fd, ptr, len, 1n << 25n); return afterIo(paths.rmdir(p), success); },
+    path_readlink: (fd, ptr, len, buf, length, result) => {
+      span(result, 4); span(buf, length); const p = relative(fd, ptr, len, 1n << 15n);
+      return afterIo(paths.readlink(p), target => {
+        const bytes = encoder.encode(target).subarray(0, length >>> 0);
+        span(buf, bytes.length).set(bytes); put32(result, bytes.length); return 0;
+      });
+    },
+    path_symlink: (ptr, len, fd, newPtr, newLen) => { const target = text(ptr, len), p = relative(fd, newPtr, newLen, 1n << 24n); return afterIo(paths.symlink(target, p), success); },
     path_rename: (oldFd, oldPtr, oldLen, newFd, newPtr, newLen) => {
       const a = relative(oldFd, oldPtr, oldLen, 1n << 16n), b = relative(newFd, newPtr, newLen, 1n << 17n);
-      paths.rename(a, b); return 0;
+      return afterIo(paths.rename(a, b), success);
     },
     fd_readdir: (fd, ptr, length, cookie, result) => {
       const h = handle(fd, 1n << 14n);
@@ -264,15 +328,16 @@ export function createWasiHost(options: HostOptions) {
       if (!destination.length) { put32(result, 0); return 0; }
       // Cookies index one listing owned by this open directory, not a re-sorted
       // namespace after each mutation. Explicit rewind refreshes that listing.
-      if (start === 0 || !h.entries) h.entries = paths.entries(h.fd);
-      const entries = h.entries;
-      for (let i = start; i < entries.length && written < destination.length; i++) {
-        const { name, stat: info } = entries[i]!, encoded = encoder.encode(name);
-        const record = new Uint8Array(24 + encoded.length), v = new DataView(record.buffer);
-        v.setBigUint64(0, BigInt(i + 1), true); v.setBigUint64(8, BigInt(info.inode), true); v.setUint32(16, encoded.length, true); v.setUint8(20, filetype(info.type)); record.set(encoded, 24);
-        const n = Math.min(record.length, destination.length - written); destination.set(record.subarray(0, n), written); written += n;
-      }
-      put32(result, written); return 0;
+      return afterIo(start === 0 || !h.entries ? paths.entries(h.fd) : h.entries, entries => {
+        h.entries = entries;
+        for (let i = start; i < entries.length && written < destination.length; i++) {
+          const { name, stat: info } = entries[i]!, encoded = encoder.encode(name);
+          const record = new Uint8Array(24 + encoded.length), v = new DataView(record.buffer);
+          v.setBigUint64(0, BigInt(i + 1), true); v.setBigUint64(8, BigInt(info.inode), true); v.setUint32(16, encoded.length, true); v.setUint8(20, filetype(info.type)); record.set(encoded, 24);
+          const n = Math.min(record.length, destination.length - written); destination.set(record.subarray(0, n), written); written += n;
+        }
+        put32(result, written); return 0;
+      });
     },
     random_get: (ptr, length) => { const data = span(ptr, length); for (let i = 0; i < data.length; i += 65536) crypto.getRandomValues(data.subarray(i, i + 65536)); return 0; },
     clock_time_get: (clock, _precision, ptr) => { if (clock !== 0 && clock !== 1) return 28; const ns = clock === 0 ? BigInt(Date.now()) * 1000000n : BigInt(Math.trunc(performance.now() * 1e6)); view(ptr, 8).setBigUint64(0, ns, true); return 0; },
@@ -283,35 +348,42 @@ export function createWasiHost(options: HostOptions) {
     path_link: () => 58,
     proc_raise: () => 58
   };
-  const imports = Object.fromEntries(Object.entries(funcs).map(([name, fn]) => [name, (...args: any[]) => {
-    try { return fn(...args); }
-    catch (error) { if (error instanceof WasiFault) return error.errno; if (error instanceof FsError) return errno[error.code] ?? 29; throw error; }
-  }]));
-  return {
-    imports,
-    /** Optional versioned metadata ABI: true stored mode bits, no host identity model. */
-    filesystemImports: Object.fromEntries(Object.entries({
-      path_mode(fd: number, ptr: number, length: number, lookup: number) {
-        if (lookup & ~1) throw new WasiFault(28);
-        return paths.stat(relative(fd, ptr, length, 1n << 18n), Boolean(lookup & 1)).mode;
-      },
-      fd_mode(fd: number) { return options.fs.fstat(handle(fd, 1n << 21n).fd).mode; }
-    }).map(([name, fn]) => [name, (...args: number[]) => {
-      try { return (fn as (...values: number[]) => number)(...args); }
-      catch (error) { if (error instanceof WasiFault) return -error.errno; if (error instanceof FsError) return -(errno[error.code] ?? 29); throw error; }
-    }])),
-    processImports: {
-      initial_cwd(ptr: number, capacity: number) {
-        const bytes = encoder.encode(options.cwd + '\0');
-        try {
-          if ((capacity >>> 0) < bytes.length) return -1;
-          span(ptr, capacity).subarray(0, bytes.length).set(bytes);
-          return bytes.length;
-        } catch (error) { if (error instanceof WasiFault) return -1; throw error; }
-      }
+  const protect = (operations: typeof funcs, sign: number) => {
+    const failed = (error: unknown) => {
+      if (error instanceof WasiFault) return sign * error.errno;
+      if (error instanceof FsError) return sign * (errno[error.code] ?? 29);
+      throw error;
+    };
+    return Object.fromEntries(Object.entries(operations).map(([name, fn]) => [name, (...args: any[]) => {
+      try {
+        const value = fn(...args);
+        return value instanceof Promise ? value.catch(failed) : value;
+      } catch (error) { return failed(error); }
+    }]));
+  };
+  const imports = protect(funcs, 1);
+  /** Optional versioned metadata ABI: true stored mode bits, no host identity model. */
+  const filesystemImports = protect({
+    path_mode(fd: number, ptr: number, length: number, lookup: number) {
+      if (lookup & ~1) throw new WasiFault(28);
+      return afterIo(paths.stat(relative(fd, ptr, length, 1n << 18n), Boolean(lookup & 1)), info => info.mode);
     },
+    fd_mode(fd: number) { return afterIo(fs.fstat(handle(fd, 1n << 21n).fd), info => info.mode); }
+  }, -1);
+  const processImports = {
+    initial_cwd(ptr: number, capacity: number) {
+      const bytes = encoder.encode(options.cwd + '\0');
+      try {
+        if ((capacity >>> 0) < bytes.length) return -1;
+        span(ptr, capacity).subarray(0, bytes.length).set(bytes);
+        return bytes.length;
+      } catch (error) { if (error instanceof WasiFault) return -1; throw error; }
+    }
+  };
+  return {
+    imports, filesystemImports, processImports, bindMemory,
     run(instance: WebAssembly.Instance) {
-      memory = instance.exports.memory as WebAssembly.Memory;
+      bindMemory(instance);
       let code = 0;
       try { (instance.exports._start as () => void)(); }
       catch (error) { if (error instanceof WasiExit) code = error.code; else throw error; }
@@ -351,15 +423,15 @@ export function createWasiHost(options: HostOptions) {
       const poll = interactive?.createClockPoll?.(() => memory.buffer, imports.poll_oneoff!, interactive.signal);
       const instance = await WebAssembly.instantiate(module, {
         wasi_snapshot_preview1: { ...imports, fd_read, ...(poll && { poll_oneoff: new jspi.Suspending(poll) }) },
-        wasm_idle_fs_v1: this.filesystemImports,
-        wasm_idle_process_v1: this.processImports,
+        wasm_idle_fs_v1: filesystemImports,
+        wasm_idle_process_v1: processImports,
       });
-      memory = instance.exports.memory as WebAssembly.Memory;
+      bindMemory(instance);
       let code = 0;
       try { await jspi.promising(instance.exports._start as () => unknown)(); }
       catch (error) { if (error instanceof WasiExit) code = error.code; else throw error; }
       return { code, ...stdio.capture() };
     },
-    dispose() { for (const h of handles.values()) options.fs.close(h.fd); handles.clear(); }
+    takeDescriptors() { const fds = [...handles.values()].map(h => h.fd); handles.clear(); return fds; }
   };
 }

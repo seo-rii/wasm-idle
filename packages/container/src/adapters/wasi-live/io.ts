@@ -4,40 +4,50 @@ import { ContainerError } from '../../errors.js';
 import { Operation, RPC_BYTES, type RpcCall, type RpcReply } from '../../transport/rpc.js';
 import type { RuntimeLimits } from '../types.js';
 import type { DelegatedReader, DelegatedStdio, DelegatedWriter } from '../../types.js';
-import type { WasiFileSystem, WasiPathReference, WasiDirectoryEntry } from '../wasi/host.js';
+import type { LiveFileSystem, LiveStdio, WasiFileSystem, WasiPathReference, WasiDirectoryEntry } from '../wasi/host.js';
 import type { WasiStdio } from '../wasi/stdio.js';
+import { afterIo, transferChunks, type IoResult } from '../wasi/operations.js';
+import { createLiveRpcClient, createPortRpcClient, type AsyncRpcCall, type LiveRpcTransport } from '../../transport/message-rpc.js';
 
-// VFS descriptors never block, so a regular-file transfer larger than the RPC data
-// area repeats until complete, matching batch results. Bytes already transferred are
-// reported instead of a later chunk's errno, as a POSIX partial transfer would be.
-// Channel failures are never hidden.
-function readChunks(length: number, chunk: (offset: number, length: number) => Uint8Array): Uint8Array {
-  const parts: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (total < length) {
-      const requested = Math.min(length - total, RPC_BYTES), bytes = chunk(total, requested);
-      if (bytes.length > requested) throw new FsError('EIO', 'Live read exceeded its request');
-      parts.push(bytes); total += bytes.length;
-      if (bytes.length < requested) break;
-    }
-  } catch (error) { if (!total || !(error instanceof FsError)) throw error; }
-  if (parts.length === 1) return parts[0]!;
-  const result = new Uint8Array(total); let offset = 0;
-  for (const part of parts) { result.set(part, offset); offset += part.length; }
-  return result;
+export function connectLiveIo(request: LiveRpcTransport & { generation: number; maxBlockedIoMs: number; openStdio: readonly number[] },
+  post: Parameters<typeof createLiveRpcClient>[2]) {
+  const { generation, maxBlockedIoMs, openStdio } = request;
+  if ('ioPort' in request) {
+    const call = createPortRpcClient(request.ioPort, generation, maxBlockedIoMs);
+    return { jspi: true, fs: createRemoteFileSystem(call), stdio: createRemoteStdio(call, openStdio) } as const;
+  }
+  const call = createLiveRpcClient(request, generation, post, maxBlockedIoMs);
+  return { jspi: false, fs: createRemoteFileSystem(call), stdio: createRemoteStdio(call, openStdio) } as const;
 }
-function writeChunks(bytes: Uint8Array, chunk: (offset: number, bytes: Uint8Array) => number): number {
-  let total = 0;
-  try {
-    while (total < bytes.length) {
-      const requested = bytes.subarray(total, total + RPC_BYTES), n = chunk(total, requested);
-      if (!Number.isSafeInteger(n) || n < 0 || n > requested.length) throw new FsError('EIO', 'Live write reported an invalid count');
-      total += n;
-      if (n < requested.length) break;
-    }
-  } catch (error) { if (!total || !(error instanceof FsError)) throw error; }
-  return total;
+
+// A filesystem transfer may span multiple bounded RPCs. Stream transfers
+// intentionally complete after one RPC so that partial input is visible.
+function readChunks(length: number, chunk: (offset: number, length: number) => IoResult<RpcReply>) {
+  const parts: Uint8Array[] = [];
+  const total = transferChunks(done => {
+    if (done >= length) return;
+    const requested = Math.min(length - done, RPC_BYTES);
+    return { length: requested, count: afterIo(chunk(done, requested), reply => {
+      const bytes = reply.bytes!;
+      if (bytes.length > requested) throw new FsError('EIO', 'Live read exceeded its request');
+      parts.push(bytes);
+      return bytes.length;
+    }) };
+  });
+  return afterIo(total, size => {
+    if (parts.length === 1) return parts[0]!;
+    const result = new Uint8Array(size); let offset = 0;
+    for (const part of parts) { result.set(part, offset); offset += part.length; }
+    return result;
+  });
+}
+
+function writeChunks(bytes: Uint8Array, chunk: (offset: number, bytes: Uint8Array) => IoResult<number>) {
+  return transferChunks(done => {
+    if (done >= bytes.length) return;
+    const requested = bytes.subarray(done, done + RPC_BYTES);
+    return { length: requested.length, count: chunk(done, requested) };
+  });
 }
 
 // Lookup results depend only on the filesystem revision and on descriptors this
@@ -93,60 +103,67 @@ function createLookupCache(revision: () => number | undefined) {
   }
 }
 
-export function createRemoteFileSystem(call: RpcCall): WasiFileSystem {
+export function createRemoteFileSystem(call: RpcCall): WasiFileSystem & { paths: NonNullable<WasiFileSystem['paths']> };
+export function createRemoteFileSystem(call: AsyncRpcCall): LiveFileSystem;
+export function createRemoteFileSystem(call: RpcCall | AsyncRpcCall): LiveFileSystem {
+  const value = <T>(op: Operation, args: readonly unknown[], bytes?: Uint8Array) =>
+    afterIo(call(op, args, bytes), reply => reply.value as T);
+  // Only the synchronous shared channel publishes a revision counter.
   const cache = createLookupCache(call.revision ?? (() => undefined));
   const lookup = <T>(bucket: number | 'path', operation: Operation, args: readonly unknown[], reuse: typeof lookups | typeof openMisses = lookups) =>
-    cache.lookup(bucket, operation, args, reuse, () => call(operation, args).value as T);
+    cache.lookup(bucket, operation, args, reuse, () => value<T>(operation, args));
   const descriptor = (reference: WasiPathReference) => reference?.directory;
   return {
     paths: {
       open: (reference, options, follow) => lookup<number>(descriptor(reference), Operation.PathOpen, [reference, options, follow], openMisses),
       stat: (reference, follow) => lookup(descriptor(reference), Operation.PathStat, [reference, follow]),
-      setTimes: (reference, times, follow) => { call(Operation.PathSetTimes, [reference, times, follow]); },
-      mkdir: reference => { call(Operation.PathMkdir, [reference]); },
-      unlink: reference => { call(Operation.PathUnlink, [reference]); },
-      rmdir: reference => { call(Operation.PathRmdir, [reference]); },
+      setTimes: (reference, times, follow) => value<void>(Operation.PathSetTimes, [reference, times, follow]),
+      mkdir: reference => value<void>(Operation.PathMkdir, [reference]),
+      unlink: reference => value<void>(Operation.PathUnlink, [reference]),
+      rmdir: reference => value<void>(Operation.PathRmdir, [reference]),
       readlink: reference => lookup<string>(descriptor(reference), Operation.PathReadlink, [reference]),
-      symlink: (target, reference) => { call(Operation.PathSymlink, [target, reference]); },
-      rename: (from, to) => { call(Operation.PathRename, [from, to]); },
+      symlink: (target, reference) => value<void>(Operation.PathSymlink, [target, reference]),
+      rename: (from, to) => value<void>(Operation.PathRename, [from, to]),
       entries: directory => lookup<WasiDirectoryEntry[]>(directory, Operation.DirectoryEntries, [directory])
     },
     open: (path, options) => lookup<number>('path', Operation.Open, [path, options ?? {}], openMisses),
-    close: (fd) => { cache.forget(fd); call(Operation.Close, [fd]); },
+    close: (fd) => { cache.forget(fd); return value<void>(Operation.Close, [fd]); },
     stat: (path, options) => lookup('path', Operation.Stat, [path, options ?? {}]),
     lstat: (path, options) => lookup('path', Operation.Lstat, [path, options ?? {}]),
     fstat: (fd) => lookup(fd, Operation.Fstat, [fd]),
-    setTimes: (path, times, options, follow) => { call(Operation.SetTimes, [path, times, options ?? {}, follow ?? true]); },
-    fsetTimes: (fd, times) => { call(Operation.FsetTimes, [fd, times]); },
+    setTimes: (path, times, options, follow) => value<void>(Operation.SetTimes, [path, times, options ?? {}, follow ?? true]),
+    fsetTimes: (fd, times) => value<void>(Operation.FsetTimes, [fd, times]),
     getDirectoryPath: (fd) => lookup<string>(fd, Operation.DirectoryPath, [fd]),
-    read: (fd, length) => readChunks(length, (_, n) => call(Operation.Read, [fd, n]).bytes!),
-    pread: (fd, length, offset) => readChunks(length, (done, n) => call(Operation.Pread, [fd, n, offset + done]).bytes!),
-    write: (fd, bytes) => writeChunks(bytes, (_, chunk) => call(Operation.Write, [fd], chunk).value as number),
-    pwrite: (fd, bytes, offset) => writeChunks(bytes, (done, chunk) => call(Operation.Pwrite, [fd, offset + done], chunk).value as number),
-    seek: (fd, offset, whence) => call(Operation.Seek, [fd, offset, whence ?? 'set']).value as number,
-    tell: (fd) => call(Operation.Tell, [fd]).value as number,
-    ftruncate: (fd, size) => { call(Operation.Truncate, [fd, size]); },
+    read: (fd, length) => readChunks(length, (_, n) => call(Operation.Read, [fd, n])),
+    pread: (fd, length, offset) => readChunks(length, (done, n) => call(Operation.Pread, [fd, n, offset + done])),
+    write: (fd, bytes) => writeChunks(bytes, (_, chunk) => value<number>(Operation.Write, [fd], chunk)),
+    pwrite: (fd, bytes, offset) => writeChunks(bytes, (done, chunk) => value<number>(Operation.Pwrite, [fd, offset + done], chunk)),
+    seek: (fd, offset, whence) => value<number>(Operation.Seek, [fd, offset, whence ?? 'set']),
+    tell: (fd) => value<number>(Operation.Tell, [fd]),
+    ftruncate: (fd, size) => value<void>(Operation.Truncate, [fd, size]),
     realpath: (path, options) => lookup<string>('path', Operation.Realpath, [path, options ?? {}]),
     readdir: (path, options) => lookup<string[]>('path', Operation.Readdir, [path, options ?? {}]),
-    mkdir: (path, options) => { call(Operation.Mkdir, [path, options ?? {}]); },
-    unlink: (path, options) => { call(Operation.Unlink, [path, options ?? {}]); },
-    rmdir: (path, options) => { call(Operation.Rmdir, [path, options ?? {}]); },
+    mkdir: (path, options) => value<void>(Operation.Mkdir, [path, options ?? {}]),
+    unlink: (path, options) => value<void>(Operation.Unlink, [path, options ?? {}]),
+    rmdir: (path, options) => value<void>(Operation.Rmdir, [path, options ?? {}]),
     readlink: (path, options) => lookup<string>('path', Operation.Readlink, [path, options ?? {}]),
-    symlink: (target, path, options) => { call(Operation.Symlink, [target, path, options ?? {}]); },
-    rename: (oldPath, newPath, options) => { call(Operation.Rename, [oldPath, newPath, options ?? {}]); }
+    symlink: (target, path, options) => value<void>(Operation.Symlink, [target, path, options ?? {}]),
+    rename: (oldPath, newPath, options) => value<void>(Operation.Rename, [oldPath, newPath, options ?? {}])
   };
 }
 
-export function createRemoteStdio(call: RpcCall, initialOpen: readonly number[] = [0, 1, 2]): WasiStdio {
+export function createRemoteStdio(call: RpcCall, initialOpen?: readonly number[]): WasiStdio;
+export function createRemoteStdio(call: AsyncRpcCall, initialOpen?: readonly number[]): LiveStdio;
+export function createRemoteStdio(call: RpcCall | AsyncRpcCall, initialOpen: readonly number[] = [0, 1, 2]): LiveStdio {
   if (!Array.isArray(initialOpen) || initialOpen.length > 3 || new Set(initialOpen).size !== initialOpen.length ||
       initialOpen.some(fd => !Number.isInteger(fd) || fd < 0 || fd > 2)) throw new FsError('EINVAL', 'Invalid initial stdio descriptors');
   const open = new Set(initialOpen);
   const check = (fd: number) => { if (!open.has(fd)) throw new FsError('EBADF', 'Standard descriptor is closed'); };
   return {
     isOpen: fd => open.has(fd),
-    read: (length) => { check(0); return call(Operation.Stdin, [Math.min(length, RPC_BYTES)]).bytes!; },
-    write: (fd, bytes) => { check(fd); return call(Operation.Stdout, [fd], bytes.subarray(0, RPC_BYTES)).value as number; },
-    close: (fd) => { check(fd); open.delete(fd); call(Operation.StdioClose, [fd]); },
+    read: (length) => { check(0); return afterIo(call(Operation.Stdin, [Math.min(length, RPC_BYTES)]), reply => reply.bytes!); },
+    write: (fd, bytes) => { check(fd); return afterIo(call(Operation.Stdout, [fd], bytes.subarray(0, RPC_BYTES)), reply => reply.value as number); },
+    close: (fd) => { check(fd); open.delete(fd); return afterIo(call(Operation.StdioClose, [fd]), () => {}); },
     capture: () => ({ stdout: new Uint8Array(), stderr: new Uint8Array() })
   };
 }

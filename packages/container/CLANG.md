@@ -136,15 +136,20 @@ original tested identity when later documentation or evidence commits are added.
 ## Optional live filesystem and byte streams
 
 `createLiveClangAdapter` from `@wasm-idle/container/adapters/clang-live` registers
-the `llvm-clang-tool-host-live-v1` profile. On ordinary HTTPS pages, the demo
-service worker carries synchronous filesystem and pipe requests. Isolated pages can
-use shared memory. Both transports use the same pinned compiler/linker process ABI.
+the `llvm-clang-tool-host-live-v1` profile. On JSPI-capable browsers the built-in
+worker uses a private message port, including on ordinary HTTPS pages without a
+service worker. The driver suspends while a nested cc1 or linker instance runs.
+All instances share the same ordered channel to the owner's live filesystem.
+On other browsers, isolated pages use shared memory and ordinary pages need the
+demo service worker. All transports use the same pinned compiler/linker process ABI.
 Registration reads only metadata. The command resolver prepares verified bytes and
 the complete readonly sysroot before starting the worker.
 
 The live adapter accepts the snapshot adapter's pins, `linkerPath`, `compilerPaths`
-and output qualification option, plus `pipeBytes` and `maxBlockedIoMs` from the
-live WASI profile. `workerFactory` must create the live Clang worker. The canonical
+and output qualification option, plus `pipeBytes`, `maxBlockedIoMs` and `jspi`
+from the [live WASI profile](LIVE.md). Set `jspi: true` with a matching custom
+`workerFactory` that supports transferred ports. Use `jspi: false` to select
+synchronous I/O on the built-in worker. The canonical
 paths must identify real readonly executable files. For the selected multicall
 producer, mount the compiler at `/opt/toolchains/llvm/bin/llvm`, use that exact
 `argv0` and `compilerPaths` alias, and prefix the original user arguments with
@@ -188,7 +193,8 @@ remains supported. Disposing a container closes its command endpoints and Worker
 without clearing another owner's shared adapter. Custom Worker proxies should
 forward the optional `postMessage(message, transfer)` list. A synchronous
 `DataCloneError` falls back to the original verified-byte preparation path for
-older proxies that cannot transfer ports. The snapshot adapter is unchanged.
+older proxies using synchronous I/O. JSPI I/O always requires a transferable
+port. The snapshot adapter is unchanged.
 
 Each actual driver, cc1 and linker file operation reaches the common owner VFS.
 Other live processes and the editor can observe completed writes while compilation

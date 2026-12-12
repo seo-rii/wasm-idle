@@ -1,8 +1,13 @@
 import { FsError } from '../../fs/errors.js';
+import type { LiveStdio } from '../wasi/host.js';
 import type { WasiStdio } from '../wasi/stdio.js';
 
-/** Synchronous tool children inherit references, never ownership of their parent's fds. */
-export function createToolStdio(base: WasiStdio) {
+type ToolStdio<T> = { bind(depth: number): { stdio: T; dispose(): void } };
+
+/** Tool children inherit references, never ownership of their parent's fds. */
+export function createToolStdio(base: WasiStdio): ToolStdio<WasiStdio>;
+export function createToolStdio(base: LiveStdio): ToolStdio<LiveStdio>;
+export function createToolStdio(base: LiveStdio): ToolStdio<LiveStdio> {
   const stack: Set<number>[] = [], references = [0, 0, 0];
   return {
     bind(depth: number) {
@@ -19,10 +24,10 @@ export function createToolStdio(base: WasiStdio) {
           write(fd: 1 | 2, bytes: Uint8Array) { check(fd); return base.write(fd, bytes); },
           close(fd: number) {
             check(fd); open.delete(fd);
-            if (--references[fd]! === 0) base.close?.(fd);
+            if (--references[fd]! === 0) return base.close?.(fd);
           },
           capture: () => ({ stdout: new Uint8Array(), stderr: new Uint8Array() })
-        } satisfies WasiStdio,
+        } satisfies LiveStdio,
         dispose() {
           if (disposed) return;
           if (stack.at(-1) !== open) throw new Error('LLVM stdio disposal is out of order');
