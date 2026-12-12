@@ -129,6 +129,16 @@ describe('Terminal optional renderer readiness', () => {
 		}
 	});
 
+	it('rejects clear when destroyed before the ready continuation can queue a write', async () => {
+		const terminal = await mountTerminal({
+			runtimeAssets: {},
+			load: async () => createSandbox()
+		});
+		const stopped = expect(terminal.clear()).rejects.toThrow('Terminal has been disposed');
+		await terminal.destroy();
+		await stopped;
+	});
+
 	it('resolves clear only after xterm parses the old output and reset sequence', async () => {
 		const terminal = await mountTerminal({
 			runtimeAssets: {},
