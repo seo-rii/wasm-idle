@@ -2,6 +2,8 @@ import type {
 	CrossGccAsset,
 	CrossGccAssetName,
 	CrossGccManifest,
+	CrossGccReferenceDriver,
+	CrossGccTool,
 	GccSourceRevision,
 	GccStdModulesManifest,
 	WasiGccAssetName,
@@ -105,6 +107,95 @@ function parseQualification(value: unknown) {
 	return Object.freeze({ status });
 }
 
+const referenceTools = { c: 'cc1', cpp: 'cc1plus' } as const;
+const referencePlaceholders = [
+	['{source}', '{standard}', '{assembly}'],
+	['{assembly}', '{object}'],
+	['{object}', '{output}']
+];
+
+function referenceName(value: unknown) {
+	if (typeof value !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/u.test(value))
+		throw new Error('Invalid GCC reference source name');
+	return value;
+}
+
+/** The captured commands are data: every stage must still be one this host can run. */
+function parseReferenceDriver(value: unknown): CrossGccReferenceDriver {
+	const input = record(value, 'reference driver');
+	if (input.schemaVersion !== 1) throw new Error('Unsupported GCC reference driver');
+	if (typeof input.profile !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/u.test(input.profile))
+		throw new Error('Invalid GCC reference profile');
+	const workDirectory = input.workDirectory;
+	if (
+		typeof workDirectory !== 'string' ||
+		workDirectory.length > 1024 ||
+		!/^\/tmp(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$/u.test(workDirectory) ||
+		workDirectory.split('/').includes('..')
+	)
+		throw new Error('Invalid GCC reference work directory');
+	const languages = record(input.languages, 'reference languages');
+	const names = Object.keys(languages);
+	if (!names.length || names.some((name) => name !== 'c' && name !== 'cpp'))
+		throw new Error('Invalid GCC reference languages');
+	const parsed = names.map((name) => {
+		const language = record(languages[name], 'reference language');
+		const standards = Object.entries(record(language.standards, 'reference standards'));
+		if (
+			!standards.length ||
+			standards.length > 64 ||
+			standards.some(
+				([standard, argument]) =>
+					!/^[a-z0-9+]{2,16}$/u.test(standard) ||
+					typeof argument !== 'string' ||
+					!/^-std=[a-z0-9+:]{2,24}$/u.test(argument)
+			)
+		)
+			throw new Error('Invalid GCC reference standards');
+		const tools = [referenceTools[name as 'c' | 'cpp'], 'as', 'ld'];
+		if (!Array.isArray(language.stages) || language.stages.length !== tools.length)
+			throw new Error('Invalid GCC reference stages');
+		const stages = language.stages.map((value: unknown, index) => {
+			const stage = record(value, 'reference stage');
+			const argv = stage.argv;
+			if (
+				stage.tool !== tools[index] ||
+				!Array.isArray(argv) ||
+				argv.length > 1024 ||
+				argv.some(
+					(argument) =>
+						typeof argument !== 'string' ||
+						argument.length > 4096 ||
+						/[\x00-\x1f\x7f]/u.test(argument)
+				) ||
+				referencePlaceholders[index].some(
+					(placeholder) =>
+						argv.filter((argument) => argument === placeholder).length !== 1
+				)
+			)
+				throw new Error('Invalid GCC reference stage');
+			return Object.freeze({
+				tool: stage.tool as CrossGccTool,
+				argv: Object.freeze([...(argv as string[])])
+			});
+		});
+		return [
+			name,
+			Object.freeze({
+				source: referenceName(language.source),
+				standards: Object.freeze(Object.fromEntries(standards) as Record<string, string>),
+				stages: Object.freeze(stages)
+			})
+		] as const;
+	});
+	return Object.freeze({
+		schemaVersion: 1,
+		profile: input.profile,
+		workDirectory,
+		languages: Object.freeze(Object.fromEntries(parsed))
+	});
+}
+
 /** Accept only the pinned producer's supported GCC/host/target profile. */
 export function parseCrossGccManifest(value: unknown): CrossGccManifest {
 	const input = record(value, 'manifest');
@@ -155,6 +246,9 @@ export function parseCrossGccManifest(value: unknown): CrossGccManifest {
 		capabilities: Object.freeze({
 			precompiledHeaders: capabilities.precompiledHeaders === true
 		}),
+		...(input.referenceDriver === undefined
+			? {}
+			: { referenceDriver: parseReferenceDriver(input.referenceDriver) }),
 		qualification
 	});
 }

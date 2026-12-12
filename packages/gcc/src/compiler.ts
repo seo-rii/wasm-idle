@@ -14,7 +14,7 @@ import {
 	parseWasiGccManifest
 } from './manifest.js';
 import { loadGccModuleFactory, type GccModule, type GccModuleFactory } from './module-loader.js';
-import { gccCompilePlan, gccRelativePath, gccUtf8ByteLength } from './plan.js';
+import { gccCompilePlan, gccReferencePlan, gccRelativePath, gccUtf8ByteLength } from './plan.js';
 import {
 	gccSysrootTree,
 	mountGccSysroot,
@@ -407,6 +407,8 @@ export async function createGccCompiler(
 			precompiledHeader?: NonNullable<typeof precompiled>;
 			preparePch?: { directories: readonly string[]; lookups: Map<string, number> };
 			coverageNote?: { path: string; dataPath: string };
+			/** Run with the reference system's layout: its files at /usr, its work directory. */
+			reference?: { workDirectory: string };
 		}[],
 		files: readonly { path: string; contents: Uint8Array }[],
 		simdEnabled = false,
@@ -631,7 +633,16 @@ export async function createGccCompiler(
 				for (const dir of workspaceDirs) module.FS.mkdirTree(dir);
 				if (stage.output === pchPath) module.FS.mkdirTree(`${pchDirectory}/bits`);
 				const watAssembler = manifest.target === 'wasm32-wasi' && stage.tool === 'as';
-				if (!watAssembler) mountGccSysroot(module.FS, sysrootTree, '/sysroot', sysrootTime);
+				const reference = stage.reference;
+				if (reference) {
+					// The reference commands name that system's own paths, so its files
+					// are mounted where they are installed there instead of at /sysroot.
+					const usr = sysrootTree.get('usr');
+					if (!(usr instanceof Map))
+						throw new Error('GCC reference bundle has no /usr tree');
+					mountGccSysroot(module.FS, usr, '/usr', sysrootTime);
+				} else if (!watAssembler)
+					mountGccSysroot(module.FS, sysrootTree, '/sysroot', sysrootTime);
 				for (const [path, bytes] of workspace) {
 					// wat2wasm accepts one self-contained WAT file. It has no GNU as
 					// .include or .incbin support and never needs system headers.
@@ -643,13 +654,20 @@ export async function createGccCompiler(
 					if (manifest.target === 'x86_64-linux-gnu' && path.startsWith('/tmp/')) {
 						// GNU as has always resolved .include and .incbin from the workspace,
 						// including outputs of earlier units. Only its private FS gets these aliases.
-						if (stage.tool === 'as')
+						// A reference stage sees only what the reference system has.
+						if (stage.tool === 'as' && !reference)
 							writeGccWorkspaceFile(
 								module.FS,
 								'/workspace/' + path.slice('/tmp/'.length),
 								bytes
 							);
-						if (!stage.argv.includes(path)) continue;
+						// The reference driver runs every tool in the directory that holds
+						// the source, so each of them may open it by a relative name.
+						if (
+							!stage.argv.includes(path) &&
+							!(reference && path.startsWith(`${reference.workDirectory}/`))
+						)
+							continue;
 					}
 					// The x86 plan owns private snapshots of user files and prior stage
 					// outputs. Its tools only write to distinct, reserved output paths.
@@ -669,7 +687,7 @@ export async function createGccCompiler(
 							// GCC mmap writes into MEMFS: each frontend owns a fresh BMI copy.
 							module.FS.writeFile(path, Uint8Array.from(bytes), { canOwn: true });
 				}
-				module.FS.chdir('/workspace');
+				module.FS.chdir(reference ? reference.workDirectory : '/workspace');
 				if (manifest.target === 'x86_64-linux-gnu') requireGccDirectoryTraversal(module.FS);
 				const argv = [...stage.argv];
 				const pch = stage.precompiledHeader;
@@ -865,7 +883,9 @@ export async function createGccCompiler(
 			const plan =
 				manifest.target === 'wasm32-wasi'
 					? wasiGccCompilePlan(request as WasiGccCompileRequest, manifest)
-					: gccCompilePlan(request as CrossGccCompileRequest, manifest, sysroot);
+					: (request as CrossGccCompileRequest | undefined)?.reference === true
+						? gccReferencePlan(request as CrossGccCompileRequest, manifest)
+						: gccCompilePlan(request as CrossGccCompileRequest, manifest, sysroot);
 			const result = await run(
 				plan.stages.map((stage) => {
 					const flags = 'frontEndFlags' in stage ? stage.frontEndFlags : undefined;
