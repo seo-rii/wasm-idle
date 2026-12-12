@@ -21,6 +21,10 @@ assert(args.length === 5 && ['--node', '--browser', '--browser-unisolated'].incl
   'Use --node|--browser|--browser-unisolated --config PINNED_CONFIGURATION --output FRESH_ABSOLUTE_DIRECTORY [--jspi]');
 const ordinary = args[0] === '--browser-unisolated', browserMode = args[0] !== '--node', output = args[4];
 const serviceWorker = ordinary && !jspi;
+if (!browserMode && jspi) {
+  assert(typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function',
+    'JSPI qualification requires Node.js with WebAssembly JSPI support');
+}
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const configuration = JSON.parse(await readFile(args[2], 'utf8'));
 const inputs = await loadClangBrowserInputs({
@@ -84,7 +88,7 @@ try {
       const worker = new Worker(pathToFileURL(resolve(root, 'packages/container/test/contract/node-worker-entry.mjs')),
         { workerData: { module: pathToFileURL(resolve(output, 'bundle', `${name}.mjs`)).href } });
       workers++; worker.once('exit', () => { workers--; });
-      const wrapper = { onmessage: null, onerror: null, onmessageerror: null, postMessage: data => worker.postMessage(data), terminate: () => worker.terminate() };
+      const wrapper = { onmessage: null, onerror: null, onmessageerror: null, postMessage: (data, transfer) => worker.postMessage(data, transfer), terminate: () => worker.terminate() };
       worker.on('message', data => wrapper.onmessage?.({ data }));
       worker.on('error', error => { evidence.faults.push(error.message); wrapper.onerror?.({ error }); });
       return wrapper;
