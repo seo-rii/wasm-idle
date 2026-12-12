@@ -51,7 +51,10 @@ it.each([
 			)
 		});
 		try {
-			const context = await browser.newContext({ serviceWorkers: 'block' });
+			// The site can obtain isolation on a service-worker-controlled reload.
+			const context = await browser.newContext({
+				serviceWorkers: isolated ? 'allow' : 'block'
+			});
 			await addBrowserTestCookies(context, server.browserUrl);
 			await disableBrowserPrewarm(context);
 			// Exercise the trace fallback when the optional native debugger is unavailable.
@@ -106,6 +109,8 @@ it.each([
 				if (match) manifests.add(match[1]);
 			});
 			expect((await page.goto(url.href, { waitUntil: 'domcontentloaded' }))?.ok()).toBe(true);
+			if (isolated)
+				await page.waitForFunction(() => crossOriginIsolated, null, { timeout: 120_000 });
 			await page.waitForFunction(isStdinEditorReady, language, { timeout: 120_000 });
 			expect(
 				await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer])
