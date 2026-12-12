@@ -1,11 +1,11 @@
-export const BUNDLED_D_INTEGRITY_VERSION = 'af7881afab1f3549';
+export const BUNDLED_D_INTEGRITY_VERSION = '62478bdbd4c59d25';
 
 export const BUNDLED_D_OUTER_ASSET_RECEIPTS = Object.freeze({
 	'index.js': Object.freeze({
-		bytes: 51559,
-		sha256: '53d0c6f106ca19eaaa2828d93049e5b4b5103f59a931b3e69002438765dffe0c',
-		uncompressedBytes: 51559,
-		uncompressedSha256: '53d0c6f106ca19eaaa2828d93049e5b4b5103f59a931b3e69002438765dffe0c'
+		bytes: 53121,
+		sha256: '08bfd9c7b85cdb7a45871531c4417af858a4f8ddf27539439c4e3a520b4f77c4',
+		uncompressedBytes: 53121,
+		uncompressedSha256: '08bfd9c7b85cdb7a45871531c4417af858a4f8ddf27539439c4e3a520b4f77c4'
 	}),
 	'runtime/runtime-manifest.v1.json': Object.freeze({
 		bytes: 2303,

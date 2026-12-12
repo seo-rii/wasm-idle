@@ -31,8 +31,8 @@ import {
 	gccStdModulesMapper,
 	gccStdModulesMapperPath
 } from './std-modules.js';
-import { compileGccWasm, inspectGccWasm } from './wasm-output.js';
-import { runGccWasiArtifact } from './wasi-run.js';
+import { compileGccWasm, inspectGccWasm, GccExecutableCache } from './wasm-output.js';
+import { executeWasiCommand } from './wasi-run.js';
 import { runWasiGccLinker } from './wasi-linker.js';
 import {
 	gccLinkDigest,
@@ -153,7 +153,7 @@ export async function createGccCompiler(
 	for (const asset of Object.values(manifest.assets))
 		if (asset.bytes > maxAssetBytes)
 			throw new Error('GCC asset exceeds the configured byte limit');
-	const lazyTools = manifest.target === 'x86_64-linux-gnu' && options.lazyTools === true;
+	const lazyTools = options.lazyTools === true;
 	async function readAssets(
 		names: readonly CrossGccAssetName[],
 		parent: AbortSignal,
@@ -275,10 +275,12 @@ export async function createGccCompiler(
 		  }
 		| undefined;
 	let stdModulesFiles: ReadonlyMap<string, Uint8Array> | undefined;
+	const executable = new GccExecutableCache();
 	let disposed = false,
 		active = false;
 	function dispose() {
 		disposed = true;
+		executable.clear();
 		if (lazyTools) controller.abort(new Error('GCC compiler is disposed'));
 		for (const entry of factories.values()) entry.revoke();
 		factories.clear();
@@ -375,6 +377,7 @@ export async function createGccCompiler(
 				throw new Error(`GCC ${tool} host asset is not WebAssembly`);
 			if (manifest.target === 'wasm32-wasi' && tool === 'ld') {
 				const { module: wasm } = await compileGccWasm(bytes, 'executable');
+				signal.throwIfAborted();
 				factories.set(tool, { revoke() {}, wasm });
 			} else {
 				const wasm = await WebAssembly.compile(bytes);
@@ -440,13 +443,17 @@ export async function createGccCompiler(
 		let wasmInspection: GccWasmInspection | undefined;
 		let linkedInputs: readonly WasiGccLinkedInput[] | undefined;
 		async function inspectOutput(bytes: Uint8Array, emit: 'object' | 'executable') {
-			const inspection = await inspectGccWasm(bytes, emit, {
+			const profile = {
 				exceptions: exceptionsEnabled,
 				relaxedSimd: relaxedSimdEnabled,
 				atomics: atomicsEnabled,
 				tls: tlsEnabled,
 				...(emit === 'executable' && sharedMemory ? { sharedMemory } : {})
-			});
+			};
+			const inspection =
+				emit === 'executable' && !sharedMemory
+					? (await executable.compile(bytes, profile)).inspection
+					: await inspectGccWasm(bytes, emit, profile);
 			if (inspection.features.simd128 && !simdEnabled)
 				throw new Error(
 					'GCC produced Wasm SIMD without an enabled SIMD compilation request'
@@ -489,10 +496,13 @@ export async function createGccCompiler(
 					(tool) => !factories.has(tool)
 				);
 				if (missing.length) {
-					const names = missing.flatMap<CrossGccAssetName>((tool) => [
-						`${tool}Js`,
-						`${tool}Wasm`
-					]);
+					// A WASI linker is a standalone command. Check the entire selected
+					// plan before loading JS, then compile tools one at a time.
+					const names = missing.flatMap<CrossGccAssetName>((tool) =>
+						tool === 'ld' && manifest.target === 'wasm32-wasi'
+							? ['ldWasm']
+							: [`${tool}Js`, `${tool}Wasm`]
+					);
 					const assets = await readAssets(names, controller.signal);
 					await prepareTools(missing, assets, controller.signal);
 				}
@@ -513,7 +523,7 @@ export async function createGccCompiler(
 				);
 			for (const stage of stages) {
 				if (disposed) throw new Error('GCC compiler is disposed');
-				if (stage.tool === 'ld' && manifest.target === 'x86_64-linux-gnu') {
+				if (stage.tool === 'ld') {
 					// The last assembler has consumed its input and all workspace aliases.
 					// Release the assembly buffers before instantiating the static linker.
 					for (const producer of stages)
@@ -524,14 +534,26 @@ export async function createGccCompiler(
 				let exitCode = 0;
 				const start = performance.now();
 				if (manifest.target === 'wasm32-wasi' && stage.tool === 'ld') {
+					// The planner supplies absolute objects/archives and -L/-l pairs.
+					// Never clone the entire header tree into the linker's WASI filesystem.
+					const linkerFiles = new Map<string, Uint8Array>();
+					const libraryRoots = stage.argv
+						.filter((arg) => arg.startsWith('-L'))
+						.map((arg) => arg.slice(2));
+					for (const arg of stage.argv) {
+						const paths = arg.startsWith('-l')
+							? libraryRoots.map((root) => `${root}/lib${arg.slice(2)}.a`)
+							: [arg];
+						for (const path of paths) {
+							const bytes =
+								workspace.get(path) ?? sysroot.get(path) ?? moduleFiles?.get(path);
+							if (bytes && path !== stage.output) linkerFiles.set(path, bytes);
+						}
+					}
 					const linked = await runWasiGccLinker(
 						loaded.wasm,
 						stage.argv,
-						[
-							...sysroot,
-							...workspace,
-							...[...(moduleFiles ?? [])].filter(([path]) => path.endsWith('.a'))
-						],
+						linkerFiles,
 						stage.output,
 						(stream, text) => print(stream)(text)
 					);
@@ -608,8 +630,16 @@ export async function createGccCompiler(
 					throw new Error(`GCC ${stage.tool} has an incompatible Emscripten interface`);
 				for (const dir of workspaceDirs) module.FS.mkdirTree(dir);
 				if (stage.output === pchPath) module.FS.mkdirTree(`${pchDirectory}/bits`);
-				mountGccSysroot(module.FS, sysrootTree, '/sysroot', sysrootTime);
+				const watAssembler = manifest.target === 'wasm32-wasi' && stage.tool === 'as';
+				if (!watAssembler) mountGccSysroot(module.FS, sysrootTree, '/sysroot', sysrootTime);
 				for (const [path, bytes] of workspace) {
+					// wat2wasm accepts one self-contained WAT file. It has no GNU as
+					// .include or .incbin support and never needs system headers.
+					if (watAssembler) {
+						if (stage.argv.includes(path))
+							module.FS.writeFile(path, bytes, { canOwn: true });
+						continue;
+					}
 					if (manifest.target === 'x86_64-linux-gnu' && path.startsWith('/tmp/')) {
 						// GNU as has always resolved .include and .incbin from the workspace,
 						// including outputs of earlier units. Only its private FS gets these aliases.
@@ -710,9 +740,10 @@ export async function createGccCompiler(
 				}
 				// Emscripten FS.readFile already returns a fresh array of the requested size.
 				const output = module.FS.readFile(stage.output);
-				if (manifest.target === 'wasm32-wasi' && stage.tool === 'as')
+				if (watAssembler) {
 					wasmInspection = await inspectOutput(output, 'object');
-				else if (stage.output !== pchPath)
+					for (const arg of stage.argv) if (arg.endsWith('.wat')) workspace.delete(arg);
+				} else if (stage.output !== pchPath)
 					validateOutput(
 						output,
 						stage.tool === 'as'
@@ -958,7 +989,12 @@ export async function createGccCompiler(
 						if (active) throw new Error('GCC compiler is busy');
 						active = true;
 						try {
-							return await runGccWasiArtifact(artifact, runOptions, manifest);
+							return await executeWasiCommand(
+								artifact,
+								runOptions,
+								manifest,
+								executable
+							);
 						} finally {
 							active = false;
 						}

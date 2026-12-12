@@ -29,6 +29,7 @@ import {
 import { WorkerSession } from '$lib/playground/workerSession';
 import { reportWorkerInputReady } from '$lib/playground/workerProgress';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -670,7 +671,9 @@ class Fortran implements Sandbox {
 					worker.postMessage({
 						code,
 						prepare,
-						...(this.messageInput ? { runId: runUid } : { buffer: this.buffer }),
+						...(this.messageInput
+							? { runId: runUid }
+							: { buffer: prepareStdinBuffer(this.buffer) }),
 						stdin,
 						log,
 						compileArgs,

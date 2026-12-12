@@ -447,3 +447,35 @@ describe('createSqlWorkerService', () => {
 		expect(context.reportProgress).toHaveBeenCalledWith('load-duckdb-language-service');
 	});
 });
+
+it('prepares result queries without reading rows and applies DDL before the next statement', async () => {
+	const moduleUrl =
+		'data:text/javascript,' +
+		encodeURIComponent(`
+		export const sqliteWasmUrl = 'db.wasm';
+		export default async () => ({Database: class {
+			*iterateStatements() {
+				let applied = false;
+				yield { getColumnNames:()=>[], step(){applied=true;return false;} };
+				if (!applied) throw new Error('schema missing');
+				yield {getColumnNames:()=>['x'],step(){throw new Error('exhausted the result');}};
+			}
+			close(){}
+		}});
+	`);
+	const document = {
+		uri: 'file:///workspace/main.sql',
+		languageId: 'sql',
+		version: 1,
+		text: 'CREATE TABLE t(x); SELECT x FROM t;'
+	};
+	const context = {
+		documents: new Map([[document.uri, document]]),
+		reportProgress: vi.fn(),
+		publishDiagnostics: vi.fn()
+	};
+	const service = createSqlWorkerService();
+	await service.initialize?.({ moduleUrl }, context);
+	expect(await service.diagnostics?.(document, context)).toEqual([]);
+	await service.dispose?.();
+});

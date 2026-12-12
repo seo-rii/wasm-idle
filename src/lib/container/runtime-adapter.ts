@@ -3,6 +3,7 @@ import {
 	assertDebugBreakpointSupport,
 	normalizeDebugSourceBreakpoints,
 	normalizeLanguageId,
+	RuntimeAssetCache,
 	validateWorkspaceFiles,
 	type DebugSourceBreakpoint,
 	type ProgressLike,
@@ -30,6 +31,7 @@ import {
 	workspaceParents
 } from './workspace.js';
 import type {
+	ContainerExecutionSource,
 	ContainerWorkerEvent,
 	ContainerWorkspaceDelta,
 	ContainerWorkspaceEntry,
@@ -65,6 +67,9 @@ interface Session {
 	sandbox: Promise<EngineSandbox>;
 	active?: Job;
 	warm?: Warm;
+	pins: number;
+	debugging: boolean;
+	failed?: boolean;
 	/** The sandbox completed a load and has not been terminated since. */
 	loaded?: boolean;
 	pendingInput: string[];
@@ -94,7 +99,8 @@ interface Job {
 	readyForInput?: boolean;
 }
 export type ContainerRuntimeBindingFactory = (
-	runtimeAssets: SandboxRuntimeAssets
+	runtimeAssets: SandboxRuntimeAssets,
+	options?: { runtimeAssetCache?: RuntimeAssetCache }
 ) => PlaygroundBinding;
 
 export interface ContainerRuntimeAdapterOptions {
@@ -102,6 +108,10 @@ export interface ContainerRuntimeAdapterOptions {
 	emit(event: ContainerWorkerEvent): void;
 	/** The application chooses its real language registry; the host imports no engines. */
 	createBinding: ContainerRuntimeBindingFactory;
+	/** Most recently used language bindings. Active jobs and debugger sessions are pinned. */
+	maxSessions?: number;
+	/** Shared immutable bootstrap asset budget for all languages in this container. */
+	maxAssetBytes?: number;
 }
 
 /** Existing real engines keep their private runtime FS; their source snapshot is the common VFS. */
@@ -113,6 +123,17 @@ export class ContainerRuntimeAdapter {
 	readonly filesystemProfile = 'shared-source-snapshot; runtime-private-files-not-exported';
 	#container?: Container;
 	#sessions = new Map<string, Session>();
+	#runtimeAssetCache: RuntimeAssetCache;
+	#maxSessions: number;
+	#retiring = new Set<Promise<void>>();
+	// Keep only the last project. Versions remain valid across changes in unrelated directories.
+	#source?: {
+		language: string;
+		activePath: string;
+		generation: number;
+		code: string;
+		files: Map<string, { version: FileVersion; content: WorkspaceFile['content'] }>;
+	};
 	#jobs = new Map<string, Job>();
 	#published = new Map<string, Set<string>>();
 	#implicitDirectories = new Map<string, Map<string, number>>();
@@ -121,6 +142,10 @@ export class ContainerRuntimeAdapter {
 	#disposed = false;
 
 	constructor(private readonly settings: ContainerRuntimeAdapterOptions) {
+		this.#maxSessions = settings.maxSessions ?? 3;
+		if (!Number.isSafeInteger(this.#maxSessions) || this.#maxSessions < 1)
+			throw new TypeError('maxSessions must be a positive safe integer');
+		this.#runtimeAssetCache = new RuntimeAssetCache(settings.maxAssetBytes);
 		this.adapter = {
 			id: ADAPTER,
 			filesystem: 'live',
@@ -147,7 +172,9 @@ export class ContainerRuntimeAdapter {
 						errors = controller;
 					}
 				});
-				const session = this.session(job.language);
+				const session = this.#sessions.get(job.language);
+				if (session?.active !== job)
+					throw new ContainerError('INVALID_ARGUMENT', 'Runtime job lost its session');
 				job.output = (data) => {
 					if (closed || request.signal.aborted) return;
 					const chunk = encoder.encode(data);
@@ -183,6 +210,7 @@ export class ContainerRuntimeAdapter {
 							request.signal.throwIfAborted();
 							const options = { ...job.options, signal: request.signal };
 							if (job.method === 'load') {
+								session.loaded = false;
 								await sandbox.load(
 									job.code,
 									job.log,
@@ -211,6 +239,7 @@ export class ContainerRuntimeAdapter {
 							return { code: job.result === false ? 1 : 0 };
 						} catch (error) {
 							job.error = error;
+							if (job.method === 'load') session.failed = true;
 							if (error instanceof ScriptExitError) return { code: error.exitCode };
 							throw error;
 						}
@@ -255,14 +284,44 @@ export class ContainerRuntimeAdapter {
 		this.fs.mkdir(path, { recursive: true });
 		return path;
 	}
+	private retireSession(language: string, session: Session): Promise<void> {
+		if (this.#sessions.get(language) !== session) return Promise.resolve();
+		this.#sessions.delete(language);
+		const closing = Promise.resolve()
+			.then(() => session.binding.dispose?.())
+			.finally(() => this.#retiring.delete(closing));
+		this.#retiring.add(closing);
+		return closing;
+	}
 	private session(language: string): Session {
 		if (this.#disposed) throw new Error('Runtime owner disposed');
 		let session = this.#sessions.get(language);
-		if (session) return session;
-		const binding = this.settings.createBinding(this.settings.runtimeAssets);
+		if (session) {
+			this.#sessions.delete(language);
+			this.#sessions.set(language, session);
+			return session;
+		}
+		if (this.#sessions.size >= this.#maxSessions) {
+			const idle = [...this.#sessions].find(
+				([, candidate]) =>
+					!candidate.active &&
+					!candidate.warm &&
+					!candidate.debugging &&
+					!candidate.pins &&
+					!candidate.pendingInput.length &&
+					!candidate.pendingEof
+			);
+			if (!idle) throw new ContainerError('RESOURCE_LIMIT', 'All runtime sessions are busy');
+			void this.retireSession(...idle).catch(() => {});
+		}
+		const binding = this.settings.createBinding(this.settings.runtimeAssets, {
+			runtimeAssetCache: this.#runtimeAssetCache
+		});
 		session = {
 			binding,
 			sandbox: undefined as unknown as Promise<EngineSandbox>,
+			pins: 0,
+			debugging: false,
 			pendingInput: [],
 			pendingBytes: 0,
 			pendingEof: false
@@ -276,16 +335,26 @@ export class ContainerRuntimeAdapter {
 				['oncompilerdiagnostic', 'diagnostic'],
 				['image', 'image']
 			] as const)
-				sandbox[property] = (data: unknown) =>
+				sandbox[property] = (data: unknown) => {
+					if (this.#sessions.get(language) !== owner) return;
+					if (name === 'debug') {
+						const type = (data as { type?: string })?.type;
+						if (type === 'pause') owner.debugging = true;
+						if (type === 'stop') owner.debugging = false;
+					}
 					this.settings.emit({
 						language,
 						name,
 						data,
 						requestId: owner.active?.requestId
 					});
+				};
 			return sandbox;
 		});
-		void session.sandbox.catch(() => {});
+		void session.sandbox.catch(() => {
+			owner.failed = true;
+			if (!owner.active) void this.retireSession(language, owner).catch(() => {});
+		});
 		this.#sessions.set(language, session);
 		return session;
 	}
@@ -581,49 +650,102 @@ export class ContainerRuntimeAdapter {
 		visit('');
 		return entries;
 	}
-	inputs(language: string, code: string, options: SandboxExecutionOptions) {
-		const root = this.directory(language);
+	inputs(language: string, code: ContainerExecutionSource, options: SandboxExecutionOptions) {
+		const root = code === null ? this.directoryPath(language) : this.directory(language);
 		const activePath = options.activePath ?? defaultSource(language);
 		if (!isRuntimeWorkspacePath(activePath)) throw new Error(runtimeWorkspacePathHint);
-		try {
-			this.fs.stat(activePath, { root, cwd: root });
-		} catch (error) {
-			if ((error as { code?: string }).code !== 'ENOENT') throw error;
-			this.syncWorkspace(language, [
-				...new Map(
-					[...(options.workspaceFiles ?? []), { path: activePath, content: code }].map(
-						(entry) => [entry.path, entry]
-					)
-				).values()
-			]);
+		// A published file may have been removed by the shell. Let the read fail
+		// in that case. Bootstrapping from a partial request could delete siblings.
+		if (code !== null) {
+			try {
+				this.fs.stat(activePath, { root, cwd: root });
+			} catch (error) {
+				if ((error as { code?: string }).code !== 'ENOENT') throw error;
+				this.syncWorkspace(language, [
+					...new Map(
+						[
+							...(options.workspaceFiles ?? []),
+							{ path: activePath, content: code }
+						].map((entry) => [entry.path, entry])
+					).values()
+				]);
+			}
 		}
-		const bytes = this.fs.readFile(activePath, { root, cwd: root });
-		const binaryWasm =
-			language === 'WASM' &&
-			bytes[0] === 0 &&
-			bytes[1] === 0x61 &&
-			bytes[2] === 0x73 &&
-			bytes[3] === 0x6d;
-		const source = binaryWasm
-			? workspaceFileFromBytes(activePath, bytes).content
-			: new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-		const files = this.readWorkspace(language).map(({ path, content }) => ({
-			path,
-			content: path === activePath ? source : (decodeWorkspaceText(path, content) ?? content)
-		}));
+		const previous =
+			this.#source?.language === language && this.#source.activePath === activePath
+				? this.#source
+				: undefined;
+		const snapshot =
+			previous && previous.generation === this.fs.generation
+				? previous
+				: this.snapshotProject(language, activePath, root, previous?.files);
+		this.#source = snapshot;
 		return {
-			code: source,
+			code: snapshot.code,
 			options: {
 				...options,
 				activePath,
-				workspaceFiles: files.filter(({ path }) => isRuntimeWorkspacePath(path))
+				// Sandbox callbacks may mutate or transfer their inputs. Never expose the
+				// cached array or its binary storage even on a prepare -> run cache hit.
+				workspaceFiles: [...snapshot.files].map(([path, { content }]) => ({
+					path,
+					content: typeof content === 'string' ? content : content.slice()
+				}))
 			} as unknown as SandboxExecutionOptions
 		};
+	}
+	private snapshotProject(
+		language: string,
+		activePath: string,
+		root: string,
+		previous?: Map<string, { version: FileVersion; content: WorkspaceFile['content'] }>
+	) {
+		const options = { root, cwd: root };
+		const files = new Map<
+			string,
+			{ version: FileVersion; content: WorkspaceFile['content'] }
+		>();
+		const readSource = () => {
+			const bytes = this.fs.readFile(activePath, options);
+			const binaryWasm =
+				language === 'WASM' &&
+				bytes[0] === 0 &&
+				bytes[1] === 0x61 &&
+				bytes[2] === 0x73 &&
+				bytes[3] === 0x6d;
+			return binaryWasm
+				? workspaceFileFromBytes(activePath, bytes).content
+				: new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+		};
+		const visit = (parent: string) => {
+			for (const name of this.fs.readdir(parent || '.', options)) {
+				const path = parent ? parent + '/' + name : name;
+				const { type } = this.fs.lstat(path, options);
+				if (type === 'directory') visit(path);
+				if (type !== 'file' || !isRuntimeWorkspacePath(path)) continue;
+				const version = this.fs.captureFileVersion(path, options);
+				const cached = previous?.get(path);
+				if (cached?.version === version) files.set(path, cached);
+				else if (path === activePath) files.set(path, { version, content: readSource() });
+				else {
+					const bytes = this.fs.readFile(path, options);
+					files.set(path, {
+						version,
+						content: decodeWorkspaceText(path, bytes) ?? bytes
+					});
+				}
+			}
+		};
+		visit('');
+		// A symlink can be the selected source but is never a workspace file.
+		const selected = files.get(activePath)?.content;
+		const code = typeof selected === 'string' ? selected : readSource();
+		return { language, activePath, generation: this.fs.generation, files, code };
 	}
 	async execute(
 		method: Job['method'],
 		language: string,
-		code = '',
+		code: ContainerExecutionSource = '',
 		log = true,
 		args: string[] = [],
 		options: SandboxExecutionOptions = {},
@@ -708,6 +830,7 @@ export class ContainerRuntimeAdapter {
 		} finally {
 			if (session.active === job) session.active = undefined;
 			this.#jobs.delete(job.id);
+			if (session.failed) void this.retireSession(language, session).catch(() => {});
 			finish();
 		}
 	}
@@ -719,8 +842,14 @@ export class ContainerRuntimeAdapter {
 	 */
 	async prewarm(language: string, signal: AbortSignal): Promise<boolean> {
 		signal.throwIfAborted();
-		const session = this.session(language);
-		if (session.active) return false;
+		let session: Session;
+		try {
+			session = this.session(language);
+		} catch (error) {
+			if (error instanceof ContainerError && error.code === 'RESOURCE_LIMIT') return false;
+			throw error;
+		}
+		if (session.active || session.pins || session.debugging) return false;
 		if (session.loaded) return true;
 		const warm = (session.warm ??= this.warm(language, session));
 		const abort = () => {
@@ -761,8 +890,7 @@ export class ContainerRuntimeAdapter {
 					// A cancelled load can leave its sandbox mid-initialization.
 					if (warm.claimed || session.active || this.#sessions.get(language) !== session)
 						return;
-					this.#sessions.delete(language);
-					await session.binding.dispose?.();
+					await this.retireSession(language, session);
 				}
 			)
 			.catch(() => {});
@@ -796,6 +924,7 @@ export class ContainerRuntimeAdapter {
 	async stop(language: string) {
 		const session = this.#sessions.get(language);
 		if (!session) return;
+		session.debugging = false;
 		session.pendingInput.length = 0;
 		session.pendingBytes = 0;
 		session.pendingEof = false;
@@ -818,13 +947,22 @@ export class ContainerRuntimeAdapter {
 			.catch(() => {});
 	}
 	async clear(language: string) {
-		await (await this.session(language).sandbox).clear();
+		const session = this.#sessions.get(language);
+		if (!session) return;
+		session.pins++;
+		try {
+			await session.warm?.promise.catch(() => {});
+			if (this.#sessions.get(language) === session) await (await session.sandbox).clear();
+		} finally {
+			session.loaded = false;
+			session.debugging = false;
+			session.pins--;
+		}
 	}
 	async restart(language: string) {
-		await this.stop(language);
 		const session = this.#sessions.get(language);
-		this.#sessions.delete(language);
-		await session?.binding.dispose?.();
+		await this.stop(language);
+		if (session && !session.active) await this.retireSession(language, session);
 	}
 	async debug(language: string, method: string, args: unknown[]) {
 		const allowed = new Set([
@@ -852,24 +990,33 @@ export class ContainerRuntimeAdapter {
 		const sourcePath = specifications ? args[1] : undefined;
 		if (sourcePath !== undefined && typeof sourcePath !== 'string')
 			throw new TypeError('Invalid debugger source path');
-		const sandbox = await this.session(language).sandbox;
-		const handler = sandbox[method];
-		if (
-			specifications &&
-			typeof handler !== 'function' &&
-			typeof sandbox.setBreakpoints === 'function'
-		) {
-			assertDebugBreakpointSupport(specifications, {});
-			return await sandbox.setBreakpoints(
-				specifications
-					.filter((value) => value.enabled !== false)
-					.map((value) => value.line),
-				sourcePath
+		const session = this.session(language);
+		session.pins++;
+		try {
+			const sandbox = await session.sandbox;
+			const handler = sandbox[method];
+			if (
+				specifications &&
+				typeof handler !== 'function' &&
+				typeof sandbox.setBreakpoints === 'function'
+			) {
+				assertDebugBreakpointSupport(specifications, {});
+				return await sandbox.setBreakpoints(
+					specifications
+						.filter((value) => value.enabled !== false)
+						.map((value) => value.line),
+					sourcePath
+				);
+			}
+			if (typeof handler !== 'function')
+				throw new Error(`The ${language} runtime does not support ${method}`);
+			return await handler.apply(
+				sandbox,
+				specifications ? [specifications, sourcePath] : args
 			);
+		} finally {
+			session.pins--;
 		}
-		if (typeof handler !== 'function')
-			throw new Error(`The ${language} runtime does not support ${method}`);
-		return await handler.apply(sandbox, specifications ? [specifications, sourcePath] : args);
 	}
 	inspect() {
 		return [...this.#jobs.values()].map((job) => ({
@@ -886,9 +1033,12 @@ export class ContainerRuntimeAdapter {
 			[...this.#sessions].map(async ([language, session]) => {
 				const stopping = session.active ? this.stop(language) : Promise.resolve();
 				// Disposing the binding can release a sandbox load that job cleanup awaits.
-				await Promise.all([stopping, session.binding.dispose?.()]);
+				await Promise.all([stopping, this.retireSession(language, session)]);
 			})
 		);
+		await Promise.allSettled(this.#retiring);
+		this.#runtimeAssetCache.dispose();
+		this.#source = undefined;
 		this.#sessions.clear();
 		this.#jobs.clear();
 		this.#workspaceReads.clear();

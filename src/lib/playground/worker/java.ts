@@ -7,7 +7,7 @@ import {
 import { resolveJavaSourceIdentity } from '$lib/playground/javaSource';
 import { prepareJavaExceptionBridge } from '$lib/playground/javaRuntimeErrors';
 import { selectJavaMainInvocation } from '$lib/playground/javaMain';
-import { getJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { getJspi } from '@wasm-idle/core/jspi';
 import { WorkerProgramInput } from './programInput';
 import { createJavaPromiseEntry, JavaDebugCommands, teaVmImportAnnotation } from './javaJspi';
 import { shareJavaScannerShim } from '../javaStdin';
@@ -242,7 +242,7 @@ self.addEventListener('message', async (event) => {
 			}));
 		// All compilation units read the same Java InputStream, including its unread chunk.
 		let inputPackage: string | undefined;
-		if (jspi && sourceFiles.some((file) => file.content.includes('System.in'))) {
+		if (jspi && sourceFiles.some((file) => file.content.includes('System'))) {
 			let candidate = 'wasm_idle_input';
 			const sources = [code, ...sourceFiles.map((file) => file.content)];
 			while (sources.some((text) => text.includes(candidate))) candidate += '_';

@@ -3,6 +3,7 @@ import { createClangdConfiguration } from '../../packages/lsp/src/clangd/config'
 import {
 	compilerArgumentConfig,
 	defaultCompilerSettings,
+	isClangdSourcePath,
 	readCompilerOptions,
 	resolveClangdCompilerArguments,
 	resolveCompilerArguments,
@@ -12,6 +13,21 @@ import {
 import { validateWorkspaceSnapshot } from './workspaceSnapshot';
 
 describe('compiler option arguments', () => {
+	it('only opens C-family sources and extensionless files in clangd', () => {
+		for (const path of [
+			'header.h',
+			'x.HPP',
+			'main.cpp',
+			'impl.inl',
+			'lib.m',
+			'src/a.mm',
+			'v1.2/vector'
+		])
+			expect(isClangdSourcePath(path)).toBe(true);
+		for (const path of ['bom.txt', 'data/input.TXT', 'readme.md', 'tool.py', 'config.json'])
+			expect(isClangdSourcePath(path)).toBe(false);
+	});
+
 	it('retains runtime defaults when no settings have been changed', () => {
 		expect(resolveCompilerArguments('CPP', defaultCompilerSettings)).toEqual([]);
 		expect(resolveCompilerArguments('C', defaultCompilerSettings)).toEqual([]);

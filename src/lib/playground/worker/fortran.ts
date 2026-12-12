@@ -1,4 +1,4 @@
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { WASI } from '@bjorn3/browser_wasi_shim';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
 import { WorkerProgramInput } from './programInput';

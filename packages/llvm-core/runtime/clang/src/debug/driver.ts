@@ -1,4 +1,5 @@
-import Runtime from '../runtime.js';
+import ArtifactRuntime from '../artifact-runtime.js';
+import type Runtime from '../runtime.js';
 import { supportsJspi } from '../jspi.js';
 import type { BrowserClangRuntimeOptions, BrowserClangRuntimeRunOptions } from '../types.js';
 import {
@@ -83,7 +84,7 @@ export class BrowserClangDebugDriver {
 }
 
 export async function createBrowserClangDebugDriver(options: CreateBrowserClangDebugDriverOptions) {
-	const runtime = new Runtime(options);
+	const runtime = new ArtifactRuntime(options);
 	await runtime.ready;
 	const controller = new BrowserClangDebugController({
 		...options,

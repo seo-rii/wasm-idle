@@ -32,7 +32,7 @@ vi.mock('./assetBridge', () => ({
 }));
 
 import { createCachedClangSandbox } from './cachedClang';
-import * as jspi from '@wasm-idle/llvm-core/clang/jspi';
+import * as jspi from '@wasm-idle/core/jspi';
 import { CompiledArtifactCache } from './compiledArtifactCache';
 
 const assets = { rootUrl: 'https://assets.example/repl-v1' };
@@ -134,6 +134,31 @@ afterEach(() => {
 });
 
 describe('cached C/C++ sandbox', () => {
+	it('shares only object snapshots across separately created compiler workers', async () => {
+		const h = makeHarness(undefined, 'CPP');
+		const replies: WorkerMessage[] = [];
+		const entry = { bytes: new Uint8Array([0, 97, 115, 109]), diagnostics: 'note' };
+		h.behavior.compile = (worker, message) => {
+			if (message.type !== 'object-result') {
+				expect(message.translationUnits).toBe(true);
+				worker.respond({ type: 'object-lookup', key: 'unit1' });
+				return;
+			}
+			replies.push(message);
+			if (!message.entry) worker.respond({ type: 'object-store', key: 'unit1', entry });
+			worker.respond({ type: 'compiled', artifact: h.artifact });
+		};
+		await h.sandbox.load(assets);
+		for (const value of [1, 2]) {
+			await run(h.sandbox, source, {
+				workspaceFiles: [{ path: 'helper.cpp', content: `int value = ${value};` }]
+			});
+		}
+		expect(h.compileWorkers).toHaveLength(2);
+		expect(replies.map((reply) => reply.entry)).toEqual([undefined, entry]);
+		await h.sandbox.dispose?.();
+	});
+
 	it('forwards compile warnings on misses and replays immutable diagnostics on hits', async () => {
 		const h = makeHarness();
 		const warning = {

@@ -318,33 +318,45 @@ export function createWasiHost(options: HostOptions) {
       return { code, ...stdio.capture() };
     },
     /** Execute an ordinary-memory module with real terminal input in a JSPI realm. */
-    async runInteractive(module: WebAssembly.Module, read: (maximum: number) => Uint8Array | Promise<Uint8Array>) {
+    async runInteractive(module: WebAssembly.Module, read: (maximum: number) => Uint8Array | Promise<Uint8Array>, interactive?: {
+      // Injected by the bundling host. Native ESM guest workers have no import map.
+      createClockPoll?: (memory: () => ArrayBufferLike, fallback: (...args: number[]) => unknown, signal?: AbortSignal) => (...args: number[]) => number | Promise<number>;
+      signal?: AbortSignal;
+    }) {
       const jspi = WebAssembly as typeof WebAssembly & {
-        Suspending: new (callback: (...args: number[]) => Promise<number>) => WebAssembly.ImportValue;
-        promising(fn: Function): () => Promise<unknown>;
+        Suspending: new (callback: (...args: number[]) => number | Promise<number>) => WebAssembly.ImportValue;
+        promising(fn: () => unknown): () => Promise<unknown>;
       };
-      const fd_read = new jspi.Suspending(async (fd, ptr, count, result) => {
+      const readError = (error: unknown) => {
+        if (error instanceof WasiFault) return error.errno;
+        if (error instanceof FsError) return errno[error.code] ?? 29;
+        throw error;
+      };
+      const fd_read = new jspi.Suspending((fd, ptr, count, result) => {
         if (fd !== 0 || !standard.has(fd)) return imports.fd_read!(fd, ptr, count, result);
+        const resume = (bytes: Uint8Array) => {
+          resumedInput = bytes;
+          // fdRead reacquires all guest memory views after an asynchronous read.
+          try { return fdRead(fd, ptr, count, result); }
+          catch (error) { return readError(error); }
+          finally { resumedInput = undefined; }
+        };
         try {
           span(result, 4);
           const length = iovecs(ptr, count).reduce((n, buffer) => Math.min(1024 * 1024, n + buffer.length), 0);
-          resumedInput = length ? await read(length) : new Uint8Array();
-          // fdRead reacquires the wasm memory views after the wait.
-          return fdRead(fd, ptr, count, result);
-        } catch (error) {
-          if (error instanceof WasiFault) return error.errno;
-          if (error instanceof FsError) return errno[error.code] ?? 29;
-          throw error;
-        } finally { resumedInput = undefined; }
+          const input = length ? read(length) : new Uint8Array();
+          return ArrayBuffer.isView(input) ? resume(input) : Promise.resolve(input).then(resume, readError);
+        } catch (error) { return readError(error); }
       });
+      const poll = interactive?.createClockPoll?.(() => memory.buffer, imports.poll_oneoff!, interactive.signal);
       const instance = await WebAssembly.instantiate(module, {
-        wasi_snapshot_preview1: { ...imports, fd_read },
+        wasi_snapshot_preview1: { ...imports, fd_read, ...(poll && { poll_oneoff: new jspi.Suspending(poll) }) },
         wasm_idle_fs_v1: this.filesystemImports,
         wasm_idle_process_v1: this.processImports,
       });
       memory = instance.exports.memory as WebAssembly.Memory;
       let code = 0;
-      try { await jspi.promising(instance.exports._start as Function)(); }
+      try { await jspi.promising(instance.exports._start as () => unknown)(); }
       catch (error) { if (error instanceof WasiExit) code = error.code; else throw error; }
       return { code, ...stdio.capture() };
     },

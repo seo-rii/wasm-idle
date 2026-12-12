@@ -1,4 +1,4 @@
-import { getJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { getJspi } from '@wasm-idle/core/jspi';
 
 // The pinned javac SDK omits this compile-time annotation. TeaVM's Wasm backend
 // consumes its fully qualified class name and fields when lowering native methods.

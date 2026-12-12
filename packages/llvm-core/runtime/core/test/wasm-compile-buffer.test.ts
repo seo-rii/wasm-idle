@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { gzipSync } from 'node:zlib';
+import * as sessionCache from '../../../../core/src/session-asset-cache.js';
 import * as assetOperation from '../../../../core/src/runtime-asset-operation.js';
 import { unzipSync, zipSync } from 'fflate';
 import ts from 'typescript';
@@ -11,9 +12,45 @@ import { describe, it } from 'vitest';
 
 // A real module exporting answer() -> 42.
 const wasm = Uint8Array.of(
-	0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127,
-	3, 2, 1, 0, 7, 10, 1, 6, 97, 110, 115, 119, 101, 114, 0, 0,
-	10, 6, 1, 4, 0, 65, 42, 11
+	0,
+	97,
+	115,
+	109,
+	1,
+	0,
+	0,
+	0,
+	1,
+	5,
+	1,
+	96,
+	0,
+	1,
+	127,
+	3,
+	2,
+	1,
+	0,
+	7,
+	10,
+	1,
+	6,
+	97,
+	110,
+	115,
+	119,
+	101,
+	114,
+	0,
+	0,
+	10,
+	6,
+	1,
+	4,
+	0,
+	65,
+	42,
+	11
 );
 const url = 'https://cdn.test/compile-buffer/tool.wasm';
 const source = readFileSync(
@@ -29,7 +66,10 @@ type Loader = typeof import('../src/wasm.js');
 function deferred<T>() {
 	let resolve!: (value: T) => void;
 	let reject!: (reason: unknown) => void;
-	const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+	const promise = new Promise<T>((yes, no) => {
+		resolve = yes;
+		reject = no;
+	});
 	return { promise, resolve, reject };
 }
 
@@ -38,10 +78,12 @@ function deferred<T>() {
  * internal to the engine, Response, or the decompressor. Wasm compilation is native
  * unless a test explicitly injects a delayed/rejected compiler operation.
  */
-function createLoader(options: {
-	fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-	compile?: (bytes: BufferSource) => Promise<WebAssembly.Module>;
-} = {}) {
+function createLoader(
+	options: {
+		fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+		compile?: (bytes: BufferSource) => Promise<WebAssembly.Module>;
+	} = {}
+) {
 	const copies: number[] = [];
 	const allocations: number[] = [];
 	const requests: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
@@ -61,8 +103,16 @@ function createLoader(options: {
 	});
 	const module = { exports: {} };
 	const run = runInNewContext(`(function(exports, require, module) {${compiledSource}\n})`, {
-		Uint8Array: trackedArray, ArrayBuffer, URL, Response, Headers, ReadableStream,
-		DecompressionStream, TextDecoder, DOMException,
+		Uint8Array: trackedArray,
+		ArrayBuffer,
+		URL,
+		Response,
+		Headers,
+		ReadableStream,
+		DecompressionStream,
+		TextDecoder,
+		DOMException,
+		AbortController,
 		fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
 			requests.push({ input, init });
 			return options.fetch ? options.fetch(input, init) : new Response(wasm);
@@ -75,11 +125,16 @@ function createLoader(options: {
 			instantiate: WebAssembly.instantiate
 		}
 	});
-	run(module.exports, (name: string) => {
-		if (name === './runtime-asset-operation.js') return assetOperation;
-		if (name === 'fflate') return { unzipSync };
-		throw new Error(`Unexpected loader dependency: ${name}`);
-	}, module);
+	run(
+		module.exports,
+		(name: string) => {
+			if (name === './session-asset-cache.js') return sessionCache;
+			if (name === './runtime-asset-operation.js') return assetOperation;
+			if (name === 'fflate') return { unzipSync };
+			throw new Error(`Unexpected loader dependency: ${name}`);
+		},
+		module
+	);
 	return { api: module.exports as Loader, copies, allocations, requests, compileInputs };
 }
 
@@ -362,8 +417,21 @@ describe('Wasm compilation buffer ownership', () => {
 		assert.equal(requests.length, 1);
 	});
 
+	it('refetches after the provider returns malformed Wasm at a successful URL', async () => {
+		let bad = true;
+		const { api, requests } = createLoader({
+			fetch: async () => new Response(bad ? Uint8Array.of(0, 1, 2) : wasm)
+		});
+		await assert.rejects(api.compile(url), WebAssembly.CompileError);
+		bad = false;
+		assert.equal(await answer(await api.compile(url)), 42);
+		assert.equal(requests.length, 2);
+	});
+
 	it('rejects real malformed Wasm without publishing a successful module cache entry', async () => {
-		const { api, compileInputs } = createLoader({ fetch: async () => new Response(Uint8Array.of(0, 1, 2)) });
+		const { api, compileInputs } = createLoader({
+			fetch: async () => new Response(Uint8Array.of(0, 1, 2))
+		});
 		await assert.rejects(api.compile(url), WebAssembly.CompileError);
 		await assert.rejects(api.compile(url), WebAssembly.CompileError);
 		assert.equal(compileInputs.length, 2);
@@ -380,7 +448,9 @@ describe('Wasm compilation buffer ownership', () => {
 		const large = new Uint8Array(4096);
 		const compressed = gzipSync(large);
 		assert(compressed.length < 128);
-		const { api, compileInputs } = createLoader({ fetch: async () => new Response(compressed) });
+		const { api, compileInputs } = createLoader({
+			fetch: async () => new Response(compressed)
+		});
 		await assert.rejects(api.compile(`${url}.gz`, undefined, undefined, 128), /byte limit/);
 		assert.equal(compileInputs.length, 0);
 	});
@@ -390,7 +460,10 @@ describe('Wasm compilation buffer ownership', () => {
 		const controller = new AbortController();
 		const reason = new Error('stop before startup');
 		controller.abort(reason);
-		await assert.rejects(api.compile(url, undefined, controller.signal), (error) => error === reason);
+		await assert.rejects(
+			api.compile(url, undefined, controller.signal),
+			(error) => error === reason
+		);
 		assert.equal(requests.length, 0);
 		assert.equal(compileInputs.length, 0);
 	});

@@ -5,6 +5,9 @@ import type { SandboxRuntimeAssets } from '../playground/sandbox.js';
 export const CONTAINER_WORKER_PROTOCOL = 1;
 export const OWNER_CLEANUP_DEADLINE_MS = 2_000;
 
+/** null references the active file in the owner. Strings can bootstrap an unpublished project. */
+export type ContainerExecutionSource = string | null;
+
 /** Plain paths are shell-owned. Only editor-created parents may be replaced by a file. */
 export type SavedWorkspaceDirectory = string | { path: string; implicit: true };
 
@@ -88,8 +91,19 @@ export function serializeContainerWorkerError(error: unknown): ContainerWorkerEr
 }
 
 /** A worker receives data snapshots; AbortSignal is transferred as cancellation messages. */
-export function snapshotContainerArguments<T>(value: T): T {
+export function snapshotContainerArguments<T>(value: T, transfer?: ArrayBuffer[]): T {
 	const clean = (input: unknown): unknown => {
+		if (input instanceof Uint8Array) {
+			// Never detach a caller-owned buffer or send unrelated bytes in a subview.
+			const copy = Uint8Array.from(input);
+			transfer?.push(copy.buffer);
+			return copy;
+		}
+		if (input instanceof ArrayBuffer) {
+			const copy = input.slice(0);
+			transfer?.push(copy);
+			return copy;
+		}
 		if (Array.isArray(input)) return input.map(clean);
 		if (
 			input &&
@@ -107,7 +121,12 @@ export function snapshotContainerArguments<T>(value: T): T {
 					.map(([key, entry]) => [key, clean(entry)])
 			);
 		}
+		if (
+			input &&
+			(typeof input === 'object' || typeof input === 'function' || typeof input === 'symbol')
+		)
+			return structuredClone(input);
 		return input;
 	};
-	return structuredClone(clean(value)) as T;
+	return clean(value) as T;
 }

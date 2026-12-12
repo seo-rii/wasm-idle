@@ -559,8 +559,12 @@ int character_brace() {
 		});
 
 		const instrumentedSource = mountedSource(clang);
-		expect(instrumentedSource).toContain('__wasm_idle_debug_leave(1);\n    return token[0];');
-		expect(instrumentedSource).toContain('__wasm_idle_debug_leave(2);\n    return token;');
+		expect(instrumentedSource).toContain(
+			'__wasm_idle_debug_leave(1);\n#line 3\n    return token[0];'
+		);
+		expect(instrumentedSource).toContain(
+			'__wasm_idle_debug_leave(2);\n#line 8\n    return token;'
+		);
 		expect(clang.debugFunctionMetadata).toEqual({
 			1: 'string_brace',
 			2: 'character_brace'
@@ -1309,13 +1313,18 @@ int main() {
 		clang.lastArtifactPath = 'hello.wasm';
 		clang.compileLink = vi.fn(async () => wasmModule) as any;
 
+		const onBufferedOutput = vi.fn();
 		await clang.compileLinkRun('int main() {}', {
+			maxWasmMemoryBytes: 65536,
+			onBufferedOutput,
 			fileName: 'hello.cpp',
 			compileArgs: ['-DTEST=1'],
 			programArgs: ['one', 'two']
 		});
 
 		expect(vi.mocked(clang.compileLink)).toHaveBeenCalledWith('int main() {}', {
+			maxWasmMemoryBytes: 65536,
+			onBufferedOutput,
 			language: 'CPP',
 			fileName: 'hello.cpp',
 			activePath: undefined,
@@ -1323,13 +1332,7 @@ int main() {
 			compileArgs: ['-DTEST=1'],
 			debugMode: 'none',
 			breakpoints: [],
-			pauseOnEntry: false,
-			cppVersion: undefined,
-			cVersion: undefined,
-			debugBuffer: undefined,
-			interruptBuffer: undefined,
-			watchBuffer: undefined,
-			watchResultBuffer: undefined
+			pauseOnEntry: false
 		});
 		const runArgs = vi.mocked(clang.run).mock.calls[0];
 		expect(runArgs?.[0]).toBe(wasmModule);

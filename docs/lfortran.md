@@ -57,8 +57,10 @@ Run `pnpm verify:page-lfortran` to check local input or
 
 ## Supported execution contract
 
-- List-directed `READ` receives delayed terminal input and EOF through the playground
-  service worker on the default page or a shared stdin ring on isolated pages.
+- List-directed `READ` receives delayed terminal input and EOF through worker messages
+  when JSPI is available. Browsers without JSPI use a shared stdin ring on isolated
+  pages or the playground service worker. With neither channel, supply input before
+  execution. Programs without reads also run in this mode.
   Explicit `options.stdin` closes after those bytes. Interactive callers use
   `write()` and `eof()`. The stdin device returns available bytes as
   short reads, allowing a later prompt before the next input line or EOF.

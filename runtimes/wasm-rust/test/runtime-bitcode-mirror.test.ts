@@ -1,12 +1,62 @@
-import { File, wasi } from '@bjorn3/browser_wasi_shim';
+import { File, PreopenDirectory, wasi } from '@bjorn3/browser_wasi_shim';
 import { describe, expect, it } from 'vitest';
 
 import { normalizeRuntimeManifest } from '../src/runtime-manifest.js';
-import { buildPreopenedDirectories, readMirroredBitcode } from '../src/rustc-runtime.js';
-import { SharedWorkspaceFile } from '../src/shared-workspace.js';
+import {
+	buildPreopenedDirectories,
+	MirroredBitcodeFile,
+	readMirroredBitcode,
+	readMirroredBitcodeStatus
+} from '../src/rustc-runtime.js';
+import { createPrivateCompilerBuffer, SharedWorkspaceFile } from '../src/shared-workspace.js';
 import { createRuntimeManifest } from './helpers.js';
 
 describe('mirrored bitcode file', () => {
+	it('grows private output on demand and observes progress without copying its contents', () => {
+		const limit = 4 * 1024 * 1024;
+		const buffer = createPrivateCompilerBuffer(limit + 16);
+		const file = new MirroredBitcodeFile(buffer);
+		expect(file.capacity).toBe(limit);
+		if ('resize' in ArrayBuffer.prototype) expect(buffer.byteLength).toBe(65536);
+		const output = file.path_open(0).fd_obj;
+		expect(output.fd_pwrite(Uint8Array.of(1, 2, 3), 70000n).ret).toBe(wasi.ERRNO_SUCCESS);
+		expect(buffer.byteLength).toBeGreaterThanOrEqual(70003 + 16);
+		expect(readMirroredBitcodeStatus(buffer)).toEqual({
+			length: 70003,
+			overflowed: false,
+			writeSequence: 1
+		});
+		expect(output.fd_filestat_set_size(400000n)).toBe(wasi.ERRNO_SUCCESS);
+		expect(readMirroredBitcode(buffer).bytes.slice(70000, 70004)).toEqual(
+			Uint8Array.of(1, 2, 3, 0)
+		);
+		expect(output.fd_pwrite(Uint8Array.of(5), BigInt(limit)).ret).toBe(wasi.ERRNO_NOSPC);
+		expect(readMirroredBitcodeStatus(buffer).overflowed).toBe(true);
+		expect(file.replaceWith(new Uint8Array(limit))).toBe(wasi.ERRNO_SUCCESS);
+		expect(buffer.byteLength).toBe(limit + 16);
+	});
+
+	it('uses the transferred private sysroot buffer directly while keeping shared files isolated', async () => {
+		const manifest = normalizeRuntimeManifest(createRuntimeManifest());
+		const owned = Uint8Array.of(1, 2, 3).buffer;
+		const shared = new SharedArrayBuffer(3);
+		const { fds } = await buildPreopenedDirectories(
+			manifest,
+			[
+				{ runtimePath: '/private', buffer: owned },
+				{ runtimePath: '/shared', buffer: shared }
+			],
+			'fn main() {}',
+			createPrivateCompilerBuffer(16),
+			createPrivateCompilerBuffer(4 * 1024 * 1024)
+		);
+		const files = (fds[4] as PreopenDirectory).dir.contents;
+		const privateFile = files.get('private') as File;
+		expect(privateFile.data.buffer).toBe(owned);
+		expect(privateFile.readonly).toBe(true);
+		expect((files.get('shared') as File).data.buffer).not.toBe(shared);
+	});
+
 	it('shares temporary directories and files between rustc worker filesystems', async () => {
 		const sharedBitcodeBuffer = new SharedArrayBuffer(16 + 256);
 		const sharedWorkspaceBuffer = new SharedArrayBuffer(8 * 1024 * 1024);

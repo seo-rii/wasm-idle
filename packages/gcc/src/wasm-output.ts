@@ -968,6 +968,7 @@ export async function compileGccWasm(
 	}
 	return {
 		module,
+		bytes,
 		// Internal operand positions for object relocation validation; never caller metadata.
 		exceptionTagOffsets,
 		requiresMultivalue:
@@ -982,6 +983,42 @@ export async function compileGccWasm(
 			...(memory ? { memory } : {})
 		}) satisfies GccWasmInspection
 	};
+}
+
+/**
+ * Keep one verified command for a compiler handle, including after its
+ * caller-owned bytes have crossed worker boundaries. Never trust artifact.wasm.
+ */
+export class GccExecutableCache {
+	private entry?: {
+		profile: string;
+		bytes: Uint8Array;
+		module: WebAssembly.Module;
+		inspection: GccWasmInspection;
+	};
+	private generation = 0;
+
+	clear() {
+		this.generation++;
+		this.entry = undefined;
+	}
+
+	async compile(input: Uint8Array, options: Omit<InspectionOptions, 'sharedMemory'>) {
+		const profile = [options.exceptions, options.relaxedSimd, options.atomics, options.tls]
+			.map(Boolean)
+			.join(',');
+		const previous = this.entry;
+		if (previous && previous.profile === profile && previous.bytes.length === input.length) {
+			let i = 0;
+			while (i < input.length && previous.bytes[i] === input[i]) ++i;
+			if (i === input.length) return previous;
+		}
+		const generation = this.generation;
+		const { module, inspection, bytes } = await compileGccWasm(input, 'executable', options);
+		const entry = { profile, module, inspection, bytes };
+		if (generation === this.generation) this.entry = entry;
+		return entry;
+	}
 }
 
 /** Checks the binary container and executable ABI; this is not a source compiler. */

@@ -1,3 +1,4 @@
+import { createWasiClockPoll, wasiStringImports } from '@wasm-idle/core/wasi-host';
 import {
 	Directory,
 	Fd,
@@ -10,11 +11,7 @@ import {
 	wasi
 } from '@bjorn3/browser_wasi_shim';
 
-import {
-	BufferedExecutionInput,
-	getJspi,
-	suspendingWasiImports
-} from '@wasm-idle/llvm-core/clang/jspi';
+import { BufferedExecutionInput, getJspi, suspendingWasiImports } from '@wasm-idle/core/jspi';
 import type { BrowserDExecutionOptions } from './types.js';
 
 export function normalizeGuestPath(value: string) {
@@ -38,7 +35,7 @@ export function toStandaloneBytes(value: string | Uint8Array | ArrayBuffer) {
 
 export class CaptureFd extends Fd {
 	ino = Inode.issue_ino();
-	private readonly decoder = new TextDecoder();
+	private readonly decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	private readonly chunks: string[] = [];
 	private readonly output: ((chunk: string) => void) | undefined;
 
@@ -191,10 +188,19 @@ export async function runWasiModule(
 		moduleBytes instanceof WebAssembly.Module
 			? moduleBytes
 			: await WebAssembly.compile(Uint8Array.from(new Uint8Array(moduleBytes)).buffer);
-	const jspi = options.stdin && getJspi();
-	const imports = jspi
+	const jspi = getJspi();
+	const memory = () => wasiInstance.inst.exports.memory.buffer;
+	Object.assign(
+		wasiInstance.wasiImport,
+		wasiStringImports(memory, wasiInstance.args, wasiInstance.env)
+	);
+	const imports: WebAssembly.ModuleImports = jspi
 		? suspendingWasiImports(jspi, wasiInstance, stdin, input)
-		: wasiInstance.wasiImport;
+		: { ...wasiInstance.wasiImport };
+	if (jspi)
+		imports.poll_oneoff = new jspi.Suspending(
+			createWasiClockPoll(memory, wasiInstance.wasiImport.poll_oneoff)
+		);
 	const instance = await WebAssembly.instantiate(module, {
 		wasi_snapshot_preview1: imports,
 		wasi_unstable: imports

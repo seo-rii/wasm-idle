@@ -99,23 +99,9 @@ class LegacyRuntime {
 	}
 }
 let moduleCompiles = 0;
-const Runtime = load(
-	new URL('artifact-runtime.ts', dir),
-	{
-		'./incremental-runtime.js': { __esModule: true, default: LegacyRuntime },
-		'../../core/src/clang-profile.js': load(new URL('../../core/src/clang-profile.ts', dir)),
-		'./workspace.js': workspace,
-		'./types.js': { resolveDebugMode },
-		'./memory-limit.js': memoryLimit,
-		'./dwarf.js': {
-			createDwarfDebugDescriptor: async (request) => ({
-				kind: 'dwarf',
-				sourceRoot: '/workspace',
-				files: [],
-				requested: request
-			})
-		}
-	},
+const moduleCompiler = load(
+	new URL('artifact-module.ts', dir),
+	{},
 	{
 		WebAssembly: {
 			compile: async (bytes) => {
@@ -124,7 +110,23 @@ const Runtime = load(
 			}
 		}
 	}
-).default;
+);
+const Runtime = load(new URL('artifact-runtime.ts', dir), {
+	'./incremental-runtime.js': { __esModule: true, default: LegacyRuntime },
+	'../../core/src/clang-profile.js': load(new URL('../../core/src/clang-profile.ts', dir)),
+	'./workspace.js': workspace,
+	'./types.js': { resolveDebugMode },
+	'./memory-limit.js': memoryLimit,
+	'./artifact-module.js': moduleCompiler,
+	'./dwarf.js': {
+		createDwarfDebugDescriptor: async (request) => ({
+			kind: 'dwarf',
+			sourceRoot: '/workspace',
+			files: [],
+			requested: request
+		})
+	}
+}).default;
 
 test('LLDB returns defensive bytes and a descriptor without browser compilation', async () => {
 	const r = new Runtime();
@@ -150,6 +152,20 @@ test('normal compile caches both linked bytes and a real native V8 Module', asyn
 	assert.equal(r.compiles.length, 1);
 	assert.ok(!r.runs[0].includes('--export-dynamic'));
 });
+test('bytes-only builds reserve intermediates and compile only on demand', async () => {
+	const r = new Runtime();
+	const before = moduleCompiles;
+	const result = await r.compileArtifact('main', { bytesOnly: true });
+	assert.equal(result.wasm, undefined);
+	assert.equal(result.fileName, 'main.wasm');
+	assert.equal(moduleCompiles, before);
+	assert.match(r.compiles[0].obj, /^__wasm_idle_build\//);
+	assert.equal(r.links[0].output, '__wasm_idle_build/main.wasm');
+	await r.compileArtifact('main');
+	assert.equal(moduleCompiles, before + 1);
+	assert.equal(r.links.length, 1);
+});
+
 test('debug links preserve exports and changing export policy invalidates the build', async () => {
 	const r = new Runtime();
 	await r.compileArtifact('source', { debugMode: 'trace' });

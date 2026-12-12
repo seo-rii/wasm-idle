@@ -45,7 +45,7 @@ export interface CreateCrossGccCompilerOptions {
 	readonly signal?: AbortSignal;
 	/** Limit per asset and for the expanded GNU sysroot. Default: 512 MiB. */
 	readonly maxAssetBytes?: number;
-	/** Load and verify x86 tools when first needed. The default verifies the whole bundle during initialization. */
+	/** Load and verify x86 or WASI tools when first needed. The default verifies the whole bundle during initialization. */
 	readonly lazyTools?: boolean;
 }
 
@@ -492,6 +492,8 @@ export interface WasiGccResultFile {
 }
 
 export interface WasiGccRunOptions {
+	/** Cancels suspended WASI clock waits. Worker cancellation terminates the worker. */
+	readonly signal?: AbortSignal;
 	/** A complete input snapshot, or a stream of byte chunks for live JSPI execution. */
 	readonly stdin?: string | Uint8Array | ReadableStream<Uint8Array>;
 	/** Cumulative stdin byte limit. Live streams default to four MiB. */

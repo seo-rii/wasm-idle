@@ -14,6 +14,7 @@ import { WebsiteClangRuntime } from './clang-runtime.js';
 import {
 	CONTAINER_WORKER_PROTOCOL,
 	serializeContainerWorkerError,
+	type ContainerExecutionSource,
 	type ContainerWorkerRequest,
 	type ContainerWorkerResponse,
 	type ContainerWorkerEvent,
@@ -428,7 +429,7 @@ export function serveContainerWorker(options: ContainerWorkerOptions): {
 		if (['load', 'prepare', 'run'].includes(method)) {
 			const [, code = '', log = true, argv = [], rawOptions = {}] = args as [
 				string,
-				string?,
+				ContainerExecutionSource?,
 				boolean?,
 				string[]?,
 				SandboxExecutionOptions?

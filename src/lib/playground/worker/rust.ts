@@ -1,5 +1,5 @@
 import { BrowserClangTraceCommands } from '@wasm-idle/llvm-core/clang';
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { WorkerProgramInput } from './programInput';
 import { isSharedBufferBackedView } from '$lib/playground/sharedBuffer';
 import type { DebugFrame, DebugPauseReason } from '$lib/playground/options';

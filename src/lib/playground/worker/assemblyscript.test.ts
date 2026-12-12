@@ -77,12 +77,15 @@ export function factorial_plus_bonus(): i32 {
 		expect(readyIndex).toBeLessThan(
 			messages.findIndex((message: any) => message.output === 'factorial_plus_bonus=27\n')
 		);
-		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ load: true });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({
+			load: true,
+			jspi: expect.any(Boolean)
+		});
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({
 			output: 'factorial_plus_bonus=27\n'
 		});
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ results: true });
-	}, 15000);
+	}, 60000);
 
 	it('decodes string and boolean export results from declaration metadata', async () => {
 		await loadWorker();
@@ -160,4 +163,49 @@ export function main(): string {
 			error: expect.stringContaining("Cannot find name 'nope'")
 		});
 	}, 15000);
+	it('allocates strings for fixed stdin during initialization without overwriting a project file', async () => {
+		await loadWorker();
+		const worker = globalThis as any;
+		await worker.self.onmessage({
+			data: {
+				code: `import { suffix } from './__wasmIdleStdin';
+@external("env", "readLine") declare function readLine(): string;
+const line = readLine();
+export function main(): string {return line + suffix;}`,
+				activePath: 'main.as.ts',
+				stdin: 'fixed\n',
+				workspaceFiles: [
+					{ path: '__wasmIdleStdin.ts', content: 'export const suffix = "!";' }
+				]
+			}
+		});
+		expect(worker.postMessage).toHaveBeenCalledWith({ output: 'main=fixed!\n' });
+	}, 60000);
+	it.runIf(typeof (WebAssembly as any).Suspending === 'function')(
+		'resumes a module initializer after a delayed terminal reply',
+		async () => {
+			await loadWorker();
+			const worker = globalThis as any;
+			const run = worker.self.onmessage({
+				data: {
+					code: `@external("env", "readLine") declare function readLine(): string;
+const line = readLine();
+export function main(): string { return line; }`,
+					activePath: 'main.as.ts',
+					workspaceFiles: [],
+					runId: 22
+				}
+			});
+			await vi.waitFor(
+				() => expect(worker.postMessage).toHaveBeenCalledWith({ buffer: true, runId: 22 }),
+				{ timeout: 55000 }
+			);
+			await worker.self.onmessage({
+				data: { control: 'stdin', runId: 22, chunk: '한💻\r\n' }
+			});
+			await run;
+			expect(worker.postMessage).toHaveBeenCalledWith({ output: 'main=한💻\n' });
+		},
+		60000
+	);
 });

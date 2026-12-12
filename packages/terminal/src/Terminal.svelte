@@ -43,6 +43,8 @@
 		font?: string;
 		/** Load the optional WebGL renderer after the terminal is ready. */
 		webgl?: boolean;
+		/** Maintain the bounded hidden transcript for diagnostics and test clients. */
+		captureOutput?: boolean;
 
 		onload?: () => void;
 		onfinish?: () => void;
@@ -60,6 +62,7 @@
 		programInputMode = 'line',
 		font = "'D2 coding', monospace",
 		webgl = false,
+		captureOutput = true,
 		onload,
 		onfinish,
 		onkey,
@@ -80,7 +83,7 @@
 		activeInputMode: 'key' | 'line' = 'line',
 		pendingSandboxInput: string[] = [],
 		pendingDebugBreakpoints = new SvelteMap<string, number[]>(),
-		pendingDebugSpecifications = new Map<string, DebugSourceBreakpoint[]>(),
+		pendingDebugSpecifications = new SvelteMap<string, DebugSourceBreakpoint[]>(),
 		sandboxEofRequested = false,
 		sandbox: BoundSandbox,
 		sandboxAcceptingInput = false,
@@ -112,6 +115,16 @@
 	let continueProgramOutput: ((text: string) => void) | undefined;
 	let reservedInput: { queued?: Array<() => void>; interrupt: () => void } | undefined;
 	let terminalDisposed = false;
+	let resolveReady!: () => void;
+	let rejectReady!: (error: unknown) => void;
+	const ready = new Promise<void>((resolve, reject) => {
+		resolveReady = resolve;
+		rejectReady = reject;
+	});
+	// A host can unmount before it calls any control method.
+	void ready.catch(() => {});
+	// These callbacks run on parser completion or disposal, outside the view.
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity
 	const pendingLineWrites = new Set<() => void>();
 	let abortInitialization: (() => void) | undefined;
 	let terminalDisposal: Promise<void> | undefined;
@@ -119,7 +132,10 @@
 	let shellConnection: Promise<void> | undefined;
 	let readlineOutput: ReturnType<typeof createReadlineOutput> | undefined;
 	let shellInput = Promise.resolve();
-	const shellDisposals = new Map<TerminalShellBinding, Promise<void>>();
+	const shellDisposals = new WeakMap<TerminalShellBinding, Promise<void>>();
+	// Promise bookkeeping must not retrigger shell connection effects.
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity
+	const pendingShellDisposals = new Set<Promise<void>>();
 	const progressController = new RuntimeProgressController();
 	const maxDebugOutputCharacters = 64 * 1024;
 	const terminalOutputReadinessLanguages = new Set([
@@ -190,12 +206,14 @@
 				label: 'Program output received'
 			});
 		}
-		const tail =
-			text.length >= maxDebugOutputCharacters
-				? text.slice(-maxDebugOutputCharacters)
-				: (debugOutput + text).slice(-maxDebugOutputCharacters);
-		// Keep a bounded debug tail without starting in the middle of a surrogate pair.
-		debugOutput = /^[\uDC00-\uDFFF]/.test(tail) ? tail.slice(1) : tail;
+		if (captureOutput) {
+			const tail =
+				text.length >= maxDebugOutputCharacters
+					? text.slice(-maxDebugOutputCharacters)
+					: (debugOutput + text).slice(-maxDebugOutputCharacters);
+			// Keep a bounded debug tail without starting in the middle of a surrogate pair.
+			debugOutput = /^[\uDC00-\uDFFF]/.test(tail) ? tail.slice(1) : tail;
+		}
 		const characters = executionOutput && input ? getInputCharacters(input) : [];
 		const cursor = inputCursor;
 		updateScreen(
@@ -240,10 +258,14 @@
 	}
 
 	function disposeShell(binding: TerminalShellBinding) {
-		let disposal = shellDisposals.get(binding);
+		const disposal = shellDisposals.get(binding);
 		if (!disposal) {
-			disposal = Promise.resolve().then(() => binding.dispose());
-			shellDisposals.set(binding, disposal);
+			const pending = Promise.resolve()
+				.then(() => binding.dispose())
+				.finally(() => pendingShellDisposals.delete(pending));
+			shellDisposals.set(binding, pending);
+			pendingShellDisposals.add(pending);
+			return pending;
 		}
 		return disposal;
 	}
@@ -309,6 +331,7 @@
 	function disposeTerminal() {
 		return (terminalDisposal ??= (async () => {
 			terminalDisposed = true;
+			rejectReady(new Error('Terminal has been disposed'));
 			// Disposing xterm can discard pending write callbacks.
 			for (const resolve of pendingLineWrites) resolve();
 			pendingLineWrites.clear();
@@ -321,8 +344,9 @@
 			const cleanups = [Promise.resolve().then(() => term?.dispose())];
 			if (sandbox) cleanups.push(Promise.resolve().then(() => sandbox.clear()));
 			if (connectedShell) cleanups.push(disposeShell(connectedShell));
-			cleanups.push(...shellDisposals.values());
-			const results = await Promise.allSettled(cleanups);
+			const results = await Promise.allSettled(
+				new Set([...cleanups, ...pendingShellDisposals])
+			);
 			discardPendingSandboxInput();
 			const errors = results
 				.filter((result) => result.status === 'rejected')
@@ -333,20 +357,7 @@
 
 	function wait() {
 		if (terminalDisposed) return Promise.reject(new Error('Terminal has been disposed'));
-		if (term) return Promise.resolve();
-		return new Promise<void>((r, reject) => {
-			const i = setInterval(() => {
-				if (terminalDisposed) {
-					clearInterval(i);
-					reject(new Error('Terminal has been disposed'));
-					return;
-				}
-				if (term) {
-					clearInterval(i);
-					r();
-				}
-			}, 100);
-		});
+		return ready;
 	}
 
 	async function initSandbox(language: string) {
@@ -666,21 +677,20 @@
 		else redrawInput(characters, previousCursor, previousCursor);
 	}
 
+	const segmenter =
+		typeof Intl.Segmenter === 'function'
+			? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+			: undefined;
+	let segmented: { text: string; characters: string[] } | undefined;
 	function getInputCharacters(text: string) {
-		const intlWithSegmenter = Intl as typeof Intl & {
-			Segmenter?: new (
-				locales?: string | string[],
-				options?: { granularity?: 'grapheme' | 'word' | 'sentence' }
-			) => { segment(input: string): Iterable<{ segment: string }> };
-		};
-		return intlWithSegmenter.Segmenter
-			? Array.from(
-					new intlWithSegmenter.Segmenter(undefined, {
-						granularity: 'grapheme'
-					}).segment(text),
-					({ segment }) => segment
-				)
-			: Array.from(text);
+		if (segmented?.text !== text) {
+			const characters = segmenter
+				? Array.from(segmenter.segment(text), ({ segment }) => segment)
+				: Array.from(text);
+			segmented = { text, characters };
+		}
+		// Cursor edits may splice their copy.
+		return segmented.characters.slice();
 	}
 
 	function getInputCellWidth(text: string, offset: number) {
@@ -851,17 +861,38 @@
 		},
 		async clear() {
 			await wait();
+			// Disposal may have drained pendingLineWrites while readiness yielded.
+			if (terminalDisposed) throw new Error('Terminal has been disposed');
 			lastExecutionError = undefined;
-			invalidatePreparedExecution();
+			const generation = invalidatePreparedExecution();
 			discardPendingSandboxInput();
-			updateScreen(() => term?.reset(), null);
-			writeScreen(`\u001B[?25l\x1b[0m\x1b[?25h`);
-			if (term) term.options.cursorBlink = false;
 			debugOutput = '';
 			input = '';
 			inputCursor = 0;
-			await new Promise((r) => setTimeout(r, 100));
-			discardPendingSandboxInput();
+			segmented = undefined;
+			await new Promise<void>((resolve) => {
+				pendingLineWrites.add(resolve);
+				const done = () => {
+					pendingLineWrites.delete(resolve);
+					resolve();
+				};
+				// Serialize reset after earlier writes. A partial escape sequence
+				// must not swallow the reset or stall an awaiting foreground run.
+				updateScreen(
+					() =>
+						afterScreenWrite('\x18', (current) => {
+							if (generation !== preparedExecutionGeneration) {
+								done();
+								return;
+							}
+							current.reset();
+							current.options.cursorBlink = false;
+							afterScreenWrite('\x1b[?25l\x1b[0m\x1b[?25h', done);
+						}),
+					null
+				);
+			});
+			if (terminalDisposed) throw new Error('Terminal has been disposed');
 		},
 		async prepare(
 			language: string,
@@ -1268,7 +1299,8 @@
 		abortInitialization = () => initialization.abort();
 		import('@xterm/xterm')
 			.then(async ({ Terminal }) => {
-				if (!ref || initialization.signal.aborted) return;
+				if (initialization.signal.aborted) return;
+				if (!ref) throw new Error('Terminal mount target is unavailable');
 				term = new Terminal({
 					theme: dark ? Theme.Tango_Dark : Theme.Tango_Light,
 					cursorBlink: false,
@@ -1370,6 +1402,7 @@
 				plugin = await registerBasicPlugins(term, initialization.signal);
 				if (initialization.signal.aborted || terminalDisposed) return;
 
+				resolveReady();
 				onload?.();
 				if (webgl) {
 					// A missing GPU context must not prevent terminal input or output.
@@ -1377,8 +1410,9 @@
 				}
 			})
 			.catch((error) => {
-				if (!initialization.signal.aborted)
-					console.error('Failed to initialize terminal', error);
+				if (initialization.signal.aborted) return;
+				rejectReady(error);
+				console.error('Failed to initialize terminal', error);
 			});
 
 		return () => {

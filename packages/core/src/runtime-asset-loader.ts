@@ -1,3 +1,4 @@
+import { RuntimeAssetCache } from './session-asset-cache.js';
 import { runtimeAbortReason, waitForRuntimeAssetOperation } from './runtime-asset-operation.js';
 
 export interface ProgressSink {
@@ -6,20 +7,15 @@ export interface ProgressSink {
 
 // Providers can apply different credentials, pins or storage at the same URL.
 // Keep both caches within that provider identity and allow unused providers to be collected.
-const providerCaches = new WeakMap<
-	typeof fetch,
-	{
-		modules: Map<string, Promise<WebAssembly.Module>>;
-		buffers: Map<string, Promise<Uint8Array>>;
-	}
->();
+const providerCaches = new WeakMap<typeof fetch, RuntimeAssetCache>();
+const neverAborted = new AbortController().signal;
 
 function resolveAssetProvider(fetchImpl?: typeof fetch) {
 	const provider = fetchImpl ?? globalThis.fetch;
 	if (!provider) throw new Error('Fetch is unavailable while loading runtime assets');
 	let cache = providerCaches.get(provider);
 	if (!cache) {
-		cache = { modules: new Map(), buffers: new Map() };
+		cache = new RuntimeAssetCache();
 		providerCaches.set(provider, cache);
 	}
 	return { provider, cache };
@@ -696,105 +692,111 @@ const readBufferInternal = async (
 	}
 	throwIfRuntimeAssetAborted(signal);
 	const { provider, cache } = resolveAssetProvider(fetchImpl);
-	const bufferStore = cache.buffers;
+
 	const resolvedUrl = resolveRuntimeAssetUrl(name);
-	const cacheKey = `${resolvedUrl.href}\0${maxOutputBytes}`;
+	const cacheKey = 'bytes:' + resolvedUrl.href + '\0' + maxOutputBytes;
+	// Explicit signals promise exclusive, transferable bytes and direct provider cancellation.
+	const exclusive = !!signal;
 	let ownedBytes: Uint8Array<ArrayBuffer> | undefined;
-	let pending = signal ? undefined : bufferStore.get(cacheKey);
-	if (!pending) {
-		pending = (async () => {
-			const requestInit: RequestInit = {
-				credentials: 'omit',
-				redirect: 'error',
-				referrerPolicy: 'no-referrer'
-			};
-			if (signal) requestInit.signal = signal;
-			let response: Response;
+	const load = async (signal: AbortSignal | undefined, progress?: ProgressSink) => {
+		const requestInit: RequestInit = {
+			credentials: 'omit',
+			redirect: 'error',
+			referrerPolicy: 'no-referrer'
+		};
+		if (signal) requestInit.signal = signal;
+		let response: Response;
+		try {
+			const pendingResponse = Promise.resolve(provider(resolvedUrl, requestInit));
+			response = await waitForRuntimeAssetOperation(
+				pendingResponse,
+				signal,
+				(lateResponse, reason) => {
+					cancelResponseBody(lateResponse, reason);
+				}
+			);
+		} catch (error) {
+			if (signal?.aborted) throw runtimeAbortReason(signal);
+			throw error;
+		}
+		if (signal?.aborted) {
+			const reason = runtimeAbortReason(signal);
+			cancelResponseBody(response, reason);
+			throw reason;
+		}
+		if (response.url) {
+			let finalUrl: URL;
 			try {
-				const pendingResponse = Promise.resolve(provider(resolvedUrl, requestInit));
-				response = await waitForRuntimeAssetOperation(
-					pendingResponse,
-					signal,
-					(lateResponse, reason) => {
-						cancelResponseBody(lateResponse, reason);
-					}
-				);
-			} catch (error) {
-				if (signal?.aborted) throw runtimeAbortReason(signal);
-				throw error;
-			}
-			if (signal?.aborted) {
-				const reason = runtimeAbortReason(signal);
-				cancelResponseBody(response, reason);
-				throw reason;
-			}
-			if (response.url) {
-				let finalUrl: URL;
-				try {
-					finalUrl = new URL(response.url);
-				} catch {
-					cancelResponseBody(response);
-					throw new Error('Runtime asset returned an invalid final URL');
-				}
-				if (finalUrl.href !== resolvedUrl.href) {
-					cancelResponseBody(response);
-					throw new Error('Runtime asset returned an unexpected final URL');
-				}
-			}
-			if (!response.ok) {
+				finalUrl = new URL(response.url);
+			} catch {
 				cancelResponseBody(response);
-				throw new Error(`Failed to load runtime asset ${resolvedUrl}: ${response.status}`);
+				throw new Error('Runtime asset returned an invalid final URL');
 			}
-			// A pinned size can reserve decoded storage once the stream starts delivering bytes.
-			const reserveBytes =
-				signal && receipt?.bytes === maxOutputBytes && maxOutputBytes <= MAX_ASSET_RESERVATION_BYTES
-					? maxOutputBytes
-					: 0;
-			if (resolvedUrl.pathname.endsWith('.gz')) {
-				const bytes = await readGzipResponse(
-					response,
-					resolvedUrl,
-					maxOutputBytes,
-					progress,
-					signal,
-					reserveBytes
-				);
-				const { buffer } = bytes;
-				if (signal && buffer instanceof ArrayBuffer && bytes.byteLength === buffer.byteLength) {
-					ownedBytes = new Uint8Array(buffer);
-				}
-				return bytes;
+			if (finalUrl.href !== resolvedUrl.href) {
+				cancelResponseBody(response);
+				throw new Error('Runtime asset returned an unexpected final URL');
 			}
-			const zipped = resolvedUrl.pathname.endsWith('.zip');
-			const { bytes, ownsExactBuffer } = await readResponseBytes(
+		}
+		if (!response.ok) {
+			cancelResponseBody(response);
+			throw new Error(`Failed to load runtime asset ${resolvedUrl}: ${response.status}`);
+		}
+		// A pinned size can reserve decoded storage once the stream starts delivering bytes.
+		const reserveBytes =
+			signal &&
+			receipt?.bytes === maxOutputBytes &&
+			maxOutputBytes <= MAX_ASSET_RESERVATION_BYTES
+				? maxOutputBytes
+				: 0;
+		if (resolvedUrl.pathname.endsWith('.gz')) {
+			const bytes = await readGzipResponse(
 				response,
 				resolvedUrl,
 				maxOutputBytes,
 				progress,
 				signal,
-				zipped ? 0 : reserveBytes
+				reserveBytes
 			);
-			if (zipped) {
-				return await unzipFirstFile(bytes, resolvedUrl, maxOutputBytes, signal);
+			const { buffer } = bytes;
+			if (signal && buffer instanceof ArrayBuffer && bytes.byteLength === buffer.byteLength) {
+				ownedBytes = new Uint8Array(buffer);
 			}
-			// Cancellable raw reads have no other consumers. Only hand off a whole
-			// stream accumulator so neither provider storage nor spare capacity escapes.
-			if (signal && ownsExactBuffer) ownedBytes = bytes;
 			return bytes;
-		})();
-		if (!signal) {
-			pending = pending.catch((error) => {
-				if (bufferStore.get(cacheKey) === pending) bufferStore.delete(cacheKey);
-				throw error;
-			});
-			bufferStore.set(cacheKey, pending);
 		}
-	}
-
-	const data = await pending;
+		const zipped = resolvedUrl.pathname.endsWith('.zip');
+		const { bytes, ownsExactBuffer } = await readResponseBytes(
+			response,
+			resolvedUrl,
+			maxOutputBytes,
+			progress,
+			signal,
+			zipped ? 0 : reserveBytes
+		);
+		if (zipped) {
+			return await unzipFirstFile(bytes, resolvedUrl, maxOutputBytes, signal);
+		}
+		// Cancellable raw reads have no other consumers. Only hand off a whole
+		// stream accumulator so neither provider storage nor spare capacity escapes.
+		if (exclusive && ownsExactBuffer) ownedBytes = bytes;
+		return bytes;
+	};
+	const data = exclusive
+		? await load(signal, progress)
+		: (cache.get<Uint8Array>(cacheKey) ??
+			(await cache.share<Uint8Array, number>(
+				cacheKey,
+				signal ?? neverAborted,
+				async (shared, report) => {
+					const result = await load(undefined, { set: (value) => report(value) });
+					throwIfRuntimeAssetAborted(shared);
+					cache.set(cacheKey, result, result.byteLength);
+					return result;
+				},
+				(value) => progress?.set?.(value)
+			)));
 	throwIfRuntimeAssetAborted(signal);
 	progress?.set?.(1);
-	return { data, ownedBytes };
+	return { data, ownedBytes: exclusive ? ownedBytes : undefined, cacheKey };
 };
 
 /** Binary caches are scoped to the fetch function identity. For uncached reads the caller can hint
@@ -830,19 +832,17 @@ export async function compile(
 	// application/wasm mimetype.
 	throwIfRuntimeAssetAborted(signal);
 	const { provider, cache } = resolveAssetProvider(fetchImpl);
-	const store = cache.modules;
 	const resolvedUrl = resolveRuntimeAssetUrl(filename);
-	const cacheKey = `${resolvedUrl.href}\0${maxOutputBytes}`;
-	const cached = signal ? undefined : store.get(cacheKey);
+	const cacheKey = 'module:' + resolvedUrl.href + '\0' + maxOutputBytes;
+	const cached = signal ? undefined : cache.get<WebAssembly.Module>(cacheKey);
 	if (cached) {
-		const module = await cached;
 		progress?.set?.(1);
-		return module;
+		return cached;
 	}
-	let pending = (async () => {
-		const { data: bytes } = await readBufferInternal(
+	const build = async (signal: AbortSignal | undefined, report: (value: number) => void) => {
+		const { data: bytes, cacheKey: bytesKey } = await readBufferInternal(
 			resolvedUrl.href,
-			progress,
+			{ set: (value) => report(value) },
 			maxOutputBytes,
 			signal,
 			provider
@@ -854,22 +854,26 @@ export async function compile(
 		}
 		// Narrow the backing store without copying the byte range.
 		const compileBytes = new Uint8Array(buffer, bytes.byteOffset, bytes.byteLength);
-		const module = await waitForRuntimeAssetOperation(
-			WebAssembly.compile(compileBytes),
-			signal
-		);
+		let module: WebAssembly.Module;
+		try {
+			module = await waitForRuntimeAssetOperation(WebAssembly.compile(compileBytes), signal);
+		} catch (error) {
+			if (!signal && (error as { name?: string })?.name === 'CompileError')
+				cache.deleteIfSame(bytesKey, bytes);
+			throw error;
+		}
 		throwIfRuntimeAssetAborted(signal);
 		moduleFingerprints.set(module, fingerprintCompiledBytes(compileBytes));
+		if (!signal) cache.set(cacheKey, module, bytes.byteLength);
 		return module;
-	})();
-	if (!signal) {
-		pending = pending.catch((error) => {
-			if (store.get(cacheKey) === pending) store.delete(cacheKey);
-			throw error;
-		});
-		store.set(cacheKey, pending);
-	}
-	return pending;
+	};
+	if (signal) return build(signal, (value) => progress?.set?.(value));
+	return cache.share<WebAssembly.Module, number>(
+		cacheKey,
+		neverAborted,
+		(_signal, report) => build(undefined, report),
+		(value) => progress?.set?.(value)
+	);
 }
 
 export function getInstance(module: WebAssembly.Module, imports: WebAssembly.Imports) {

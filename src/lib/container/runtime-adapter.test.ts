@@ -106,6 +106,17 @@ describe('container execution file representations', () => {
 		}
 	);
 
+	it('reads the published source and never rebuilds a deleted file from a partial execution request', () => {
+		const { adapter, container } = fixture();
+		const options = { activePath: 'main.py' };
+		adapter.syncWorkspace('PYTHON3', [f('main.py', 'print(42)'), f('sibling.txt', 'keep')]);
+		expect(adapter.inputs('PYTHON3', null, options).code).toBe('print(42)');
+		container.fs.unlink('/workspace/PYTHON3/main.py');
+		expect(() => adapter.inputs('PYTHON3', null, options)).toThrow();
+		expect(adapter.readWorkspace('PYTHON3')).toEqual([
+			{ path: 'sibling.txt', content: new TextEncoder().encode('keep') }
+		]);
+	});
 	it('passes uploaded WASM bytes and text-form WASM sources to the runtime', () => {
 		const { adapter } = fixture();
 		const path = 'modules/answer.wasm';
@@ -773,5 +784,90 @@ describe('container runtime prewarm', () => {
 		expect(f.sandbox.terminate).toHaveBeenCalledOnce();
 		await expect(f.adapter.prewarm('PYTHON', new AbortController().signal)).resolves.toBe(true);
 		expect(f.sandbox.load).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('container owner lifetime and source snapshots', () => {
+	it('reloads after clear and retires only the binding whose load failed', async () => {
+		const { adapter, binding, sandbox, run } = executionFixture();
+		const signal = new AbortController().signal;
+		binding.load.mockRejectedValueOnce(new Error('initial import failed'));
+		await expect(run()).rejects.toThrow('initial import failed');
+		expect(binding.dispose).toHaveBeenCalledOnce();
+		await expect(adapter.prewarm('PYTHON', signal)).resolves.toBe(true);
+		await adapter.clear('PYTHON');
+		await expect(adapter.prewarm('PYTHON', signal)).resolves.toBe(true);
+		expect(sandbox.load).toHaveBeenCalledTimes(2);
+		expect(binding.load).toHaveBeenCalledTimes(2);
+	});
+
+	it('pins active sessions, evicts the least recent idle session and shares only the owner asset cache', async () => {
+		const dispose: ReturnType<typeof vi.fn>[] = [];
+		const caches = new Set<unknown>();
+		const pending = runtimeGate<boolean>();
+		const sandbox = { load: vi.fn(), run: vi.fn(() => pending.promise) };
+		const adapter = new WebsiteRuntimeAdapter({
+			runtimeAssets: '/',
+			emit: vi.fn(),
+			maxSessions: 2,
+			createBinding: (_, options) => {
+				caches.add(options?.runtimeAssetCache);
+				const close = vi.fn();
+				dispose.push(close);
+				return {
+					load: async () => ({ ...sandbox }),
+					dispose: close
+				} as unknown as PlaygroundBinding;
+			}
+		});
+		const container = createContainer({
+			adapters: [adapter.adapter],
+			commands: adapter.commands
+		});
+		owned.push(container);
+		adapter.attach(container);
+		const signal = new AbortController().signal;
+		const run = adapter.execute('run', 'PYTHON', 'source', true, [], {}, signal);
+		await vi.waitFor(() => expect(sandbox.run).toHaveBeenCalledOnce());
+		await adapter.prewarm('CPP', signal);
+		await adapter.prewarm('RUST', signal);
+		expect(dispose[0]).not.toHaveBeenCalled();
+		expect(dispose[1]).toHaveBeenCalledOnce();
+		expect(caches.size).toBe(1);
+		expect(caches.has(undefined)).toBe(false);
+		pending.resolve(true);
+		await run;
+		await adapter.dispose();
+		for (const close of dispose) expect(close).toHaveBeenCalledOnce();
+	});
+
+	it('decodes only changed source versions and keeps per-execution options and bytes independent', () => {
+		const { adapter, container } = fixture();
+		adapter.syncWorkspace('PYTHON', [
+			f('main.py', 'print(1)'),
+			f('sibling.txt', 'abc'),
+			{ path: 'bytes.bin', content: Uint8Array.of(1) }
+		]);
+		const read = vi.spyOn(container.fs, 'readFile');
+		const first = adapter.inputs('PYTHON', '', {});
+		expect(read).toHaveBeenCalledTimes(3);
+		const files = first.options.workspaceFiles!;
+		const original: unknown = files.find((file) => file.path === 'bytes.bin')!.content;
+		if (original instanceof Uint8Array) original[0] = 8;
+		read.mockClear();
+		const second = adapter.inputs('PYTHON', '', { env: { MODE: 'test' } });
+		expect(read).not.toHaveBeenCalled();
+		expect(second.options.env).toEqual({ MODE: 'test' });
+		expect(second.options.workspaceFiles).toContainEqual({
+			path: 'bytes.bin',
+			content: Uint8Array.of(1)
+		});
+		container.fs.writeFile('/workspace/PYTHON/sibling.txt', new TextEncoder().encode('xyz'));
+		const changed = adapter.inputs('PYTHON', '', {});
+		expect(changed.options.workspaceFiles).toContainEqual(f('sibling.txt', 'xyz'));
+		expect(read).toHaveBeenCalledOnce();
+		container.fs.unlink('/workspace/PYTHON/sibling.txt');
+		expect(adapter.inputs('PYTHON', '', {}).options.workspaceFiles).toHaveLength(2);
+		expect(read).toHaveBeenCalledOnce();
 	});
 });

@@ -689,6 +689,18 @@ describe('persistent runtime asset cache', () => {
 		).resolves.toEqual(bytes);
 	});
 
+	it('accounts for generated PCHs interleaved with pinned downloads', async () => {
+		configureRuntimeAssetCache({ maxEntries: 2, maxBytes: 2, maxEntryBytes: 1 });
+		const a = payload('a'),
+			b = payload('b');
+		expect(await writePersistentRuntimeAsset({ identity: identity(a), bytes: a })).toBe(true);
+		expect(await createRuntimeGeneratedAssetCacheBackend().write('header', payload('h'))).toBe(
+			true
+		);
+		expect(await writePersistentRuntimeAsset({ identity: identity(b), bytes: b })).toBe(true);
+		expect(await getRuntimeAssetCacheStats()).toMatchObject({ entries: 2, bytes: 2 });
+	});
+
 	it('enforces byte, entry-size and entry-count budgets using LRU eviction', async () => {
 		configureRuntimeAssetCache({ maxBytes: 8, maxEntryBytes: 5, maxEntries: 2 });
 		let now = 100;

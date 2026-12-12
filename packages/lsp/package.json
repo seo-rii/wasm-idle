@@ -145,6 +145,11 @@
 			"import": "./dist/ocaml/index.js",
 			"default": "./dist/ocaml/index.js"
 		},
+		"./haskell/workspace": {
+			"types": "./dist/haskell/workspace.d.ts",
+			"import": "./dist/haskell/workspace.js",
+			"default": "./dist/haskell/workspace.js"
+		},
 		"./haskell": {
 			"types": "./dist/haskell/index.d.ts",
 			"import": "./dist/haskell/index.js",

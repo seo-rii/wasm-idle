@@ -5,7 +5,7 @@ const runtimeState = vi.hoisted(() => ({
 	runCalls: [] as Array<{ code: string; options: Record<string, unknown> }>
 }));
 
-vi.mock('../src/runtime.js', () => ({
+vi.mock('../src/artifact-runtime.js', () => ({
 	default: class MockRuntime {
 		readonly ready = Promise.resolve();
 		readonly options: Record<string, unknown>;

@@ -1,4 +1,4 @@
-import type { MemoryFileSystem } from '@wasm-idle/container';
+import type { FileVersion, MemoryFileSystem } from '@wasm-idle/container';
 
 export interface ShellEntry {
 	path: string;
@@ -17,20 +17,32 @@ export interface ShellFilesystem {
 	put(entry: ShellEntry): void;
 	remove(entry: ShellEntry): void;
 }
+/** A snapshot entry is immutable to both sides of the three-way merge. A VFS
+ * token changes on every mutation, including writes through an open descriptor. */
+const snapshots = new WeakMap<FileVersion, ShellEntry>();
 export function containerFiles(fs: MemoryFileSystem): ShellFilesystem {
 	return {
 		readdir: (path) => fs.readdir(path),
 		entry(path) {
 			const { type } = fs.lstat(path);
 			if (type === 'symlink') return { path, type, target: fs.readlink(path) };
-			if (type === 'file') return { path, type, data: fs.readFile(path) };
+			if (type === 'file') {
+				const version = fs.captureFileVersion(path);
+				const cached = snapshots.get(version);
+				if (cached?.path === path) return cached;
+				const entry = { path, type, data: fs.readFile(path) } as const;
+				snapshots.set(version, entry);
+				return entry;
+			}
 			if (type === 'directory') return { path, type };
 			throw new Error('Unsupported shell workspace file type');
 		},
 		put(entry) {
 			if (entry.type === 'directory') fs.mkdir(entry.path, { recursive: true });
-			else if (entry.type === 'file') fs.writeFile(entry.path, entry.data!);
-			else fs.symlink(entry.target!, entry.path);
+			else if (entry.type === 'file') {
+				fs.writeFile(entry.path, entry.data!);
+				snapshots.set(fs.captureFileVersion(entry.path), entry);
+			} else fs.symlink(entry.target!, entry.path);
 		},
 		remove(entry) {
 			if (entry.type === 'directory') fs.rmdir(entry.path);
@@ -62,7 +74,10 @@ function equalEntry(a?: ShellEntry, b?: ShellEntry) {
 	if (a.type !== b.type || a.target !== b.target) return false;
 	const x = a.data,
 		y = b.data;
-	return x === y || (!!x && !!y && x.length === y.length && x.every((byte, i) => byte === y[i]));
+	if (x === y) return true;
+	if (!x || !y || x.length !== y.length) return false;
+	for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+	return true;
 }
 export function shellChanges(before: Map<string, ShellEntry>, after: Map<string, ShellEntry>) {
 	const changes: ShellChange[] = [];

@@ -70,13 +70,30 @@ class Python implements Sandbox {
 	image?: (data: { mime: string; b64: string; ts?: number }) => void;
 	worker?: Worker = <any>null;
 	buffer = createWasmIdleSharedBuffer(1024);
-	debugBuffer = createWasmIdleSharedBuffer(
-		Int32Array.BYTES_PER_ELEMENT * debugBreakpointBufferInts
-	);
-	watchBuffer = createWasmIdleSharedBuffer(1024);
-	// Fifty locals of 256 name + 200 preview code points fit even if JSON needs
-	// two six-character surrogate escapes per point. Watch/page requests share it.
-	watchResultBuffer = createWasmIdleSharedBuffer(320 * 1024);
+	private sharedDebug?: {
+		control: ReturnType<typeof createWasmIdleSharedBuffer>;
+		watch: ReturnType<typeof createWasmIdleSharedBuffer>;
+		result: ReturnType<typeof createWasmIdleSharedBuffer>;
+	};
+	private get debugStorage() {
+		return (this.sharedDebug ??= {
+			control: createWasmIdleSharedBuffer(
+				Int32Array.BYTES_PER_ELEMENT * debugBreakpointBufferInts
+			),
+			watch: createWasmIdleSharedBuffer(1024),
+			// Up to 50 JSON-escaped locals, also used for paged inspection.
+			result: createWasmIdleSharedBuffer(320 * 1024)
+		});
+	}
+	get debugBuffer() {
+		return this.debugStorage.control;
+	}
+	get watchBuffer() {
+		return this.debugStorage.watch;
+	}
+	get watchResultBuffer() {
+		return this.debugStorage.result;
+	}
 	private workerSupportsJspi = false;
 	private stdinPort?: MessagePort;
 	private debugPort?: MessagePort;
@@ -428,6 +445,7 @@ class Python implements Sandbox {
 	}
 
 	write(input: string) {
+		if (!input) return;
 		this.pendingInput.push(input);
 		this.pendingEof = false;
 		this.flushPendingInput();
@@ -772,7 +790,7 @@ class Python implements Sandbox {
 			}
 			if (debug && !this.workerSupportsJspi) requireSharedArrayBuffer('Python debugging');
 			this.assetBridge?.setExecutionPersistentCache(persistentCache);
-			this.setBreakpoints(debug ? breakpoints : []);
+			if (debug && !this.workerSupportsJspi) this.setBreakpoints(breakpoints);
 		} catch (error) {
 			return Promise.reject(this.releaseBeforeSession(activeOperation, error));
 		}
@@ -805,9 +823,8 @@ class Python implements Sandbox {
 				this.worker === worker &&
 				worker.onmessage === handler &&
 				runUid === this.uid;
-			const debugChannel = debug && this.workerSupportsJspi
-				? new MessageChannel()
-				: undefined;
+			const debugChannel =
+				debug && this.workerSupportsJspi ? new MessageChannel() : undefined;
 			this.debugPort = debugChannel?.port1;
 			activeOperation.cleanups.push(() => {
 				this.debugPort?.close();
@@ -937,10 +954,15 @@ class Python implements Sandbox {
 					prepare,
 					language: this.workerLanguage,
 					buffer: prepareStdinBuffer(this.buffer),
-					debugBuffer: this.debugBuffer,
-					watchBuffer: this.watchBuffer,
-					...(debugChannel ? { debugPort: debugChannel.port2 } : {}),
-					watchResultBuffer: this.watchResultBuffer,
+					...(debugChannel
+						? { debugPort: debugChannel.port2 }
+						: debug
+							? {
+									debugBuffer: this.debugBuffer,
+									watchBuffer: this.watchBuffer,
+									watchResultBuffer: this.watchResultBuffer
+								}
+							: {}),
 					interrupt: this.interruptBuffer,
 					context: {},
 					stdin,
@@ -971,7 +993,8 @@ class Python implements Sandbox {
 
 	debugCommand(command: DebugCommand) {
 		this.setInspectionPause();
-		const value = command === 'stepInto' ? 2 : command === 'nextLine' ? 3 : command === 'stepOut' ? 4 : 1;
+		const value =
+			command === 'stepInto' ? 2 : command === 'nextLine' ? 3 : command === 'stepOut' ? 4 : 1;
 		if (this.debugPort) {
 			this.debugPort.postMessage({ command: value });
 		} else {
@@ -984,14 +1007,14 @@ class Python implements Sandbox {
 	}
 
 	setBreakpoints(lines: number[]) {
-		const control = new Int32Array(this.debugBuffer);
 		const next = [...new Set(lines.filter((line) => Number.isInteger(line) && line > 0))]
 			.sort((left, right) => left - right)
-			.slice(0, Math.max(0, control.length - 4));
+			.slice(0, Math.max(0, debugBreakpointBufferInts - 4));
 		if (this.debugPort) {
 			this.debugPort.postMessage({ lines: next });
 			return;
 		}
+		const control = new Int32Array(this.debugBuffer);
 		for (let index = 4; index < control.length; index += 1) {
 			Atomics.store(control, index, next[index - 4] || 0);
 		}
@@ -1019,7 +1042,8 @@ class Python implements Sandbox {
 					function finish(value: string | undefined) {
 						clearTimeout(timeout);
 						signal.removeEventListener('abort', abort);
-						if (value === undefined) reject(new Error('Python debugger inspection timed out'));
+						if (value === undefined)
+							reject(new Error('Python debugger inspection timed out'));
 						else resolve(value);
 					}
 					signal.addEventListener('abort', abort, { once: true });
@@ -1123,9 +1147,11 @@ class Python implements Sandbox {
 		this.pendingEof = false;
 		this.uid += 1;
 		new Uint8Array(this.interruptBuffer)[0] = 2;
-		const control = new Int32Array(this.debugBuffer);
-		Atomics.add(control, 0, 1);
-		Atomics.notify(control, 0);
+		if (this.sharedDebug) {
+			const control = new Int32Array(this.sharedDebug.control);
+			Atomics.add(control, 0, 1);
+			Atomics.notify(control, 0);
+		}
 		this.workerSession.terminate(reason);
 		this.exit = true;
 	}
@@ -1137,10 +1163,11 @@ class Python implements Sandbox {
 		this.pendingEof = false;
 		if (this.worker) this.worker.onmessage = null;
 		resetBufferedStdin(this.buffer);
-		resetBufferedStdin(this.watchBuffer);
-		resetBufferedStdin(this.watchResultBuffer);
-		const debugBuffer = new Int32Array(this.debugBuffer);
-		debugBuffer.fill(0);
+		if (this.sharedDebug) {
+			resetBufferedStdin(this.sharedDebug.watch);
+			resetBufferedStdin(this.sharedDebug.result);
+			new Int32Array(this.sharedDebug.control).fill(0);
+		}
 		new Uint8Array(this.interruptBuffer).fill(0);
 	}
 

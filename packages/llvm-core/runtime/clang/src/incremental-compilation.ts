@@ -11,7 +11,15 @@ export interface IncrementalCompilationOptions {
 	maxDependencyBytes?: number;
 }
 
+export interface TranslationUnitStore {
+	/** Fingerprint of a pinned compiler and its runtime profile. */
+	identity: string;
+	get(key: string): Promise<{ bytes: Uint8Array; diagnostics: string } | undefined>;
+	set(key: string, bytes: Uint8Array<ArrayBuffer>, diagnostics: string): void;
+}
+
 export interface IncrementalCompilerHost<T> {
+	store?: TranslationUnitStore;
 	signal?: AbortSignal;
 	read(path: string): Uint8Array;
 	write(path: string, bytes: Uint8Array): void;
@@ -203,7 +211,7 @@ export class IncrementalCompilationCache {
 			const normalizedArgs = [...args];
 			normalizedArgs[outputIndex + 1] = '<object-output>';
 			key = await digest(encoder.encode(JSON.stringify({
-				format: 'clang-object-v1', compilerIdentity, args: normalizedArgs, input,
+				format: 'clang-object-v1', compilerIdentity: host.store?.identity ?? compilerIdentity, args: normalizedArgs, input,
 				preprocessedHash, dependencies, preprocessingDiagnostics: result.diagnostics
 			})));
 		} catch {
@@ -212,10 +220,14 @@ export class IncrementalCompilationCache {
 			return normal();
 		}
 		host.signal?.throwIfAborted();
-		const previous = this.entries.get(key);
+		const previous = host.store ? await host.store.get(key) : this.entries.get(key);
+		host.signal?.throwIfAborted();
 		if (previous) {
-			this.entries.delete(key);
-			this.entries.set(key, previous);
+			if (!host.store) {
+				const entry = this.entries.get(key)!;
+				this.entries.delete(key);
+				this.entries.set(key, entry);
+			}
 			host.write(object, Uint8Array.from(previous.bytes));
 			host.replay(previous.diagnostics);
 			this.counters.hits += 1;
@@ -229,6 +241,10 @@ export class IncrementalCompilationCache {
 			const bytes = host.read(object);
 			const cost = bytes.byteLength + 2 * result.diagnostics.length + 2 * key.length;
 			if (bytes.byteLength >= 8 && bytes[0] === 0 && bytes[1] === 97 && bytes[2] === 115 && bytes[3] === 109 && cost <= this.maxBytes) {
+				if (host.store) {
+					host.store.set(key, Uint8Array.from(bytes), result.diagnostics);
+					return result.value;
+				}
 				while (this.entries.size >= this.maxEntries || this.bytes + cost > this.maxBytes) {
 					const oldestKey = this.entries.keys().next().value;
 					if (oldestKey === undefined) break;

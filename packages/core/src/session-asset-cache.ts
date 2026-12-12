@@ -1,4 +1,7 @@
-import { runtimeAbortReason as abortReason, waitForRuntimeAssetOperation } from './runtime-asset-operation.js';
+import {
+	runtimeAbortReason as abortReason,
+	waitForRuntimeAssetOperation
+} from './runtime-asset-operation.js';
 
 type SharedAssetOperation = {
 	controller: AbortController;
@@ -49,6 +52,14 @@ export class RuntimeAssetCache {
 			this.identities.set(value, identity);
 		}
 		return identity;
+	}
+
+	/** A failed compilation may only invalidate the bytes it actually inspected. */
+	deleteIfSame(key: string, value: unknown) {
+		const entry = this.entries.get(key);
+		if (!entry || entry.value !== value) return;
+		this.entries.delete(key);
+		this.bytes -= entry.bytes;
 	}
 
 	get<T>(key: string): T | undefined {
@@ -104,14 +115,17 @@ export class RuntimeAssetCache {
 			) {
 				return Promise.resolve().then(() => {
 					if (signal.aborted) throw abortReason(signal);
-					return waitForRuntimeAssetOperation(start(signal, (progress) => {
+					return waitForRuntimeAssetOperation(
+						start(signal, (progress) => {
 							if (signal.aborted) return;
 							try {
 								onProgress?.(progress);
 							} catch {
 								// Progress is advisory even when no shared slot is available.
 							}
-						}), signal);
+						}),
+						signal
+					);
 				});
 			}
 			const pending: SharedAssetOperation = {

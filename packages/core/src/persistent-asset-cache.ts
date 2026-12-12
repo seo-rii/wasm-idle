@@ -212,7 +212,10 @@ export function createRuntimeGeneratedAssetCacheBackend(
 						})
 					);
 					try {
-						await transact(db, 'readwrite', (store) => store.put(record));
+						await transact(db, 'readwrite', (store) => {
+							store.delete(USAGE_KEY);
+							return store.put(record);
+						});
 					} catch (error) {
 						if (!existing) await cache.delete(bodyKey(policy, sha256));
 						throw error;
@@ -654,13 +657,52 @@ function validRecord(value: AssetRecord): boolean {
 	);
 }
 
+// Outside the SHA-256 key space. Keep the aggregate in the same IDB transaction
+// as each insertion, under the existing exclusive namespace lock. Older readers
+// remove this optional row, in which case the next writer rebuilds it.
+const USAGE_KEY = '!usage-v1';
+interface Usage {
+	sha256: typeof USAGE_KEY;
+	bytes: number;
+	count: number;
+	writes: number;
+}
+async function forgetRecord(db: StorageDatabase, sha256: string) {
+	await transact(db, 'readwrite', (store) => {
+		store.delete(USAGE_KEY);
+		return store.delete(sha256);
+	});
+}
+
+async function canAppend(
+	db: StorageDatabase,
+	options: ResolvedRuntimeAssetCacheOptions,
+	bytes: number
+) {
+	const usage = await transact<Usage | undefined>(db, 'readonly', (store) =>
+		store.get(USAGE_KEY)
+	);
+	if (
+		!usage ||
+		usage.sha256 !== USAGE_KEY ||
+		![usage.bytes, usage.count, usage.writes].every(
+			(value) => Number.isSafeInteger(value) && value >= 0
+		) ||
+		usage.writes >= 64 ||
+		usage.count >= options.maxEntries
+	)
+		return;
+	if (usage.bytes + bytes > (await effectiveBudget(options, usage.bytes, db.signal))) return;
+	return usage;
+}
+
 async function records(db: StorageDatabase): Promise<AssetRecord[]> {
 	const result = await transact<AssetRecord[]>(db, 'readonly', (store) => store.getAll());
 	// Drop corrupt records rather than failing every write, prune and stats call for the namespace.
 	// Orphan sweeps reclaim their bodies, and hits always re-verify the body digest.
 	for (const record of result)
-		if (!validRecord(record))
-			await transact(db, 'readwrite', (store) => store.delete(record.sha256));
+		if (record.sha256 !== USAGE_KEY && !validRecord(record))
+			await forgetRecord(db, record.sha256);
 	return result.filter(validRecord);
 }
 
@@ -671,7 +713,7 @@ async function removeRecord(
 	record: AssetRecord
 ): Promise<void> {
 	await cache.delete(bodyKey(options, record.sha256));
-	await transact(db, 'readwrite', (store) => store.delete(record.sha256));
+	await forgetRecord(db, record.sha256);
 }
 
 async function estimateStorage(signal: AbortSignal): Promise<StorageEstimate | undefined> {
@@ -764,6 +806,7 @@ async function makeRoom(
 		if (record.sha256 === keepHash) continue;
 		await removeRecord(cache, db, options, record);
 		bytes -= record.bytes;
+		all.splice(all.indexOf(record), 1);
 		count--;
 		if (fits()) return true;
 	}
@@ -810,7 +853,7 @@ export async function readPersistentRuntimeAsset(
 			const response = await cache.match(bodyKey(options, request.identity.sha256));
 			if (!response) {
 				if (!repair) return invalidBody;
-				await transact(db, 'readwrite', (store) => store.delete(record.sha256));
+				await forgetRecord(db, record.sha256);
 				return undefined;
 			}
 			let bytes: Uint8Array;
@@ -896,11 +939,40 @@ export async function writePersistentRuntimeAsset(
 	checkAbort(request.signal);
 	return (
 		(await withStorage(options, request.signal, async (cache, db) => {
-			const all = await records(db);
-			// Recover bodies orphaned by a browser crash before the metadata commit.
-			const known = new Set(all.map((record) => bodyKey(options, record.sha256)));
-			for (const key of await cache.keys()) if (!known.has(key.url)) await cache.delete(key);
-			const existing = all.find((record) => record.sha256 === request.identity.sha256);
+			let usage = await canAppend(db, options, bytes.byteLength);
+			let existing: AssetRecord | undefined;
+			if (usage) {
+				existing = await transact<AssetRecord | undefined>(db, 'readonly', (store) =>
+					store.get(request.identity.sha256)
+				);
+				if (existing && !validRecord(existing)) usage = undefined;
+			}
+			if (!usage) {
+				// Sweep on cold start, under budget pressure, and periodically, not per file.
+				const all = await records(db);
+				const known = new Set(all.map((record) => bodyKey(options, record.sha256)));
+				for (const key of await cache.keys())
+					if (!known.has(key.url)) await cache.delete(key);
+				existing = all.find((record) => record.sha256 === request.identity.sha256);
+				if (
+					!(await makeRoom(
+						cache,
+						db,
+						options,
+						all,
+						existing ? 0 : bytes.byteLength,
+						existing ? 0 : 1,
+						request.identity.sha256
+					))
+				)
+					return false;
+				usage = {
+					sha256: USAGE_KEY,
+					count: all.length,
+					bytes: all.reduce((n, record) => n + record.bytes, 0),
+					writes: 0
+				};
+			}
 			const record: AssetRecord = existing ?? {
 				sha256: request.identity.sha256,
 				bytes: bytes.byteLength,
@@ -909,18 +981,11 @@ export async function writePersistentRuntimeAsset(
 			};
 			if (record.bytes !== bytes.byteLength) return false;
 			addReference(record, request.identity, options);
-			if (
-				!(await makeRoom(
-					cache,
-					db,
-					options,
-					all,
-					existing ? 0 : bytes.byteLength,
-					existing ? 0 : 1,
-					record.sha256
-				))
-			)
-				return false;
+			if (!existing) {
+				usage.count++;
+				usage.bytes += bytes.byteLength;
+			}
+			usage.writes++;
 			checkAbort(request.signal);
 			await cache.put(
 				bodyKey(options, record.sha256),
@@ -932,7 +997,10 @@ export async function writePersistentRuntimeAsset(
 				})
 			);
 			try {
-				await transact(db, 'readwrite', (store) => store.put(record));
+				await transact(db, 'readwrite', (store) => {
+					store.put(usage);
+					return store.put(record);
+				});
 			} catch (error) {
 				// Do not leave unaccounted large bodies behind after a metadata/quota failure.
 				if (!existing) await cache.delete(bodyKey(options, record.sha256));

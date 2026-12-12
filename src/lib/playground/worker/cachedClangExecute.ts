@@ -1,3 +1,4 @@
+import { OutputLimitError } from '@wasm-idle/core';
 import { executeBrowserClangArtifact, supportsJspi } from '@wasm-idle/llvm-core/clang';
 import {
 	CLANG_STDIN_DATA,
@@ -47,6 +48,8 @@ worker.onmessage = async ({ data }) => {
 		// instance. Only the immutable compiled Module is reused across executions.
 		const result = await executeBrowserClangArtifact(data.artifact, {
 			maxWasmMemoryBytes: data.maxWasmMemoryBytes,
+			captureOutput: false,
+			maxOutputBytes: data.maxOutputBytes,
 			args: data.programArgs,
 			env: data.env,
 			files,
@@ -93,6 +96,9 @@ worker.onmessage = async ({ data }) => {
 	} catch (error) {
 		worker.postMessage({
 			type: 'error',
+			...(error instanceof OutputLimitError
+				? { code: 'output-limit' as const, limit: error.limit, actual: error.actual }
+				: {}),
 			error: error instanceof Error ? error.message : String(error)
 		});
 	} finally {

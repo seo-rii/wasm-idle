@@ -40,7 +40,13 @@ class OwnerFixture extends EventTarget {
 		this.dispatchEvent(Object.assign(new Event('error'), { error, message: error.message }));
 	}
 }
-function fixture(options: { initializationTimeoutMs?: number; cleanupDeadlineMs?: number } = {}) {
+function fixture(
+	options: {
+		initializationTimeoutMs?: number;
+		cleanupDeadlineMs?: number;
+		workerReady?: Promise<void>;
+	} = {}
+) {
 	const worker = new OwnerFixture();
 	const client = createContainerWorkerClient({
 		runtimeAssets: {} as ContainerWorkerInitialization['runtimeAssets'],
@@ -154,4 +160,22 @@ describe('container owner cancellation and late initialization', () => {
 			vi.useRealTimers();
 		}
 	});
+});
+
+it('waits for worker control without blocking the UI or starting a disposed owner', async () => {
+	let ready!: () => void;
+	const workerReady = new Promise<void>((resolve) => {
+		ready = resolve;
+	});
+	const { worker, client } = fixture({ workerReady });
+	const other = fixture({ workerReady });
+	expect(worker.messages).toEqual([]);
+	await other.client.dispose();
+	ready();
+	await workerReady;
+	expect(worker.messages).toHaveLength(1);
+	expect(other.worker.messages).toEqual([]);
+	worker.ready();
+	worker.fail(new Error('fixture complete'));
+	await client.dispose();
 });

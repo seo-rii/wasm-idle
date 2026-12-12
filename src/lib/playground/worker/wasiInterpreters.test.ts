@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { SQUIRREL_PROFILE } from '../squirrelProfile';
 import { WASI_INTERPRETERS } from '../wasiInterpreters';
 

@@ -41,6 +41,8 @@ export type ClangRuntimeLocation =
 	  };
 
 export type CreateClangCompilerOptions = ClangRuntimeLocation & {
+	/** Eagerly initialize and serialize requests on one compiler in createClangCompiler. */
+	reuseRuntime?: boolean;
 	showTiming?: boolean;
 	log?: boolean;
 	manifest?: RuntimeManifestV1;
@@ -143,6 +145,14 @@ export async function compileClang(
 	request: BrowserClangCompileRequest,
 	options: CreateClangCompilerOptions
 ): Promise<BrowserClangCompilerResult> {
+	return compileWithRuntime(request, options);
+}
+
+async function compileWithRuntime(
+	request: BrowserClangCompileRequest,
+	options: CreateClangCompilerOptions,
+	acquire?: (options: BrowserClangRuntimeOptions) => Runtime
+): Promise<BrowserClangCompilerResult> {
 	if (options.signal?.aborted) throw options.signal.reason;
 	if (!request.code || typeof request.code !== 'string') {
 		return {
@@ -193,7 +203,9 @@ export async function compileClang(
 		manifest
 	};
 
-	const runtime = new Runtime(runtimeOptions);
+	const runtime = acquire ? acquire(runtimeOptions) : new Runtime(runtimeOptions);
+	// A one-shot compiler cannot consume previous object entries.
+	if (!acquire) runtime.cacheTranslationUnits = false;
 
 	try {
 		await runtime.ready;
@@ -245,7 +257,39 @@ export async function compileClang(
 export async function createClangCompiler(
 	options: CreateClangCompilerOptions
 ): Promise<BrowserClangCompiler> {
+	if (!options.reuseRuntime) return { compile: (request) => compileClang(request, options) };
+	options.signal?.throwIfAborted();
+	const { manifest, runtimeBaseUrl, maxAssetBytes } = await resolveRuntimeLocation(options);
+	const pinned = { ...options, runtimeBaseUrl, manifest, maxAssetBytes };
+	let active: BrowserClangRuntimeOptions | undefined;
+	const runtime = new Runtime({
+		runtimeBaseUrl,
+		manifest,
+		maxAssetBytes,
+		signal: options.signal,
+		fetchImpl: options.fetchImpl,
+		stdout: (chunk) => active?.stdout?.(chunk),
+		progress: (value) => active?.progress?.(value)
+	});
+	await runtime.ready;
+	let tail = Promise.resolve();
+	const release = () => {
+		active = undefined;
+	};
 	return {
-		compile: (request) => compileClang(request, options)
+		compile(request) {
+			// Compiler files and diagnostic callbacks are mutable. Each queued call
+			// owns them until it settles, even when compilation throws.
+			const pending = tail.then(() =>
+				compileWithRuntime(request, pinned, (current) => {
+					active = current;
+					runtime.log = !!current.log;
+					runtime.showTiming = !!current.showTiming;
+					return runtime;
+				})
+			);
+			tail = pending.then(release, release);
+			return pending;
+		}
 	};
 }

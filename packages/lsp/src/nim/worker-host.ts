@@ -1,3 +1,5 @@
+import { privateNimSource, usePrivateNimMemory } from './private.js';
+import type { PrebuiltPrivateProfile } from '../private-profile.js';
 import { openLspInput, type LspInputDescriptor } from '../stdio-input.js';
 import { fetchBoundedExternalAsset } from '../external-asset.js';
 import { configureWorkerLanguageToolPersistentAssets } from '../persistent-assets.js';
@@ -18,6 +20,7 @@ export async function startNimLanguageServerWorker(data: any, scope: WorkerScope
 		configureWorkerLanguageToolPersistentAssets(data.persistentAssets);
 		const options = data.options as {
 			baseUrl: string;
+			privateProfile?: PrebuiltPrivateProfile;
 			stdin: LspInputDescriptor | { stream: ReadableStream<Uint8Array> };
 			workspaceFiles: Array<{ path: string; content: string }>;
 		};
@@ -36,22 +39,36 @@ export async function startNimLanguageServerWorker(data: any, scope: WorkerScope
 		const load = async (
 			name: 'nimlsp.mjs.gz.bin' | 'nimlsp.wasm.gz.bin' | 'stdlib.json.gz.bin'
 		) => {
+			const profile = options.privateProfile;
+			const script = name === 'nimlsp.mjs.gz.bin';
+			const mode = stream ? 'jspi' : 'sync';
+			const receipt = script
+				? profile?.[mode]
+				: name === 'nimlsp.wasm.gz.bin'
+					? profile?.wasm
+					: undefined;
+			const path = receipt ? (script ? `private/${mode}/${name}` : `private/${name}`) : name;
 			const stored = await fetchBoundedExternalAsset({
-				url: new URL(name, options.baseUrl),
+				url: new URL(path, options.baseUrl),
 				label: `Nim LSP ${name}`,
-				integrity: NIM_LSP_PROFILE.assets[name],
+				integrity: receipt ?? NIM_LSP_PROFILE.assets[name],
 				maxBytes: 8 * 1024 * 1024,
 				runtimeId: 'nim-lsp'
 			});
-			const stream = new Blob([Uint8Array.from(stored).buffer])
+			const decompressed = new Blob([Uint8Array.from(stored).buffer])
 				.stream()
 				.pipeThrough(new DecompressionStream('gzip'));
-			const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+			const bytes = new Uint8Array(await new Response(decompressed).arrayBuffer());
 			const digest = Array.from(
 				new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
 				(value) => value.toString(16).padStart(2, '0')
 			).join('');
-			const expected = NIM_LSP_PROFILE.logical[name];
+			const expected = receipt
+				? {
+						bytes: receipt.uncompressedBytes,
+						sha256: receipt.uncompressedSha256
+					}
+				: NIM_LSP_PROFILE.logical[name];
 			if (bytes.length !== expected.bytes || digest !== expected.sha256)
 				throw new Error('Nim LSP decompressed asset failed integrity verification');
 			return bytes;
@@ -82,37 +99,9 @@ export async function startNimLanguageServerWorker(data: any, scope: WorkerScope
 				data: new TextEncoder().encode(file.content)
 			});
 		let js = new TextDecoder().decode(script);
-		if (stream || 'channelUrl' in options.stdin) {
-			// Nim 2.2.4 links pthread libc, but this server's synchronous stdio
-			// profile has no pthread_create import and allocates no worker pool.
-			// The verified module's env.memory flags are at byte 759.
-			if (
-				NIM_LSP_PROFILE.assets['nimlsp.wasm.gz.bin'].sha256 !==
-					'a3ab5634f00fafc25f94b73bc5e25f0ad0d0e0aa6aefe01548231e122de6b2bb' ||
-				NIM_LSP_PROFILE.assets['nimlsp.mjs.gz.bin'].sha256 !==
-					'a3afea44fc3a1669f3a0e361a4a58194e3875f70908c9f5c831c116977ceb57a' ||
-				wasm[759] !== 3
-			)
-				throw new Error('Unsupported private-memory Nim LSP artifact profile');
-			wasm[759] = 1;
-			js = js
-				.replace('"shared": true', '"shared": false')
-				.replace(/var waitAsyncPolyfilled = [^;]+;/, 'var waitAsyncPolyfilled = true;');
-		}
-		if (stream) {
-			js = js
-				.replace(
-					'fd_read: _fd_read,',
-					'fd_read: new WebAssembly.Suspending((fd,...args)=>fd===0 ? Module.waitForStdin().then(()=>_fd_read(fd,...args)) : _fd_read(fd,...args)),'
-				)
-				.replace(
-					'var entryFunction = _main;',
-					'var entryFunction = WebAssembly.promising(_main);'
-				)
-				.replace(
-					'exitJS(ret, /* implicit = */ true);',
-					'return ret.then(code=>exitJS(code,true)).catch(handleException);'
-				);
+		if (!options.privateProfile && (stream || 'channelUrl' in options.stdin)) {
+			usePrivateNimMemory(wasm);
+			js = privateNimSource(js, Boolean(stream));
 		}
 
 		scriptUrl = URL.createObjectURL(new Blob([js], { type: 'text/javascript' }));

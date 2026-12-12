@@ -5,8 +5,16 @@ const readRequest = 'wasm-idle:read-sync-io';
 const marker = 0x57494f31;
 const utf8 = new TextEncoder();
 const decoder = new TextDecoder();
-type Reply = { status: number; value?: string };
-type Channel = { queued: string[]; eof: boolean; reader?: (reply: Reply) => void };
+// A frame owns its buffer. Only the service worker that requested binary replies
+// receives ownership; an older controller can finish its pending reads as JSON.
+type Frame = { buffer: ArrayBuffer; legacy: () => string };
+type Reply = { status: number; value?: string | Frame };
+type Channel = {
+	queued: (string | Frame | undefined)[];
+	head: number;
+	eof: boolean;
+	reader?: (reply: Reply) => void;
+};
 // The host SDK and language packages may bundle separate copies of this module in the
 // same window or owner worker. A transferred MessagePort must have exactly one reader.
 const stateKey = Symbol.for('wasm-idle.sync-worker-channel.v1');
@@ -56,7 +64,10 @@ export const syncChannelStatus = {
 };
 
 function receiveRead(event: MessageEvent) {
-	if (event.data?.type !== readRequest || event.source !== getServiceWorkerContainer()?.controller)
+	if (
+		event.data?.type !== readRequest ||
+		event.source !== getServiceWorkerContainer()?.controller
+	)
 		return;
 	const port = event.ports[0];
 	if (!port) return;
@@ -69,15 +80,30 @@ function receiveRead(event: MessageEvent) {
 	answerRead(event.data, port);
 }
 
-function answerRead(data: { url: string; poll: boolean }, port: MessagePort) {
+function answerRead(data: { url: string; poll: boolean; binary?: boolean }, port: MessagePort) {
 	const channel = channels.get(data.url);
 	const send = (reply: Reply) => {
-		port.postMessage(reply);
+		if (typeof reply.value === 'object') {
+			const { buffer, legacy } = reply.value;
+			if (data.binary) port.postMessage({ status: reply.status, value: buffer }, [buffer]);
+			else port.postMessage({ status: reply.status, value: legacy() });
+		} else port.postMessage(reply);
 		port.close();
 	};
 	if (!channel) return send({ status: 410 });
-	const value = channel.queued.shift();
-	if (value !== undefined) return send({ status: 200, value });
+	const head = channel.head ?? 0;
+	if (head < channel.queued.length) {
+		const value = channel.queued[head];
+		channel.queued[head] = undefined;
+		channel.head = head + 1;
+		if (channel.head === channel.queued.length) {
+			channel.queued.length = channel.head = 0;
+		} else if (channel.head >= 1024 && channel.head * 2 >= channel.queued.length) {
+			channel.queued = channel.queued.slice(channel.head);
+			channel.head = 0;
+		}
+		return send({ status: 200, value });
+	}
 	if (channel.eof) return send({ status: 410 });
 	if (data.poll) return send({ status: 204 });
 	if (channel.reader) return send({ status: 409 });
@@ -155,7 +181,7 @@ export function createSyncChannel() {
 	if (!state.endpoint) return;
 	const url = new URL(state.endpoint);
 	url.searchParams.set('channel', crypto.randomUUID());
-	channels.set(url.href, { queued: [], eof: false });
+	channels.set(url.href, { queued: [], head: 0, eof: false });
 	return url.href;
 }
 
@@ -201,6 +227,15 @@ export function closeSyncChannel(address: string | ArrayBufferLike) {
 }
 
 export function writeSyncChannel(address: string | ArrayBufferLike, value: string | null) {
+	queueChannelValue(address, value);
+}
+
+/** Transfer a private binary frame to the next read. Caller relinquishes buffer ownership. */
+export function writeSyncChannelFrame(address: string, buffer: ArrayBuffer, legacy: () => string) {
+	queueChannelValue(address, { buffer, legacy });
+}
+
+function queueChannelValue(address: string | ArrayBufferLike, value: string | Frame | null) {
 	const url = typeof address === 'string' ? address : syncChannelUrl(address);
 	const channel = url && channels.get(url);
 	if (!channel || channel.eof) return;

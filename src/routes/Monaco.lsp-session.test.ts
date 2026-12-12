@@ -75,6 +75,7 @@ function provider(
 		$derived: (value: unknown) => value,
 		lspConnectionKey: 'session-key',
 		lspEnabled: true,
+		project: undefined,
 		activeLspLanguage: 'nim',
 		disableAllLspStatuses: vi.fn(),
 		lspRoutes: [{ languages: ['nim'], isEnabled: () => true, setStatus: vi.fn(), load }],

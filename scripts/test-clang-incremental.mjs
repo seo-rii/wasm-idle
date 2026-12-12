@@ -174,6 +174,29 @@ test('hits reuse defensive objects and replay diagnostics; raw dependencies and 
 	assert.equal(f.files.get('__wasm_idle_build/incremental/current.ii').length, 0);
 });
 
+test('reuses a host-owned object after a compiler restart and invalidates dependency and profile changes', async () => {
+	const entries = new Map();
+	const first = fixture();
+	const second = fixture();
+	const store = {
+		identity: 'bundled-compiler-1',
+		get: async (key) => structuredClone(entries.get(key)),
+		set: (key, bytes, diagnostics) =>
+			entries.set(key, structuredClone({ bytes, diagnostics }, { transfer: [bytes.buffer] }))
+	};
+	first.host.store = second.host.store = store;
+	await run(new IncrementalCompilationCache(), first);
+	await run(new IncrementalCompilationCache(), second, argsFor(), 'new-worker');
+	assert.deepEqual(second.calls, ['preprocess']);
+	assert.deepEqual(second.output, first.output);
+	assert.deepEqual(second.files.get('main.o'), first.files.get('main.o'));
+	second.files.set('header.hpp', bytes('int y; // edited'));
+	await run(new IncrementalCompilationCache(), second);
+	store.identity = 'bundled-compiler-2';
+	await run(new IncrementalCompilationCache(), second);
+	assert.equal(entries.size, 3);
+});
+
 test('invalid dependencies, preprocessing errors, time macros and budgets bypass safely', async () => {
 	for (const setup of [
 		(f) => f.setMalformed(true),

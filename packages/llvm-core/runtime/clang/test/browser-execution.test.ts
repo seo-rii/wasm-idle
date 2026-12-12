@@ -98,6 +98,24 @@ afterEach(() => {
 });
 
 describe('browser execution', () => {
+	it('streams without retaining strings and charges both streams before decoding', async () => {
+		const { createBrowserWasiHost } = await import('../src/browser-execution.js');
+		const output: string[] = [];
+		const host = createBrowserWasiHost({
+			captureOutput: false,
+			maxOutputBytes: 4,
+			stdout: (text) => output.push(text)
+		});
+		const bytes = new TextEncoder().encode('한');
+		host.stdout.fd_write(bytes.subarray(0, 1));
+		host.stdout.fd_write(bytes.subarray(1));
+		expect(output.join('')).toBe('한');
+		expect(host.stdout.getText()).toBe('');
+		expect(() => host.stderr.fd_write(bytes)).toThrow(
+			expect.objectContaining({ code: 'output-limit', limit: 4, actual: 6 })
+		);
+	});
+
 	it('preserves an initial U+FEFF across output chunks', async () => {
 		const { createBrowserWasiHost } = await import('../src/browser-execution.js');
 		const host = createBrowserWasiHost();

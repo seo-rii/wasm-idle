@@ -26,6 +26,32 @@ const SLOT_METADATA_BYTES = SLOT_COUNT * SLOT_WORDS * Int32Array.BYTES_PER_ELEME
 const SLOT_NAMES_OFFSET = HEADER_BYTES + SLOT_METADATA_BYTES;
 const DATA_OFFSET = Math.ceil((SLOT_NAMES_OFFSET + SLOT_COUNT * SLOT_NAME_BYTES) / Int32Array.BYTES_PER_ELEMENT) *
     Int32Array.BYTES_PER_ELEMENT;
+export function createPrivateCompilerBuffer(maxBytes) {
+    const initial = Math.min(maxBytes, 64 * 1024);
+    if (initial === maxBytes || !('resize' in ArrayBuffer.prototype))
+        return new ArrayBuffer(maxBytes);
+    const Buffer = ArrayBuffer;
+    const buffer = new Buffer(initial, { maxByteLength: maxBytes });
+    return buffer.resizable ? buffer : new ArrayBuffer(maxBytes);
+}
+export function compilerBufferLimit(buffer) {
+    const privateBuffer = buffer;
+    return privateBuffer.resizable
+        ? (privateBuffer.maxByteLength ?? buffer.byteLength)
+        : buffer.byteLength;
+}
+export function ensureCompilerBuffer(buffer, required) {
+    if (required <= buffer.byteLength)
+        return true;
+    const limit = compilerBufferLimit(buffer);
+    if (required > limit)
+        return false;
+    const privateBuffer = buffer;
+    if (!privateBuffer.resizable || !privateBuffer.resize)
+        return false;
+    privateBuffer.resize(Math.min(limit, Math.max(required, buffer.byteLength * 2)));
+    return true;
+}
 function acquireLock(state, index) {
     while (Atomics.compareExchange(state, index, 0, 1) !== 0) {
         Atomics.wait(state, index, 1, 100);
@@ -40,7 +66,8 @@ export class SharedWorkspaceStore {
     header;
     encoder = new TextEncoder();
     constructor(buffer) {
-        if (buffer.byteLength <= DATA_OFFSET + MIN_FILE_CAPACITY) {
+        if (compilerBufferLimit(buffer) <= DATA_OFFSET + MIN_FILE_CAPACITY ||
+            !ensureCompilerBuffer(buffer, DATA_OFFSET)) {
             throw new Error(`shared rustc workspace is too small: ${buffer.byteLength} bytes; expected more than ${DATA_OFFSET + MIN_FILE_CAPACITY}`);
         }
         this.buffer = buffer;
@@ -275,7 +302,7 @@ export class SharedWorkspaceStore {
     }
     allocateData(length) {
         const offset = Atomics.load(this.header, NEXT_DATA_OFFSET_INDEX);
-        if (offset + length > this.buffer.byteLength) {
+        if (!ensureCompilerBuffer(this.buffer, offset + length)) {
             Atomics.store(this.header, OVERFLOW_INDEX, 1);
             return null;
         }

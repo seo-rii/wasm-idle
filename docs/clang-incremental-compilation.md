@@ -2,16 +2,14 @@
 
 ## Status and scope
 
-This is a **partial, explicit opt-in experiment**, not a default playground speedup.
-`ExperimentalIncrementalClangRuntime` subclasses the existing runtime; the default
-`BrowserClangRuntime`, compiler factory and worker selection are unchanged. The real
-Clang/LLD, verified assets, language semantics, existing bits PCH and debug paths remain
-in place. No replacement parser, compiler subset or synthetic browser result is used.
+`BrowserClangRuntime` and the bundled playground cache eligible C++ units in multi-file
+builds. `ExperimentalIncrementalClangRuntime` also enables the preprocessing probe for
+single-file builds and C. It shares the artifact pipeline, memory limit handling and
+guest filesystem isolation of `BrowserClangRuntime`.
 
-The implemented portion is per-translation-unit object reuse. General editable
-preamble generation, automatic worker activation, persistent object storage and
-parallel compilation are **not implemented**. A cache hit still runs real Clang
-preprocessing; whether this saves wall-clock time requires the pinned browser build.
+A cache hit still runs real Clang preprocessing. Wall-clock savings depend on the
+workload. The cache does not persist objects across sessions, generate editable
+preambles or run parallel compilations.
 
 ## Opt-in API
 
@@ -32,9 +30,8 @@ runtime.clearIncrementalCompilationCache();
 
 Do not run simultaneous compilations on one instance or mutate its MemFS while a
 compilation is in progress. Other independent runtime instances have independent
-caches. A future integration with proposal 6 must compose the bytes-only artifact
-runtime deliberately; independently subclassing the old runtime does not combine
-both optimizations automatically.
+caches. The bundled playground's compiler workers instead share a bounded object
+cache through their owning sandbox.
 
 ## Correctness and invalidation
 

@@ -77,7 +77,16 @@ describe('bundled wasm-rust compiler', () => {
 		expect(graph).toEqual(WASM_RUST_EXECUTABLE_GRAPH_PROFILE);
 		expect(graphLock.authorities['published-static']).toEqual(graph);
 		expect(sha256(canonicalRustExecutableGraphProfile(graph))).toBe(graph.fingerprint);
-		expect(Object.keys(graph.modules)).toHaveLength(48);
+		expect(Object.keys(graph.modules)).toHaveLength(49);
+		expect(graph.modules['vendor/wasi-host.js']?.delivery).toEqual({
+			storagePath: 'vendor/wasi-host.js.bin',
+			encoding: 'identity'
+		});
+		expect(graph.modules['browser-execution.js']?.imports).toContainEqual({
+			kind: 'static',
+			specifier: './vendor/wasi-host.js',
+			target: 'vendor/wasi-host.js'
+		});
 		expect(graph.modules['runtime-asset-cache.js']).toBeDefined();
 		expect(graph.modules['runtime-asset-cache-service.js']).toBeDefined();
 		expect(graph.modules['runtime-delivery-budget.js']).toBeDefined();

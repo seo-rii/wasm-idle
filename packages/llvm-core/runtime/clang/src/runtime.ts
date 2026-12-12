@@ -230,6 +230,8 @@ class Clang {
 	private pchFingerprint?: Promise<
 		{ compiler: string; sysroot: string[]; runtimeHeaders: string } | undefined
 	>;
+	// Guests start from source files, without compiler outputs or previous guest mutations.
+	protected guestFiles?: ReadonlyArray<{ path: string; content: string }>;
 	// Original file contents underneath the current artifact workspace snapshot.
 	protected readonly mountedWorkspace = new Map<string, Uint8Array | undefined>();
 	private workspaceOverridesSystemHeaders = false;
@@ -536,13 +538,13 @@ class Clang {
 		return await pending;
 	}
 
-	addWorkspaceDirectories(path: string, addedDirectories = new Set<string>()) {
+	addWorkspaceDirectories(path: string, addedDirectories = new Set<string>(), target = this.memfs) {
 		const parts = normalizeWorkspacePath(path).split('/').slice(0, -1);
 		let directory = '';
 		for (const part of parts) {
 			directory = directory ? `${directory}/${part}` : part;
 			if (!addedDirectories.has(directory)) {
-				this.memfs.addDirectory(directory);
+				target.addDirectory(directory);
 				addedDirectories.add(directory);
 			}
 		}
@@ -839,6 +841,9 @@ class Clang {
 							'}'
 						]
 					: ['#include <stdio.h>', ...debugDeclarations];
+			// A directive belongs on its own logical line. Leave continued macros alone.
+			let nextLine = 1;
+			let needsLocation = true;
 			for (let index = 0; index < lines.length; index += 1) {
 				const line = lines[index];
 				const indent = line.match(/^\s*/)?.[0] || '';
@@ -1329,7 +1334,13 @@ class Clang {
 					}
 				}
 				instrumented.push(...leadingInstrumentation);
+				if ((needsLocation || leadingInstrumentation.length) && !/\\\r?$/.test(lines[index - 1] ?? '')) {
+					instrumented.push('#line ' + nextLine);
+				}
+				const directive = normalized.match(/^#\s*(?:line\s+)?(\d+)\b/);
+				nextLine = directive ? Number(directive[1]) : nextLine + 1;
 				instrumented.push(rewrittenLine);
+				const endOfSourceLine = instrumented.length;
 				instrumented.push(...trailingInstrumentation);
 				const startsInlineFunctionBody =
 					functionDepth === 0 &&
@@ -1506,6 +1517,7 @@ class Clang {
 				} else if (normalized && normalized !== '{') {
 					pendingFunctionHeader = undefined;
 				}
+				needsLocation = instrumented.length > endOfSourceLine;
 				if (functionDepth > 0 && braceDepth < functionDepth) {
 					functionDepth = 0;
 					currentFunctionId = 0;
@@ -1870,11 +1882,24 @@ class Clang {
 		extraImports?: WebAssembly.Imports,
 		instanceRef?: { current: WebAssembly.Instance | null }
 	) {
-		this.memfs.out = out;
+		// Only a linked guest gets the source snapshot. Compiler and linker processes
+		// still exchange their intermediate files through the toolchain filesystem.
+		const files = module === this.wasm ? this.guestFiles : undefined;
+		const fs = files ? this.memfs.createGuest() : this.memfs;
+		if (files) {
+			await fs.ready;
+			const directories = new Set<string>();
+			for (const { path, content } of files) {
+				this.addWorkspaceDirectories(path, directories, fs);
+				fs.addFile(path, sourceEncoder.encode(content));
+			}
+		}
+		fs.out = out;
 		this.hostLog(`${args.join(' ')}\n`);
 		this.trace(`run ${args.join(' ')}`);
 		const start = +new Date();
-		const app = new App(module, this.memfs, args[0], ...args.slice(1), {
+		const app = new App(module, fs, args[0], ...args.slice(1), {
+			signal: this.signal,
 			extraImports,
 			suspendDebug: module === this.wasm && !!this.debugCommands,
 			stdinAsync: module === this.wasm ? this.stdinAsync : undefined,
@@ -1990,6 +2015,7 @@ class Clang {
 		this.debugInterruptBuffer = interruptBuffer;
 		this.debugWatchBuffer = watchBuffer;
 		this.debugWatchResultBuffer = watchResultBuffer;
+		this.guestFiles = workspaceSnapshot;
 		this.lastArtifactPath = wasm;
 		const buildKey = JSON.stringify({
 			code,
@@ -2180,19 +2206,11 @@ class Clang {
 			args = [],
 			compileArgs = args,
 			programArgs = [],
-			debugMode: requestedDebugMode,
-			debug,
 			breakpoints = [],
 			pauseOnEntry = false,
-			cppVersion,
-			cVersion,
-			debugBuffer,
-			interruptBuffer,
-			watchBuffer,
-			watchResultBuffer,
-			precompiledHeader
+			...buildOptions
 		} = options;
-		const debugMode = resolveDebugMode({ debugMode: requestedDebugMode, debug });
+		const debugMode = resolveDebugMode(options);
 		if (debugMode === 'lldb') {
 			throw new Error(
 				'compileLinkRun() cannot execute LLDB artifacts in the browser WebAssembly engine. ' +
@@ -2207,6 +2225,7 @@ class Clang {
 		const { wasm } = resolveBuildArtifactNames(language, requestedInput);
 		return await this.run(
 			await this.compileLink(code, {
+				...buildOptions,
 				language,
 				fileName,
 				activePath,
@@ -2214,16 +2233,7 @@ class Clang {
 				compileArgs,
 				debugMode,
 				breakpoints,
-				pauseOnEntry,
-				cppVersion,
-				cVersion,
-				debugCommands: options.debugCommands,
-				debugBuffer,
-				interruptBuffer,
-				watchBuffer,
-				watchResultBuffer,
-				...(precompiledHeader ? { precompiledHeader } : {}),
-				persistentCache: options.persistentCache
+				pauseOnEntry
 			}),
 			true,
 			wasm,

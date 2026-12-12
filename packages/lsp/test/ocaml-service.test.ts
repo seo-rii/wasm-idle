@@ -327,3 +327,35 @@ describe('createOcamlWorkerService', () => {
 		expect(context.reportProgress).toHaveBeenCalledWith('ocaml-diagnostics');
 	});
 });
+
+it('shares one project compilation and suppresses ambiguous basename diagnostics', async () => {
+	const main = {
+		uri: 'file:///workspace/main.ml',
+		languageId: 'ocaml',
+		version: 1,
+		text: 'let x = 1'
+	};
+	const a = { ...main, uri: 'file:///workspace/a/helper.ml' };
+	const b = { ...main, uri: 'file:///workspace/b/helper.ml' };
+	const context = {
+		documents: new Map([main, a, b].map((d) => [d.uri, d])),
+		reportProgress: vi.fn(),
+		publishDiagnostics: vi.fn()
+	};
+	const compile = vi.fn(async () => ({
+		success: false,
+		diagnostics: [
+			{ fileName: 'helper.ml', message: 'ambiguous' },
+			{ fileName: 'b/helper.ml', message: 'only b' }
+		]
+	}));
+	const service = createOcamlWorkerService(async () => ({ compile }));
+	await service.initialize?.({ moduleUrl: 'local:a', manifestUrl: 'local:b' }, context);
+	const [mainIssues, aIssues, bIssues] = await Promise.all(
+		[main, a, b].map((doc) => service.diagnostics?.(doc, context))
+	);
+	expect(mainIssues).toEqual([]);
+	expect(aIssues).toEqual([]);
+	expect(bIssues).toMatchObject([{ message: 'only b' }]);
+	expect(compile).toHaveBeenCalledOnce();
+});

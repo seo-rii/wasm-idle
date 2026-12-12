@@ -1,3 +1,4 @@
+import { createWasiClockPoll, wasiStringImports } from '@wasm-idle/core/wasi-host';
 import { Fd, Inode, PreopenDirectory, WASI, WASIProcExit, wasi } from '@bjorn3/browser_wasi_shim';
 
 import { resolveVersionedAssetUrl } from './asset-url.js';
@@ -150,7 +151,7 @@ async function transpileExecutionComponent(
 
 class CaptureFd extends Fd {
 	ino = Inode.issue_ino();
-	private readonly decoder = new TextDecoder();
+	private readonly decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	private readonly chunks: string[] = [];
 	private readonly output: ((chunk: string) => void) | undefined;
 
@@ -254,7 +255,7 @@ async function runPreview1WasiModule(
 ) {
 	const bytes = toStandaloneBytes(wasmArtifact);
 	const stdin = new BufferedExecutionInput(options.stdin);
-	const jspi = (options.stdin || options.afterStderrWrite) && getJspi();
+	const jspi = getJspi();
 	const stdinFd = new StdinFd(stdin, Boolean(jspi));
 	const stdout = new CaptureFd(options.stdout);
 	const stderr = new CaptureFd(options.stderr);
@@ -264,8 +265,16 @@ async function runPreview1WasiModule(
 		[stdinFd, stdout, stderr, new PreopenDirectory('/tmp', new Map())]
 	);
 	const module = await compileExecutionModule(bytes);
+	const memory = () => wasiInstance.inst.exports.memory.buffer;
+	Object.assign(
+		wasiInstance.wasiImport,
+		wasiStringImports(memory, wasiInstance.args, wasiInstance.env)
+	);
 	const imports: WebAssembly.ModuleImports = { ...wasiInstance.wasiImport };
 	if (jspi) {
+		imports.poll_oneoff = new jspi.Suspending(
+			createWasiClockPoll(memory, wasiInstance.wasiImport.poll_oneoff)
+		);
 		const fdRead = wasiInstance.wasiImport.fd_read!;
 		imports.fd_read = new jspi.Suspending((fd, iovs, count, nread) => {
 			const read = () => fdRead(fd, iovs, count, nread);
@@ -340,27 +349,27 @@ async function runPreview2Component(
 	const entryUrl = URL.createObjectURL(
 		new Blob([entrySource], { type: 'text/javascript;charset=utf-8' })
 	);
-	const imports = await createPreview2ImportObject(runtimeBaseUrl, {
-		args: ['component.wasm', ...(options.args || [])],
-		requiredImports: transpiled.imports,
-		...(options.env ? { env: options.env } : {}),
-		stdin: {
-			blockingRead(length: number) {
-				if (length === 0) return new Uint8Array(0);
-				const take = () => {
-					const bytes = stdin.readBuffered(length);
-					if (bytes.byteLength === 0) throw { tag: 'closed' };
-					return bytes;
-				};
-				const ready = stdin.fill(asynchronousStdin);
-				return ready ? ready.then(take) : take();
-			}
-		},
-		stdout: (chunk) => stdout.append(chunk),
-		stderr: (chunk) => stderr.append(chunk)
-	});
-
 	try {
+		const imports = await createPreview2ImportObject(runtimeBaseUrl, {
+			args: ['component.wasm', ...(options.args || [])],
+			requiredImports: transpiled.imports,
+			...(options.env ? { env: options.env } : {}),
+			stdin: {
+				blockingRead(length: number) {
+					if (length === 0) return new Uint8Array(0);
+					const take = () => {
+						const bytes = stdin.readBuffered(length);
+						if (bytes.byteLength === 0) throw { tag: 'closed' };
+						return bytes;
+					};
+					const ready = stdin.fill(asynchronousStdin);
+					return ready ? ready.then(take) : take();
+				}
+			},
+			stdout: (chunk) => stdout.append(chunk),
+			stderr: (chunk) => stderr.append(chunk)
+		});
+
 		const componentModule = (await import(/* @vite-ignore */ entryUrl)) as {
 			instantiate: (
 				getCoreModule: (name: string) => Promise<WebAssembly.Module>,

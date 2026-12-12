@@ -45,8 +45,10 @@ export class StaticStdinRingHost {
 	private readonly control: Int32Array;
 	private readonly data: Uint8Array;
 	private readonly counterRange: number;
-	private readonly pending: Uint8Array[] = [];
+	private readonly pending: (Uint8Array | undefined)[] = [];
 	private pendingBytes = 0;
+	private head = 0;
+	private preloaded = '';
 	private pendingOffset = 0;
 	private closeRequested = false;
 	private cancelled = false;
@@ -100,6 +102,13 @@ export class StaticStdinRingHost {
 		return this.cancelled;
 	}
 
+	preload(input: string) {
+		if (this.closeRequested || this.bufferedBytes)
+			throw new Error('Static stdin already initialized');
+		this.preloaded = input;
+		this.close();
+	}
+
 	enqueue(input: string) {
 		if (this.cancelled) throw new Error('Static stdin ring is cancelled');
 		if (this.closeRequested) throw new Error('Static stdin ring is closed');
@@ -127,7 +136,8 @@ export class StaticStdinRingHost {
 		if (this.cancelled) return;
 		this.cancelled = true;
 		this.closeRequested = true;
-		this.pending.length = 0;
+		this.pending.length = this.head = 0;
+		this.preloaded = '';
 		this.pendingBytes = 0;
 		this.pendingOffset = 0;
 		Atomics.store(this.control, STATIC_STDIN_RING_CANCELLED_INDEX, 1);
@@ -168,8 +178,21 @@ export class StaticStdinRingHost {
 
 		let available = this.data.byteLength - used;
 		let published = false;
-		while (available > 0 && this.pending.length > 0) {
-			const chunk = this.pending[0];
+		while (available > 0) {
+			if (!this.pendingBytes && this.preloaded) {
+				const buffer = new Uint8Array(Math.min(this.maxBufferedBytes, 64 * 1024));
+				const { read, written } = inputEncoder.encodeInto(this.preloaded, buffer);
+				if (!read)
+					throw new StaticStdinRingOverflowError(
+						inputEncoder.encode(this.preloaded).length,
+						this.maxBufferedBytes
+					);
+				this.preloaded = this.preloaded.slice(read);
+				this.pending.push(buffer.subarray(0, written));
+				this.pendingBytes = written;
+			}
+			if (!this.pendingBytes) break;
+			const chunk = this.pending[this.head]!;
 			const remaining = chunk.byteLength - this.pendingOffset;
 			const count = Math.min(available, remaining);
 			const start = write % this.data.byteLength;
@@ -188,13 +211,20 @@ export class StaticStdinRingHost {
 			this.pendingBytes -= count;
 			published = true;
 			if (this.pendingOffset === chunk.byteLength) {
-				this.pending.shift();
+				this.pending[this.head++] = undefined;
+				if (
+					this.head === this.pending.length ||
+					(this.head >= 256 && this.head * 2 >= this.pending.length)
+				) {
+					this.pending.splice(0, this.head);
+					this.head = 0;
+				}
 				this.pendingOffset = 0;
 			}
 		}
 
 		if (published) Atomics.store(this.control, STATIC_STDIN_RING_WRITE_INDEX, write);
-		if (this.closeRequested && this.pendingBytes === 0) {
+		if (this.closeRequested && !this.preloaded && this.pendingBytes === 0) {
 			Atomics.store(this.control, STATIC_STDIN_RING_CLOSED_INDEX, 1);
 		}
 		if (published || this.closeRequested) {

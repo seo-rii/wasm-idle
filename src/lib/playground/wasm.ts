@@ -15,6 +15,7 @@ import type { CompilerDiagnostic, SandboxExecutionOptions } from '$lib/playgroun
 import type { PlaygroundRuntimeAssets } from '$lib/playground/assets';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
+	prepareStdinBuffer,
 	flushBufferedEof,
 	flushQueuedStdin,
 	resetBufferedStdin
@@ -683,7 +684,9 @@ class Wasm implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					...(this.messageInput ? { runId: _uid } : { buffer: this.buffer }),
+					...(this.messageInput
+						? { runId: _uid }
+						: { buffer: prepareStdinBuffer(this.buffer) }),
 					stdin,
 					args: _args,
 					activePath: workspace.activePath,

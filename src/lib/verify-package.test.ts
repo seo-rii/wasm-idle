@@ -193,38 +193,38 @@ describe('package install budgets', () => {
 			Object.fromEntries(scenarios.map((scenario) => [scenario.name, scenario.budget]))
 		).toEqual({
 			'wasm-idle root install': {
-				maxBytes: 8053760,
-				maxFiles: 942,
+				maxBytes: 8103936,
+				maxFiles: 952,
 				maxPackages: 6
 			},
 			'@wasm-idle/gcc install': {
-				maxBytes: 2959360,
-				maxFiles: 208,
+				maxBytes: 2981888,
+				maxFiles: 212,
 				maxPackages: 4
 			},
 			'wasm-idle/container install': {
-				maxBytes: 8620032,
+				maxBytes: 8674304,
 				maxFiles: 1100,
 				maxPackages: 7
 			},
 			'@wasm-idle/terminal install': {
-				maxBytes: 17759232,
+				maxBytes: 17776640,
 				maxFiles: 1370,
 				maxPackages: 32
 			},
 			'@wasm-idle/debug install': {
-				maxBytes: 8288256,
-				maxFiles: 1203,
+				maxBytes: 8304640,
+				maxFiles: 1207,
 				maxPackages: 25
 			},
 			'@wasm-idle/lsp install': {
-				maxBytes: 6074368,
+				maxBytes: 6114304,
 				maxFiles: 1050,
 				maxPackages: 10
 			},
 			'all public packages/adapters aggregate': {
-				maxBytes: 43952128,
-				maxFiles: 3593,
+				maxBytes: 44036096,
+				maxFiles: 3611,
 				maxPackages: 70
 			}
 		});

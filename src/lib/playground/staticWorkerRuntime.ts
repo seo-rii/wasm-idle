@@ -45,8 +45,8 @@ import {
 } from '$lib/playground/syncWorkerChannel';
 import { StaticPullStdinHost, StaticServiceStdinHost } from './staticServiceStdin';
 import staticServiceStdinSource from './staticServiceStdin.worker.js?raw';
-import { isSharedArrayBufferAvailable } from './sharedBuffer';
-import { StaticStdinRingHost } from '$lib/playground/staticStdinRing';
+import { isSharedArrayBufferAvailable, selectStdinChannel } from './sharedBuffer';
+import { StaticStdinRingHost, StaticStdinRingOverflowError } from '$lib/playground/staticStdinRing';
 import {
 	deserializeStaticRuntimePreflightError,
 	isStaticRuntimePreflightSerializedError,
@@ -466,13 +466,19 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 		return this.disposed ? this.getDisposeReason() : error;
 	}
 
+	private get stdinChannel() {
+		const { stdin } = this.config;
+		if (stdin.mode !== 'streaming') return 'preload';
+		return selectStdinChannel(
+			stdin.useMessageStdin?.(this.workerReceipt) ?? false,
+			supportsStdinRing(),
+			syncChannelAvailable()
+		);
+	}
+
 	get stdinMode(): RuntimeStdinMode {
 		if (this.config.stdin.mode !== 'streaming') return this.config.stdin.mode;
-		return this.config.stdin.useMessageStdin?.(this.workerReceipt) ||
-			syncChannelAvailable() ||
-			supportsStdinRing()
-			? 'streaming'
-			: 'prebuffered';
+		return this.stdinChannel === 'preload' ? 'prebuffered' : 'streaming';
 	}
 
 	async load(
@@ -644,6 +650,15 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 		return pattern.test(code);
 	}
 
+	private explicitStdin(options: SandboxExecutionOptions, limit: number) {
+		const input = options.stdin;
+		this.assertOperationNotDisposed();
+		if (typeof input !== 'string') return;
+		const size = outputEncoder.encode(input).byteLength;
+		if (size > limit) throw new StaticStdinRingOverflowError(size, limit);
+		return input;
+	}
+
 	private async collectStdinForRun(
 		code: string,
 		options: SandboxExecutionOptions,
@@ -653,9 +668,10 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 			this.clearPendingStdin();
 			return { stdin: undefined, stdinEof: false };
 		}
-		if (typeof options.stdin === 'string') {
+		const fixed = this.explicitStdin(options, activeRun.limits.maxWorkspaceBytes);
+		if (fixed !== undefined) {
 			this.clearPendingStdin();
-			return { stdin: options.stdin, stdinEof: true };
+			return { stdin: fixed, stdinEof: true };
 		}
 		if (!this.sourceMayReadStdin(code) && this.pendingInput.length === 0 && !this.pendingEof) {
 			return { stdin: undefined, stdinEof: false };
@@ -2424,16 +2440,14 @@ self.postMessage = (message, transferOrOptions) => {
 		return new Promise<boolean | string>((resolve, reject) => {
 			let stdinRing: StaticStdinRingHost | StaticPullStdinHost | undefined;
 			let stdinRingClosed = false;
-			if (this.stdinMode === 'streaming') {
+			const channel = this.stdinChannel;
+			if (channel !== 'preload') {
 				try {
 					const maxBufferedBytes = Math.min(
 						128 * 1024,
 						controls.limits.maxWorkspaceBytes
 					);
-					if (
-						this.config.stdin.mode === 'streaming' &&
-						this.config.stdin.useMessageStdin?.(this.workerReceipt)
-					) {
+					if (channel === 'message') {
 						stdinRing = new StaticPullStdinHost(
 							{ protocol: 'wasm-idle-message-stdin' },
 							maxBufferedBytes,
@@ -2444,7 +2458,7 @@ self.postMessage = (message, transferOrOptions) => {
 									chunk
 								})
 						);
-					} else if (supportsStdinRing()) {
+					} else if (channel === 'shared') {
 						stdinRing = new StaticStdinRingHost({
 							capacity: Math.min(64 * 1024, maxBufferedBytes),
 							maxBufferedBytes
@@ -2454,15 +2468,17 @@ self.postMessage = (message, transferOrOptions) => {
 						if (!url) throw new Error('Static stdin service worker is unavailable.');
 						stdinRing = new StaticServiceStdinHost(url, maxBufferedBytes);
 					}
-					const explicitStdin = typeof options.stdin === 'string';
-					const initialInput = explicitStdin
-						? (options.stdin ?? '')
-						: this.pendingInput.join('');
+					const input = this.explicitStdin(options, controls.limits.maxWorkspaceBytes);
+					const explicitStdin = input !== undefined;
+					const initialInput = input ?? this.pendingInput.join('');
 					const initialEof = explicitStdin || this.pendingEof;
 					this.assertOperationNotDisposed();
 					this.clearPendingStdin();
-					stdinRing.enqueue(initialInput);
-					if (initialEof) stdinRing.close();
+					if (explicitStdin) stdinRing.preload(initialInput);
+					else {
+						stdinRing.enqueue(initialInput);
+						if (initialEof) stdinRing.close();
+					}
 					stdinRingClosed = initialEof;
 				} catch (error) {
 					try {

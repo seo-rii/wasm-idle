@@ -236,7 +236,7 @@ function workerFixture() {
 					}
 				};
 			if (id === './pythonWorkspaceImports') return importsExports;
-			if (id === '@wasm-idle/llvm-core/clang/jspi') return { supportsJspi: () => false };
+			if (id === '@wasm-idle/core/jspi') return { supportsJspi: () => false };
 			if (id.includes('sharedBuffer')) return { isSharedBufferBackedView: () => true };
 			if (id.endsWith('/assets')) return { handleWorkerAssetMessage: () => false };
 			return {};

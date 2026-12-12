@@ -1,12 +1,15 @@
 // @vitest-environment node
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 async function createMockWatRuntimeModule(source: string) {
 	return `data:text/javascript;base64,${Buffer.from(source, 'utf8').toString('base64')}`;
 }
 
 describe('WAT worker', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
 	beforeEach(() => {
 		vi.resetModules();
 		(globalThis as any).self = globalThis as any;
@@ -15,6 +18,42 @@ describe('WAT worker', () => {
 		(globalThis as any).__lastCompileOptions = undefined;
 		(globalThis as any).__lastExecution = undefined;
 	});
+
+	it.runIf(typeof (WebAssembly as any).Suspending === 'function')(
+		'suspends env and WASI reads while a real WAT artifact waits for the current run',
+		async () => {
+			await import('./wat');
+			const worker = globalThis as any;
+			vi.stubGlobal(
+				'__watExecution',
+				(await import('../../../../runtimes/wasm-wat/src/execution.js'))
+					.executeBrowserWatArtifact
+			);
+			for (const wasm of [
+				'AGFzbQEAAAABBQFgAAF/AhABA2VudghyZWFkQnl0ZQAAAwIBAAcIAQRtYWluAAEKBgEEABAACw==',
+				'AGFzbQEAAAABDQJgBH9/f38Bf2AAAX8CIgEWd2FzaV9zbmFwc2hvdF9wcmV2aWV3MQdmZF9yZWFkAAADAgEBBQMBAAEHEQIGbWVtb3J5AgAEbWFpbgABCiIBIABBAEEQNgIAQQRBATYCAEEAQQBBAUEIEAAaQRAtAAAL'
+			]) {
+				const moduleUrl = await createMockWatRuntimeModule(`
+				export function createWatCompiler(){return {compile(){return {success:true,artifact:{wasm:Uint8Array.from([${Buffer.from(wasm, 'base64').join(',')}])}}}}}
+				export const supportsSuspendingImports=true;export const executeBrowserWatArtifact=globalThis.__watExecution;
+			`);
+				await worker.self.onmessage({ data: { load: true, moduleUrl } });
+				worker.postMessage.mockClear();
+				const run = worker.self.onmessage({ data: { code: '(module)', runId: 31 } });
+				await vi.waitFor(
+					() =>
+						expect(worker.postMessage).toHaveBeenCalledWith({
+							buffer: true,
+							runId: 31
+						}),
+					{ timeout: 10000 }
+				);
+				await worker.self.onmessage({ data: { control: 'stdin', runId: 31, chunk: 'A' } });
+				await run;
+				expect(worker.postMessage).toHaveBeenCalledWith({ output: 'main=65\n' });
+			}
+		}
+	);
 
 	it('loads a wasm-wat-style compiler module and runs the returned artifact', async () => {
 		const moduleUrl = await createMockWatRuntimeModule(`
@@ -105,7 +144,10 @@ describe('WAT worker', () => {
 		expect(readyIndex).toBeLessThan(
 			messages.findIndex((message: any) => message.output === 'answer=45\n')
 		);
-		expect((globalThis as any).postMessage).toHaveBeenCalledWith({ load: true });
+		expect((globalThis as any).postMessage).toHaveBeenCalledWith({
+			load: true,
+			jspi: false
+		});
 		expect((globalThis as any).postMessage).toHaveBeenCalledWith({
 			diagnostic: {
 				fileName: 'main.wat',

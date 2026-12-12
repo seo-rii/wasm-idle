@@ -547,3 +547,5 @@ export {
 	normalizeDebugSteppingOptions,
 	assertDebugBreakpointSupport
 } from './debug-configuration.js';
+
+export { createWasiClockPoll, wasiStringImports } from './wasi-host.js';

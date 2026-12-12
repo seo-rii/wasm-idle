@@ -26,6 +26,13 @@ let stdinBufferClang: Int32Array,
 	watchResultBufferClang: Int32Array,
 	interruptBufferClang: Uint8Array,
 	clang: Clang;
+const outputEncoder = new TextEncoder();
+let maximumOutput = Infinity;
+let outputBytes = 0;
+function checkBufferedOutput(additional: number) {
+	if (outputBytes + additional > maximumOutput)
+		throw new Error(`C/C++ output exceeded ${maximumOutput} bytes`);
+}
 let hasInitialStdinClang = false;
 let initialStdinClang: string | null = null;
 let runId: number | undefined;
@@ -116,7 +123,12 @@ async function loadClang(
 		verifiedStreaming
 	);
 	clang = new Runtime({
-		stdout: (output) => postMessage({ output }),
+		stdout: (output) => {
+			const bytes = outputEncoder.encode(output).length;
+			checkBufferedOutput(bytes);
+			outputBytes += bytes;
+			postMessage({ output });
+		},
 		...(supportsJspi() ? { stdinAsync: readMessageStdin } : {}),
 		onDebugEvent: (debugEvent) => postMessage({ debugEvent }),
 		stdin: () => {
@@ -198,6 +210,12 @@ self.onmessage = async (event: { data: any }) => {
 		maxAssetBytes,
 		persistentCache
 	} = event.data;
+	maximumOutput = data.maxOutputBytes ?? Infinity;
+	outputBytes = 0;
+	const runLimits = {
+		maxWasmMemoryBytes: data.maxWasmMemoryBytes,
+		onBufferedOutput: checkBufferedOutput
+	};
 	const resolvedDebugMode = debugMode || (debug ? 'trace' : 'none');
 	if (event.data.precompiledHeader) precompiledHeaderClang = event.data.precompiledHeader;
 	if (load) {
@@ -253,6 +271,7 @@ self.onmessage = async (event: { data: any }) => {
 		try {
 			postProgress(5, `Compiling ${language === 'C' ? 'C' : 'C++'} source`);
 			await clang.compileArtifact(code, {
+				...runLimits,
 				language,
 				compileArgs,
 				programArgs,
@@ -318,6 +337,7 @@ self.onmessage = async (event: { data: any }) => {
 				}
 				sources.set(`/workspace/${inputPath}`, code);
 				const artifact = await clang.compileArtifact(code, {
+					...runLimits,
 					language,
 					compileArgs,
 					programArgs,
@@ -348,6 +368,7 @@ self.onmessage = async (event: { data: any }) => {
 				return;
 			}
 			await clang.compileLinkRun(code, {
+				...runLimits,
 				language,
 				compileArgs,
 				programArgs,

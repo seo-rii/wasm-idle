@@ -2,7 +2,7 @@ import { Directory, Fd, File, Inode, wasi } from '@bjorn3/browser_wasi_shim';
 
 export class CaptureFd extends Fd {
 	ino = Inode.issue_ino();
-	private readonly decoder = new TextDecoder();
+	private readonly decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 	private readonly chunks: string[] = [];
 	private readonly output: ((chunk: string) => void) | undefined;
 

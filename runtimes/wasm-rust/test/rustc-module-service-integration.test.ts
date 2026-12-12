@@ -142,14 +142,19 @@ describe('rustc module service compiler integration', () => {
 		const worker = new TransferCapturingWorker((_message, currentWorker) =>
 			currentWorker.emitMessage({ type: 'error', message: 'expected test stop' })
 		);
+		const sleep = vi.fn(() => new Promise<void>(() => {}));
 		const result = await compileRust(
 			{ code: 'fn main() {}' },
 			{
 				loadManifest: async () => manifest,
 				createWorker: () => worker,
-				createRustcModuleService
+				createRustcModuleService,
+				now: () => 0,
+				sleep
 			}
 		);
+		expect(sleep).toHaveBeenCalledOnce();
+		expect(sleep).toHaveBeenCalledWith(manifest.compiler.compileTimeoutMs);
 		expect(result.stderr).toBe('expected test stop');
 		expect(createRustcModuleService).toHaveBeenCalledWith(
 			manifest.assetReceipts['wasm-rust/runtime/rustc/rustc-private.wasm.gz']

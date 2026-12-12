@@ -1,3 +1,4 @@
+import { setRuntimeWorkerControl } from '$lib/playground/workerControl';
 import { asset, resolve } from '$app/paths';
 import { getServiceWorkerContainer } from '$lib/playground/syncWorkerChannel';
 
@@ -15,7 +16,7 @@ function reloadIsolatedDocument() {
 	}
 }
 
-export async function init() {
+export function init() {
 	const container = getServiceWorkerContainer();
 	if (!container) return;
 	const workerPath = `${asset('worker.js')}?build=${encodeURIComponent(__WASM_IDLE_BUILD__.builtAt)}`;
@@ -31,16 +32,18 @@ export async function init() {
 	if (container.controller) return;
 
 	// A worker created before the first claim can keep an uncontrolled fetch context for
-	// its entire lifetime. Wait before Svelte starts the container owner and runtime prewarm.
-	await new Promise<void>((done) => {
-		const finish = () => {
-			clearTimeout(timer);
-			container.removeEventListener('controllerchange', finish);
-			done();
-		};
-		const timer = setTimeout(finish, 5000);
-		container.addEventListener('controllerchange', finish);
-		if (container.controller) finish();
-		void registration.catch(finish);
-	});
+	// its entire lifetime. Gate worker creation without blocking the initial UI render.
+	setRuntimeWorkerControl(
+		new Promise<void>((done) => {
+			const finish = () => {
+				clearTimeout(timer);
+				container.removeEventListener('controllerchange', finish);
+				done();
+			};
+			const timer = setTimeout(finish, 5000);
+			container.addEventListener('controllerchange', finish);
+			if (container.controller) finish();
+			void registration.catch(finish);
+		})
+	);
 }

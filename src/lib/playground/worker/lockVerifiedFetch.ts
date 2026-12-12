@@ -1,7 +1,9 @@
 import {
+	RuntimeAssetCache,
 	loadRuntimeAssetLockEntry,
 	readPersistentRuntimeAsset,
 	resolveRuntimeAssetCacheOptions,
+	waitForRuntimeAssetOperation,
 	writePersistentRuntimeAsset,
 	type RuntimeAssetCacheOptions
 } from '@wasm-idle/core';
@@ -17,9 +19,6 @@ export interface LockVerifiedFetchOptions {
 	fetch?: typeof fetch;
 	lookup?: typeof loadRuntimeAssetLockEntry;
 }
-
-const abortError = (signal: AbortSignal) =>
-	signal.reason ?? new DOMException('The runtime asset request was aborted', 'AbortError');
 
 /** A sole `v` fingerprint names the same release file; any other query is not a pinned asset. */
 function lockUrl(url: URL) {
@@ -57,6 +56,48 @@ async function collect(body: ReadableStream<Uint8Array>, limit: number) {
 	return bytes;
 }
 
+// The cache shares work until the headers arrive. Each body then owns a
+// separate branch. Cancelling a tee must not wait for the other readers.
+function shareBody(response: Response, download: AbortController) {
+	let readers = 0;
+	return (last: boolean, signal?: AbortSignal) => {
+		const copy = last ? response : response.clone();
+		if (!copy.body) return copy;
+		const reader = copy.body.getReader();
+		readers++;
+		let cancelled = false;
+		const cancel = (reason: unknown) => {
+			cancelled = true;
+			void reader.cancel(reason).catch(() => {});
+		};
+		const body = new ReadableStream<Uint8Array>(
+			{
+				start(controller) {
+					const abort = () => {
+						controller.error(signal!.reason);
+						cancel(signal!.reason);
+					};
+					const release = () => {
+						signal?.removeEventListener('abort', abort);
+						if (!--readers && cancelled) download.abort(signal?.reason);
+					};
+					void reader.closed.then(release, release);
+					if (signal?.aborted) abort();
+					else signal?.addEventListener('abort', abort, { once: true });
+				},
+				async pull(controller) {
+					const chunk = await reader.read();
+					if (chunk.done) controller.close();
+					else controller.enqueue(chunk.value);
+				},
+				cancel
+			},
+			{ highWaterMark: 0 }
+		);
+		return new Response(body, copy);
+	};
+}
+
 /**
  * Serve pinned release files from the persistent runtime cache inside a runtime Worker.
  *
@@ -75,6 +116,9 @@ export function createLockVerifiedFetch(options: LockVerifiedFetchOptions): type
 	// Writes that are still storing a network body, by URL. A request for the same file
 	// waits for its write instead of downloading the file a second time.
 	const pending = new Map<string, Promise<unknown>>();
+	const loads = new RuntimeAssetCache();
+	const subscribers = new Map<string, number>();
+	const neverAborted = new AbortController().signal;
 	// Start the one-time inventory import before the runtime's first asset request.
 	// An empty relative path would return before importing, so probe a named file.
 	void Promise.resolve()
@@ -95,7 +139,7 @@ export function createLockVerifiedFetch(options: LockVerifiedFetchOptions): type
 		const receipt = pinned
 			? await lookup(pinned, { ...location, signal }).catch(() => undefined)
 			: undefined;
-		if (signal?.aborted) throw abortError(signal);
+		signal?.throwIfAborted();
 		if (!receipt) return network(input, init);
 		const identity = (sha256: string, bytes: number | undefined) => ({
 			url: url.href,
@@ -110,63 +154,83 @@ export function createLockVerifiedFetch(options: LockVerifiedFetchOptions): type
 			receipt.uncompressedSha256 !== undefined && receipt.uncompressedBytes !== undefined
 				? identity(receipt.uncompressedSha256, receipt.uncompressedBytes)
 				: undefined;
-		const read = (candidate: typeof stored) =>
-			readPersistentRuntimeAsset({ identity: candidate, cache, signal }).catch(
-				() => undefined
-			);
 		const writing = pending.get(url.href);
-		if (writing) {
-			await new Promise<void>((resolve, reject) => {
-				const abort = () => reject(abortError(signal!));
-				signal?.addEventListener('abort', abort, { once: true });
-				void writing.finally(() => {
-					signal?.removeEventListener('abort', abort);
-					resolve();
-				});
-			});
-		}
-		const hit = (await read(stored)) ?? (decoded ? await read(decoded) : undefined);
-		if (signal?.aborted) throw abortError(signal);
-		if (hit)
-			return new Response(hit as Uint8Array<ArrayBuffer>, {
-				status: 200,
-				headers: {
-					'content-type': receipt.mediaType ?? 'application/octet-stream',
-					'content-length': String(hit.byteLength)
-				}
-			});
-		// Register before the request starts so that a request made meanwhile waits too.
-		let release = () => {};
-		const write = new Promise<void>((resolve) => (release = resolve));
-		pending.set(url.href, write);
-		const settle = () => {
-			if (pending.get(url.href) === write) pending.delete(url.href);
-			release();
-		};
-		let response: Response;
+		if (writing) await waitForRuntimeAssetOperation(writing, signal);
+		// Register before the first asynchronous storage read. Each waiter receives a
+		// fresh body and can abort independently, even if it initiated the fetch.
+		const key = JSON.stringify([
+			url.href,
+			stored.sha256,
+			decoded?.sha256,
+			init?.credentials,
+			init?.mode,
+			init?.redirect,
+			init?.cache,
+			[...new Headers(init?.headers)]
+		]);
+		subscribers.set(key, (subscribers.get(key) ?? 0) + 1);
 		try {
-			response = await network(input, init);
-		} catch (error) {
-			settle();
-			throw error;
+			const response = await loads.share(key, signal ?? neverAborted, async (signal) => {
+				const read = (candidate: typeof stored) =>
+					readPersistentRuntimeAsset({ identity: candidate, cache, signal }).catch(
+						() => undefined
+					);
+				const hit = (await read(stored)) ?? (decoded ? await read(decoded) : undefined);
+				signal?.throwIfAborted();
+				if (hit)
+					return () =>
+						new Response(hit as Uint8Array<ArrayBuffer>, {
+							status: 200,
+							headers: {
+								'content-type': receipt.mediaType ?? 'application/octet-stream',
+								'content-length': String(hit.byteLength)
+							}
+						});
+				// Register before the request starts so that a request made meanwhile waits too.
+				let release = () => {};
+				const write = new Promise<void>((resolve) => (release = resolve));
+				pending.set(url.href, write);
+				const settle = () => {
+					if (pending.get(url.href) === write) pending.delete(url.href);
+					release();
+				};
+				const download = new AbortController();
+				let response: Response;
+				try {
+					response = await network(input, {
+						...init,
+						signal: AbortSignal.any([signal, download.signal])
+					});
+				} catch (error) {
+					settle();
+					throw error;
+				}
+				const target = response.headers.has('content-encoding') ? decoded : stored;
+				if (response.status !== 200 || !response.body || !target) {
+					settle();
+					return shareBody(response, download);
+				}
+				const [caller, store] = response.body.tee();
+				void collect(store, target.bytes ?? Math.min(cache.maxBytes, cache.maxEntryBytes))
+					.then((bytes) =>
+						bytes
+							? writePersistentRuntimeAsset({ identity: target, cache, bytes })
+							: false
+					)
+					// The write verifies the receipt; a mismatch or full storage only skips caching.
+					.catch(() => false)
+					.finally(settle);
+				return shareBody(new Response(caller, response), download);
+			});
+			// Transfer the original stream to the last reader. Cloning every response
+			// would leave a spare branch buffering the entire download.
+			const branch = response(subscribers.get(key) === 1, signal);
+			signal?.throwIfAborted();
+			return branch;
+		} finally {
+			const count = subscribers.get(key)! - 1;
+			if (count) subscribers.set(key, count);
+			else subscribers.delete(key);
 		}
-		const target = response.headers.has('content-encoding') ? decoded : stored;
-		if (response.status !== 200 || !response.body || !target) {
-			settle();
-			return response;
-		}
-		const [caller, store] = response.body.tee();
-		void collect(store, target.bytes ?? Math.min(cache.maxBytes, cache.maxEntryBytes))
-			.then((bytes) =>
-				bytes ? writePersistentRuntimeAsset({ identity: target, cache, bytes }) : false
-			)
-			// The write verifies the receipt; a mismatch or full storage only skips caching.
-			.catch(() => false)
-			.finally(settle);
-		return new Response(caller, {
-			status: response.status,
-			statusText: response.statusText,
-			headers: response.headers
-		});
 	}) as typeof fetch;
 }

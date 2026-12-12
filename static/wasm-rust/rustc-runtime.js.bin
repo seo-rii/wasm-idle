@@ -1,5 +1,5 @@
 import { Directory, Fd, File, Inode, OpenFile, OpenDirectory, PreopenDirectory, WASI, wasi } from './vendor/browser_wasi_shim/index.js';
-import { SharedWorkspaceFile, SharedWorkspaceStore } from './shared-workspace.js';
+import { compilerBufferLimit, ensureCompilerBuffer, SharedWorkspaceFile, SharedWorkspaceStore } from './shared-workspace.js';
 const BITCODE_LENGTH_INDEX = 0;
 const BITCODE_OVERFLOW_INDEX = 1;
 const BITCODE_WRITE_SEQUENCE_INDEX = 2;
@@ -75,7 +75,7 @@ class OpenMirroredBitcodeFile extends Fd {
         };
     }
     fd_filestat_set_size(size) {
-        if (Number(size) > this.file.capacity) {
+        if (!this.file.reserve(Number(size))) {
             Atomics.store(this.file.state, BITCODE_OVERFLOW_INDEX, 1);
             return wasi.ERRNO_NOSPC;
         }
@@ -134,7 +134,7 @@ class OpenMirroredBitcodeFile extends Fd {
     }
     fd_write(data) {
         const nextLength = Number(this.position) + data.byteLength;
-        if (nextLength > this.file.capacity) {
+        if (!this.file.reserve(nextLength)) {
             Atomics.store(this.file.state, BITCODE_OVERFLOW_INDEX, 1);
             return {
                 ret: wasi.ERRNO_NOSPC,
@@ -155,7 +155,7 @@ class OpenMirroredBitcodeFile extends Fd {
     }
     fd_pwrite(data, offset) {
         const nextLength = Number(offset) + data.byteLength;
-        if (nextLength > this.file.capacity) {
+        if (!this.file.reserve(nextLength)) {
             Atomics.store(this.file.state, BITCODE_OVERFLOW_INDEX, 1);
             return {
                 ret: wasi.ERRNO_NOSPC,
@@ -186,10 +186,13 @@ export class MirroredBitcodeFile extends Inode {
         super();
         this.state = new Int32Array(sharedBuffer, 0, BITCODE_HEADER_LENGTH / 4);
         this.bytes = new Uint8Array(sharedBuffer, BITCODE_HEADER_LENGTH);
-        this.capacity = this.bytes.byteLength;
+        this.capacity = compilerBufferLimit(sharedBuffer) - BITCODE_HEADER_LENGTH;
+    }
+    reserve(length) {
+        return ensureCompilerBuffer(this.bytes.buffer, BITCODE_HEADER_LENGTH + length);
     }
     replaceWith(data) {
-        if (data.byteLength > this.capacity) {
+        if (!this.reserve(data.byteLength)) {
             Atomics.store(this.state, BITCODE_OVERFLOW_INDEX, 1);
             return wasi.ERRNO_NOSPC;
         }
@@ -218,15 +221,19 @@ export class MirroredBitcodeFile extends Inode {
         return new wasi.Filestat(this.ino, wasi.FILETYPE_REGULAR_FILE, BigInt(Atomics.load(this.state, BITCODE_LENGTH_INDEX)));
     }
 }
-export function readMirroredBitcode(sharedBuffer) {
+export function readMirroredBitcodeStatus(sharedBuffer) {
     const state = new Int32Array(sharedBuffer, 0, BITCODE_HEADER_LENGTH / 4);
-    const bytes = new Uint8Array(sharedBuffer, BITCODE_HEADER_LENGTH);
-    const length = Atomics.load(state, BITCODE_LENGTH_INDEX);
     return {
-        length,
+        length: Atomics.load(state, BITCODE_LENGTH_INDEX),
         overflowed: Atomics.load(state, BITCODE_OVERFLOW_INDEX) === 1,
-        writeSequence: Atomics.load(state, BITCODE_WRITE_SEQUENCE_INDEX),
-        bytes: bytes.slice(0, length)
+        writeSequence: Atomics.load(state, BITCODE_WRITE_SEQUENCE_INDEX)
+    };
+}
+export function readMirroredBitcode(sharedBuffer) {
+    const status = readMirroredBitcodeStatus(sharedBuffer);
+    return {
+        ...status,
+        bytes: new Uint8Array(sharedBuffer, BITCODE_HEADER_LENGTH).slice(0, status.length)
     };
 }
 export function createSharedSafeRandomGet(memory) {
@@ -526,7 +533,9 @@ export async function buildPreopenedDirectories(manifest, sysrootAssets, sourceC
             directory.contents.set(segment, nextDirectory);
             directory = nextDirectory;
         }
-        directory.contents.set(runtimeSegments.at(-1), new File(new Uint8Array(entry.buffer), { readonly: true }));
+        // The private worker already owns each transferred buffer. The shim
+        // copies a Uint8Array but only views an ArrayBuffer. Keep shared inputs isolated.
+        directory.contents.set(runtimeSegments.at(-1), new File(entry.buffer instanceof ArrayBuffer ? entry.buffer : new Uint8Array(entry.buffer), { readonly: true }));
     }
     const workRoot = new MirroredBitcodeDirectory(new Map([
         ['main.rs', new File(new TextEncoder().encode(sourceCode))],

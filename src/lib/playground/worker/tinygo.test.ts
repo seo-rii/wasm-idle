@@ -28,7 +28,11 @@ vi.mock('@bjorn3/browser_wasi_shim', () => {
 	class WASI {
 		wasiImport = {};
 
-		constructor(args: string[], env: string[], fds: any[]) {
+		constructor(
+			public args: string[],
+			public env: string[],
+			fds: any[]
+		) {
 			wasiState.lastArgs = args;
 			wasiState.lastEnv = env;
 			wasiState.lastFds = fds;
@@ -158,8 +162,14 @@ describe('TinyGo worker', () => {
 		expect((globalThis as any).WebAssembly.instantiate).toHaveBeenCalledWith(
 			expect.any(Uint8Array),
 			{
-				wasi_snapshot_preview1: {},
-				wasi_unstable: {}
+				wasi_snapshot_preview1: expect.objectContaining({
+					args_sizes_get: expect.any(Function),
+					args_get: expect.any(Function)
+				}),
+				wasi_unstable: expect.objectContaining({
+					args_sizes_get: expect.any(Function),
+					args_get: expect.any(Function)
+				})
 			}
 		);
 	});

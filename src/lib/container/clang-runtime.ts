@@ -25,7 +25,7 @@ import {
 	resolveClangLanguageArgs
 } from '@wasm-idle/llvm-core/core/clang-profile';
 import { CLANG_SIMD_INCLUDE_PATH } from '@wasm-idle/llvm-core/core/clang-simd';
-import type { ContainerWorkerEvent } from './protocol.js';
+import type { ContainerExecutionSource, ContainerWorkerEvent } from './protocol.js';
 import type { WebsiteRuntimeAdapter } from './runtime-adapter.js';
 
 type Profile = {
@@ -322,7 +322,7 @@ export class ContainerClangRuntime {
 	}
 	async prepare(
 		language: string,
-		code: string,
+		code: ContainerExecutionSource,
 		args: string[],
 		options: SandboxExecutionOptions,
 		signal: AbortSignal,
@@ -761,7 +761,7 @@ export class ContainerClangRuntime {
 	}
 	async run(
 		language: string,
-		code: string,
+		code: ContainerExecutionSource,
 		args: string[],
 		options: SandboxExecutionOptions,
 		signal: AbortSignal,

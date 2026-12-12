@@ -2267,18 +2267,24 @@ describe('Monaco LSP browser integration', () => {
 	});
 
 	it('binds the Rust case to all inert executable graph deliveries', () => {
-		expect(rustExecutableGraphModules).toHaveLength(48);
-		for (const modulePath of ['runtime-asset-cache.js', 'runtime-asset-cache-service.js', 'cooperative-rustc.js']) {
+		expect(rustExecutableGraphModules).toHaveLength(49);
+		for (const modulePath of [
+			'runtime-asset-cache.js',
+			'runtime-asset-cache-service.js',
+			'cooperative-rustc.js',
+			'vendor/wasi-host.js'
+		]) {
 			expect(WASM_RUST_EXECUTABLE_GRAPH_PROFILE.modules).toHaveProperty([modulePath]);
 			expect(rustExecutableStoragePathnames).toContain(`/wasm-rust/${modulePath}.bin`);
 		}
-		expect(rustExecutableStoragePathnames).toHaveLength(48);
-		expect(new Set(rustExecutableStoragePathnames).size).toBe(48);
+		const moduleCount = rustExecutableGraphModules.length;
+		expect(rustExecutableStoragePathnames).toHaveLength(moduleCount);
+		expect(new Set(rustExecutableStoragePathnames).size).toBe(moduleCount);
 		expect(rustExecutableStoragePathnames.every((pathname) => pathname.endsWith('.bin'))).toBe(
 			true
 		);
-		expect(rustExecutableForbiddenPathnames).toHaveLength(96);
-		expect(Object.keys(rustExecutableStoragePins)).toHaveLength(48);
+		expect(rustExecutableForbiddenPathnames).toHaveLength(2 * moduleCount);
+		expect(Object.keys(rustExecutableStoragePins)).toHaveLength(moduleCount);
 	});
 
 	it('pins Java language-server deliveries separately from Java execution', () => {

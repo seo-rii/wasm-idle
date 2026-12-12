@@ -114,6 +114,37 @@ describe('getCppLanguageServer', () => {
 		vi.restoreAllMocks();
 	});
 
+	it.each([true, false])(
+		'loads exactly one verified memory profile (isolated %s)',
+		async (isolated) => {
+			const fetch = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				const response = new Response(url.endsWith('clangd.js') ? jsBytes : deliveryBytes);
+				Object.defineProperty(response, 'url', { value: url });
+				return response;
+			});
+			vi.stubGlobal('fetch', fetch);
+			vi.stubGlobal('crossOriginIsolated', isolated);
+			vi.stubGlobal('__WASM_IDLE_PRIVATE_LSP__', {
+				clangd: {
+					wasm: receipt(deliveryBytes, wasmBytes),
+					jspi: receipt(jsBytes, jsBytes),
+					sync: receipt(jsBytes, jsBytes)
+				}
+			});
+			const handle = await getCppLanguageServer({
+				bundledPrivateProfile: true,
+				cpp: { baseUrl: 'https://assets.example.com/prebuilt/' },
+				createWorker: () => new mockState.FakeWorker() as unknown as Worker
+			});
+			const paths = fetch.mock.calls.map(([url]) => new URL(String(url)).pathname);
+			expect(paths).toHaveLength(2);
+			expect(paths.every((path) => path.includes('/private/') === !isolated)).toBe(true);
+			expect(Boolean(mockState.workers[0].messages[0].assets.clangdPrebuilt)).toBe(!isolated);
+			handle.dispose();
+		}
+	);
+
 	it('keeps receipt-less custom worker startup available without host Web Crypto', async () => {
 		vi.stubGlobal('crypto', undefined);
 		const prepare = vi.spyOn(clangdWasm, 'prepareClangdWasm');

@@ -1,3 +1,4 @@
+import { selectStdinChannel } from '../lib/playground/sharedBuffer';
 import { supportedLanguageIds, type CanonicalLanguageId } from '@wasm-idle/core';
 
 type PlaygroundRuntimeLanguage = Exclude<CanonicalLanguageId, 'PYTHON3'> | 'PYTHON';
@@ -72,6 +73,7 @@ export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 	'BASH',
 	'NIM',
 	'GRAIN',
+	'LFORTRAN',
 	'C3',
 	'GO',
 	'RUBY',
@@ -96,6 +98,8 @@ export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 	'HY',
 	'FORTRAN',
 	'WASM',
+	'WAT',
+	'ASSEMBLYSCRIPT',
 	'WREN',
 	'SQUIRREL',
 	'BRAINFUCK',
@@ -110,6 +114,39 @@ export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 	'SED',
 	'UIUA'
 ]);
+
+const preloadedStdinLanguages = new Set<PlaygroundLanguage>([
+	'GRAPHQL',
+	'DUCKDB',
+	'POSTGRESQL',
+	'SQLITE'
+]);
+const serviceWorkerStdinLanguages = new Set<PlaygroundLanguage>([
+	'SCALA',
+	'CSHARP',
+	'FSHARP',
+	'VBNET'
+]);
+
+/** The worker still confirms JSPI when its selected asset profile loads. */
+export function selectStdinTransport(
+	language: PlaygroundLanguage,
+	capabilities: {
+		shared: boolean;
+		service: boolean;
+		jspi: boolean;
+		bundledPhp?: boolean;
+	}
+) {
+	if (preloadedStdinLanguages.has(language)) return 'preload';
+	if (['COQ', 'R', 'AWK'].includes(language) || (language === 'PHP' && capabilities.bundledPhp))
+		return 'runtime';
+	return selectStdinChannel(
+		capabilities.jspi && jspiStdinLanguages.has(language),
+		capabilities.shared && !serviceWorkerStdinLanguages.has(language),
+		capabilities.service
+	);
+}
 
 export const playgroundLanguageDescriptors: Readonly<
 	Record<PlaygroundLanguage, PlaygroundLanguageDescriptor>

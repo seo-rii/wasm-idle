@@ -49,7 +49,9 @@ export default class MemFS {
 	private readonly directoryPaths = new Set<string>();
 	private readonly outputDecoders = new Map<number, TextDecoder>();
 
-	constructor(options: MemFsOptions) {
+	private readonly module: Promise<WebAssembly.Module>;
+
+	constructor(options: MemFsOptions, module?: Promise<WebAssembly.Module>) {
 		this.stdin = options.stdin;
 		this.stdout = options.stdout;
 		this.stdinStr = options.stdinStr || '';
@@ -66,8 +68,9 @@ export default class MemFS {
 			'copy_out'
 		);
 
-		this.ready = (
-			options.fetchImpl
+		this.module =
+			module ??
+			(options.fetchImpl
 				? compile(
 						options.moduleUrl,
 						options.progress,
@@ -84,8 +87,8 @@ export default class MemFS {
 						)
 					: options.signal
 						? compile(options.moduleUrl, options.progress, options.signal)
-						: compile(options.moduleUrl, options.progress)
-		)
+						: compile(options.moduleUrl, options.progress));
+		this.ready = this.module
 			.then(
 				(module) =>
 					WebAssembly.instantiate(module, {
@@ -100,6 +103,23 @@ export default class MemFS {
 			});
 	}
 
+	/** Share the compiled MemFS code, never its memory, files, open descriptors or decoder state. */
+	createGuest() {
+		const guest = new MemFS(
+			{
+				moduleUrl: '',
+				stdin: this.stdin,
+				stdout: this.stdout,
+				stdinStr: this.stdinStr,
+				trace: this.trace,
+				isTraceEnabled: this.isTraceEnabled
+			},
+			this.module
+		);
+		this.setStdinStr('');
+		return guest;
+	}
+
 	set hostMem(mem: Memory) {
 		// A newly instantiated guest must never inherit a previous guest's partial character.
 		this.outputDecoders.clear();
@@ -112,20 +132,21 @@ export default class MemFS {
 		this.stdinOffset = 0;
 	}
 
+	private writePath(path: string) {
+		this.mem.check();
+		return this.mem.write(this.exports.GetPathBuf(), textEncoder.encode(path));
+	}
+
 	addDirectory(path: string) {
 		const normalizedPath = this.normalizePath(path);
 		if (this.directoryPaths.has(normalizedPath)) return;
-		this.mem.check();
-		this.mem.write(this.exports.GetPathBuf(), path);
-		this.exports.AddDirectoryNode(path.length);
+		this.exports.AddDirectoryNode(this.writePath(path));
 		this.directoryPaths.add(normalizedPath);
 	}
 
 	addFile(path: string, contents: string | ArrayBuffer | Uint8Array) {
 		const length = contents instanceof ArrayBuffer ? contents.byteLength : contents.length;
-		this.mem.check();
-		this.mem.write(this.exports.GetPathBuf(), path);
-		const inode = this.exports.AddFileNode(path.length, length);
+		const inode = this.exports.AddFileNode(this.writePath(path), length);
 		const addr = this.exports.GetFileNodeAddress(inode);
 		this.mem.check();
 		this.mem.write(addr, contents);
@@ -152,9 +173,7 @@ export default class MemFS {
 		if (!this.filePaths.has(normalizedPath)) return undefined;
 		const overlay = this.fileOverlays.get(normalizedPath);
 		if (overlay) return overlay.byteLength;
-		this.mem.check();
-		this.mem.write(this.exports.GetPathBuf(), normalizedPath);
-		return this.exports.GetFileNodeSize(this.exports.FindNode(normalizedPath.length));
+		return this.exports.GetFileNodeSize(this.exports.FindNode(this.writePath(normalizedPath)));
 	}
 
 	/** Compiler output lives in owned JS buffers; unlink releases those buffers. */
@@ -199,9 +218,7 @@ export default class MemFS {
 		if (!this.hasFile(path)) throw new Error(`File not found: ${path}`);
 		const overlay = this.fileOverlays.get(this.normalizePath(path));
 		if (overlay) return overlay;
-		this.mem.check();
-		this.mem.write(this.exports.GetPathBuf(), path);
-		const inode = this.exports.FindNode(path.length);
+		const inode = this.exports.FindNode(this.writePath(path));
 		const addr = this.exports.GetFileNodeAddress(inode);
 		const size = this.exports.GetFileNodeSize(inode);
 		return new Uint8Array(this.mem.buffer, addr, size);

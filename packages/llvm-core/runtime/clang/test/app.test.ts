@@ -202,6 +202,24 @@ describe('App debug tracing', () => {
 		expect(memory.readStr(32 + 'main.wasm'.length + 1, '--flag'.length)).toBe('--flag');
 	});
 
+	it('uses UTF-8 for argv and environment sizes, pointers and contents', () => {
+		const mem = new Memory(new WebAssembly.Memory({ initial: 1 }));
+		const app = Object.assign(Object.create(App.prototype), {
+			mem,
+			argv: ['한💻', 'a'],
+			environ: { LANG: '한' }
+		}) as App;
+		app.args_sizes_get(0, 4);
+		app.args_get(8, 32);
+		expect(mem.read32(4)).toBe(10);
+		expect(mem.read32(12)).toBe(40);
+		expect(mem.readStrR(32, 8)).toBe('한💻');
+		app.environ_sizes_get(0, 4);
+		app.environ_get(8, 32);
+		expect(mem.read32(4)).toBe(9);
+		expect(mem.readStrR(32, 9)).toBe('LANG=한');
+	});
+
 	it('writes a nanosecond clock value for WASI preview1 callers', () => {
 		const memory = new Memory(new WebAssembly.Memory({ initial: 1 }));
 		const app = Object.assign(Object.create(App.prototype), {
@@ -885,7 +903,7 @@ describe('App debug tracing', () => {
 			},
 			mem: {
 				check: vi.fn(),
-				readStr: vi.fn(() => '[1, 2, 3]')
+				readStrR: vi.fn(() => '[1, 2, 3]')
 			},
 			trace: vi.fn()
 		}) as App;

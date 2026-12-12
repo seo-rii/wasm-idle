@@ -11,17 +11,30 @@ import {
 	BUNDLED_CLANG_ASSET_INTEGRITY,
 	BUNDLED_CLANG_LANGUAGE_SYSROOT_PROFILES
 } from '../clangAssetIntegrity';
-import type { ClangCompileWorkerRequest, ClangCompileWorkerResponse } from '../clangWorkerProtocol';
+import type {
+	ClangCompileWorkerRequest,
+	ClangCompileWorkerResponse,
+	ClangObjectReply,
+	ClangObjectEntry
+} from '../clangWorkerProtocol';
 import { OutputLimitError, resolveExecutionLimits } from '@wasm-idle/core';
 
 const worker = globalThis as unknown as {
-	onmessage: ((event: MessageEvent<ClangCompileWorkerRequest>) => void) | null;
+	onmessage: ((event: MessageEvent<ClangCompileWorkerRequest | ClangObjectReply>) => void) | null;
 	postMessage(message: ClangCompileWorkerResponse, transfer?: Transferable[]): void;
 };
 let started = false;
+let waiting: { key: string; resolve(entry?: ClangObjectEntry): void } | undefined;
 
 worker.onmessage = async ({ data }) => {
 	if (handleWorkerAssetMessage(data)) return;
+	if ('type' in data) {
+		if (waiting && waiting.key === data.key) {
+			waiting.resolve(data.entry);
+			waiting = undefined;
+		}
+		return;
+	}
 	if (started) return;
 	started = true;
 	const output: string[] = [];
@@ -82,9 +95,31 @@ worker.onmessage = async ({ data }) => {
 				]
 			].map(([asset, url]) => [url, asset])
 		);
+		const { translationUnits, runtimeBaseUrl, languageSysroots, maxAssetBytes } = data;
 		class CachedRuntime extends BrowserClangRuntime {
-			// Each unit compiles once in this worker. Skip the object cache's preprocessing pass.
-			override cacheTranslationUnits = false;
+			// Each worker owns fresh tools. Only complete objects and diagnostics
+			// cross the boundary, keyed by Clang's preprocessor and dependency output.
+			protected override translationUnitStore = translationUnits
+				? {
+						identity: JSON.stringify([
+							BUNDLED_CLANG_ASSET_INTEGRITY['bin/clang.wasm.gz'].sha256,
+							runtimeBaseUrl,
+							languageSysroots,
+							maxAssetBytes
+						]),
+						get: (key: string) =>
+							new Promise<ClangObjectEntry | undefined>((resolve) => {
+								waiting = { key, resolve };
+								worker.postMessage({ type: 'object-lookup', key });
+							}),
+						set: (key: string, bytes: Uint8Array<ArrayBuffer>, diagnostics: string) => {
+							worker.postMessage(
+								{ type: 'object-store', key, entry: { bytes, diagnostics } },
+								[bytes.buffer]
+							);
+						}
+					}
+				: undefined;
 
 			async getCompilerFingerprint() {
 				// This worker is selected only for the bundled, integrity-checked host profile.
@@ -128,6 +163,7 @@ worker.onmessage = async ({ data }) => {
 					}
 				})
 		});
+		if (!data.translationUnits) runtime.cacheTranslationUnits = false;
 		await runtime.ready;
 		worker.postMessage({
 			type: 'progress',
@@ -141,6 +177,7 @@ worker.onmessage = async ({ data }) => {
 		});
 		const artifact = await runtime.compileArtifact(data.request.code, {
 			...data.request,
+			bytesOnly: true,
 			onBufferedOutput: checkOutputBytes,
 			persistentCache: data.persistentCache,
 			precompiledHeader: data.precompiledHeader

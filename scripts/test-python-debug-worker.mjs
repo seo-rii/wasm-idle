@@ -111,7 +111,7 @@ async function run(check, { runs = 1, fail = false } = {}) {
 			if (id === './pythonStdio') return stdio;
 			if (id === './pythonWorkspaceImports') return importsExports;
 			if (id === './pythonWorkspaceFiles') return workspaceExports;
-			if (id === '@wasm-idle/llvm-core/clang/jspi') return { supportsJspi: () => false };
+			if (id === '@wasm-idle/core/jspi') return { supportsJspi: () => false };
 			if (id.includes('sharedBuffer')) return { isSharedBufferBackedView: () => true };
 			if (id.endsWith('/assets')) return { handleWorkerAssetMessage: () => false };
 			return {};

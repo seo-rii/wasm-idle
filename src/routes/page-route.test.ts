@@ -1,4 +1,4 @@
-import { jspiStdinLanguages } from './language-registry';
+import { selectStdinTransport } from './language-registry';
 import { createDebugSessionController } from '@wasm-idle/debug/controller';
 import { normalizeWorkspaceFilePath, workspaceFilePath } from './workspacePath';
 import { createProjectBreakpointSelection, workspaceDebugPath } from './workspaceBreakpoints';
@@ -1002,7 +1002,9 @@ describe('example route debug actions', () => {
 
 	it('only reloads for an explicit isolated navigation, at most once', () => {
 		expect(clientHook).toContain("container.addEventListener('controllerchange', finish)");
-		const isolationGuard = clientHook.match(/function reloadIsolatedDocument\(\) \{([\s\S]*?)\n\}/)?.[1];
+		const isolationGuard = clientHook.match(
+			/function reloadIsolatedDocument\(\) \{([\s\S]*?)\n\}/
+		)?.[1];
 		expect(isolationGuard).toBeTruthy();
 		const stored = new Map<string, string>();
 		const storage = {
@@ -1535,34 +1537,32 @@ describe('example route debug actions', () => {
 		'FSHARP',
 		'VBNET',
 		'SCALA',
-		'JAVA'
+		'JAVA',
+		'WAT',
+		'ASSEMBLYSCRIPT',
+		'SQLITE'
 	])('selects terminal input for %s according to the available transport', (language) => {
-		const languages = source.match(
-			/const preloadedStdinLanguages = new Set<PlaygroundLanguage>\(([\s\S]*?)\);/
-		)![1];
-		const expression = source.match(/const liveStdinAvailable = \$derived\(([\s\S]*?)\);/)![1];
+		expect(source).toContain('selectStdinTransport(language,');
 		for (const sharedBufferAvailable of [true, false]) {
 			for (const jspi of [true, false]) {
 				for (const bridge of [true, false]) {
-					const preloaded = language === 'DUCKDB';
+					const preloaded = language === 'DUCKDB' || language === 'SQLITE';
 					const serviceOnly = new Set(['SCALA', 'CSHARP', 'FSHARP', 'VBNET']);
-					const live = runInNewContext(
-						`const preloadedStdinLanguages = new Set(${languages}); ${expression}`,
-						{
-							language,
-							sharedBufferAvailable,
-							supportsJspi: () => jspi,
-							$syncChannelStatus: bridge,
-							jspiStdinLanguages,
-							serviceWorkerStdinLanguages: serviceOnly,
-							bundledPhpStdin: language === 'PHP'
-						}
-					);
+					const live =
+						selectStdinTransport(
+							language as Parameters<typeof selectStdinTransport>[0],
+							{
+								shared: sharedBufferAvailable,
+								jspi,
+								service: bridge,
+								bundledPhp: language === 'PHP'
+							}
+						) !== 'preload';
 					expect(live).toBe(
 						!preloaded &&
-							(bridge || ['COQ', 'R', 'AWK', 'PHP'].includes(language) ||
-								(!serviceOnly.has(language) &&
-									(sharedBufferAvailable || jspi)))
+							(bridge ||
+								['COQ', 'R', 'AWK', 'PHP'].includes(language) ||
+								(!serviceOnly.has(language) && (sharedBufferAvailable || jspi)))
 					);
 				}
 			}
@@ -1578,7 +1578,9 @@ describe('example route debug actions', () => {
 		expect(source).toMatch(
 			/applyExampleRuntimeEnvironment\(\s*createApplicationRuntimeAssets\(applicationRootUrl\),\s*publicEnvironment/s
 		);
-		expect(source).toContain("assets.debug = { baseUrl: resolveApplicationAsset('wasm-debug/') }");
+		expect(source).toContain(
+			"assets.debug = { baseUrl: resolveApplicationAsset('wasm-debug/') }"
+		);
 		expect(source).toMatch(
 			/\{#each playgroundLanguages as languageOption \(languageOption\)\}\s+<option value=\{languageOption\}>\{languageLabels\[languageOption\]\}<\/option>/s
 		);
@@ -1587,7 +1589,9 @@ describe('example route debug actions', () => {
 			/const playground = \$derived\.by\([\s\S]*?createContainerPlaygroundBinding\(runtimeAssets, \{/
 		);
 		expect(source).toMatch(/<Terminal\s+bind:terminal\s+\{playground\}/s);
-		expect(source).toContain('const shellAvailable = $derived(sharedBufferAvailable || supportsJspi());');
+		expect(source).toContain(
+			'const shellAvailable = $derived(sharedBufferAvailable || supportsJspi());'
+		);
 		expect(source).toContain('shell={shellAvailable ? playground.shell : undefined}');
 		expect(source).toContain('await publishContainerWorkspace(');
 		expect(source).not.toContain("resolve('/container/')");

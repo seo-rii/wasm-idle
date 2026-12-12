@@ -148,3 +148,21 @@ describe('createWorkerLanguageServerClient', () => {
 		);
 	});
 });
+
+it('releases the worker if a ready callback fails before the client is returned', async () => {
+	const target = new EventTarget();
+	const worker = Object.assign(target, {
+		postMessage: () =>
+			target.dispatchEvent(new MessageEvent('message', { data: { type: 'ready' } })),
+		terminate: vi.fn()
+	});
+	await expect(
+		createWorkerLanguageServerClient({
+			createWorker: () => worker as unknown as Worker,
+			onStatus: (status) => {
+				if (status.state === 'ready') throw new Error('host unmounted');
+			}
+		})
+	).rejects.toThrow('host unmounted');
+	expect(worker.terminate).toHaveBeenCalledOnce();
+});

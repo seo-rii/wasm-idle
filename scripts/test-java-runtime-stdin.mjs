@@ -30,7 +30,9 @@ function load(relative, dependencies = {}, globals = {}) {
 	});
 	return exports;
 }
-const snapshot = load('../src/lib/playground/javaStdin.ts');
+const snapshot = load('../src/lib/playground/javaStdin.ts', {
+	'java-parser': await import('java-parser')
+});
 const helpers = load('../src/lib/playground/javaRuntimeStdin.ts', { './javaStdin': snapshot });
 const exceptionHelpers = load('../src/lib/playground/javaRuntimeErrors.ts');
 const outputHelpers = load('../src/lib/playground/worker/workerOutput.ts');
@@ -184,7 +186,7 @@ function worker() {
 			}
 		},
 		require(id) {
-			if (id === '@wasm-idle/llvm-core/clang/jspi') return jspi;
+			if (id === '@wasm-idle/core/jspi') return jspi;
 			if (id === './programInput') return programInput;
 			if (id === './javaJspi') return {};
 			if (id === '../javaStdin') return snapshot;

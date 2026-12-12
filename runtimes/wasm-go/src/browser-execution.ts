@@ -1,3 +1,4 @@
+import { createWasiClockPoll, wasiStringImports } from '@wasm-idle/core/wasi-host';
 import {
 	Directory,
 	Fd,
@@ -153,6 +154,12 @@ class BufferedExecutionInput {
 	private accept(chunk: InputChunk) {
 		if (chunk === null) this.eof = true;
 		else {
+			if (
+				typeof chunk !== 'string' &&
+				!(chunk instanceof Uint8Array) &&
+				!(chunk instanceof ArrayBuffer)
+			)
+				throw new TypeError('Invalid Go stdin chunk');
 			this.bytes = toStandaloneBytes(chunk);
 			this.offset = 0;
 		}
@@ -160,9 +167,9 @@ class BufferedExecutionInput {
 
 	ready(): void | Promise<void> {
 		while (!this.eof && this.offset === this.bytes.length) {
-			const chunk = this.readInput?.() ?? null;
-			if (chunk instanceof Promise)
-				return chunk.then((value) => {
+			const chunk = this.readInput ? this.readInput() : null;
+			if (chunk != null && typeof chunk === 'object' && 'then' in chunk)
+				return Promise.resolve(chunk).then((value) => {
 					this.accept(value);
 					return this.ready();
 				});
@@ -289,9 +296,9 @@ export async function executeBrowserGoArtifact(
 				)
 			)
 		);
-		const stdoutChunks: string[] = [];
-		const stderrChunks: string[] = [];
-		const decoder = new TextDecoder();
+
+		const out = new CaptureFd(options.stdout);
+		const err = new CaptureFd(options.stderr);
 		const previousGo = (globalThis as Record<string, unknown>).Go;
 		const previousFs = (globalThis as Record<string, unknown>).fs;
 		const enosys = () => {
@@ -320,14 +327,7 @@ export async function executeBrowserGoArtifact(
 							O_DIRECTORY: -1
 						},
 			writeSync(fd: number, buf: Uint8Array) {
-				const text = decoder.decode(buf instanceof Uint8Array ? buf : new Uint8Array(buf));
-				if (fd === 2) {
-					stderrChunks.push(text);
-					options.stderr?.(text);
-				} else {
-					stdoutChunks.push(text);
-					options.stdout?.(text);
-				}
+				(fd === 2 ? err : out).fd_write(buf);
 				return buf.length;
 			},
 			write(
@@ -526,8 +526,8 @@ export async function executeBrowserGoArtifact(
 		}
 		return {
 			exitCode,
-			stdout: stdoutChunks.join(''),
-			stderr: stderrChunks.join('')
+			stdout: out.getText(),
+			stderr: err.getText()
 		};
 	}
 	if (
@@ -554,13 +554,22 @@ export async function executeBrowserGoArtifact(
 		promising?: (fn: () => unknown) => () => Promise<unknown>;
 	};
 	const stdin = host.fds[0] as StdinFd;
+	const memory = () => wasiInstance.inst.exports.memory.buffer;
+	Object.assign(
+		wasiInstance.wasiImport,
+		wasiStringImports(memory, wasiInstance.args, wasiInstance.env)
+	);
 	const imports = { ...wasiInstance.wasiImport } as WebAssembly.ModuleImports;
 	const useJspi =
-		!!options.stdin &&
+		(!!options.stdin ||
+			WebAssembly.Module.imports(module).some((entry) => entry.name === 'poll_oneoff')) &&
 		typeof wasm.Suspending === 'function' &&
 		typeof wasm.promising === 'function';
 	let retired = false;
 	if (useJspi) {
+		imports.poll_oneoff = new wasm.Suspending!(
+			createWasiClockPoll(memory, wasiInstance.wasiImport.poll_oneoff, options.signal)
+		);
 		stdin.preparedRead = true;
 		imports.fd_read = new wasm.Suspending!((fd, iovs, count, nread) => {
 			const read = () => {

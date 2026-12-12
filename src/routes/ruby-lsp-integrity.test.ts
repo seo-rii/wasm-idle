@@ -30,14 +30,12 @@ describe('Ruby LSP integrity wiring', () => {
 	});
 
 	it('threads provider cancellation into Ruby host preflight before worker creation', () => {
+		expect(monacoSource).toContain('signal: AbortSignal,');
 		expect(monacoSource).toContain(
-			'load: (currentUrl: string, signal?: AbortSignal) => Promise<EditorLanguageServerHandle>'
-		);
-		expect(monacoSource).toContain(
-			'const connection = await route.load(currentUrl, context?.signal)'
+			'const load = () => route.load(currentUrl, context.signal, onStatus)'
 		);
 		expect(monacoSource).toMatch(
-			/languages: \['ruby'\],[\s\S]*?load: async \(currentUrl, signal\) => \{[\s\S]*?getRubyLanguageServer\(\{[\s\S]*?signal,[\s\S]*?ruby: runtime/
+			/languages: \['ruby'\],[\s\S]*?load: async \(currentUrl, signal, onStatus\) => \{[\s\S]*?getRubyLanguageServer\(\{[\s\S]*?signal,[\s\S]*?ruby: runtime/
 		);
 	});
 

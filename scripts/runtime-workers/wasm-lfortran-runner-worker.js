@@ -3,9 +3,26 @@ const LFORTRAN_LOCK = __WASM_IDLE_LFORTRAN_ASSET_LOCK__;
 const PAGE_BYTES = 65536;
 const INITIAL_MEMORY_BYTES = 128 * 1024 * 1024;
 
-function createSharedStdinReader(channel, flush = () => {}) {
+function createSharedStdinReader(channel, flush = () => {}, initial = '') {
+	if (!channel) {
+		const bytes = new TextEncoder().encode(initial);
+		let offset = 0;
+		channel = {
+			reader: {
+				readByte: () => (offset < bytes.length ? bytes[offset++] : null),
+				read(length) {
+					const result = bytes.subarray(offset, offset + length);
+					offset += result.length;
+					return result;
+				}
+			}
+		};
+	}
 	if (channel?.reader) {
-		const readByte = () => { flush(); return channel.reader.readByte(); };
+		const readByte = () => {
+			flush();
+			return channel.reader.readByte();
+		};
 		readByte.read = (stream, buffer, offset, length) => {
 			flush();
 			const bytes = channel.reader.read(length);
@@ -178,6 +195,28 @@ function workspacePath(value) {
 	return `/workspace/${value}`;
 }
 
+// Emscripten callMain invokes the export synchronously. Build the same argv in the
+// imported bounded memory so the JSPI entry can suspend without a JS frame in between.
+async function runInteractiveMain(guest, memory, active) {
+	const args = ['./this.program', active].map((text) => new TextEncoder().encode(text + '\0'));
+	const tableBytes = (args.length + 1) * 4;
+	const argv = guest.malloc(tableBytes + args.reduce((sum, arg) => sum + arg.length, 0)) >>> 0;
+	if (!argv) throw new Error('LFortran could not allocate program arguments.');
+	try {
+		const pointers = new Uint32Array(memory.buffer, argv, args.length + 1);
+		let offset = argv + tableBytes;
+		for (const [index, bytes] of args.entries()) {
+			pointers[index] = offset;
+			new Uint8Array(memory.buffer, offset, bytes.length).set(bytes);
+			offset += bytes.length;
+		}
+		pointers[args.length] = 0;
+		return await WebAssembly.promising(guest.__main_argc_argv)(args.length, argv);
+	} finally {
+		guest.free(argv);
+	}
+}
+
 let used = false;
 self.onmessage = async ({ data }) => {
 	if (!data?.run) return;
@@ -223,10 +262,20 @@ self.onmessage = async ({ data }) => {
 		const stderr = createOutput('stderr', (text) => {
 			stderrText += text.slice(0, Math.max(0, 65536 - stderrText.length));
 		});
-		const stdin = createSharedStdinReader(data.stdinChannel, () => {
+		const flush = () => {
 			stdout.flush();
 			stderr.flush();
-		});
+		};
+		const interactive =
+			data.stdinChannel?.protocol === 'wasm-idle-message-stdin'
+				? self.createStaticWasiStdin(data.runId, flush)
+				: undefined;
+		const stdin = createSharedStdinReader(
+			interactive ? undefined : data.stdinChannel,
+			flush,
+			data.stdin
+		);
+		let guest;
 		moduleUrl = URL.createObjectURL(
 			new Blob([payload['lfortran.js']], { type: 'text/javascript' })
 		);
@@ -239,7 +288,16 @@ self.onmessage = async ({ data }) => {
 			instantiateWasm(imports, receive) {
 				if (imports.env.memory !== wasmMemory)
 					throw new Error('LFortran ignored the bounded memory.');
+				if (interactive) {
+					// env and WASI may alias the same generated Emscripten import object.
+					imports = {
+						...imports,
+						wasi_snapshot_preview1: { ...imports.wasi_snapshot_preview1 }
+					};
+					interactive.install(imports, () => wasmMemory);
+				}
 				const instance = new WebAssembly.Instance(mainModule, imports);
+				guest = instance.exports;
 				receive(instance, mainModule);
 				return instance.exports;
 			},
@@ -272,7 +330,9 @@ self.onmessage = async ({ data }) => {
 		// The producer evaluator compiles and invokes the generated program in one call.
 		let exitCode;
 		try {
-			exitCode = compiler.callMain([active]);
+			exitCode = interactive
+				? await runInteractiveMain(guest, wasmMemory, active)
+				: compiler.callMain([active]);
 		} catch (error) {
 			if (error?.name === 'ExitStatus' && Number.isInteger(error.status))
 				exitCode = error.status;

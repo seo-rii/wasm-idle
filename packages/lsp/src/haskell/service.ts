@@ -1,3 +1,5 @@
+import { createEntryDiagnostics } from '../diagnostic-path.js';
+import { mountWorkspace, appendWorkspaceCompilerArgs } from './workspace.js';
 import {
 	ConsoleStdout,
 	File,
@@ -18,10 +20,7 @@ import {
 
 const HASKELL_LSP_MAX_ASSET_BYTES = 64 * 1024 * 1024;
 import {
-	positionAt,
-	uriToPath,
 	type LspDiagnostic,
-	type LspDocument,
 	type LspDocumentContext,
 	type LspPosition,
 	type WorkerLanguageService
@@ -191,12 +190,6 @@ const normalizeWorkspacePath = (value: string, fallback = 'main.hs') => {
 		.filter((part) => part && part !== '.' && part !== '..')
 		.join('/');
 	return normalized || fallback;
-};
-
-const basename = (value: string) => {
-	const normalized = normalizeWorkspacePath(value);
-	const slashIndex = normalized.lastIndexOf('/');
-	return slashIndex === -1 ? normalized : normalized.slice(slashIndex + 1);
 };
 
 const diagnosticSeverity = (severity: HaskellCompilerDiagnostic['severity']): 1 | 2 | 3 =>
@@ -491,6 +484,20 @@ export async function loadDefaultHaskellCompilerHost(
 
 	return {
 		async compile(request) {
+			const workspace = mountWorkspace(
+				rootfs,
+				request.code,
+				request.activePath,
+				request.workspaceFiles
+			);
+			const diagnostics = () =>
+				parseHaskellDiagnostics(stderr).map((diagnostic) => ({
+					...diagnostic,
+					fileName: diagnostic.fileName
+						? (workspace.diagnosticPaths.get(diagnostic.fileName) ??
+							diagnostic.fileName)
+						: diagnostic.fileName
+				}));
 			let stdout = '';
 			let stderr = '';
 			activeStdoutCollector = (line: string) => {
@@ -502,19 +509,22 @@ export async function loadDefaultHaskellCompilerHost(
 			try {
 				request.onProgress?.({ stage: 'haskell-diagnostics' });
 				await mainFunc(
-					String(request.ghcArgs || DEFAULT_HASKELL_DIAGNOSTIC_ARGS),
+					appendWorkspaceCompilerArgs(
+						request.ghcArgs || DEFAULT_HASKELL_DIAGNOSTIC_ARGS,
+						workspace
+					),
 					request.code
 				);
 				return {
 					success: true,
-					diagnostics: parseHaskellDiagnostics(stderr),
+					diagnostics: diagnostics(),
 					stdout,
 					stderr
 				};
 			} catch (error) {
 				return {
 					success: false,
-					diagnostics: parseHaskellDiagnostics(stderr),
+					diagnostics: diagnostics(),
 					stdout,
 					stderr:
 						stderr.trim() || (error instanceof Error ? error.message : String(error))
@@ -543,37 +553,32 @@ export function createHaskellWorkerService(
 ): WorkerLanguageService {
 	let compiler: HaskellCompilerHost | null = null;
 	let ghcArgs = DEFAULT_HASKELL_DIAGNOSTIC_ARGS;
-	let lastKey = '';
-	let lastDiagnostics: LspDiagnostic[] = [];
-
-	const collectWorkspaceFiles = (document: LspDocument, context: LspDocumentContext) => {
-		const activePath = normalizeWorkspacePath(uriToPath(document.uri));
-		const files = new Map<string, string>();
-		for (const nextDocument of context.documents.values()) {
-			const path = normalizeWorkspacePath(uriToPath(nextDocument.uri));
-			if (!/\.(?:hs|lhs)$/u.test(path)) continue;
-			files.set(path, path === activePath ? document.text : nextDocument.text);
+	const analysis = createEntryDiagnostics(
+		'haskell',
+		normalizeWorkspacePath,
+		diagnosticFor,
+		async (document, context, activePath, workspaceFiles) => {
+			if (!compiler) return;
+			context.reportProgress('haskell-diagnostics');
+			return compiler.compile({
+				code: document.text,
+				activePath,
+				workspaceFiles,
+				ghcArgs,
+				log: false,
+				onProgress(progress) {
+					context.reportProgress(
+						progress.stage || 'haskell-diagnostics',
+						progress.completed,
+						progress.total
+					);
+				}
+			});
 		}
-		files.set(activePath, document.text);
-		return {
-			activePath,
-			workspaceFiles: Array.from(files, ([path, content]) => ({ path, content })).sort(
-				(a, b) => a.path.localeCompare(b.path)
-			)
-		};
-	};
-
-	const isCurrentDocumentDiagnostic = (
-		diagnostic: HaskellCompilerDiagnostic,
-		activePath: string
-	) => {
-		if (!diagnostic.fileName || diagnostic.fileName.startsWith('<')) return true;
-		const normalized = normalizeWorkspacePath(diagnostic.fileName);
-		return normalized === activePath || basename(normalized) === basename(activePath);
-	};
-
+	);
 	return {
 		name: 'wasm-idle-haskell-lsp',
+		diagnosticScheduling: 'latest-only',
 		diagnosticDelay: 1200,
 		capabilities: {
 			completionProvider: { triggerCharacters: ['.', ':'] },
@@ -606,53 +611,10 @@ export function createHaskellWorkerService(
 			const nextCompiler = await loadCompilerHost(nextConfig, context);
 			compiler = nextCompiler;
 			ghcArgs = nextGhcArgs;
-			lastKey = '';
-			lastDiagnostics = [];
+			analysis.clear();
 		},
-		async diagnostics(document, context) {
-			if (!compiler || !document.text.trim()) return [];
-			const { activePath, workspaceFiles } = collectWorkspaceFiles(document, context);
-			const key = JSON.stringify({ ghcArgs, activePath, workspaceFiles });
-			if (key === lastKey) return lastDiagnostics;
-			context.reportProgress('haskell-diagnostics');
-			const result = await compiler.compile({
-				code: document.text,
-				activePath,
-				workspaceFiles,
-				ghcArgs,
-				log: false,
-				onProgress(progress) {
-					context.reportProgress(
-						progress.stage || 'haskell-diagnostics',
-						progress.completed,
-						progress.total
-					);
-				}
-			});
-			const diagnostics = (result.diagnostics || [])
-				.filter((diagnostic) => isCurrentDocumentDiagnostic(diagnostic, activePath))
-				.map(diagnosticFor);
-			lastKey = key;
-			lastDiagnostics =
-				diagnostics.length || result.success
-					? diagnostics
-					: [
-							{
-								range: {
-									start: positionAt(document.text, 0),
-									end: positionAt(
-										document.text,
-										Math.min(document.text.length, 1)
-									)
-								},
-								severity: 1,
-								source: 'haskell',
-								message:
-									result.stderr || result.stdout || 'Haskell compilation failed'
-							}
-						];
-			return lastDiagnostics;
-		},
+		entryDiagnostics: analysis.diagnosticsByUri,
+		diagnostics: analysis.diagnostics,
 		completion() {
 			return {
 				isIncomplete: false,

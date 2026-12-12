@@ -5,7 +5,7 @@ import {
 } from '../jsonrpc.js';
 import { verifyRuntimeAssetIntegrity } from '@wasm-idle/core';
 import { decompressGzip } from '@wasm-idle/llvm-core';
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { clangSystemIncludePaths } from '@wasm-idle/llvm-core/core/clang-profile';
 import { writeGccCompatibilityHeaders } from '@wasm-idle/llvm-core/core/gcc-compat';
 import { installClangSimdHeaders } from '@wasm-idle/llvm-core/core/clang-simd';
@@ -193,14 +193,27 @@ self.addEventListener('message', async (event: MessageEvent<ClangdWorkerInboundM
 		const privateMemory = wasmBytes
 			? globalThis.crossOriginIsolated === false && hasSingleThreadClangdProfile(wasmDigest!)
 			: event.data.assets.clangdPrivateMemory === true;
-		if (privateMemory) {
+		const prebuilt = event.data.assets.clangdPrebuilt;
+		if (prebuilt) {
+			if (
+				!privateMemory ||
+				!preparedModule ||
+				prebuilt.wasmSha256 !== wasmDigest ||
+				(prebuilt.jspi && !supportsJspi()) ||
+				(await clangdDigest(jsBytes)) !== prebuilt.scriptSha256
+			)
+				throw new Error(
+					'Private clangd profile does not match the verified module and script'
+				);
+		} else if (privateMemory) {
 			if (!wasmDigest || !hasSingleThreadClangdProfile(wasmDigest))
 				throw new Error('Unrecognized private-memory clangd module');
 			if (wasmBytes) usePrivateClangdMemory(wasmBytes, wasmDigest);
 		}
-		const jsSource = privateMemory
-			? await singleThreadClangdSource(jsBytes, supportsJspi())
-			: textDecoder.decode(jsBytes);
+		const jsSource =
+			privateMemory && !prebuilt
+				? await singleThreadClangdSource(jsBytes, supportsJspi())
+				: textDecoder.decode(jsBytes);
 		const jsDataUrl = URL.createObjectURL(
 			new Blob([jsSource], { type: 'text/javascript;charset=utf-8' })
 		);

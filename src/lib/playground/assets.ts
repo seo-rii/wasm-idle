@@ -65,7 +65,7 @@ import { WASM_TCL_RUNTIME_BUNDLE } from '$lib/playground/wasmTclVersion';
 import { WASM_TINYGO_EXECUTABLE_GRAPH_PROFILE } from '$lib/playground/wasmTinyGoVersion';
 import { WASM_GRAPHQL_RUNNER_RECEIPT } from '$lib/playground/wasmGraphqlVersion';
 import { WASM_OBJECTIVEC_ASSET_RECEIPTS } from '$lib/playground/wasmObjectiveCVersion';
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { PRIVATE_DEBUG_MANIFEST_RECEIPT } from './wasmDebugPrivateVersion';
 import { WASM_DEBUG_RUNTIME_PROFILE } from '$lib/playground/wasmDebugVersion';
 import {

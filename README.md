@@ -54,7 +54,8 @@ imports go through Vite's worker transform during development.
 
 The default demo document at `http://localhost:5173/wasm-idle/` is served without COOP or COEP.
 On JSPI-capable browsers, the C family, COBOL, D, V, Zig, TinyGo, Python, Hy, C3, Nim, Grain, Fortran (f2c),
-Go, Java, Lua, Fennel, Ruby, GolfScript, R, Lean 4, raw Wasm and the bundled WASI interpreters (including Wren)
+LFortran, Go, Java, Lua, Fennel, Ruby, GolfScript, R, Lean 4, raw Wasm, WAT, AssemblyScript
+and the bundled WASI interpreters (including Wren)
 accept live terminal input and EOF through worker messages. Elixir and Erlang run a single-threaded AtomVM with an OTP group
 leader that routes standard I/O to the terminal. These paths also work with the service worker disabled.
 The Rust compiler runs its helper tasks cooperatively in a worker with private memory. It builds
@@ -73,7 +74,7 @@ In GNU Octave, `input('Value: ', 's')` returns as soon as you press Enter.
 Octave’s `fgetl(stdin)` checks one byte past the newline, so a final line needs another byte or terminal EOF (Ctrl+D).
 Coq requests command input directly from the document and evaluates it with the original
 jsCoq kernel after EOF. The demo service worker connects synchronous terminal reads to the owning sandbox. This covers
-JavaScript prompt callbacks, native Python file descriptors and static language workers that
+JavaScript prompt callbacks, native Python extensions that read file descriptors directly, and static language workers that
 read from a blocking byte stream. Scala.js reads successive chunks through its Reader. C#, F#
 and VB.NET run in a single-threaded Mono worker with live Console input and output.
 

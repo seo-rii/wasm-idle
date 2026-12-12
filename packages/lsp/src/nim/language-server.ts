@@ -1,5 +1,6 @@
+import { privateToolProfile } from '../private-profile.js';
 import type { NotificationMessage } from 'vscode-jsonrpc';
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { createLspInput } from '../stdio-input.js';
 import { Emitter, ReadableStreamMessageReader, WriteableStreamMessageWriter } from '../jsonrpc.js';
 import { waitForLanguageServerStartup } from '../lifecycle.js';
@@ -137,6 +138,10 @@ export async function getNimLanguageServer(
 							type: 'init',
 							options: {
 								baseUrl: base.href,
+								...(config?.nim?.bundledPrivateProfile &&
+								('stream' in stdin.descriptor || 'channelUrl' in stdin.descriptor)
+									? { privateProfile: privateToolProfile('nim') }
+									: {}),
 								stdin: stdin.descriptor,
 								workspaceFiles
 							},

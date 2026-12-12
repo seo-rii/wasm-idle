@@ -818,9 +818,13 @@ asset paths, and archives cannot escape `/sysroot`. Download caches belong to ea
 initialization, even with shared `fetchImpl`: integrity-failure retries and new
 digests at the same URL fetch and verify assets again.
 
-On x86, pass `lazyTools: true` to `createCrossGccCompiler()` or `createCrossGccWorker()`
+Pass `lazyTools: true` to `createGccCompiler()` or `createGccWorker()` for either target
 to load the verified sysroot at startup and fetch the tools required by each request on first use.
-The default verifies and initializes the entire bundle at startup.
+The default verifies and initializes the entire bundle at startup. The WASI linker loads its
+standalone Wasm command only for executable builds in lazy mode.
+
+The WASI compiler keeps the last inspected command module until disposal or replacement.
+Reuse requires the same bytes and feature profile. Each invocation gets fresh memory and files.
 
 Compilation has no result cache. Compiled modules belong to the current instance,
 identified by manifest/sysroot digests, GCC version, host and target. Consumer

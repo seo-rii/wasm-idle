@@ -22,8 +22,8 @@
 		"validate:runtime": "pnpm run build && pnpm run test"
 	},
 	"dependencies": {
-		"@bjorn3/browser_wasi_shim": "^0.4.2",
-		"@wasm-idle/llvm-core": "workspace:*"
+		"@wasm-idle/core": "workspace:*",
+		"@bjorn3/browser_wasi_shim": "^0.4.2"
 	},
 	"devDependencies": {
 		"@types/node": "^24.19.2",

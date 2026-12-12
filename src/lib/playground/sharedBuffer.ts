@@ -21,3 +21,10 @@ export const requireSharedArrayBuffer = (feature: string) => {
 		`${feature} requires SharedArrayBuffer. This browser context is not cross-origin isolated; provide stdin before starting the program and avoid interactive controls in this environment.`
 	);
 };
+
+/** Only advertise a channel whose worker profile supports it. */
+export function selectStdinChannel(message: boolean, shared: boolean, service: boolean) {
+	if (message) return 'message';
+	if (shared) return 'shared';
+	return service ? 'service' : 'preload';
+}

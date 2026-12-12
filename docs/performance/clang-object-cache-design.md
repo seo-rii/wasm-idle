@@ -18,7 +18,7 @@ A miss costs preprocessing plus normal compilation; a hit costs preprocessing, d
 
 Default accounting allows 16 entries and 32 MiB of object bytes, diagnostics and key storage, with independent probe limits. These are admission/retention budgets, not hard limits on Clang or the Wasm heap. LRU eviction and explicit clearing release cache references. Saved bytes and hit outputs are defensive copies. An incomplete diagnostic stream or failed compiler run cannot populate the cache; clear during an in-flight compile prevents later insertion. Failed rebuilds invalidate inherited whole-build reuse rather than returning an old successful program.
 
-One runtime instance is single-operation. Do not mutate its MemFS during preprocessing/compilation. Independent runtimes do not share this cache. The separate artifact-runtime PR must be composed explicitly; independently importing both subclasses does not combine their behavior.
+One runtime instance is single-operation. Do not mutate its MemFS during preprocessing or compilation. The bundled playground worker uses a sandbox-owned cache across compiler restarts for eligible C++ units in multi-file builds. Its compiler identity includes the pinned Clang digest, asset root, profile and asset ceiling. Each object lookup follows a fresh dependency and preprocessing pass. Standalone SDK instances maintain independent caches.
 
 ## CI progress defect
 

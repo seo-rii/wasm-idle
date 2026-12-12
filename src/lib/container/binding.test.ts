@@ -180,6 +180,33 @@ describe('existing playground container binding', () => {
 		await binding.dispose?.();
 		expect(client.dispose).toHaveBeenCalledTimes(1);
 	});
+	it('references published files across load, prepare and run without resending any source', async () => {
+		const { binding, call } = fixture();
+		const sandbox = await binding.load('PYTHON3');
+		const code = 'print(42)';
+		const workspaceFiles = [
+			{ path: 'main.py', content: code },
+			{ path: 'data.txt', content: 'x'.repeat(65_536) }
+		];
+		const execution = { activePath: 'main.py', workspaceFiles, stdin: 'input' };
+		const publishing = binding.syncWorkspace('PYTHON3', workspaceFiles);
+		await sandbox.load(code, false, ['arg'], execution);
+		await publishing;
+		await sandbox.run(code, true, false, undefined, ['arg'], execution);
+		await sandbox.load(code, false, ['arg'], execution);
+		await sandbox.run(code, false, false, undefined, ['arg'], execution);
+		expect(call.mock.calls.slice(1).map(([method, args]) => [method, args])).toEqual(
+			['load', 'prepare', 'load', 'run'].map((method) => [
+				method,
+				['PYTHON3', null, false, ['arg'], { activePath: 'main.py', stdin: 'input' }]
+			])
+		);
+		expect(execution.workspaceFiles).toBe(workspaceFiles);
+		const direct = { ...execution, activePath: 'new.py' };
+		await sandbox.run(code, false, false, undefined, [], direct);
+		expect(call.mock.calls.at(-1)?.[1]).toEqual(['PYTHON3', code, false, [], direct]);
+		await binding.dispose();
+	});
 	it('lets terminal cleanup overlap owner disposal while preserving cleanup failures on a live owner', async () => {
 		const { binding, call } = fixture();
 		const sandbox = await binding.load('C');

@@ -1,3 +1,4 @@
+import { lexAndParse, type IToken } from 'java-parser';
 const JAVA_STDIN_HELPER_CLASS = 'WasmIdleStdin';
 const JAVA_SCANNER_COMPAT_SENTINEL = '// wasm-idle Scanner compatibility shim';
 const JAVA_SCANNER_COMPAT_SHIM = `${JAVA_SCANNER_COMPAT_SENTINEL}
@@ -228,58 +229,106 @@ export interface PreparedJavaStdinInjection {
 	helperSource: string | null;
 }
 
+/** Preserve literals, comments and newlines when redirecting a qualified field access. */
+function redirectJavaInput(code: string, className: string) {
+	if (!code.includes('System') && !code.includes('Scanner'))
+		return { source: code, usesStdin: false, usesScanner: false };
+	let tokens: IToken[];
+	try {
+		tokens = lexAndParse(code).tokens;
+	} catch {
+		// Let the real compiler diagnose invalid compilation units unchanged.
+		return { source: code, usesStdin: false, usesScanner: false };
+	}
+	const edits: { start: number; end: number; text: string }[] = [];
+	let usesStdin = false;
+	let usesScanner = false;
+	let inImport = false;
+	const match = (from: number, parts: string[]) =>
+		parts.every((image, offset) => tokens[from + offset]?.image === image);
+	const canShim =
+		!code.includes(JAVA_SCANNER_COMPAT_SENTINEL) &&
+		!tokens.some(
+			(token, i) =>
+				['class', 'interface', 'enum', 'record'].includes(token.image) &&
+				tokens[i + 1]?.image === 'Scanner'
+		) &&
+		!tokens.some(
+			(token, i) =>
+				token.image === 'Scanner' &&
+				tokens[i + 1]?.image === ';' &&
+				tokens[i - 1]?.image === '.' &&
+				!match(i - 4, ['java', '.', 'util', '.']) &&
+				tokens
+					.slice(0, i)
+					.reverse()
+					.find((t) => [';', 'import', '{', '}'].includes(t.image))?.image === 'import'
+		);
+	function replace(first: number, last: number, text: string) {
+		const start = tokens[first].startOffset,
+			end = tokens[last].endOffset + 1;
+		const lines =
+			code
+				.slice(start, end)
+				.match(/\r\n|[\r\n]/g)
+				?.join('') ?? '';
+		edits.push({ start, end, text: text + lines });
+	}
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i];
+		if (token.image === 'import') {
+			inImport = true;
+			if (canShim && match(i, ['import', 'java', '.', 'util', '.', 'Scanner', ';'])) {
+				usesScanner = true;
+				replace(i, i + 6, '');
+			}
+		}
+		if (token.image === ';') inImport = false;
+		if (inImport) continue;
+		if (canShim && token.image === 'Scanner') {
+			if (match(i - 4, ['java', '.', 'util', '.']) && tokens[i - 5]?.image !== '.') {
+				replace(i - 4, i, 'Scanner');
+				usesScanner = true;
+			} else if (tokens[i - 1]?.image !== '.') usesScanner = true;
+		}
+		if (!match(i, ['System', '.', 'in'])) continue;
+		const start = match(i - 4, ['java', '.', 'lang', '.']) ? i - 4 : i;
+		if (tokens[start - 1]?.image === '.') continue;
+		usesStdin = true;
+		replace(start, i + 2, className + '.open()');
+	}
+	let source = '',
+		offset = 0;
+	for (const edit of edits) {
+		source += code.slice(offset, edit.start) + edit.text;
+		offset = edit.end;
+	}
+	return { source: source + code.slice(offset), usesStdin, usesScanner };
+}
+
 export const prepareJavaStdinInjection = (
 	code: string,
 	stdin: string,
 	hasExplicitStdin: boolean,
 	inputClassName = JAVA_STDIN_HELPER_CLASS
 ): PreparedJavaStdinInjection => {
-	const usesStdin = code.includes('System.in');
-	const usesScanner =
-		/\bScanner\b/.test(code) &&
-		!code.includes(JAVA_SCANNER_COMPAT_SENTINEL) &&
-		!/\b(?:class|interface|enum|record)\s+Scanner\b/.test(code) &&
-		!/^[ \t]*import[ \t]+(?!java\.util\.Scanner\b)(?!static\b)[\w.]+\.Scanner[ \t]*;[ \t]*$/m.test(
-			code
-		);
-	if (!usesStdin) {
-		if (!usesScanner) {
-			return {
-				usesStdin: false,
-				stdinCacheKey: '',
-				transformedCode: code,
-				helperSourcePath: null,
-				helperSource: null
-			};
-		}
-		const transformedCode = code
-			.replace(/^[ \t]*import[ \t]+java\.util\.Scanner[ \t]*;[ \t]*$/gm, (match) =>
-				match.replace(/[^\r\n]/g, ' ')
-			)
-			.replaceAll(/\bjava\.util\.Scanner\b/g, 'Scanner');
+	const { source, usesStdin, usesScanner } = redirectJavaInput(code, inputClassName);
+	const transformedCode = usesScanner
+		? source.trimEnd() + '\n\n' + JAVA_SCANNER_COMPAT_SHIM + '\n'
+		: source;
+	if (!usesStdin)
 		return {
 			usesStdin: false,
 			stdinCacheKey: '',
-			transformedCode: `${transformedCode.trimEnd()}\n\n${JAVA_SCANNER_COMPAT_SHIM}\n`,
+			transformedCode,
 			helperSourcePath: null,
 			helperSource: null
 		};
-	}
-
 	const packageMatch = code.match(/^\s*package\s+([A-Za-z_][\w.]*)\s*;/m);
 	const packageName = packageMatch?.[1] || '';
 	const helperSourcePath = packageName
 		? `${packageName.replaceAll('.', '/')}/${JAVA_STDIN_HELPER_CLASS}.java`
 		: `${JAVA_STDIN_HELPER_CLASS}.java`;
-	let transformedCode = code.replaceAll('System.in', `${inputClassName}.open()`);
-	if (usesScanner) {
-		transformedCode = transformedCode
-			.replace(/^[ \t]*import[ \t]+java\.util\.Scanner[ \t]*;[ \t]*$/gm, (match) =>
-				match.replace(/[^\r\n]/g, ' ')
-			)
-			.replaceAll(/\bjava\.util\.Scanner\b/g, 'Scanner');
-		transformedCode = `${transformedCode.trimEnd()}\n\n${JAVA_SCANNER_COMPAT_SHIM}\n`;
-	}
 	const encodedBytes = [...new TextEncoder().encode(stdin)]
 		.map((byte) => (byte > 0x7f ? byte - 0x100 : byte))
 		.join(', ');

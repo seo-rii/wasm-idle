@@ -33,6 +33,43 @@ const DATA_OFFSET =
 	Math.ceil((SLOT_NAMES_OFFSET + SLOT_COUNT * SLOT_NAME_BYTES) / Int32Array.BYTES_PER_ELEMENT) *
 	Int32Array.BYTES_PER_ELEMENT;
 
+// ES2022 targets also run on engines without resizable ArrayBuffer support.
+// The threaded ABI keeps its fixed SharedArrayBuffer and atomic metadata.
+type PrivateBuffer = ArrayBuffer & {
+	readonly resizable?: boolean;
+	readonly maxByteLength?: number;
+	resize?(length: number): void;
+};
+
+export function createPrivateCompilerBuffer(maxBytes: number): ArrayBuffer {
+	const initial = Math.min(maxBytes, 64 * 1024);
+	if (initial === maxBytes || !('resize' in ArrayBuffer.prototype))
+		return new ArrayBuffer(maxBytes);
+	const Buffer = ArrayBuffer as unknown as new (
+		length: number,
+		options: { maxByteLength: number }
+	) => PrivateBuffer;
+	const buffer = new Buffer(initial, { maxByteLength: maxBytes });
+	return buffer.resizable ? buffer : new ArrayBuffer(maxBytes);
+}
+
+export function compilerBufferLimit(buffer: ArrayBufferLike) {
+	const privateBuffer = buffer as PrivateBuffer;
+	return privateBuffer.resizable
+		? (privateBuffer.maxByteLength ?? buffer.byteLength)
+		: buffer.byteLength;
+}
+
+export function ensureCompilerBuffer(buffer: ArrayBufferLike, required: number) {
+	if (required <= buffer.byteLength) return true;
+	const limit = compilerBufferLimit(buffer);
+	if (required > limit) return false;
+	const privateBuffer = buffer as PrivateBuffer;
+	if (!privateBuffer.resizable || !privateBuffer.resize) return false;
+	privateBuffer.resize(Math.min(limit, Math.max(required, buffer.byteLength * 2)));
+	return true;
+}
+
 function acquireLock(state: Int32Array, index: number) {
 	while (Atomics.compareExchange(state, index, 0, 1) !== 0) {
 		Atomics.wait(state, index, 1, 100);
@@ -50,7 +87,10 @@ export class SharedWorkspaceStore {
 	private readonly encoder = new TextEncoder();
 
 	constructor(buffer: ArrayBufferLike) {
-		if (buffer.byteLength <= DATA_OFFSET + MIN_FILE_CAPACITY) {
+		if (
+			compilerBufferLimit(buffer) <= DATA_OFFSET + MIN_FILE_CAPACITY ||
+			!ensureCompilerBuffer(buffer, DATA_OFFSET)
+		) {
 			throw new Error(
 				`shared rustc workspace is too small: ${buffer.byteLength} bytes; expected more than ${DATA_OFFSET + MIN_FILE_CAPACITY}`
 			);
@@ -307,7 +347,7 @@ export class SharedWorkspaceStore {
 
 	private allocateData(length: number) {
 		const offset = Atomics.load(this.header, NEXT_DATA_OFFSET_INDEX);
-		if (offset + length > this.buffer.byteLength) {
+		if (!ensureCompilerBuffer(this.buffer, offset + length)) {
 			Atomics.store(this.header, OVERFLOW_INDEX, 1);
 			return null;
 		}

@@ -1,5 +1,7 @@
 interface StdioRuntime {
-	setStdin(options: { read: (buffer: Uint8Array) => number; isatty: boolean } | { error: true }): void;
+	setStdin(
+		options: { read: (buffer: Uint8Array) => number; isatty: boolean } | { error: true }
+	): void;
 	setStdout(options: { write: (bytes: Uint8Array) => number }): void;
 	setStderr(options: { write: (bytes: Uint8Array) => number }): void;
 }
@@ -19,11 +21,19 @@ interface StdioOptions {
 export function createPythonStdio(runtime: StdioRuntime, options: StdioOptions) {
 	const maxChars = options.maxChars ?? 16384;
 	const maxDelayMs = options.maxDelayMs ?? 16;
-	if (!Number.isSafeInteger(maxChars) || maxChars < 2 || !Number.isFinite(maxDelayMs) || maxDelayMs < 0) {
+	if (
+		!Number.isSafeInteger(maxChars) ||
+		maxChars < 2 ||
+		!Number.isFinite(maxDelayMs) ||
+		maxDelayMs < 0
+	) {
 		throw new RangeError('Invalid Python output batch limits');
 	}
 	const now = options.now ?? (() => performance.now());
-	const decoders = [new TextDecoder('utf-8', { ignoreBOM: true }), new TextDecoder('utf-8', { ignoreBOM: true })];
+	const decoders = [
+		new TextDecoder('utf-8', { ignoreBOM: true }),
+		new TextDecoder('utf-8', { ignoreBOM: true })
+	];
 	const encoder = new TextEncoder();
 	const parts: string[] = [];
 	let chars = 0;
@@ -59,7 +69,10 @@ export function createPythonStdio(runtime: StdioRuntime, options: StdioOptions) 
 			const last = text.charCodeAt(offset + take - 1);
 			const next = text.charCodeAt(offset + take);
 			if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) take--;
-			if (!take) { flush(); continue; }
+			if (!take) {
+				flush();
+				continue;
+			}
 			parts.push(text.slice(offset, offset + take));
 			chars += take;
 			offset += take;
@@ -84,7 +97,9 @@ export function createPythonStdio(runtime: StdioRuntime, options: StdioOptions) 
 		selectStream(stream);
 		// Avoid decoding an unbounded single write into one temporary JS string.
 		for (let offset = 0; offset < bytes.length; offset += 16384) {
-			append(decoders[stream].decode(bytes.subarray(offset, offset + 16384), { stream: true }));
+			append(
+				decoders[stream].decode(bytes.subarray(offset, offset + 16384), { stream: true })
+			);
 		}
 		return bytes.length;
 	}
@@ -125,8 +140,28 @@ export function createPythonStdio(runtime: StdioRuntime, options: StdioOptions) 
 
 	return {
 		flush,
-		prompt(output = '') { selectStream(0); append(output); return readInput(); },
-		disableBatching() { batch = false; flush(); },
+		// Feed the native device before resuming Python. A short JSPI read must
+		// leave the remainder available to open(0) and extension modules.
+		async prefetchInput(request: () => Promise<string>) {
+			if (inputEnded || inputOffset < inputBytes.length) return;
+			flush();
+			const chunk = await request();
+			if (!chunk) {
+				inputEnded = true;
+				return;
+			}
+			inputBytes = encoder.encode(chunk);
+			inputOffset = 0;
+		},
+		prompt(output = '') {
+			selectStream(0);
+			append(output);
+			return readInput();
+		},
+		disableBatching() {
+			batch = false;
+			flush();
+		},
 		close() {
 			if (closed) return;
 			try {
@@ -189,10 +224,6 @@ def __wasm_idle_make_flush_installer():
                 name = "<stdin>"
                 mode = "rb"
 
-                def __init__(self):
-                    self.pending = memoryview(b"")
-                    self.eof = False
-
                 def readable(self):
                     return True
 
@@ -202,15 +233,9 @@ def __wasm_idle_make_flush_installer():
                 def readinto(self, dest):
                     if not len(dest):
                         return 0
-                    if not self.pending and not self.eof:
-                        drain()
-                        chunk = run_sync(request_input())
-                        self.pending = memoryview(chunk.encode("utf-8"))
-                        self.eof = not self.pending
-                    n = min(len(dest), len(self.pending))
-                    dest[:n] = self.pending[:n]
-                    self.pending = self.pending[n:]
-                    return n
+                    chunk = read(0, len(dest))
+                    dest[:len(chunk)] = chunk
+                    return len(chunk)
 
             run_stdin = io.TextIOWrapper(io.BufferedReader(MessageInput()), encoding=stdin.encoding,
                                          errors=stdin.errors)
@@ -269,6 +294,25 @@ def __wasm_idle_make_flush_installer():
             return flush
 
         try:
+            if request_input is not None:
+                # Python-level descriptor reads share the raw device's unread chunk.
+                # Buffering semantics match mixing os.read and a buffered stdin.
+                import os
+                import operator
+                native_read = os.read
+                original_fd = os.fstat(0)
+                def read(fd, count, /):
+                    if operator.index(fd) != 0:
+                        return native_read(fd, count)
+                    current = os.fstat(0)
+                    if (current.st_dev, current.st_ino) != (original_fd.st_dev, original_fd.st_ino):
+                        return native_read(fd, count)
+                    count = operator.index(count)
+                    if count <= 0:
+                        return native_read(fd, count)
+                    run_sync(request_input())
+                    return native_read(fd, min(count, 65536))
+                patch(os, "read", read)
             seen = set()
             for stream in (stdout, stderr):
                 patch(stream, "write", guarded_write(stream.write))

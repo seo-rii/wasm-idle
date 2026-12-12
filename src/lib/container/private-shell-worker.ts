@@ -2,7 +2,7 @@ import type { BashProfileConfiguration } from './bash-profile.js';
 import type { loadPrivateShellClang } from './private-shell-clang.js';
 import { MemoryFileSystem } from '@wasm-idle/container';
 import { createWasiHost } from '@wasm-idle/container/adapters/wasi';
-import { fetchPinnedRuntimeAsset } from '@wasm-idle/core';
+import { createWasiClockPoll, fetchPinnedRuntimeAsset } from '@wasm-idle/core';
 import { bashPrivateProfile } from '../playground/bashPrivateProfile.js';
 import { openPrivateBashImage } from '../playground/privateBashImage.js';
 import { limitWasmMemory } from '../playground/wasmMemory.js';
@@ -14,10 +14,11 @@ import {
 	type ShellFilesystem,
 	type ShellEntry
 } from './private-shell-files.js';
+import { createMemfsSnapshotCache, type MemfsFileNode } from './private-shell-memfs.js';
 import type { PrivateShellRequest, PrivateShellEvent } from './private-shell-protocol.js';
 
 interface Stream {
-	node: { mode: number };
+	node: MemfsFileNode;
 }
 interface BashFS {
 	mkdirTree(path: string): void;
@@ -65,6 +66,7 @@ let prompt = false,
 	interruptReader = false,
 	toolRunning = false;
 let wake: (() => void) | undefined;
+let toolController: AbortController | undefined;
 let pendingBytes = 0;
 const input: Uint8Array[] = [];
 type Control = Extract<PrivateShellRequest, { type: 'control' }>;
@@ -95,19 +97,23 @@ function queue(bytes: Uint8Array, first = false) {
 	wake?.();
 }
 function bashFiles(fs: BashFS): ShellFilesystem {
+	const cache = createMemfsSnapshotCache();
 	return {
 		readdir: (path) => fs.readdir(path),
 		entry(path) {
 			const type = fs.lstat(path).mode & 0o170000;
 			if (type === 0o040000) return { path, type: 'directory' };
-			if (type === 0o100000) return { path, type: 'file', data: fs.readFile(path) };
+			if (type === 0o100000)
+				return cache.read(fs.lookupPath(path).node, path, () => fs.readFile(path));
 			if (type === 0o120000) return { path, type: 'symlink', target: fs.readlink(path) };
 			throw new Error('Unsupported file type in GNU Bash workspace');
 		},
 		put(entry) {
 			if (entry.type === 'directory') fs.mkdirTree(entry.path);
-			else if (entry.type === 'file') fs.writeFile(entry.path, entry.data!);
-			else fs.symlink(entry.target!, entry.path);
+			else if (entry.type === 'file') {
+				fs.writeFile(entry.path, entry.data!);
+				cache.put(fs.lookupPath(entry.path).node, entry);
+			} else fs.symlink(entry.target!, entry.path);
 		},
 		remove(entry) {
 			if (entry.type === 'directory') fs.rmdir(entry.path);
@@ -197,6 +203,8 @@ function requestToolchain() {
 }
 function shellKernel(root: string, commands: readonly string[]) {
 	let program: Promise<WebAssembly.Module> | undefined;
+	let busyboxDisk: MemoryFileSystem | undefined;
+	const newDisk = () => new MemoryFileSystem({ maxBytes: 256 * 1024 * 1024, maxInodes: 16384 });
 	let compiler: ReturnType<typeof loadPrivateShellClang> | undefined;
 	const exits = new Map<number, number>();
 	let pid = 10000;
@@ -245,6 +253,7 @@ function shellKernel(root: string, commands: readonly string[]) {
 				const contextEnv = env ?? {};
 				toolRunning = true;
 				interruptReader = false;
+				toolController = new AbortController();
 				const clang =
 					name === 'clang' && registered
 						? await (compiler ??= import('./private-shell-clang.js')
@@ -256,9 +265,10 @@ function shellKernel(root: string, commands: readonly string[]) {
 									throw e;
 								}))
 						: undefined;
-				const disk =
-					clang?.fs ??
-					new MemoryFileSystem({ maxBytes: 256 * 1024 * 1024, maxInodes: 16384 });
+				const guest = artifact || name === 'wasm-run';
+				// BusyBox may only modify the three synchronized mounts. Reconcile them
+				// before every invocation. User-provided executables keep a fresh VFS.
+				const disk = clang?.fs ?? (guest ? newDisk() : (busyboxDisk ??= newDisk()));
 				const files = containerFiles(disk);
 				const old = readShellTree(files, toolRoots);
 				applyShellChanges(files, old, shellChanges(old, before), toolRoots);
@@ -304,7 +314,6 @@ function shellKernel(root: string, commands: readonly string[]) {
 						}
 						status = clang.run(argv.slice(1), directory, contextEnv, io);
 					} else {
-						const guest = artifact || name === 'wasm-run';
 						const executable = artifact ? path : argv[1];
 						if (guest && !executable)
 							throw new Error('wasm-run requires a workspace path');
@@ -338,7 +347,13 @@ function shellKernel(root: string, commands: readonly string[]) {
 							stdio: io
 						});
 						try {
-							status = (await host.runInteractive(image, read)).code;
+							toolController.signal.throwIfAborted();
+							status = (
+								await host.runInteractive(image, read, {
+									createClockPoll: createWasiClockPoll,
+									signal: toolController.signal
+								})
+							).code;
 						} finally {
 							host.dispose();
 						}
@@ -366,6 +381,8 @@ function shellKernel(root: string, commands: readonly string[]) {
 				toolRunning = false;
 				write(2, encoder.encode(name + ': ' + String(error) + '\n'));
 				return -29;
+			} finally {
+				toolController = undefined;
 			}
 		},
 		wait(wanted: number) {
@@ -409,11 +426,11 @@ async function start(m: Extract<PrivateShellRequest, { type: 'start' }>) {
 		) {
 			// Slicc's native POSIX spawn returns the child PID after the command is admitted.
 			const jspi = WebAssembly as typeof WebAssembly & {
-				Suspending: new (fn: Function) => WebAssembly.ImportValue;
+				Suspending: new (fn: (...args: number[]) => unknown) => WebAssembly.ImportValue;
 			};
 			const env = imports.env;
 			env.slicc_spawn_capture_js = new jspi.Suspending(
-				env.slicc_spawn_capture_js as Function
+				env.slicc_spawn_capture_js as (...args: number[]) => unknown
 			);
 			void WebAssembly.instantiate(image, imports).then(
 				(i) => receive(i, image),
@@ -498,6 +515,7 @@ self.onmessage = ({ data: m }: MessageEvent<PrivateShellRequest>) => {
 		} else if (m.type === 'interrupt') {
 			if (toolRunning) {
 				interruptReader = true;
+				toolController?.abort();
 				wake?.();
 				return;
 			} else if (shell) {

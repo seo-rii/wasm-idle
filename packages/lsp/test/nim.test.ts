@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { SharedByteQueue } from '@wasm-idle/llvm-core/debug';
 import { getNimLanguageServer } from '../src/nim/language-server.js';
 import type { EditorLanguageServerHandle } from '../src/types.js';
@@ -9,7 +9,7 @@ import {
 	type NimFileSystem
 } from '../src/nim/platform.js';
 
-vi.mock('@wasm-idle/llvm-core/clang/jspi', () => ({ supportsJspi: vi.fn(() => true) }));
+vi.mock('@wasm-idle/core/jspi', () => ({ supportsJspi: vi.fn(() => true) }));
 
 class FakeWorker extends EventTarget {
 	terminate = vi.fn();

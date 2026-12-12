@@ -1,4 +1,4 @@
-export const WASM_D_ASSET_VERSION = 'a1ac65c22810e4e8';
+export const WASM_D_ASSET_VERSION = '9ac6c38dc78a8679';
 
 export const WASM_D_COMPILER_PROFILE = Object.freeze({
 	version: 'ldc-1.42.0-wasi-smoke',

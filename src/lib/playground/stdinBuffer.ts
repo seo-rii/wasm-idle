@@ -48,6 +48,7 @@ export function flushPendingMessageStdin(
 	worker: Pick<Worker, 'postMessage'> | undefined,
 	runId: number
 ) {
+	while (state.pendingInput[0] === '') state.pendingInput.shift();
 	if (!worker || !state.waitingForInput || (!state.pendingInput.length && !state.pendingEof))
 		return;
 	const chunk = state.pendingInput.shift() ?? null;

@@ -206,6 +206,18 @@ describe('public wasm-clang API contract', () => {
 		expect(resolveDebugMode({ debug: true, debugMode: 'none' })).toBe('none');
 	});
 
+	it('preloads one opt-in runtime and keeps concurrent request output separate', async () => {
+		const compiler = await createClangCompiler({
+			runtimeBaseUrl: 'https://cdn.example.com/clang/', manifest, reuseRuntime: true
+		});
+		expect(runtimeState.instances).toHaveLength(1);
+		runtimeState.nextCompilerOutput = 'warning';
+		const results = await Promise.all(['a.c','b.c'].map(fileName => compiler.compile({fileName, language:'C', code:'int main(){}'})));
+		expect(results.map(result=>result.stdout)).toEqual(['warning','warning']);
+		expect(results.map(result=>result.artifact?.fileName)).toEqual(['a.wasm','b.wasm']);
+		expect(runtimeState.instances).toHaveLength(1);
+	});
+
 	it('forwards public compile options and returns artifact metadata', async () => {
 		const compiler = await createClangCompiler({
 			runtimeBaseUrl: 'https://cdn.example.com/pkg/runtime/',

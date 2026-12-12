@@ -116,8 +116,13 @@ export {
 const defaultFactory = createClangCompiler;
 export default defaultFactory;
 
-// Experimental, explicit opt-in: does not change the default compiler/worker selection.
-export { default as ExperimentalIncrementalClangRuntime } from './incremental-runtime.js';
+// The opt-in compiler uses the same artifact, limit and guest isolation paths while
+// retaining its original single-unit and C caching policy and dynamic exports.
+export class ExperimentalIncrementalClangRuntime extends Runtime {
+	protected override objectCacheEnabled = true;
+	override cacheTranslationUnits = true;
+	override exportDynamic = true;
+}
 export type { ExperimentalIncrementalClangRuntimeOptions } from './incremental-runtime.js';
 export type { IncrementalCompilationOptions } from './incremental-compilation.js';
 

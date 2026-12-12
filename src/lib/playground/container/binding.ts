@@ -1,3 +1,4 @@
+import { runtimeWorkerControl } from '../workerControl';
 import {
 	createContainerPlaygroundBinding as createSharedContainerPlaygroundBinding,
 	type ContainerPlaygroundBindingOptions
@@ -12,6 +13,7 @@ export function createContainerPlaygroundBinding(
 ) {
 	return createSharedContainerPlaygroundBinding(runtimeAssets, {
 		...options,
+		workerReady: runtimeWorkerControl,
 		workerFactory:
 			options.workerFactory ??
 			(() =>

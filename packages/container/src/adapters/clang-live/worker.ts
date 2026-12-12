@@ -12,7 +12,7 @@ type Request = Omit<LiveStartRequest, 'command'> & LiveRpcTransport & { command:
   configuration: ReturnType<typeof validateClangOptions> & { services?: Readonly<Record<LlvmToolExecutable, LlvmToolModuleService>>; linker?: Uint8Array } };
 let prepared: { request: Request; toolHost: LlvmToolHost } | undefined;
 let preparing = false, ran = false;
-const scope = globalThis as unknown as { onmessage: (event: MessageEvent) => void; postMessage: (message: unknown) => void };
+const scope = globalThis as unknown as { onmessage: (event: MessageEvent) => void; postMessage: (message: unknown, transfer?: Transferable[]) => void };
 scope.onmessage = async ({ data }) => {
   const generation = data?.generation;
   try {
@@ -36,7 +36,7 @@ scope.onmessage = async ({ data }) => {
           checkMemoryProfile(bytes, request.limits.maxMemoryBytes);
         }
       }
-      const call = createLiveRpcClient(request, generation, notice => scope.postMessage(notice), request.maxBlockedIoMs);
+      const call = createLiveRpcClient(request, generation, (notice, transfer) => scope.postMessage(notice, transfer), request.maxBlockedIoMs);
       const fs = createRemoteFileSystem(call), stdio = createToolStdio(createRemoteStdio(call, request.openStdio));
       const probe = createWasiHost({ ...request.invocation, args: [], fs, stdin: new Uint8Array(), maxOutputBytes: 0 });
       const importNames = new Set(Object.keys(probe.imports)); probe.dispose();

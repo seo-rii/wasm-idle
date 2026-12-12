@@ -1,3 +1,4 @@
+import type { ClangObjectEntry } from './clangWorkerProtocol';
 import { normalizeClangWorkspacePath } from './lldbSourcePath';
 import type { BrowserClangArtifact, BrowserClangCompileRequest } from '@wasm-idle/llvm-core/clang';
 import type { CompilerDiagnostic } from '@wasm-idle/llvm-core/clang';
@@ -85,6 +86,47 @@ export class CompiledArtifactCache {
 			entries: this.entries.size,
 			bytes: this.bytes
 		};
+	}
+}
+
+/**
+ * Translation units live only for this sandbox. Worker messages clone the entry on
+ * lookup and transfer its private bytes on insertion, so the host retains ownership.
+ */
+export class ClangObjectCache {
+	private readonly entries = new Map<string, { entry: ClangObjectEntry; size: number }>();
+	private total = 0;
+
+	get(key: string) {
+		const record = this.entries.get(key);
+		if (record) {
+			this.entries.delete(key);
+			this.entries.set(key, record);
+		}
+		return record?.entry;
+	}
+
+	set(key: string, entry: ClangObjectEntry) {
+		const size = entry.bytes.byteLength + 2 * (key.length + entry.diagnostics.length);
+		const limit = 32 * 1024 * 1024;
+		if (size > limit) return;
+		const old = this.entries.get(key);
+		if (old) {
+			this.entries.delete(key);
+			this.total -= old.size;
+		}
+		while (this.entries.size >= 16 || this.total + size > limit) {
+			const oldest = this.entries.keys().next().value!;
+			this.total -= this.entries.get(oldest)!.size;
+			this.entries.delete(oldest);
+		}
+		this.entries.set(key, { entry, size });
+		this.total += size;
+	}
+
+	clear() {
+		this.entries.clear();
+		this.total = 0;
 	}
 }
 

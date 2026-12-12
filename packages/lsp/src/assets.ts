@@ -235,7 +235,7 @@ async function fetchAsset(
 		const json = await decompressGzip(loaded.bytes, requestUrl, byteLimit, signal);
 		return { bytes: Uint8Array.from(json), mimeType: 'application/json' };
 	};
-	if (!receipt?.sha256) return download();
+	if (!receipt?.sha256) return verifyAssetIntegrity(runtime, asset, await download(), config);
 	const cache = resolveLanguageToolPersistentOptions(config).persistentCache;
 	// Include the validation policy: a permissive request may not seed a stricter
 	// exact-URL, MIME, origin allowlist or size-constrained request.
@@ -469,18 +469,22 @@ async function normalizeLoaderResult(
 	}
 	const byteLimit = configuredAssetByteLimit(asset, config);
 	if (!result) return null;
+	// URL results are verified by fetchAsset on network reads and by
+	// the persistent cache on hits. Check each direct loader payload here.
+	const verify = (loaded: LoadedLanguageToolAsset) =>
+		verifyAssetIntegrity(runtime, asset, loaded, config);
 	if (typeof result === 'string' || result instanceof URL) {
 		return await fetchAsset(runtime, String(result), asset, config, reportProgress, signal);
 	}
 	if (result instanceof ArrayBuffer) {
 		const bytes = enforceAssetSize(asset, new Uint8Array(result), byteLimit);
 		reportProgress(bytes.byteLength, bytes.byteLength);
-		return { bytes };
+		return verify({ bytes });
 	}
 	if (result instanceof Uint8Array) {
 		enforceAssetSize(asset, result, byteLimit);
 		reportProgress(result.byteLength, result.byteLength);
-		return { bytes: result };
+		return verify({ bytes: result });
 	}
 	const normalizedResult: LanguageToolAssetDataResult | LanguageToolAssetUrlResult =
 		result instanceof Blob ? { data: result, mimeType: result.type || undefined } : result;
@@ -502,17 +506,17 @@ async function normalizeLoaderResult(
 				byteLimit
 			);
 			reportProgress(bytes.byteLength, bytes.byteLength);
-			return { bytes, mimeType: normalizedResult.mimeType };
+			return verify({ bytes, mimeType: normalizedResult.mimeType });
 		}
 		if (normalizedResult.data instanceof ArrayBuffer) {
 			const bytes = enforceAssetSize(asset, new Uint8Array(normalizedResult.data), byteLimit);
 			reportProgress(bytes.byteLength, bytes.byteLength);
-			return { bytes, mimeType: normalizedResult.mimeType };
+			return verify({ bytes, mimeType: normalizedResult.mimeType });
 		}
 		if (normalizedResult.data instanceof Uint8Array) {
 			enforceAssetSize(asset, normalizedResult.data, byteLimit);
 			reportProgress(normalizedResult.data.byteLength, normalizedResult.data.byteLength);
-			return { bytes: normalizedResult.data, mimeType: normalizedResult.mimeType };
+			return verify({ bytes: normalizedResult.data, mimeType: normalizedResult.mimeType });
 		}
 		if (normalizedResult.data.size > byteLimit) {
 			throw new Error(`Runtime asset ${asset} exceeds the ${byteLimit} byte limit`);
@@ -537,10 +541,10 @@ async function normalizeLoaderResult(
 				throw signal.reason ?? new Error('Runtime asset load was aborted');
 			}
 			reportProgress(bytes.byteLength, bytes.byteLength);
-			return {
+			return verify({
 				bytes,
 				mimeType: normalizedResult.mimeType || normalizedResult.data.type || undefined
-			};
+			});
 		} finally {
 			if (cancelOnAbort) signal.removeEventListener('abort', cancelOnAbort);
 		}
@@ -640,16 +644,7 @@ export async function loadLanguageToolAsset(
 					signal
 				);
 			}
-			loaded ||= await fetchAsset(runtime, asset, asset, config, reportProgress, signal);
-			loaded = {
-				...loaded,
-				bytes: enforceAssetSize(
-					asset,
-					loaded.bytes,
-					configuredAssetByteLimit(asset, config)
-				)
-			};
-			return await verifyAssetIntegrity(runtime, asset, loaded, config);
+			return loaded ?? fetchAsset(runtime, asset, asset, config, reportProgress, signal);
 		},
 		{
 			signal: options.signal,
