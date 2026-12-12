@@ -2,7 +2,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { BoundSandbox, PlaygroundBinding, TerminalControl } from '../src/types.js';
-import { loadWebglPlugin } from '../src/plugin/index.js';
+import { loadWebglPlugin, registerBasicPlugins } from '../src/plugin/index.js';
 import Terminal from '../src/Terminal.svelte';
 import TerminalHarness from './TerminalHarness.svelte';
 
@@ -108,6 +108,55 @@ afterEach(async () => {
 });
 
 describe('Terminal optional renderer readiness', () => {
+	it('rejects waiting and subsequent operations when terminal initialization fails', async () => {
+		const ready = deferred<TerminalControl>();
+		const failed = new Error('No terminal renderer');
+		vi.mocked(registerBasicPlugins).mockRejectedValueOnce(failed);
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			mountedComponents.push(
+				mount(TerminalHarness, {
+					target: document.body,
+					props: { playground: {} as PlaygroundBinding, onterminal: ready.resolve }
+				})
+			);
+			flushSync();
+			const terminal = await ready.promise;
+			await expect(terminal.clear()).rejects.toBe(failed);
+			await expect(terminal.stop()).rejects.toBe(failed);
+		} finally {
+			error.mockRestore();
+		}
+	});
+
+	it('resolves clear only after xterm parses the old output and reset sequence', async () => {
+		const terminal = await mountTerminal({
+			runtimeAssets: {},
+			load: async () => createSandbox()
+		});
+		const { Terminal: Xterm } = await import('@xterm/xterm');
+		const queue: (() => void)[] = [];
+		const write = vi.spyOn(Xterm.prototype, 'write').mockImplementation((_, parsed) => {
+			if (parsed) queue.push(parsed);
+		});
+		const reset = vi.spyOn(Xterm.prototype, 'reset');
+		try {
+			const done = vi.fn();
+			const clearing = terminal.clear().then(done);
+			await vi.waitFor(() => expect(queue).toHaveLength(1));
+			expect(reset).not.toHaveBeenCalled();
+			queue.shift()!();
+			expect(reset).toHaveBeenCalledOnce();
+			expect(done).not.toHaveBeenCalled();
+			queue.shift()!();
+			await clearing;
+			expect(done).toHaveBeenCalledOnce();
+		} finally {
+			write.mockRestore();
+			reset.mockRestore();
+		}
+	});
+
 	it('stops startup when disposal discards the pending xterm write callback', async () => {
 		const sandbox = createSandbox();
 		const terminal = await mountTerminal({
@@ -116,7 +165,9 @@ describe('Terminal optional renderer readiness', () => {
 		});
 		const { Terminal: Xterm } = await import('@xterm/xterm');
 		const queued = deferred<void>();
-		const write = vi.spyOn(Xterm.prototype, 'write').mockImplementationOnce(() => queued.resolve());
+		const write = vi
+			.spyOn(Xterm.prototype, 'write')
+			.mockImplementationOnce(() => queued.resolve());
 		try {
 			const run = terminal.run('C', 'source');
 			const stopped = expect(run).rejects.toThrow('Terminal has been disposed');

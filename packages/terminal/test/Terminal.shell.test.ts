@@ -425,6 +425,15 @@ describe('Terminal host shell binding', () => {
 		);
 	});
 
+	it('reports a failing connected shell disposal only once', async () => {
+		const shell = createShell();
+		const cause = new Error('shell cleanup failed');
+		shell.binding.dispose.mockRejectedValueOnce(cause);
+		const { terminal } = await mountTerminal(shell.binding);
+		await expect(terminal.destroy()).rejects.toMatchObject({ errors: [cause] });
+		expect(shell.binding.dispose).toHaveBeenCalledOnce();
+	});
+
 	it('preserves the shared shell through clear/restart and disposes it only once on teardown', async () => {
 		const shell = createShell();
 		const { terminal } = await mountTerminal(shell.binding);
