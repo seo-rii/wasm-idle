@@ -1,4 +1,4 @@
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { RuntimeConfigurationError } from '@wasm-idle/core';
 import { StaticWorkerRuntimeSandbox } from './staticWorkerRuntime';
 import { WASM_MOONBIT_RUNTIME } from './wasmMoonbitVersion';

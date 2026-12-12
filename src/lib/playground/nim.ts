@@ -1,4 +1,4 @@
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { WASM_NIM_RUNNER_RECEIPT } from './wasmNimVersion';
 import { resolveNimRuntimeAssetConfig, type PlaygroundRuntimeAssets } from '$lib/playground/assets';
 import { StaticWorkerRuntimeSandbox } from '$lib/playground/staticWorkerRuntime';

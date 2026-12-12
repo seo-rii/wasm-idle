@@ -4,6 +4,8 @@ import path from 'node:path';
 // stateful service identities without exposing private package entry points.
 const publicSourceModules = {
 	'@wasm-idle/core': 'index',
+	'@wasm-idle/core/jspi': 'jspi',
+	'@wasm-idle/core/wasi-host': 'wasi-host',
 	'@wasm-idle/core/runtime-wasm-module-service': 'runtime-wasm-module-service',
 	'@wasm-idle/core/runtime-asset-loader': 'runtime-asset-loader',
 	'@wasm-idle/core/runtime-tar': 'runtime-tar',

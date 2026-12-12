@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
-import { getJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { getJspi } from '@wasm-idle/core/jspi';
 import { expect, it, vi } from 'vitest';
 
 it.skipIf(!getJspi())('reads files from synchronous VM callbacks and suspends only the terminal', async () => {

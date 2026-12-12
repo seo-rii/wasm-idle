@@ -1,4 +1,4 @@
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { resolveC3BaseUrl } from '$lib/playground/assets';
 import { StaticWorkerRuntimeSandbox } from '$lib/playground/staticWorkerRuntime';
 import { bundledC3Profile as profile, bundledC3WorkerReceipt } from '$lib/playground/wasmC3Version';

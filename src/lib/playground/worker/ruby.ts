@@ -1,4 +1,4 @@
-import { BufferedExecutionInput, getJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { BufferedExecutionInput, getJspi } from '@wasm-idle/core/jspi';
 import { WorkerProgramInput } from './programInput';
 import rubyFdReadUrl from './conditional-fd-read.wasm?url&inline';
 import { RUBY_SCRIPT_PROCESS, rubyExitCode, rubyStringLiteral } from './rubyScriptProcess';

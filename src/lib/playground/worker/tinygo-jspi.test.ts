@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest';
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 
 // Both WASI guests assert that fd_read returns 'A', then zero bytes. The reactor reads 'A'
 // in _initialize and checks EOF in main, so each exported entry must support suspension.

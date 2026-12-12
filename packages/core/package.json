@@ -11,6 +11,11 @@
 			"import": "./dist/index.js",
 			"default": "./dist/index.js"
 		},
+		"./jspi": {
+			"types": "./dist/jspi.d.ts",
+			"import": "./dist/jspi.js",
+			"default": "./dist/jspi.js"
+		},
 		"./wasi-host": {
 			"types": "./dist/wasi-host.d.ts",
 			"import": "./dist/wasi-host.js",

@@ -1,5 +1,5 @@
 import { WorkerProgramInput } from './programInput';
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { readDebugCommand } from '../debugMailbox';
 import { syncChannelUrl } from '../syncWorkerChannel';
 import { isSharedBufferBackedView } from '$lib/playground/sharedBuffer';

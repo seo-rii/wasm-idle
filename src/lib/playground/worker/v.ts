@@ -1,6 +1,6 @@
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
 import { normalizeLldbWorkspacePath } from '$lib/playground/lldbSourcePath';
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { WorkerProgramInput } from './programInput';
 import {
 	configureWorkerRuntimeAssets,
