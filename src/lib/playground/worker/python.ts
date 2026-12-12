@@ -92,7 +92,7 @@ function requestPythonInput(): Promise<string> {
 }
 
 type PythonStdioRestore = (() => void) & { destroy(): void };
-let installPythonFlushHooks: ((drain: () => void, requestInput?: () => Promise<string>) => PythonStdioRestore) | undefined;
+let installPythonFlushHooks: ((drain: () => void, requestInput?: () => Promise<void>) => PythonStdioRestore) | undefined;
 // Created by the first session request; ordinary runs never touch its namespace.
 let sessionKernel: ReturnType<typeof createPythonSessionKernel> | undefined;
 
@@ -1091,7 +1091,7 @@ self.onmessage = async (event: any) => {
 			try {
 				if (!installPythonFlushHooks) throw new Error('Python flush hooks are unavailable');
 				restoreStdio = messageStdin
-					? installPythonFlushHooks(stdio.flush, requestPythonInput)
+					? installPythonFlushHooks(stdio.flush, () => stdio.prefetchInput(requestPythonInput))
 					: installPythonFlushHooks(stdio.flush);
 			} catch (error) {
 				if (messageStdin && !isSharedBufferBackedView(stdinBufferPyodide)) throw error;

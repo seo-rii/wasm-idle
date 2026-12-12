@@ -140,6 +140,19 @@ export function createPythonStdio(runtime: StdioRuntime, options: StdioOptions) 
 
 	return {
 		flush,
+		// Feed the native device before resuming Python. A short JSPI read must
+		// leave the remainder available to open(0) and extension modules.
+		async prefetchInput(request: () => Promise<string>) {
+			if (inputEnded || inputOffset < inputBytes.length) return;
+			flush();
+			const chunk = await request();
+			if (!chunk) {
+				inputEnded = true;
+				return;
+			}
+			inputBytes = encoder.encode(chunk);
+			inputOffset = 0;
+		},
 		prompt(output = '') {
 			selectStream(0);
 			append(output);
@@ -211,10 +224,6 @@ def __wasm_idle_make_flush_installer():
                 name = "<stdin>"
                 mode = "rb"
 
-                def __init__(self):
-                    self.pending = memoryview(b"")
-                    self.eof = False
-
                 def readable(self):
                     return True
 
@@ -224,15 +233,9 @@ def __wasm_idle_make_flush_installer():
                 def readinto(self, dest):
                     if not len(dest):
                         return 0
-                    if not self.pending and not self.eof:
-                        drain()
-                        chunk = run_sync(request_input())
-                        self.pending = memoryview(chunk.encode("utf-8"))
-                        self.eof = not self.pending
-                    n = min(len(dest), len(self.pending))
-                    dest[:n] = self.pending[:n]
-                    self.pending = self.pending[n:]
-                    return n
+                    chunk = read(0, len(dest))
+                    dest[:len(chunk)] = chunk
+                    return len(chunk)
 
             run_stdin = io.TextIOWrapper(io.BufferedReader(MessageInput()), encoding=stdin.encoding,
                                          errors=stdin.errors)
@@ -298,7 +301,6 @@ def __wasm_idle_make_flush_installer():
                 import operator
                 native_read = os.read
                 original_fd = os.fstat(0)
-                device = run_stdin.buffer.raw
                 def read(fd, count, /):
                     if operator.index(fd) != 0:
                         return native_read(fd, count)
@@ -306,9 +308,10 @@ def __wasm_idle_make_flush_installer():
                     if (current.st_dev, current.st_ino) != (original_fd.st_dev, original_fd.st_ino):
                         return native_read(fd, count)
                     count = operator.index(count)
-                    if count < 0:
+                    if count <= 0:
                         return native_read(fd, count)
-                    return device.read(min(count, 65536))
+                    run_sync(request_input())
+                    return native_read(fd, min(count, 65536))
                 patch(os, "read", read)
             seen = set()
             for stream in (stdout, stderr):

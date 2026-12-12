@@ -250,9 +250,15 @@ it.runIf(typeof (WebAssembly as any).Suspending === 'function')(
 			emit: () => {}
 		});
 		const original = runtime.runPython('import os; id(os.read)');
-		const chunks = ['A한💻\n', ''];
-		const restore = install(io.flush, async () => chunks.shift() ?? '');
+		const chunks = ['\ufeffabc', 'A한💻\n', ''];
+		const restore = install(io.flush, () => io.prefetchInput(async () => chunks.shift() ?? ''));
 		try {
+			expect(
+				await runtime.runPythonAsync(`import os
+with open(0, "rb", buffering=0, closefd=False) as stream:
+    data = os.read(0, 2) + stream.read(4)
+data.decode()`)
+			).toBe('\ufeffabc');
 			expect(
 				await runtime.runPythonAsync(`import sys,os
 a = os.read(0,1)
