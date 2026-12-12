@@ -1,5 +1,5 @@
 // Internal execution of the modules admitted by the pinned asset loaders.
-import { waitForRuntimeAssetOperation } from '@wasm-idle/core';
+import { getJspi, type Jspi, waitForRuntimeAssetOperation } from '@wasm-idle/core';
 
 export type LlvmToolExecutable = 'clang' | 'wasm-ld';
 export type LlvmToolHostErrorCode =
@@ -35,6 +35,15 @@ export interface LlvmToolBindings {
 	run(instance: WebAssembly.Instance): { readonly code: number };
 	dispose(): void;
 }
+export interface LlvmAsyncToolBindings {
+	readonly imports: WebAssembly.Imports;
+	/** Enter Wasm through WebAssembly.promising, including for child jobs. */
+	run(instance: WebAssembly.Instance): Promise<{ readonly code: number }>;
+	dispose(): void | Promise<void>;
+}
+export type CreateLlvmAsyncToolBindings = (
+	context: LlvmToolBindingContext
+) => LlvmAsyncToolBindings | Promise<LlvmAsyncToolBindings>;
 export interface CreateLlvmToolHostOptions {
 	readonly tools: Readonly<Record<LlvmToolExecutable, { readonly bytes: Uint8Array; readonly sha256: string }>>;
 	/** The closure owns common filesystem/fd bindings. No dependency on container is needed. */
@@ -79,6 +88,7 @@ export interface LlvmToolResult {
 export interface LlvmToolHost {
 	readonly identities: Readonly<Record<LlvmToolExecutable, LlvmToolIdentity>>;
 	run(invocation: LlvmToolInvocation): LlvmToolResult;
+	runAsync(invocation: LlvmToolInvocation, create: CreateLlvmAsyncToolBindings): Promise<LlvmToolResult>;
 	/** Releases compiled-module references. CPU-loop cancellation belongs to the owning Worker. */
 	dispose(): void;
 }
@@ -177,22 +187,29 @@ export async function createToolHost(
 	])) as Record<LlvmToolExecutable, LlvmToolIdentity>);
 	let disposed = false, running = false;
 
-	const execute = (invocation: LlvmToolInvocation, depth: number, trace: LlvmToolInvocationProvenance[]): number => {
+	const childError = (error: unknown) =>
+		error instanceof LlvmToolHostError && error.code === 'STARTUP_FAILED' ? -1 : -2;
+
+	// Keep the ABI decoder, child admission, exit validation and provenance identical
+	// across both entry points. Only the JSPI driver can yield between these phases.
+	function frame(invocation: LlvmToolInvocation, depth: number, trace: LlvmToolInvocationProvenance[]) {
 		const identity = identities[invocation.executable];
 		const context = Object.freeze({ ...invocation, identity, depth });
-		let bindings: LlvmToolBindings | undefined;
-		let instance: WebAssembly.Instance | undefined;
 		let started = false;
 		let code: number | null = null;
-		let failure: unknown;
-		let failed = false;
-		try {
-			bindings = createBindings(context);
+		let failure: LlvmToolHostError | undefined;
+
+		function instantiate(
+			bindings: LlvmToolBindings | LlvmAsyncToolBindings,
+			runChild: (child: LlvmToolInvocation) => number | Promise<number>,
+			jspi?: Jspi
+		) {
+			let instance: WebAssembly.Instance | undefined;
 			if (!bindings || isPromise(bindings) || typeof bindings.run !== 'function' || typeof bindings.dispose !== 'function' || !bindings.imports || typeof bindings.imports !== 'object') {
-				throw new LlvmToolHostError('STARTUP_FAILED', 'Bindings must provide synchronous imports, run and dispose');
+				throw new LlvmToolHostError('STARTUP_FAILED', 'Bindings must provide imports, run and dispose');
 			}
 			if (Object.hasOwn(bindings.imports, 'wasm_idle_tool_host')) throw new LlvmToolHostError('STARTUP_FAILED', 'The tool host owns wasm_idle_tool_host imports');
-			const exec = (programPtr: number, programLen: number, argvPtr: number, argc: number, envPtr: number, envc: number, flags: number): number => {
+			const exec = (programPtr: number, programLen: number, argvPtr: number, argc: number, envPtr: number, envc: number, flags: number): number | Promise<number> => {
 				try {
 					if (!instance || invocation.executable !== 'clang' || depth !== 1 || disposed) return -1;
 					const memory = instance.exports.memory;
@@ -246,54 +263,99 @@ export async function createToolHost(
 						env = explicit;
 					}
 					const child = snapshotInvocation({ executable: compilerChild ? 'clang' : 'wasm-ld', argv, cwd: invocation.cwd, env }, compilerChild);
-					try { return execute(child, depth + 1, trace); }
-					catch (error) { return error instanceof LlvmToolHostError && error.code === 'STARTUP_FAILED' ? -1 : -2; }
+					try {
+						const result = runChild(child);
+						return typeof result === 'number' ? result : result.catch(childError);
+					} catch (error) { return childError(error); }
 				} catch { return -1; }
 			};
 			instance = new WebAssembly.Instance(modules.get(invocation.executable)!, {
-				...bindings.imports, wasm_idle_tool_host: { exec_v1: exec }
+				...bindings.imports,
+				wasm_idle_tool_host: { exec_v1: jspi ? new jspi.Suspending(exec) : exec }
 			});
 			started = true;
-			const result = bindings.run(instance);
+			return instance;
+		}
+
+		function exit(result: { readonly code: number }) {
 			if (!result || isPromise(result) || !Number.isSafeInteger(result.code) || result.code < 0 || result.code > 0x7fffffff) {
-				throw new LlvmToolHostError('RUNTIME_ERROR', 'Tool result must contain a synchronous nonnegative int32 exit code');
+				throw new LlvmToolHostError('RUNTIME_ERROR', 'Tool result must contain a nonnegative int32 exit code');
 			}
 			code = result.code;
-		} catch (cause) {
-			failed = true;
-			const phase = started ? 'RUNTIME_ERROR' : 'STARTUP_FAILED';
-			failure = cause instanceof LlvmToolHostError && cause.code === phase ? cause : new LlvmToolHostError(phase, `Cannot ${started ? 'run' : 'start'} pinned ${invocation.executable}`, { cause });
-		} finally {
-			if (bindings && typeof bindings.dispose === 'function') {
-				try {
-					const result = bindings.dispose();
-					if (isPromise(result)) throw new Error('Bindings disposal must be synchronous');
-				} catch (cause) {
-					failed = true;
-					failure = new LlvmToolHostError('RUNTIME_ERROR', `Cannot dispose pinned ${invocation.executable} bindings`, { cause });
-				}
-			}
-			trace.push(Object.freeze({ identity, depth, code: failed ? null : code,
-				reason: failed ? (failure instanceof LlvmToolHostError && failure.code === 'STARTUP_FAILED' ? 'startup-failure' : 'runtime-error') : 'exited' }));
 		}
-		if (failed) throw failure;
-		return code!;
-	};
+		function fail(cause: unknown) {
+			const phase = started ? 'RUNTIME_ERROR' : 'STARTUP_FAILED';
+			failure = cause instanceof LlvmToolHostError && cause.code === phase ? cause :
+				new LlvmToolHostError(phase, `Cannot ${started ? 'run' : 'start'} pinned ${invocation.executable}`, { cause });
+		}
+		function disposalFailed(cause: unknown) {
+			failure = new LlvmToolHostError('RUNTIME_ERROR', `Cannot dispose pinned ${invocation.executable} bindings`, { cause });
+		}
+		function finish() {
+			trace.push(Object.freeze({ identity, depth, code: failure ? null : code,
+				reason: failure ? (failure.code === 'STARTUP_FAILED' ? 'startup-failure' : 'runtime-error') : 'exited' }));
+			if (failure) throw failure;
+			return code!;
+		}
+		return { context, instantiate, exit, fail, disposalFailed, finish };
+	}
+
+	function begin(value: LlvmToolInvocation) {
+		if (disposed) throw new LlvmToolHostError('DISPOSED', 'LLVM tool host has been disposed');
+		if (running) throw new LlvmToolHostError('BUSY', 'Public run() is not reentrant');
+		const invocation = snapshotInvocation(value);
+		const trace: LlvmToolInvocationProvenance[] = [];
+		const result = (code: number) => Object.freeze({
+			code, provenance: Object.freeze({ root: identities[invocation.executable], invocations: Object.freeze(trace) })
+		});
+		running = true;
+		return { invocation, trace, result };
+	}
+
 	return Object.freeze({
 		identities,
 		run(value: LlvmToolInvocation) {
-			if (disposed) throw new LlvmToolHostError('DISPOSED', 'LLVM tool host has been disposed');
-			if (running) throw new LlvmToolHostError('BUSY', 'Public run() is not reentrant');
-			const invocation = snapshotInvocation(value);
-			const trace: LlvmToolInvocationProvenance[] = [];
-			running = true;
-			try {
-				const code = execute(invocation, 1, trace);
-				return Object.freeze({ code, provenance: Object.freeze({ root: identities[invocation.executable], invocations: Object.freeze(trace) }) });
-			} finally { running = false; }
+			const job = begin(value);
+			function execute(invocation: LlvmToolInvocation, depth: number): number {
+				const task = frame(invocation, depth, job.trace);
+				let bindings: LlvmToolBindings | undefined;
+				try {
+					bindings = createBindings(task.context);
+					const instance = task.instantiate(bindings, child => execute(child, depth + 1));
+					task.exit(bindings.run(instance));
+				} catch (cause) { task.fail(cause); }
+				try {
+					if (typeof bindings?.dispose === 'function' && isPromise(bindings.dispose()))
+						throw new Error('Bindings disposal must be synchronous');
+				} catch (cause) { task.disposalFailed(cause); }
+				return task.finish();
+			}
+			try { return job.result(execute(job.invocation, 1)); }
+			finally { running = false; }
+		},
+		async runAsync(value: LlvmToolInvocation, create: CreateLlvmAsyncToolBindings) {
+			if (typeof create !== 'function') invalid('An asynchronous bindings factory is required');
+			const jspi = getJspi();
+			if (!jspi) throw new LlvmToolHostError('STARTUP_FAILED', 'Async LLVM execution requires WebAssembly JSPI');
+			const job = begin(value);
+			async function execute(invocation: LlvmToolInvocation, depth: number): Promise<number> {
+				const task = frame(invocation, depth, job.trace);
+				let bindings: LlvmAsyncToolBindings | undefined;
+				try {
+					bindings = await create(task.context);
+					const instance = task.instantiate(bindings, child => execute(child, depth + 1), jspi);
+					task.exit(await bindings.run(instance));
+				} catch (cause) { task.fail(cause); }
+				// The parent must not resume until the child's files and descriptors close.
+				try { if (typeof bindings?.dispose === 'function') await bindings.dispose(); }
+				catch (cause) { task.disposalFailed(cause); }
+				return task.finish();
+			}
+			try { return job.result(await execute(job.invocation, 1)); }
+			finally { running = false; }
 		},
 		dispose() {
-			if (running) throw new LlvmToolHostError('BUSY', 'Dispose the owning Worker to stop an active synchronous tool');
+			if (running) throw new LlvmToolHostError('BUSY', 'Dispose the owning Worker to stop an active tool');
 			disposed = true; modules.clear();
 		}
 	});

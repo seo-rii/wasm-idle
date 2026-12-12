@@ -34,6 +34,14 @@ contains `{ executable, sha256, bytes }`. It supplies synchronous
 cwd implementation and separate raw-byte fd endpoints, including sharing them
 with child invocations. The tool host does not silently synthesize those resources.
 
+On JSPI engines, `host.runAsync(invocation, createAsyncBindings)` runs the same
+pinned tools with asynchronous I/O. The factory receives the same context for
+each invocation and can return a promise. Its `run(instance)` must enter the
+guest through `WebAssembly.promising` and resolve to `{ code }`. The host wraps
+`exec_v1` in `WebAssembly.Suspending` so the compiler waits for each child and
+its optional asynchronous cleanup before continuing. A busy host rejects both
+entry points and disposal until the outermost invocation settles.
+
 The result is `{ code, provenance: { root, invocations } }`. Invocation records
 contain pin identity, depth, code or null, and `exited`, `startup-failure` or
 `runtime-error`, in completion order. They exclude source, argv, environment and

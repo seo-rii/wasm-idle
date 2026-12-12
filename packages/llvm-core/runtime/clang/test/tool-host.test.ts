@@ -1,3 +1,4 @@
+import { getJspi } from '@wasm-idle/core/jspi';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
@@ -130,6 +131,68 @@ describe('LLVM low-level tool host', () => {
 		expect(result.provenance.invocations[0]).toMatchObject({ code: 37, reason: 'exited', depth: 2 });
 		expect(JSON.stringify(result.provenance)).not.toContain('한 글'); host.dispose();
 	});
+	it.skipIf(!getJspi())('suspends exec_v1 for the child, finishes disposal and reacquires grown caller memory', async () => {
+		const tools = fixtures(moduleBytes({ packet: packet(), repeatAfterGrowth: true }));
+		const host = await createLlvmToolHost({ tools, createBindings: bindings() });
+		const steps: string[] = [];
+		const request = invocation();
+		const pending = host.runAsync(request, async context => {
+			steps.push('start ' + context.depth);
+			expect(context.env.TEST).toBe('한 글');
+			return {
+				imports: {},
+				async run(instance) {
+					const code = await getJspi()!.promising(instance.exports._start as () => number)();
+					steps.push('done ' + context.depth);
+					return { code: Number(code) };
+				},
+				async dispose() {
+					await new Promise(resolve => setTimeout(resolve, 0));
+					steps.push('close ' + context.depth);
+				}
+			};
+		});
+		(request.env as Record<string, string>).TEST = 'changed';
+		expect(() => host.run(invocation())).toThrowError(expect.objectContaining({ code: 'BUSY' }));
+		expect(() => host.dispose()).toThrowError(expect.objectContaining({ code: 'BUSY' }));
+		const result = await pending;
+		expect(result.code).toBe(37);
+		expect(steps).toEqual(['start 1', 'start 2', 'done 2', 'close 2', 'start 2', 'done 2', 'close 2', 'done 1', 'close 1']);
+		expect(result.provenance.invocations.map(item => item.depth)).toEqual([2, 2, 1]);
+		expect(host.run(invocation()).code).toBe(37);
+		host.dispose();
+	});
+
+	it.skipIf(!getJspi())('propagates child startup, runtime and async disposal errors to the driver', async () => {
+		const host = await createLlvmToolHost({ tools: fixtures(moduleBytes({ packet: packet() })), createBindings: bindings() });
+		for (const mode of ['startup', 'runtime', 'dispose']) {
+			let closed = 0;
+			const result = await host.runAsync(invocation(), async ({ depth }) => {
+				if (depth === 2 && mode === 'startup') throw new Error('setup failed');
+				return {
+					imports: {},
+					async run(instance) {
+						if (depth === 2 && mode === 'runtime') throw new Error('child failed');
+						const code = Number(await getJspi()!.promising(instance.exports._start as () => number)());
+						return { code: depth === 2 ? code : code === (mode === 'startup' ? -1 : -2) ? 0 : 99 };
+					},
+					async dispose() {
+						closed++;
+						if (depth === 2 && mode === 'dispose') throw new Error('close failed');
+					}
+				};
+			});
+			expect(result.code).toBe(0);
+			expect(result.provenance.invocations[0]).toMatchObject({
+				depth: 2, code: null, reason: mode === 'startup' ? 'startup-failure' : 'runtime-error'
+			});
+			expect(closed).toBe(mode === 'startup' ? 1 : 2);
+		}
+		await expect(host.runAsync(invocation(), () => { throw new Error('root'); })).rejects.toMatchObject({ code: 'STARTUP_FAILED' });
+		expect(host.run(invocation()).code).toBe(37);
+		host.dispose();
+	});
+
 	it('flags0 provides explicit empty/replaced environments without inheriting caller entries', async () => {
 		for (const env of [[], ['OTHER=x=y', 'EMPTY=']]) {
 			const contexts: LlvmToolBindingContext[] = [];
