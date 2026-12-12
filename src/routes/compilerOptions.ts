@@ -139,6 +139,17 @@ export function resolveCompilerArguments(
 	];
 }
 
+/** A C-family workspace can also contain notes or data files. Keep extensionless headers. */
+export function isClangdSourcePath(path: string) {
+	const name = path.slice(path.lastIndexOf('/') + 1);
+	return (
+		!name.includes('.') ||
+		/\.(?:c|cc|cpp|cxx|c\+\+|h|hh|hpp|hxx|h\+\+|ipp|inl|inc|tpp|tcc|cppm|ccm|cxxm|ixx|m|mm|objc|objcpp|i|ii|mi|mii|cu|cuh)$/iu.test(
+			name
+		)
+	);
+}
+
 /** clangd retains the active command and filters opposite-family standards for sibling files. */
 export function resolveClangdCompilerArguments(
 	language: PlaygroundLanguage,

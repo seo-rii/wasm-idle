@@ -163,6 +163,8 @@ describe('workspace import browser integration', () => {
 				await page.locator('.file-tab.active[title="bom.txt"]').waitFor();
 				const line = page.locator('.editor-surface .monaco-editor .view-line').last();
 				await expect.poll(() => line.textContent()).toContain('끝');
+				// The C++ workspace must not ask clangd to parse the imported text file.
+				await expect.poll(() => page.locator('.lsp-status').count()).toBe(0);
 				expect(await downloadFile()).toEqual(Buffer.from(original));
 				await line.click();
 				await page.keyboard.press('Control+End');

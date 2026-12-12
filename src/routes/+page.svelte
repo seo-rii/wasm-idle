@@ -88,6 +88,7 @@
 		clangCompilerLanguages,
 		compilerArgumentConfig,
 		defaultCompilerSettings,
+		isClangdSourcePath,
 		resolveClangdCompilerArguments,
 		resolveCompilerArguments,
 		resolveCompilerSourceLanguage,
@@ -608,7 +609,9 @@
 			: []
 	);
 	const clangdLspEnabled = $derived(
-		lspEnabled && (clangdRequested || clangdLspLanguages.has(language))
+		lspEnabled &&
+			(clangdRequested || clangdLspLanguages.has(language)) &&
+			isClangdSourcePath(activePath)
 	);
 	const clangdWorkspaceFiles = $derived(
 		clangdLspEnabled
