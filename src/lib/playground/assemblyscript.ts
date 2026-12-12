@@ -18,6 +18,7 @@ import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
 	prepareStdinBuffer,
 	flushBufferedEof,
+	flushPendingMessageStdin,
 	flushQueuedStdin,
 	resetBufferedStdin
 } from '$lib/playground/stdinBuffer';
@@ -49,7 +50,8 @@ const abortReason = (signal: AbortSignal, phase: AssemblyScriptOperation['phase'
 class AssemblyScriptSandbox implements Sandbox {
 	output: any = null;
 	worker?: Worker = <any>null;
-	buffer = createWasmIdleSharedBuffer(4096);
+	private messageInput = false;
+	buffer: ArrayBufferLike = new ArrayBuffer(8);
 	pendingInput: string[] = [];
 	begin = 0;
 	elapse = 0;
@@ -158,6 +160,10 @@ class AssemblyScriptSandbox implements Sandbox {
 					if (!ownsLoad()) return;
 					try {
 						if (event.data?.load) {
+							this.messageInput = event.data.jspi === true;
+							this.buffer = this.messageInput
+								? new ArrayBuffer(8)
+								: createWasmIdleSharedBuffer(4096);
 							progress?.set?.(1);
 							if (!ownsLoad()) return;
 							this.releaseOperation(operation);
@@ -359,6 +365,7 @@ class AssemblyScriptSandbox implements Sandbox {
 	}
 
 	private flushPendingInput() {
+		if (this.messageInput) return flushPendingMessageStdin(this, this.worker, this.uid);
 		if (!this.waitingForInput) return;
 		if (flushQueuedStdin(this.pendingInput, this.buffer)) {
 			this.waitingForInput = false;
@@ -512,7 +519,11 @@ class AssemblyScriptSandbox implements Sandbox {
 				if (!ownsRun()) return;
 				try {
 					const { output, results, error, buffer, diagnostic, progress } = event.data;
-					if (buffer && !hasExplicitStdin) {
+					if (
+						buffer &&
+						!hasExplicitStdin &&
+						(!this.messageInput || event.data.runId === _uid)
+					) {
 						this.waitingForInput = true;
 						if (!prepare) {
 							reportWorkerInputReady(_prog, 'AssemblyScript runtime ready for input');
@@ -583,7 +594,9 @@ class AssemblyScriptSandbox implements Sandbox {
 				worker.postMessage({
 					code,
 					prepare,
-					buffer: prepareStdinBuffer(this.buffer),
+					...(this.messageInput
+						? { runId: _uid }
+						: { buffer: prepareStdinBuffer(this.buffer) }),
 					stdin,
 					activePath: workspace.activePath,
 					workspaceFiles: workspace.workspaceFiles,

@@ -1,8 +1,11 @@
+import { WorkerProgramInput } from './programInput';
+import { BufferedExecutionInput, getJspi, supportsJspi } from '@wasm-idle/core/jspi';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
 
 declare var self: any;
+const programInput = new WorkerProgramInput();
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -123,6 +126,7 @@ class AssemblyScriptStdin {
 }
 
 self.onmessage = async (event: { data: any }) => {
+	if (programInput.handleMessage(event.data)) return;
 	const {
 		load,
 		moduleUrl: nextModuleUrl,
@@ -155,17 +159,13 @@ self.onmessage = async (event: { data: any }) => {
 				);
 			}
 			postMessage({ progress: { percent: 100, stage: 'AssemblyScript runtime ready' } });
-			postMessage({ load: true });
+			postMessage({ load: true, jspi: supportsJspi() });
 			return;
 		}
 
 		if (!loaded) loaded = true;
 		const source = code || '';
-		const compileCacheKey = JSON.stringify({
-			activePath,
-			source,
-			workspaceFiles
-		});
+		const compileCacheKey = JSON.stringify({ activePath, source, workspaceFiles });
 		if (!compiledWasm || compiledCacheKey !== compileCacheKey) {
 			if (log) {
 				console.log(
@@ -180,6 +180,12 @@ self.onmessage = async (event: { data: any }) => {
 				files[file.path] = file.content;
 			}
 			files[activePath] = source;
+			// A global initializer can call readLine before the incremental runtime
+			// initializes its lazy GC roots. Initialize them in a separate entry so
+			// the host can allocate a string without shifting user source locations.
+			let bootstrap = '__wasmIdleStdin.ts';
+			while (Object.hasOwn(files, bootstrap)) bootstrap = '_' + bootstrap;
+			files[bootstrap] = '__collect();';
 			const compiler = await compilerPromise;
 			if (!compiler.main) {
 				throw new Error('AssemblyScript compiler main export was not found.');
@@ -205,6 +211,7 @@ self.onmessage = async (event: { data: any }) => {
 			};
 			const compileResult = await compiler.main(
 				[
+					bootstrap,
 					activePath,
 					'--outFile',
 					'module.wasm',
@@ -213,7 +220,9 @@ self.onmessage = async (event: { data: any }) => {
 					'--bindings',
 					'raw',
 					'--optimize',
-					'--exportRuntime'
+					'--exportRuntime',
+					'--exportStart',
+					'__wasmIdleStart'
 				],
 				{
 					stdout,
@@ -280,6 +289,17 @@ self.onmessage = async (event: { data: any }) => {
 		}
 
 		let activeExports: (Record<string, unknown> & AssemblyScriptRuntimeExports) | null = null;
+		const jspi =
+			event.data.runId !== undefined && typeof stdin !== 'string' ? getJspi() : undefined;
+		const input = new BufferedExecutionInput(
+			programInput.forRun(stdin, buffer, event.data.runId)
+		);
+		const readByte = () => {
+			const chunk = input.read(1);
+			return chunk instanceof Promise
+				? chunk.then((bytes) => bytes[0] ?? -1)
+				: (chunk[0] ?? -1);
+		};
 		const stdinReader = new AssemblyScriptStdin(
 			stdin,
 			buffer ? new Int32Array(buffer) : null,
@@ -292,20 +312,35 @@ self.onmessage = async (event: { data: any }) => {
 			}
 			return activeExports.__newString(value);
 		};
+		const readText = async (line: boolean) => {
+			const bytes: number[] = [];
+			for (;;) {
+				const pending = readByte();
+				const byte = typeof pending === 'number' ? pending : await pending;
+				if (byte < 0) {
+					if (line && !bytes.length) return 0;
+					break;
+				}
+				if (line && byte === 10) {
+					if (bytes.at(-1) === 13) bytes.pop();
+					break;
+				}
+				bytes.push(byte);
+			}
+			return createAssemblyScriptString(decoder.decode(Uint8Array.from(bytes)));
+		};
 		const imports = {
 			env: {
 				seed() {
 					return Math.floor(Math.random() * 0x7fffffff);
 				},
-				readByte() {
-					return stdinReader.readByte();
-				},
-				readLine() {
-					return createAssemblyScriptString(stdinReader.readLine());
-				},
-				readAll() {
-					return createAssemblyScriptString(stdinReader.readAll());
-				},
+				readByte: jspi ? new jspi.Suspending(readByte) : () => stdinReader.readByte(),
+				readLine: jspi
+					? new jspi.Suspending(() => readText(true))
+					: () => createAssemblyScriptString(stdinReader.readLine()),
+				readAll: jspi
+					? new jspi.Suspending(() => readText(false))
+					: () => createAssemblyScriptString(stdinReader.readAll()),
 				abort(message: number, fileName: number, lineNumber: number, columnNumber: number) {
 					const text = activeExports?.__getString
 						? activeExports.__getString(message >>> 0)
@@ -346,8 +381,15 @@ self.onmessage = async (event: { data: any }) => {
 			}
 		});
 
+		const invoke = (fn: unknown) => {
+			const entry = fn as (() => unknown) & { original?: () => unknown };
+			// The AssemblyScript loader wraps raw wasm exports with a JS arity shim.
+			return jspi ? jspi.promising(entry.original ?? entry)() : entry();
+		};
+		if (typeof activeExports.__wasmIdleStart === 'function')
+			await invoke(activeExports.__wasmIdleStart);
 		if (preferredExportName) {
-			const value = (activeExports[preferredExportName] as () => unknown)();
+			const value = await invoke(activeExports[preferredExportName]);
 			const returnType = compiledReturnTypes[preferredExportName] || '';
 			if (returnType === 'string' && typeof value === 'number' && getString) {
 				postMessage({
@@ -372,7 +414,7 @@ self.onmessage = async (event: { data: any }) => {
 					continue;
 				}
 				try {
-					const result = (value as () => unknown)();
+					const result = await invoke(value);
 					const returnType = compiledReturnTypes[name] || '';
 					if (returnType === 'string' && typeof result === 'number' && getString) {
 						postMessage({

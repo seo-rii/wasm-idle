@@ -9,6 +9,8 @@ import {
 	wasi
 } from '@bjorn3/browser_wasi_shim';
 import {
+	createWasiClockPoll,
+	wasiStringImports,
 	resolveExecutionLimits,
 	validateExecutionWorkspace,
 	type WorkspaceFile
@@ -18,7 +20,7 @@ import {
 	getJspi,
 	supportsJspi,
 	suspendingWasiImports
-} from '@wasm-idle/llvm-core/clang/jspi';
+} from '@wasm-idle/core/jspi';
 import { WorkerProgramInput } from './programInput';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
 import type { WasiInterpreterProfile } from '$lib/playground/wasiInterpreters';
@@ -49,6 +51,29 @@ let interpreter: WasiInterpreterProfile | undefined;
 let interpreterBytes: Uint8Array<ArrayBuffer> | undefined;
 
 const programInput = new WorkerProgramInput();
+// Retain only the last prepare/run pair. Compare transformed bytes, never mutable instances.
+let prepared:
+	| {
+			bytes: Uint8Array;
+			module: WebAssembly.Module;
+			profile?: WasiInterpreterProfile;
+			limit?: number;
+	  }
+	| undefined;
+async function compileProgram(bytes: Uint8Array, limit?: number) {
+	if (
+		prepared &&
+		prepared.profile === interpreter &&
+		prepared.limit === limit &&
+		prepared.bytes.length === bytes.length &&
+		prepared.bytes.every((value, index) => bytes[index] === value)
+	)
+		return prepared.module;
+	const snapshot = Uint8Array.from(bytes);
+	const module = await WebAssembly.compile(snapshot.buffer);
+	prepared = { bytes: snapshot, module, profile: interpreter, limit };
+	return module;
+}
 
 class WasmStdin extends Fd {
 	constructor(readonly input: BufferedExecutionInput) {
@@ -273,10 +298,8 @@ self.onmessage = async (event: { data: any }) => {
 						)
 					).bytes
 				: decodeWasmBytes(source);
-		const wasmBuffer = new ArrayBuffer(bytes.byteLength);
-		new Uint8Array(wasmBuffer).set(bytes);
+		const compiledModule = await compileProgram(bytes, event.data.maxWasmMemoryBytes);
 		if (prepare) {
-			await WebAssembly.compile(wasmBuffer);
 			postMessage({ results: true });
 			return;
 		}
@@ -333,43 +356,50 @@ self.onmessage = async (event: { data: any }) => {
 					: [])
 			]
 		);
-		// The shim counts UTF-16 code units, but args_get writes UTF-8 bytes.
-		// C and Go runtimes allocate the reported size, including NUL terminators.
-		wasiRuntime.wasiImport.args_sizes_get = (argc: number, argvBufferSize: number) => {
-			const memory = new DataView(wasiRuntime.inst.exports.memory.buffer);
-			memory.setUint32(argc, wasiRuntime.args.length, true);
-			memory.setUint32(
-				argvBufferSize,
-				wasiRuntime.args.reduce(
-					(size, arg) => size + encoder.encode(arg).byteLength + 1,
-					0
-				),
-				true
-			);
-			return 0;
-		};
-		const compiledModule = await WebAssembly.compile(wasmBuffer);
+		const memory = () => wasiRuntime.inst.exports.memory.buffer;
+		Object.assign(
+			wasiRuntime.wasiImport,
+			wasiStringImports(memory, wasiRuntime.args, wasiRuntime.env)
+		);
 		const importModules = WebAssembly.Module.imports(compiledModule).map(
 			(entry) => entry.module
 		);
 		const usesWasi =
 			importModules.includes('wasi_snapshot_preview1') ||
 			importModules.includes('wasi_unstable');
-		const jspi = event.data.runId !== undefined ? getJspi() : undefined;
-		const wasiImports = jspi
-			? suspendingWasiImports(jspi, wasiRuntime, stdinReader, input)
-			: wasiRuntime.wasiImport;
+		const streaming = event.data.runId !== undefined && typeof stdin !== 'string';
+		const jspi =
+			streaming ||
+			WebAssembly.Module.imports(compiledModule).some((entry) => entry.name === 'poll_oneoff')
+				? getJspi()
+				: undefined;
+		const wasiImports: WebAssembly.ModuleImports =
+			jspi && streaming
+				? suspendingWasiImports(jspi, wasiRuntime, stdinReader, input)
+				: { ...wasiRuntime.wasiImport };
+		if (jspi)
+			wasiImports.poll_oneoff = new jspi.Suspending(
+				createWasiClockPoll(memory, wasiRuntime.wasiImport.poll_oneoff)
+			);
 		const readByte = () => {
 			const data = input.read(1);
 			return data instanceof Promise ? data.then((bytes) => bytes[0] ?? -1) : (data[0] ?? -1);
 		};
 		const instance = await WebAssembly.instantiate(compiledModule, {
-			env: { readByte: jspi ? new jspi.Suspending(readByte) : readByte },
+			env: { readByte: jspi && streaming ? new jspi.Suspending(readByte) : readByte },
 			wasi_snapshot_preview1: wasiImports,
 			wasi_unstable: wasiImports,
 			...(interpreter?.hostProfile === 'busybox-text-v1'
 				? createBusyboxTextImports(() => wasiRuntime.inst?.exports.memory)
 				: {})
+		}).catch((error: unknown) => {
+			if (streaming && error instanceof Error && error.name === 'SuspendError') {
+				throw new Error(
+					'WebAssembly start sections cannot await terminal input. Provide stdin before Run or read from an exported _start function.',
+					{ cause: error }
+				);
+			}
+			throw error;
 		});
 		const exportsObject = instance.exports as Record<string, unknown>;
 		postMessage({
@@ -382,7 +412,7 @@ self.onmessage = async (event: { data: any }) => {
 		});
 		let exitCode = 0;
 		let printed = false;
-		const invoke = (fn: Function) => {
+		const invoke = (fn: unknown) => {
 			const entry = fn as () => unknown;
 			return jspi ? jspi.promising(entry)() : entry();
 		};

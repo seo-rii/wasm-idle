@@ -1,4 +1,4 @@
-import { supportsJspi } from '@wasm-idle/llvm-core/clang/jspi';
+import { supportsJspi } from '@wasm-idle/core/jspi';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const answerWasm = 'AGFzbQEAAAABBQFgAAF/AwIBAAcKAQZhbnN3ZXIAAAoGAQQAQSoL';
@@ -10,6 +10,21 @@ describe('WASM worker', () => {
 		vi.restoreAllMocks();
 		(globalThis as any).self = globalThis as any;
 		(globalThis as any).postMessage = vi.fn();
+	});
+
+	it('uses a synchronous fixed reader in a start section and reuses only the prepared module', async () => {
+		await import('./wasm');
+		const worker = globalThis as any;
+		const compile = vi.spyOn(WebAssembly, 'compile');
+		// start saves env.readByte() in a mutable global, main returns that global.
+		const code =
+			'AGFzbQEAAAABCAJgAAF/YAAAAhABA2VudghyZWFkQnl0ZQAAAwMCAQAGBgF/AUEACwcIAQRtYWluAAIIAQEKDQIGABAAJAALBAAjAAs=';
+		await worker.self.onmessage({ data: { code, prepare: true } });
+		await worker.self.onmessage({ data: { code, runId: 1, stdin: 'A' } });
+		await worker.self.onmessage({ data: { code, runId: 2, stdin: 'B' } });
+		expect(worker.postMessage).toHaveBeenCalledWith({ output: 'main=65\n' });
+		expect(worker.postMessage).toHaveBeenCalledWith({ output: 'main=66\n' });
+		expect(compile).toHaveBeenCalledOnce();
 	});
 
 	it('sizes raw WASI Unicode arguments in UTF-8 bytes', async () => {
