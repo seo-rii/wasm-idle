@@ -72,6 +72,9 @@ describe('editor defaults', () => {
 		expect(editorDefaults.fennel).toContain('(fn fibonacci [n]');
 		expect(editorDefaults.fennel).toContain('(io.read)');
 		expect(editorDefaults.fennel).toContain('fibonacci=');
+		expect(editorDefaults.teal).toContain('local function fibonacci(n: integer): integer');
+		expect(editorDefaults.teal).toContain('io.read("l")');
+		expect(editorDefaults.teal).toContain('fibonacci=');
 		expect(editorDefaults.haskell).toContain('fibonacci :: Int -> Int');
 		expect(editorDefaults.haskell).toContain('putStrLn');
 		expect(editorDefaults.r).toContain('readLines(stdin(), n = 1');
@@ -205,6 +208,7 @@ describe('editor defaults', () => {
 		expect(isEditorDefaultSource(editorDefaults.wat)).toBe(true);
 		expect(isEditorDefaultSource(editorDefaults.lua)).toBe(true);
 		expect(isEditorDefaultSource(editorDefaults.fennel)).toBe(true);
+		expect(isEditorDefaultSource(editorDefaults.teal)).toBe(true);
 		expect(isEditorDefaultSource(editorDefaults.haskell)).toBe(true);
 		expect(isEditorDefaultSource(editorDefaults.r)).toBe(true);
 		expect(isEditorDefaultSource(editorDefaults.octave)).toBe(true);

@@ -104,6 +104,13 @@ export const RUNTIMES = [
 		targetArg: 'targetDir'
 	},
 	{
+		name: 'wasm-teal',
+		module: './sync-wasm-teal.mjs',
+		exportName: 'syncWasmTealAssets',
+		sourceArg: 'sourceDir',
+		targetArg: 'targetDir'
+	},
+	{
 		name: 'wasm-squirrel',
 		module: './sync-wasm-squirrel.mjs',
 		exportName: 'syncWasmSquirrelAssets',

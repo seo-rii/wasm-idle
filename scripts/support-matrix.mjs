@@ -1025,6 +1025,19 @@ export const supportMatrixRows = [
 		}
 	},
 	{
+		language: 'Teal',
+		ids: ['TEAL'],
+		runtime: 'tl.lua on Wasmoon',
+		stdin: 'Yes',
+		editorSupport: 'syntax',
+		debug: '-',
+		browserTest: {
+			file: 'src/lib/playground/teal.playwright.test.ts',
+			env: 'WASM_IDLE_RUN_REAL_BROWSER_TEAL',
+			language: 'TEAL'
+		}
+	},
+	{
 		language: 'Zig',
 		ids: ['ZIG'],
 		runtime: 'zig_small.wasm',
@@ -2111,6 +2124,18 @@ const runtimeDetailsByLanguage = new Map([
 			customization:
 				`${code('runtimeAssets.fennel.compilerUrl')} or ${code('PUBLIC_WASM_FENNEL_COMPILER_URL')} plus the Lua module URL; ` +
 				`${code('programArgs')}`
+		}
+	],
+	[
+		'Teal',
+		{
+			packageBase: `static wasm-teal ${code('tl-0.24.8.lua.gz.bin')} (official Teal 0.24.8 ${code('tl.lua')}) on ${workspacePackage('runtimes/wasm-lua')}`,
+			execution:
+				`receipt-verified ${code('tl.lua')} type-checks the program like ${code('tl run')} (syntax and type errors block execution, warnings do not) ` +
+				`and its generated Lua 5.4 runs on the Wasmoon Lua VM; supports ${code('stdin')}, ${code('programArgs')} and ${code('require')} of workspace ${code('.tl')} modules`,
+			customization:
+				`${code('runtimeAssets.teal.compilerUrl')} or ${code('PUBLIC_WASM_TEAL_COMPILER_URL')} plus the Lua module URL; ` +
+				`${code('programArgs')}, ${code('workspaceFiles')}`
 		}
 	],
 	[

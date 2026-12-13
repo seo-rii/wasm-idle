@@ -80,6 +80,7 @@ export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 	'GOLFSCRIPT',
 	'LUA',
 	'FENNEL',
+	'TEAL',
 	'JAVA',
 	'LEAN4',
 	'RUST',
@@ -487,6 +488,13 @@ export const playgroundLanguageDescriptors: Readonly<
 		compilerDiagnostics: true,
 		diagnosticMarkers: true
 	},
+	TEAL: {
+		label: 'Teal',
+		editorLanguage: 'lua',
+		supportsArgs: true,
+		compilerDiagnostics: true,
+		diagnosticMarkers: true
+	},
 	ZIG: {
 		label: 'Zig',
 		editorLanguage: 'zig',
@@ -841,6 +849,8 @@ const playgroundLanguageAliases: Record<string, PlaygroundLanguage> = {
 	lua: 'LUA',
 	fennel: 'FENNEL',
 	fnl: 'FENNEL',
+	teal: 'TEAL',
+	tl: 'TEAL',
 	zig: 'ZIG',
 	lisp: 'LISP',
 	scheme: 'LISP',

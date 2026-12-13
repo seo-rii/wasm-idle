@@ -43,6 +43,7 @@ import {
 } from '$lib/playground/wasmJVersion';
 import { WASM_JANET_RUNTIME_BUNDLE } from '$lib/playground/wasmJanetVersion';
 import { WASM_FENNEL_COMPILER_RECEIPT } from '$lib/playground/wasmFennelVersion';
+import { WASM_TEAL_COMPILER_RECEIPT } from '$lib/playground/wasmTealVersion';
 import {
 	WASM_GOLFSCRIPT_ASSET_VERSION,
 	WASM_GOLFSCRIPT_INTERPRETER_RECEIPT
@@ -238,6 +239,10 @@ export interface LuaRuntimeAssetConfig {
 }
 
 export interface FennelRuntimeAssetConfig {
+	compilerUrl?: string;
+}
+
+export interface TealRuntimeAssetConfig {
 	compilerUrl?: string;
 }
 
@@ -688,6 +693,7 @@ export interface PlaygroundRuntimeAssets extends RuntimeAssetKeySource {
 	wat?: WatRuntimeAssetConfig;
 	lua?: LuaRuntimeAssetConfig;
 	fennel?: FennelRuntimeAssetConfig;
+	teal?: TealRuntimeAssetConfig;
 	haskell?: HaskellRuntimeAssetConfig;
 	fortran?: FortranRuntimeAssetConfig;
 	cobol?: CobolRuntimeAssetConfig;
@@ -1525,6 +1531,28 @@ export function resolveFennelCompilerUrl(
 	if (rootUrl) {
 		return resolveConfiguredUrl(
 			`${normalizeRootUrl(rootUrl) || ''}/${WASM_FENNEL_COMPILER_RECEIPT.path}`,
+			currentUrl
+		);
+	}
+
+	return '';
+}
+
+export function resolveTealCompilerUrl(
+	options: string | PlaygroundRuntimeAssets | undefined,
+	currentUrl = ''
+) {
+	const configuredCompilerUrl =
+		typeof options === 'object' ? options?.teal?.compilerUrl : undefined;
+
+	if (configuredCompilerUrl) {
+		return resolveConfiguredUrl(configuredCompilerUrl, currentUrl);
+	}
+
+	const rootUrl = typeof options === 'string' ? options : options?.rootUrl;
+	if (rootUrl) {
+		return resolveConfiguredUrl(
+			`${normalizeRootUrl(rootUrl) || ''}/${WASM_TEAL_COMPILER_RECEIPT.path}`,
 			currentUrl
 		);
 	}

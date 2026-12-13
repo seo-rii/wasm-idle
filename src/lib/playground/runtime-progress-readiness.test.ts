@@ -250,6 +250,12 @@ const runtimeReadinessAudit = {
 		hostModule: 'lua',
 		producerPath: 'src/lib/playground/worker/lua.ts'
 	},
+	// Teal's host extends the Lua host and runs its generated Lua on the same wasm-lua worker.
+	TEAL: {
+		strategy: 'entry-signal',
+		hostModule: 'lua',
+		producerPath: 'src/lib/playground/worker/lua.ts'
+	},
 	ZIG: {
 		strategy: 'entry-signal',
 		hostModule: 'zig',
