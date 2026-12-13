@@ -861,6 +861,19 @@ to load the verified sysroot at startup and fetch the tools required by each req
 The default verifies and initializes the entire bundle at startup. The WASI linker loads its
 standalone Wasm command only for executable builds in lazy mode.
 
+Pass `streamingTools: true` as well to compile each Emscripten-hosted tool with
+`WebAssembly.compileStreaming` from the uncompressed file its receipt names
+(`cc1plus.wasm` for `cc1plus.wasm.gz`), fetched with the receipt's SHA-256 as
+Subresource Integrity. A browser keeps the code it compiles from such a response
+with its HTTP cache entry, so a later page skips most of the JIT warm-up: with the
+reference C++ bundle in Chromium, the first compile of a returning visit took 1.9 to
+2.8 seconds instead of 3.8 to 4.0. Serve those files as `application/wasm`,
+cacheable, and with an HTTP `Content-Encoding` (brotli sent 8.1 MB of tools where
+the `.gz` files are 9.6 MB); without one they download uncompressed. A missing file,
+another content type or an integrity failure falls back to the receipt's own path.
+The WASI linker always loads from its bytes. A stage that loaded its tool reports
+`load: { milliseconds, delivery }` (`bytes`, `streamed` or `fallback`).
+
 The WASI compiler keeps the last inspected command module until disposal or replacement.
 Reuse requires the same bytes and feature profile. Each invocation gets fresh memory and files.
 

@@ -74,6 +74,16 @@ export interface CreateCrossGccCompilerOptions {
 	readonly maxAssetBytes?: number;
 	/** Load and verify x86 or WASI tools when first needed. The default verifies the whole bundle during initialization. */
 	readonly lazyTools?: boolean;
+	/**
+	 * Compile each Emscripten-hosted tool with `WebAssembly.compileStreaming` from the
+	 * uncompressed file its receipt names (`cc1plus.wasm` for `cc1plus.wasm.gz`), fetched
+	 * with the receipt's SHA-256 as Subresource Integrity. A browser keeps the code it
+	 * compiles from such a response with its HTTP cache entry, so a later page skips most of
+	 * the JIT warm-up. Serve those files as `application/wasm`, cacheable, and with an HTTP
+	 * `Content-Encoding`; without one they download uncompressed. Any failure falls back to
+	 * the receipt's own path. Ignored where `WebAssembly.compileStreaming` is missing.
+	 */
+	readonly streamingTools?: boolean;
 }
 
 /** Select a per-file profile for a translation unit in an x86 executable. */
@@ -150,6 +160,15 @@ export interface CrossGccStageResult {
 	readonly milliseconds: number;
 	/** Final linear memory size (Wasm memory only grows); excludes JS/MEMFS allocations. */
 	readonly peakMemoryBytes: number;
+	/**
+	 * Present when this call loaded the tool: milliseconds from the start of the call's tool
+	 * downloads until this tool was ready, and how its Wasm came.
+	 */
+	readonly load?: {
+		readonly milliseconds: number;
+		/** `streamed`: compiled from its uncompressed response; `fallback`: that failed. */
+		readonly delivery: 'bytes' | 'streamed' | 'fallback';
+	};
 }
 
 export interface CrossGccCompileResult {

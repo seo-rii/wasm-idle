@@ -168,6 +168,7 @@ export async function createGccWorker(
 					manifestUrl: options.manifestUrl.toString(),
 					manifestSha256: options.manifestSha256,
 					...(options.lazyTools === true ? { lazyTools: true } : {}),
+					...(options.streamingTools === true ? { streamingTools: true } : {}),
 					...(options.maxAssetBytes === undefined
 						? {}
 						: { maxAssetBytes: options.maxAssetBytes })

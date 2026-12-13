@@ -155,6 +155,52 @@ export async function createGccCompiler(
 		if (asset.bytes > maxAssetBytes)
 			throw new Error('GCC asset exceeds the configured byte limit');
 	const lazyTools = options.lazyTools === true;
+	const streamingTools =
+		options.streamingTools === true && typeof WebAssembly.compileStreaming === 'function';
+	// The WASI linker is checked as a standalone command from its bytes.
+	const streamed = (tool: CrossGccTool) =>
+		streamingTools && !(manifest.target === 'wasm32-wasi' && tool === 'ld');
+	const loads = new Map<CrossGccTool, NonNullable<CrossGccStageResult['load']>>();
+	/** A stage reports its tool's load once: on the first result after the tool was loaded. */
+	function takeLoad(tool: CrossGccTool) {
+		const load = loads.get(tool);
+		loads.delete(tool);
+		return load ? { load } : {};
+	}
+	/** Compile from the uncompressed response, which the browser may answer from its code cache. */
+	async function streamTool(tool: CrossGccTool, signal: AbortSignal) {
+		const receipt = manifestAssets[`${tool}Wasm`]!;
+		const url = new URL(receipt.path.replace(/\.gz$/u, ''), manifestUrl).href;
+		const digest = receipt.sha256.match(/../gu)!.map((pair) => parseInt(pair, 16));
+		const response = await waitForRuntimeAssetOperation(
+			Promise.resolve(
+				fetchImpl(url, {
+					credentials: 'omit',
+					redirect: 'error',
+					referrerPolicy: 'no-referrer',
+					// The browser refuses the body unless its bytes are the receipt's.
+					integrity: 'sha256-' + btoa(String.fromCharCode(...digest)),
+					signal
+				})
+			),
+			signal,
+			(late) => void late.body?.cancel().catch(() => {})
+		);
+		if (!response.ok || (response.url && response.url !== url)) {
+			void response.body?.cancel().catch(() => {});
+			throw new Error(`GCC ${tool} stream failed: ${response.status}`);
+		}
+		try {
+			return await waitForRuntimeAssetOperation(
+				WebAssembly.compileStreaming(response),
+				signal
+			);
+		} catch (error) {
+			// A refused MIME type leaves the body unread.
+			if (!response.bodyUsed) void response.body?.cancel().catch(() => {});
+			throw error;
+		}
+	}
 	async function readAssets(
 		names: readonly CrossGccAssetName[],
 		parent: AbortSignal,
@@ -192,7 +238,12 @@ export async function createGccCompiler(
 		}
 	}
 	const assets = await readAssets(
-		lazyTools ? ['sysroot'] : (Object.keys(manifest.assets) as CrossGccAssetName[]),
+		lazyTools
+			? ['sysroot']
+			: (Object.keys(manifest.assets) as CrossGccAssetName[]).filter(
+					(name) =>
+						!(name.endsWith('Wasm') && streamed(name.slice(0, -4) as CrossGccTool))
+				),
 		signal,
 		controller
 	);
@@ -369,19 +420,69 @@ export async function createGccCompiler(
 	async function prepareTools(
 		required: readonly CrossGccTool[],
 		assets: ReadonlyMap<CrossGccAssetName, Uint8Array<ArrayBuffer>>,
-		signal: AbortSignal
+		signal: AbortSignal,
+		start = performance.now()
 	) {
-		for (const tool of required) {
-			signal.throwIfAborted();
-			const bytes = assets.get(`${tool}Wasm`)!;
-			if (bytes[0] !== 0 || bytes[1] !== 97 || bytes[2] !== 115 || bytes[3] !== 109)
-				throw new Error(`GCC ${tool} host asset is not WebAssembly`);
-			if (manifest.target === 'wasm32-wasi' && tool === 'ld') {
-				const { module: wasm } = await compileGccWasm(bytes, 'executable');
+		// Streamed downloads overlap; modules are still compiled in plan order, and every
+		// one is in hand and verified before any loader JS runs.
+		const batch = new AbortController();
+		const streaming = required.filter(streamed);
+		const streamSignal = streaming.length ? AbortSignal.any([signal, batch.signal]) : signal;
+		const streams = new Map(
+			streaming.map((tool) => {
+				const pending = streamTool(tool, streamSignal);
+				pending.catch(() => {});
+				return [tool, pending] as const;
+			})
+		);
+		const modules = new Map<
+			CrossGccTool,
+			{
+				wasm: WebAssembly.Module;
+				milliseconds: number;
+				delivery: 'bytes' | 'streamed' | 'fallback';
+			}
+		>();
+		try {
+			for (const tool of required) {
 				signal.throwIfAborted();
+				const stream = streams.get(tool);
+				if (stream)
+					try {
+						const wasm = await stream;
+						modules.set(tool, {
+							wasm,
+							milliseconds: performance.now() - start,
+							delivery: 'streamed'
+						});
+						continue;
+					} catch {
+						signal.throwIfAborted();
+					}
+				const bytes =
+					assets.get(`${tool}Wasm`) ??
+					(await readAssets([`${tool}Wasm`], signal)).get(`${tool}Wasm`)!;
+				if (bytes[0] !== 0 || bytes[1] !== 97 || bytes[2] !== 115 || bytes[3] !== 109)
+					throw new Error(`GCC ${tool} host asset is not WebAssembly`);
+				const wasm =
+					manifest.target === 'wasm32-wasi' && tool === 'ld'
+						? (await compileGccWasm(bytes, 'executable')).module
+						: await WebAssembly.compile(bytes);
+				modules.set(tool, {
+					wasm,
+					milliseconds: performance.now() - start,
+					delivery: stream ? 'fallback' : 'bytes'
+				});
+			}
+		} finally {
+			batch.abort(new Error('GCC tool loading ended'));
+		}
+		for (const [tool, { wasm, milliseconds, delivery }] of modules) {
+			signal.throwIfAborted();
+			const loading = performance.now();
+			if (manifest.target === 'wasm32-wasi' && tool === 'ld')
 				factories.set(tool, { revoke() {}, wasm });
-			} else {
-				const wasm = await WebAssembly.compile(bytes);
+			else {
 				const loader = await loadGccModuleFactory(assets.get(`${tool}Js`)!);
 				if (signal.aborted) {
 					loader.revoke();
@@ -389,11 +490,17 @@ export async function createGccCompiler(
 				}
 				factories.set(tool, { ...loader, wasm });
 			}
+			loads.set(tool, {
+				milliseconds: milliseconds + performance.now() - loading,
+				delivery
+			});
 		}
 		signal.throwIfAborted();
 	}
 	try {
 		if (!lazyTools) await prepareTools(tools, assets, signal);
+		// Results report loads made by their own call.
+		loads.clear();
 		assets.clear();
 	} catch (error) {
 		dispose();
@@ -504,10 +611,13 @@ export async function createGccCompiler(
 					const names = missing.flatMap<CrossGccAssetName>((tool) =>
 						tool === 'ld' && manifest.target === 'wasm32-wasi'
 							? ['ldWasm']
-							: [`${tool}Js`, `${tool}Wasm`]
+							: streamed(tool)
+								? [`${tool}Js`]
+								: [`${tool}Js`, `${tool}Wasm`]
 					);
+					const start = performance.now();
 					const assets = await readAssets(names, controller.signal);
-					await prepareTools(missing, assets, controller.signal);
+					await prepareTools(missing, assets, controller.signal, start);
 				}
 			}
 			const moduleFiles = stdModulesEnabled ? await loadStdModules() : undefined;
@@ -565,7 +675,8 @@ export async function createGccCompiler(
 						argv: [...stage.argv],
 						exitCode: linked.exitCode,
 						milliseconds: performance.now() - start,
-						peakMemoryBytes: linked.peakMemoryBytes
+						peakMemoryBytes: linked.peakMemoryBytes,
+						...takeLoad(stage.tool)
 					});
 					if (linked.exitCode !== 0)
 						return {
@@ -724,7 +835,8 @@ export async function createGccCompiler(
 					argv,
 					exitCode,
 					milliseconds: performance.now() - start,
-					peakMemoryBytes: module.HEAPU8.byteLength
+					peakMemoryBytes: module.HEAPU8.byteLength,
+					...takeLoad(stage.tool)
 				});
 				if (exitCode !== 0)
 					return {

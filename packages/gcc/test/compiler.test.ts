@@ -1165,7 +1165,7 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		}
 	});
 
-	it('preserves cancellation during initialization and releases prepared loaders', async () => {
+	it('preserves cancellation while compiling tools and runs no loader', async () => {
 		const controller = new AbortController();
 		const failure = new DOMException('synthetic initialization cancellation', 'AbortError');
 		const compile = WebAssembly.compile.bind(WebAssembly);
@@ -1174,10 +1174,28 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			controller.abort(failure);
 			return module;
 		});
+		const loader = vi.mocked(loadGccModuleFactory);
+		loader.mockClear();
 		await expect(
 			createCrossGccCompiler({ ...bundle().options, signal: controller.signal })
 		).rejects.toBe(failure);
-		const loaded = await vi.mocked(loadGccModuleFactory).mock.results.at(-1)!.value;
+		expect(loader).not.toHaveBeenCalled();
+	});
+
+	it('preserves cancellation during initialization and releases prepared loaders', async () => {
+		const controller = new AbortController();
+		const failure = new DOMException('synthetic initialization cancellation', 'AbortError');
+		const loader = vi.mocked(loadGccModuleFactory);
+		const load = loader.getMockImplementation()!;
+		loader.mockImplementationOnce(async (source) => {
+			const loaded = await load(source);
+			controller.abort(failure);
+			return loaded;
+		});
+		await expect(
+			createCrossGccCompiler({ ...bundle().options, signal: controller.signal })
+		).rejects.toBe(failure);
+		const loaded = await loader.mock.results.at(-1)!.value;
 		expect(loaded.revoke).toHaveBeenCalledOnce();
 	});
 
@@ -2608,6 +2626,163 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 		} finally {
 			compiler.dispose();
 		}
+	});
+
+	describe('streamed tools', () => {
+		const request = { language: 'cpp', code: 'int value;', emit: 'assembly' } as const;
+		function streamedBundle(serve: (path: string, bytes: Uint8Array) => Response) {
+			const fixture = bundle();
+			// Keep the fixture's exported memory and append a compressible custom section.
+			const module = Uint8Array.from([...wasm, 0, 64, 0, ...new Uint8Array(63)]);
+			fixture.files.set('cc1plus.wasm', module);
+			const receipt = { path: 'cc1plus.wasm.gz', bytes: module.length, sha256: hash(module) };
+			fixture.manifest.assets.cc1plusWasm = receipt;
+			const manifest = encoder.encode(JSON.stringify(fixture.manifest));
+			fixture.files.set('gcc-toolchain.v1.json', manifest);
+			fixture.files.set(receipt.path, gzipSync(module));
+			const requests: { path: string; init?: RequestInit }[] = [];
+			const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+				const path = new URL(String(url)).pathname.split('/').at(-1)!;
+				requests.push({ path, init });
+				const bytes = fixture.files.get(path);
+				if (!bytes) return new Response(null, { status: 404 });
+				return path.endsWith('.wasm')
+					? serve(path, Uint8Array.from(bytes))
+					: new Response(Uint8Array.from(bytes));
+			}) as unknown as typeof fetch;
+			return {
+				fixture,
+				module,
+				requests,
+				options: {
+					...fixture.options,
+					manifestSha256: hash(manifest),
+					fetchImpl,
+					lazyTools: true,
+					streamingTools: true
+				}
+			};
+		}
+		const wasmResponse = (_path: string, bytes: Uint8Array) =>
+			new Response(bytes, { headers: { 'content-type': 'application/wasm' } });
+
+		it('compiles the uncompressed file with the receipt as integrity and reports the load once', async () => {
+			const { module, requests, options } = streamedBundle(wasmResponse);
+			const compiler = await createCrossGccCompiler(options);
+			try {
+				const first = await compiler.compile(request);
+				expect(first.exitCode).toBe(0);
+				expect(first.stages[0]).toMatchObject({
+					tool: 'cc1plus',
+					load: { delivery: 'streamed', milliseconds: expect.any(Number) }
+				});
+				const streamed = requests.filter(({ path }) => path.startsWith('cc1plus.'));
+				expect(streamed.map(({ path }) => path)).toEqual(['cc1plus.mjs', 'cc1plus.wasm']);
+				expect(streamed[1].init).toMatchObject({
+					credentials: 'omit',
+					redirect: 'error',
+					integrity: 'sha256-' + createHash('sha256').update(module).digest('base64')
+				});
+				const second = await compiler.compile(request);
+				expect(second.stages[0].load).toBeUndefined();
+			} finally {
+				compiler.dispose();
+			}
+		});
+
+		it.each([
+			['is missing', () => new Response(null, { status: 404 })],
+			[
+				'is not served as application/wasm',
+				(_: string, bytes: Uint8Array) => new Response(bytes)
+			]
+		])('falls back to the verified receipt when the uncompressed file %s', async (_, serve) => {
+			const { fixture, requests, options } = streamedBundle(serve);
+			const compiler = await createCrossGccCompiler(options);
+			try {
+				const result = await compiler.compile(request);
+				expect(result.exitCode).toBe(0);
+				expect(result.stages[0].load?.delivery).toBe('fallback');
+				expect(requests.map(({ path }) => path)).toContain('cc1plus.wasm.gz');
+				// The fallback keeps the receipt's own check.
+				compiler.dispose();
+				const changed = Uint8Array.from(fixture.files.get('cc1plus.wasm')!);
+				changed[changed.length - 1] ^= 1;
+				fixture.files.set('cc1plus.wasm.gz', gzipSync(changed));
+				const again = await createCrossGccCompiler(options);
+				try {
+					await expect(again.compile(request)).rejects.toThrow(/SHA-256|digest/i);
+				} finally {
+					again.dispose();
+				}
+			} finally {
+				compiler.dispose();
+			}
+		});
+
+		it('starts every streamed download of a plan before the first finishes', async () => {
+			const requested = new Set<string>();
+			let overlapped = false;
+			const { options } = streamedBundle((path, bytes) => {
+				requested.add(path);
+				if (path !== 'cc1plus.wasm') return wasmResponse(path, bytes);
+				// Hold cc1plus until the others were asked for; a serial loader would wait here.
+				const body = new ReadableStream<Uint8Array>({
+					async start(stream) {
+						for (let wait = 0; wait < 100; wait++) {
+							overlapped = requested.has('as.wasm') && requested.has('ld.wasm');
+							if (overlapped) break;
+							await new Promise((resolve) => setTimeout(resolve, 10));
+						}
+						stream.enqueue(bytes);
+						stream.close();
+					}
+				});
+				return new Response(body, { headers: { 'content-type': 'application/wasm' } });
+			});
+			const compiler = await createCrossGccCompiler(options);
+			try {
+				const result = await compiler.compile({ code: '', language: 'cpp' });
+				expect(result.exitCode).toBe(0);
+				expect(overlapped).toBe(true);
+				expect(result.stages.map((stage) => stage.load?.delivery)).toEqual([
+					'streamed',
+					'streamed',
+					'streamed'
+				]);
+			} finally {
+				compiler.dispose();
+			}
+		});
+
+		it('does not fall back after dispose aborts a stream', async () => {
+			let notify!: () => void;
+			const started = new Promise<void>((resolve) => (notify = resolve));
+			const { requests, options } = streamedBundle(() => {
+				notify();
+				return new Response(new ReadableStream({ pull: () => new Promise(() => {}) }), {
+					headers: { 'content-type': 'application/wasm' }
+				});
+			});
+			const compiler = await createCrossGccCompiler(options);
+			const pending = compiler.compile(request);
+			await started;
+			compiler.dispose();
+			await expect(pending).rejects.toThrow('disposed');
+			expect(requests.map(({ path }) => path)).not.toContain('cc1plus.wasm.gz');
+		});
+
+		it('loads every tool by its receipt when the option is off', async () => {
+			const { requests, options } = streamedBundle(wasmResponse);
+			const compiler = await createCrossGccCompiler({ ...options, streamingTools: false });
+			try {
+				const result = await compiler.compile(request);
+				expect(result.stages[0].load?.delivery).toBe('bytes');
+				expect(requests.map(({ path }) => path)).not.toContain('cc1plus.wasm');
+			} finally {
+				compiler.dispose();
+			}
+		});
 	});
 
 	it.each([
