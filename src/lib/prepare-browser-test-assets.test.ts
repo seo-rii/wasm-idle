@@ -993,6 +993,7 @@ describe('browser test asset preparation', () => {
 			'lean4',
 			'commonlisp',
 			'picat',
+			'minizinc',
 			'parigp',
 			'dart',
 			'scala'
