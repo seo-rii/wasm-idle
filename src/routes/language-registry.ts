@@ -96,6 +96,7 @@ export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 	'TINYGO',
 	'PYTHON',
 	'HY',
+	'COCONUT',
 	'FORTRAN',
 	'WASM',
 	'WAT',
@@ -422,6 +423,14 @@ export const playgroundLanguageDescriptors: Readonly<
 		diagnosticMarkers: true
 	},
 	HY: { label: 'Hy — Pyodide', editorLanguage: 'clojure' },
+	COCONUT: {
+		label: 'Coconut — Pyodide',
+		editorLanguage: 'python',
+		// Python highlighting only: the Python language server would reject Coconut syntax.
+		lspLanguageOverride: 'coconut',
+		compilerDiagnostics: true,
+		diagnosticMarkers: true
+	},
 	OCAML: {
 		label: 'OCaml',
 		editorLanguage: 'ocaml',
@@ -825,6 +834,8 @@ const playgroundLanguageAliases: Record<string, PlaygroundLanguage> = {
 	res: 'RESCRIPT',
 	hy: 'HY',
 	hylang: 'HY',
+	coconut: 'COCONUT',
+	coco: 'COCONUT',
 	ocaml: 'OCAML',
 	coffeescript: 'COFFEESCRIPT',
 	coffee: 'COFFEESCRIPT',

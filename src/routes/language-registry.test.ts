@@ -197,6 +197,17 @@ describe('language registry', () => {
 		expect(monacoLanguageContributionLoaders.clojure).toBeTypeOf('function');
 	});
 
+	it('registers Coconut on Pyodide with Python syntax highlighting and compiler diagnostics', () => {
+		expect(playgroundLanguages).toContain('COCONUT');
+		expect(languageLabels.COCONUT).toBe('Coconut — Pyodide');
+		expect(editorLanguages.COCONUT).toBe('python');
+		expect(lspLanguageOverrides.COCONUT).toBe('coconut');
+		expect(argsHelpLanguages.has('COCONUT')).toBe(false);
+		expect(compilerDiagnosticLanguages.has('COCONUT')).toBe(true);
+		expect(diagnosticMarkerLanguages.has('python')).toBe(true);
+		expect(monacoLanguageContributionLoaders.python).toBeTypeOf('function');
+	});
+
 	it('registers COBOL with its browser runtime and editor syntax', () => {
 		expect(playgroundLanguages).toContain('COBOL');
 		expect(languageLabels.COBOL).toBe('COBOL');

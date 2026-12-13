@@ -57,6 +57,9 @@ describe('editor defaults', () => {
 		expect(editorDefaults.nim).toContain('fibonacci=');
 		expect(editorDefaults.hy).toContain('(input)');
 		expect(editorDefaults.hy).toContain('fibonacci=');
+		expect(editorDefaults.coconut).toContain('input()');
+		expect(editorDefaults.coconut).toContain('|> print');
+		expect(editorDefaults.coconut).toContain('fibonacci=');
 		expect(editorDefaults.clojurescript).toContain('[wasm-idle.runtime :as runtime]');
 		expect(editorDefaults.clojurescript).toContain('(runtime/read-line)');
 		expect(editorDefaults.clojurescript).toContain('(runtime/args)');
@@ -199,6 +202,7 @@ describe('editor defaults', () => {
 		expect(isEditorDefaultSource(editorDefaults.nim)).toBe(true);
 		expect(isEditorDefaultSource(editorDefaults.clojurescript)).toBe(true);
 		expect(isEditorDefaultSource(editorDefaults.hy)).toBe(true);
+		expect(isEditorDefaultSource(editorDefaults.coconut)).toBe(true);
 		expect(isEditorDefaultSource(editorDefaults.ocaml)).toBe(true);
 		expect(isEditorDefaultSource(editorDefaults.javascript)).toBe(true);
 		expect(isEditorDefaultSource(editorDefaults.typescript)).toBe(true);

@@ -1508,6 +1508,7 @@ describe('example route debug actions', () => {
 		'CPP',
 		'PYTHON',
 		'HY',
+		'COCONUT',
 		'FORTRAN',
 		'WASM',
 		'WREN',
@@ -2133,6 +2134,16 @@ describe('example route debug actions', () => {
 		expect(source).toMatch(/'.hy': 'HY'/);
 		expect(source).toMatch(/HY: 'main\.hy'/);
 		expect(source).toMatch(/HY: 'hy'/);
+	});
+
+	it('surfaces Coconut through the shared Pyodide runtime', () => {
+		expectPlaygroundLanguage('COCONUT');
+		expect(normalizeRequestedLanguage('coconut')).toBe('COCONUT');
+		expect(normalizeRequestedLanguage('coco')).toBe('COCONUT');
+		expectEditorLanguage('COCONUT', 'python');
+		expect(source).toMatch(/'.coco': 'COCONUT'/);
+		expect(source).toMatch(/COCONUT: 'main\.coco'/);
+		expect(source).toMatch(/COCONUT: 'coconut'/);
 	});
 
 	it('surfaces Julia through the Julia wasm worker runtime contract', () => {
