@@ -24,6 +24,7 @@ import {
 	type RuntimeGeneratedAssetCacheBackend
 } from '@wasm-idle/core';
 import { createPythonExecutionHelpers, PYTHON_SCRIPT_PROCESS } from './pythonExecution';
+import { createCoconutCompiler } from './coconutCompile';
 import { compilePythonBytecode } from './pythonCompile';
 import { createPythonWorkspaceImports } from './pythonWorkspaceImports';
 import { createPythonWorkspaceFiles } from './pythonWorkspaceFiles';
@@ -73,6 +74,8 @@ let snapshotCache: RuntimeGeneratedAssetCacheBackend | undefined;
 let loadedSnapshot: { key: string; restored: boolean } | undefined;
 let maxRuntimeAssetBytes: number | undefined;
 let installedHyVersion: string | undefined;
+let installedCoconutVersion: string | undefined;
+let coconutCompiler: ReturnType<typeof createCoconutCompiler> | undefined;
 let installedAheuiVersion: string | undefined;
 let installedApecodeVersion: string | undefined;
 let executionHelpers: ReturnType<typeof createPythonExecutionHelpers> | undefined;
@@ -96,13 +99,20 @@ let installPythonFlushHooks: ((drain: () => void, requestInput?: () => Promise<v
 // Created by the first session request; ordinary runs never touch its namespace.
 let sessionKernel: ReturnType<typeof createPythonSessionKernel> | undefined;
 
-type PythonExtensionLanguage = 'hy' | 'aheui' | 'apecode';
+type PythonExtensionLanguage = 'hy' | 'coconut' | 'aheui' | 'apecode';
 const PYTHON_EXTENSIONS = {
 	hy: {
 		label: 'Hy',
 		readyLabel: 'Compiling Hy core',
 		importSource:
 			'import importlib\nimportlib.invalidate_caches()\nimport hy\nimport hy.compiler\nhy.__version__'
+	},
+	coconut: {
+		label: 'Coconut',
+		readyLabel: 'Loading Coconut compiler',
+		// Without cPyparsing (a CPython extension), Coconut selects the bundled pure pyparsing.
+		importSource:
+			'import importlib\nimportlib.invalidate_caches()\nimport coconut\nimport coconut.compiler\ncoconut.__version__'
 	},
 	aheui: {
 		label: 'Aheui',
@@ -176,6 +186,7 @@ async function installPythonExtension(extension: unknown, language: PythonExtens
 	const { version, wheels } = parsePythonExtension(extension, language);
 	const installedVersions = {
 		hy: installedHyVersion,
+		coconut: installedCoconutVersion,
 		aheui: installedAheuiVersion,
 		apecode: installedApecodeVersion
 	};
@@ -216,6 +227,7 @@ async function installPythonExtension(extension: unknown, language: PythonExtens
 		);
 	}
 	if (language === 'hy') installedHyVersion = version;
+	else if (language === 'coconut') installedCoconutVersion = version;
 	else if (language === 'aheui') installedAheuiVersion = version;
 	else installedApecodeVersion = version;
 }
@@ -772,10 +784,11 @@ self.onmessage = async (event: any) => {
 		extension
 	} = event.data;
 	const isHy = language === 'hy';
+	const isCoconut = language === 'coconut';
 	const isAheui = language === 'aheui';
 	const isApecode = language === 'apecode';
 	const usesInterpreterFileDescriptors = isAheui || isApecode;
-	const isPython = !isHy && !usesInterpreterFileDescriptors;
+	const isPython = !isHy && !isCoconut && !usesInterpreterFileDescriptors;
 	const interpreterLabel = isApecode ? 'APECode' : 'Aheui';
 	const executionFilename =
 		normalizeWorkspacePath(activePath || '') ||
@@ -796,13 +809,14 @@ self.onmessage = async (event: any) => {
 			const snapshotKey =
 				loadedSnapshot && !loadedSnapshot.restored ? loadedSnapshot.key : undefined;
 			if (extension !== undefined) {
+				const extensionLanguage = (extension as { language?: unknown } | null)?.language;
 				await installPythonExtension(
 					extension,
-					(extension as { language?: unknown } | null)?.language === 'aheui'
-						? 'aheui'
-						: (extension as { language?: unknown } | null)?.language === 'apecode'
-							? 'apecode'
-							: 'hy'
+					extensionLanguage === 'aheui' ||
+						extensionLanguage === 'apecode' ||
+						extensionLanguage === 'coconut'
+						? extensionLanguage
+						: 'hy'
 				);
 			}
 			postProgress(100, 'Pyodide runtime ready');
@@ -917,7 +931,11 @@ self.onmessage = async (event: any) => {
 			if (isApecode && installedApecodeVersion === undefined) {
 				throw new Error('APECode runtime is not installed');
 			}
+			if (isCoconut && installedCoconutVersion === undefined) {
+				throw new Error('Coconut runtime is not installed');
+			}
 			if (isHy && debug) throw new Error('Hy debugging is not supported');
+			if (isCoconut && debug) throw new Error('Coconut debugging is not supported');
 			if (usesInterpreterFileDescriptors && debug) {
 				throw new Error(`${interpreterLabel} debugging is not supported`);
 			}
@@ -1101,6 +1119,22 @@ self.onmessage = async (event: any) => {
 			let exitCode: number | undefined;
 			if (isPython && !debug) {
 				exitCode = await getExecutionHelpers().run(code, executionFilename, self[executionReadyName]);
+			} else if (isCoconut) {
+				coconutCompiler ??= createCoconutCompiler(pyodide);
+				const compiled = coconutCompiler.compile(code, executionFilename);
+				if ('diagnostic' in compiled) {
+					// The compiler already wrote its own report to stderr; fail like the coconut command does.
+					stdio.flush();
+					postMessage({ compilerDiagnostic: { ...compiled.diagnostic, fileName: executionFilename } });
+					exitCode = 1;
+				} else {
+					// The generated Python runs exactly like a Python program, stdin and exit status included.
+					exitCode = await getExecutionHelpers().run(
+						compiled.python,
+						compiled.filename,
+						self[executionReadyName]
+					);
+				}
 			} else {
 				if (debug) {
 					debugHelpers ??= createPythonDebugHelpers(pyodide, imageHook);

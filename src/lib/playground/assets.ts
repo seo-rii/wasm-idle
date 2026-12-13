@@ -713,6 +713,7 @@ export interface PlaygroundRuntimeAssets extends RuntimeAssetKeySource {
 	c3?: { baseUrl?: string };
 	grain?: { baseUrl?: string };
 	hy?: { baseUrl?: string };
+	coconut?: { baseUrl?: string };
 	aheui?: { baseUrl?: string };
 	apecode?: { baseUrl?: string };
 	golfscript?: { interpreterUrl?: string };
@@ -4434,6 +4435,17 @@ export function resolveHyBaseUrl(
 	if (configured) return normalizeBaseUrl(configured, currentUrl);
 	const root = typeof options === 'string' ? options : options?.rootUrl;
 	return normalizeBaseUrl(`${normalizeRootUrl(root || '') || ''}/wasm-hy/`, currentUrl);
+}
+
+/** Coconut and pyparsing wheels are code-pinned receipts served from this base URL and installed into Pyodide. */
+export function resolveCoconutBaseUrl(
+	options: string | PlaygroundRuntimeAssets | undefined,
+	currentUrl = ''
+) {
+	const configured = typeof options === 'object' ? options?.coconut?.baseUrl : undefined;
+	if (configured) return normalizeBaseUrl(configured, currentUrl);
+	const root = typeof options === 'string' ? options : options?.rootUrl;
+	return normalizeBaseUrl(`${normalizeRootUrl(root || '') || ''}/wasm-coconut/`, currentUrl);
 }
 
 /** Aheui's receipt-verified upstream wheel is installed into Pyodide from this base URL. */

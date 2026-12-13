@@ -192,6 +192,11 @@ const runtimeReadinessAudit = {
 		hostModule: 'hy',
 		producerPath: 'src/lib/playground/worker/python.ts'
 	},
+	COCONUT: {
+		strategy: 'entry-signal',
+		hostModule: 'coconut',
+		producerPath: 'src/lib/playground/worker/python.ts'
+	},
 	CLOJURESCRIPT: {
 		strategy: 'static-worker-fallback',
 		hostModule: 'clojurescript'

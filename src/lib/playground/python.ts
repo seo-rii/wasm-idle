@@ -1,5 +1,6 @@
 import type { WorkspaceFile } from '@wasm-idle/core';
 import type {
+	CompilerDiagnostic,
 	DebugCommand,
 	DebugSessionEvent,
 	DebugVariable,
@@ -117,7 +118,7 @@ class Python implements Sandbox {
 	private disposal?: Promise<void>;
 	private workerExtensionKey?: string;
 	/** Language executed by the shared Pyodide worker; subclasses run other Python-hosted languages. */
-	protected readonly workerLanguage: 'python' | 'hy' | 'aheui' | 'apecode' = 'python';
+	protected readonly workerLanguage: 'python' | 'hy' | 'coconut' | 'aheui' | 'apecode' = 'python';
 
 	private get usesInterpreterStdio() {
 		return this.workerLanguage === 'aheui' || this.workerLanguage === 'apecode';
@@ -138,6 +139,9 @@ class Python implements Sandbox {
 		this.pendingInput = [];
 		resetBufferedStdin(this.buffer);
 	}
+
+	/** Compiler diagnostics reported by a Python-hosted language's own compiler. */
+	protected reportCompilerDiagnostic(_diagnostic: CompilerDiagnostic) {}
 
 	/** Extra worker load configuration for Python-hosted languages, keyed for worker reuse. */
 	protected workerLoadExtension(
@@ -733,16 +737,18 @@ class Python implements Sandbox {
 			activePath = options.activePath;
 			debugPath = options.debugPath;
 			workspaceFiles = options.workspaceFiles;
-			if (this.workerLanguage === 'python') {
+			if (this.workerLanguage === 'python' || this.workerLanguage === 'coconut') {
+				// Coconut runs its compiled program through the same Python script process.
+				const label = this.workerLanguage === 'coconut' ? 'Coconut' : 'Python';
 				if (_args.length || options.programArgs?.length) {
 					throw new RuntimeConfigurationError(
-						'Python does not support program arguments',
+						`${label} does not support program arguments`,
 						{ runtimeId: this.runtimeId }
 					);
 				}
 				if (options.env !== undefined) {
 					throw new RuntimeConfigurationError(
-						'Python does not support environment overrides',
+						`${label} does not support environment overrides`,
 						{ runtimeId: this.runtimeId }
 					);
 				}
@@ -875,7 +881,8 @@ class Python implements Sandbox {
 						buffer,
 						type,
 						data: payload,
-						debugEvent
+						debugEvent,
+						compilerDiagnostic
 					} = event.data;
 					reportWorkerProgress(_prog, event.data?.progress);
 					if (!ownsRun()) return;
@@ -895,6 +902,14 @@ class Python implements Sandbox {
 					}
 					if (type === 'img' && payload) this.image?.(payload);
 					if (!ownsRun()) return;
+					if (
+						compilerDiagnostic &&
+						Number.isSafeInteger(compilerDiagnostic.lineNumber) &&
+						typeof compilerDiagnostic.message === 'string'
+					) {
+						this.reportCompilerDiagnostic({ ...compilerDiagnostic });
+						if (!ownsRun()) return;
+					}
 					if (output) {
 						if (limits) {
 							outputBytes += outputEncoder.encode(output).byteLength;
