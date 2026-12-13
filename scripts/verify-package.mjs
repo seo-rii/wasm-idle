@@ -185,7 +185,8 @@ export const scenarios = [
 		// The pinned JSPI install measures 2,979,890 bytes in 212 files.
 		// Reference-driver compilation (CI job 150761504197) measures 2,990,296 bytes with the
 		// same files/dependencies. Another 9 KiB covers the 8,408-byte overflow.
-		budget: { maxBytes: 2991104, maxFiles: 212, maxPackages: 4 },
+		// The reference precompiled header adds 3,939 bytes, projecting 2,994,235; round to the next KiB.
+		budget: { maxBytes: 2995200, maxFiles: 212, maxPackages: 4 },
 		absentPackageNames: [
 			'wasm-idle',
 			'@wasm-idle/llvm-core',
@@ -556,7 +557,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Per-key terminal input, EOF handling and Bash readiness measure 43,932,887 bytes.
 		// With all adapters, the pinned install measures 44,058,646 bytes in 3,615 files.
 		// GCC reference-driver compilation (CI job 150814159586) measures 44,069,989 bytes.
-		budget: { maxBytes: 44070912, maxFiles: 3615, maxPackages: 70 },
+		// The GCC reference precompiled header adds 3,939 bytes, projecting 44,073,928.
+		budget: { maxBytes: 44073984, maxFiles: 3615, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",

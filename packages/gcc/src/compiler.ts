@@ -47,6 +47,7 @@ import type {
 	CrossGccCompileRequest,
 	CrossGccCompiler,
 	CrossGccEmit,
+	CrossGccManifest,
 	CrossGccPrecompileRequest,
 	CrossGccStageResult,
 	CrossGccTool,
@@ -641,6 +642,7 @@ export async function createGccCompiler(
 					if (!(usr instanceof Map))
 						throw new Error('GCC reference bundle has no /usr tree');
 					mountGccSysroot(module.FS, usr, '/usr', sysrootTime);
+					module.FS.mkdirTree(reference.workDirectory);
 				} else if (!watAssembler)
 					mountGccSysroot(module.FS, sysrootTree, '/sysroot', sysrootTime);
 				for (const [path, bytes] of workspace) {
@@ -693,7 +695,8 @@ export async function createGccCompiler(
 				const pch = stage.precompiledHeader;
 				if (pch && matchesGccPchWorkspace(module.FS, pch.workspaceLookups)) {
 					mountGccPch(module.FS, pchPath, pch.bytes);
-					argv.splice(argv.indexOf('-isystem'), 0, '-isystem', pchDirectory);
+					// A reference command has no -isystem of its own to go before.
+					argv.splice(Math.max(argv.indexOf('-isystem'), 0), 0, '-isystem', pchDirectory);
 				}
 				if (stage.preparePch?.directories.length) {
 					for (const dir of stage.preparePch.directories) module.FS.mkdirTree(dir);
@@ -801,11 +804,78 @@ export async function createGccCompiler(
 			active = false;
 		}
 	}
+	/**
+	 * Precompile the reference system's own bits/stdc++.h with its own C++
+	 * command, the way its driver precompiles a header: the same front-end
+	 * arguments as a compile, the header in place of the source.
+	 */
+	async function precompileReferenceHeader(
+		request: CrossGccPrecompileRequest,
+		manifest: CrossGccManifest
+	) {
+		if (Object.keys(request).some((key) => !['reference', 'standard'].includes(key)))
+			throw new Error('A GCC reference precompilation accepts only standard');
+		const plan = gccReferencePlan(
+			{ code: '', language: 'cpp', standard: request.standard, reference: true },
+			manifest
+		);
+		const front = plan.stages[0];
+		if (!front.frontEndFlags) throw new Error('This GCC reference has no C++ front end');
+		const source = plan.files[0].path;
+		// GCC searches its C++ directory before the multiarch one.
+		const multiarch = front.argv.indexOf('-imultiarch') + 1;
+		const major = manifest.compiler.version.split('.')[0];
+		const header = [
+			`c++/${major}`,
+			...(multiarch ? [`${front.argv[multiarch]}/c++/${major}`] : [])
+		]
+			.map((directory) => `/usr/include/${directory}/bits/stdc++.h`)
+			.find((path) => {
+				let entry: GccSysrootDirectory | Uint8Array | undefined = sysrootTree;
+				for (const name of path.slice(1).split('/'))
+					entry = entry instanceof Map ? entry.get(name) : undefined;
+				return entry instanceof Uint8Array;
+			});
+		if (!header) throw new Error('GCC sysroot has no bits/stdc++.h');
+		precompiled = undefined;
+		const argv = front.argv.map((argument, index, all) =>
+			argument === source
+				? header
+				: all[index - 1] === '-dumpbase'
+					? 'stdc++.h'
+					: all[index - 1] === '-dumpbase-ext'
+						? '.h'
+						: argument
+		);
+		const result = await run(
+			[
+				{
+					tool: 'cc1plus',
+					argv: [...argv, '--output-pch', pchPath],
+					output: pchPath,
+					reference: front.reference
+				}
+			],
+			[]
+		);
+		if (!result.workspace) return result;
+		const bytes = result.workspace.get(pchPath)!;
+		precompiled = { flags: front.frontEndFlags, bytes, workspaceLookups: new Map() };
+		return {
+			exitCode: result.exitCode,
+			stdout: result.stdout,
+			stderr: result.stderr,
+			stages: result.stages,
+			bytes: bytes.byteLength
+		};
+	}
 	async function precompileHeader(request: CrossGccPrecompileRequest = {}) {
 		if (disposed) throw new Error('GCC compiler is disposed');
 		if (active) throw new Error('GCC compiler is busy');
 		if (manifest.target !== 'x86_64-linux-gnu' || !manifest.capabilities.precompiledHeaders)
 			throw new Error('This GCC bundle cannot load precompiled headers');
+		if (request && typeof request === 'object' && request.reference === true)
+			return precompileReferenceHeader(request, manifest);
 		if (
 			!request ||
 			typeof request !== 'object' ||

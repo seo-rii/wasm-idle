@@ -113,10 +113,14 @@ export interface CrossGccCompileRequest {
 	readonly reference?: boolean;
 }
 
-/** The C++ profile a precompiled header serves; defaults match compile(). */
+/**
+ * The C++ profile a precompiled header serves; defaults match compile(). With
+ * `reference: true` it is the reference system's C++ command for `standard`
+ * (required), and only reference compiles of that standard are offered it.
+ */
 export type CrossGccPrecompileRequest = Pick<
 	CrossGccCompileRequest,
-	'cpu' | 'optimization' | 'standard' | 'defines' | 'includePaths'
+	'cpu' | 'optimization' | 'standard' | 'defines' | 'includePaths' | 'reference'
 >;
 
 export interface CrossGccIdentity {

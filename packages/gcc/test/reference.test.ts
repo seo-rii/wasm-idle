@@ -75,6 +75,11 @@ vi.mock('../src/module-loader.js', () => ({
 							? encoder.encode('# synthetic assembly\n.text\n')
 							: elf(tool === 'as' ? 1 : 2)
 					);
+					if (argv.includes('--output-pch'))
+						files.set(
+							argv[argv.indexOf('--output-pch') + 1],
+							encoder.encode('synthetic precompiled header')
+						);
 					return 0;
 				}
 			};
@@ -209,13 +214,14 @@ function manifest(driver: unknown = referenceDriver, files?: Map<string, Uint8Ar
 		resourceDir: '/sysroot/usr/lib/gcc/x86_64-linux-gnu/16/include',
 		assets,
 		gnu: { gccVersion: '16', glibcVersion: '2.43', distribution: 'Synthetic test fixture' },
+		capabilities: { precompiledHeaders: true },
 		...(driver === null ? {} : { referenceDriver: driver }),
 		qualification: { status: 'unverified' }
 	};
 }
 
-function bundle(driver: unknown = referenceDriver) {
-	const files = new Map<string, Uint8Array>([['sysroot.tar', tar('usr/include/stdio.h')]]);
+function bundle(driver: unknown = referenceDriver, header = 'usr/include/stdio.h') {
+	const files = new Map<string, Uint8Array>([['sysroot.tar', tar(header)]]);
 	for (const tool of ['cc1', 'cc1plus', 'as', 'ld']) {
 		files.set(`${tool}.mjs`, encoder.encode(`synthetic-fixture:${tool}`));
 		files.set(`${tool}.wasm`, Uint8Array.from(wasm));
@@ -397,7 +403,7 @@ describe('GCC reference compilation (synthetic host, not compiler qualification)
 		}
 	});
 
-	it('does not offer a precompiled header to a reference compilation', async () => {
+	it('offers no precompiled header before one is made', async () => {
 		const compiler = await createCrossGccCompiler(bundle());
 		try {
 			host.fail = 'cc1plus';
@@ -412,6 +418,79 @@ describe('GCC reference compilation (synthetic host, not compiler qualification)
 			expect(result.stderr).toContain('synthetic failure');
 			expect(host.calls).toHaveLength(1);
 			expect(host.calls[0].argv).not.toContain('-isystem');
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it('precompiles the reference header with the reference command, for that standard only', async () => {
+		const compiler = await createCrossGccCompiler(
+			bundle(referenceDriver, 'usr/include/c++/16/bits/stdc++.h')
+		);
+		const compile = (standard: string) =>
+			compiler.compile({ code: 'int main(){}', language: 'cpp', standard, reference: true });
+		try {
+			const header = await compiler.precompileHeader({ reference: true, standard: 'c++17' });
+			expect(header).toMatchObject({ exitCode: 0, bytes: 28 });
+			expect(host.calls).toHaveLength(1);
+			// The reference driver precompiles a header with its compile command,
+			// the header in place of the source.
+			expect(host.calls[0]).toMatchObject({
+				tool: 'cc1plus',
+				cwd: '/tmp/judge-compile-0000000000',
+				argv: [
+					'-quiet',
+					'-D_GNU_SOURCE',
+					'/usr/include/c++/16/bits/stdc++.h',
+					'-O2',
+					'-std=c++17',
+					'-o',
+					'/tmp/program.s',
+					'--output-pch',
+					'/pch/bits/stdc++.h.gch'
+				]
+			});
+
+			host.calls.length = 0;
+			expect((await compile('c++17')).exitCode).toBe(0);
+			expect(host.calls[0].argv).toEqual([
+				'-isystem',
+				'/pch',
+				'-quiet',
+				'-D_GNU_SOURCE',
+				'/tmp/judge-compile-0000000000/Main.cpp',
+				'-O2',
+				'-std=c++17',
+				'-o',
+				'/tmp/program.s'
+			]);
+
+			// Another standard is another command: the header is not valid for it.
+			host.calls.length = 0;
+			expect((await compile('c++03')).exitCode).toBe(0);
+			expect(host.calls[0].argv).not.toContain('/pch');
+			host.calls.length = 0;
+			await compiler.compile({ code: 'int main(){}', language: 'cpp' });
+			expect(host.calls[0].argv).not.toContain('/pch');
+
+			await expect(
+				compiler.precompileHeader({ reference: true, standard: 'c++17', optimization: '3' })
+			).rejects.toThrow('accepts only standard');
+			await expect(
+				compiler.precompileHeader({ reference: true, standard: 'c++20' })
+			).rejects.toThrow('Unsupported GCC language standard');
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it('refuses to precompile a reference header the bundle does not have', async () => {
+		const compiler = await createCrossGccCompiler(bundle());
+		try {
+			await expect(
+				compiler.precompileHeader({ reference: true, standard: 'c++17' })
+			).rejects.toThrow('no bits/stdc++.h');
+			expect(host.calls).toHaveLength(0);
 		} finally {
 			compiler.dispose();
 		}

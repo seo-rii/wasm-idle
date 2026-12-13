@@ -832,8 +832,16 @@ offers; it is required). Optimization, defines, CPU, include paths and the outpu
 come from the captured commands, and any of those options in the request is rejected
 rather than ignored. The source is written under the reference's own work directory and
 every tool runs there, with the bundle's `usr/` tree mounted at `/usr` instead of
-`/sysroot`; `/workspace` does not exist. A precompiled header is never used, because the
-reference system does not use one. Bundles without `referenceDriver` reject the request.
+`/sysroot`; `/workspace` does not exist. Bundles without `referenceDriver` reject the
+request.
+
+`precompileHeader({ reference: true, standard })` precompiles the reference system's own
+`bits/stdc++.h` with its C++ command for that standard, the way its driver precompiles a
+header, and offers it to later reference compiles of the same standard. The reference
+system itself may never precompile anything: the executable is the same with or without
+the header, because GCC restores the state it had after reading it. The producer's
+corpus is compared both ways. Sources that include `<bits/stdc++.h>` spend most of their
+compile time in that header and compile about three times faster with it.
 
 The result is only as close as the bundle is to its reference. Programs that embed their
 own path (`__FILE__`, `assert`) get the bundle's fixed work directory, which a server

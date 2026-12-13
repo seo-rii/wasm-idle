@@ -517,7 +517,15 @@ export function gccReferencePlan(request: CrossGccCompileRequest, manifest: Cros
 			tool,
 			argv: argv.map((argument) => values[argument] ?? argument),
 			output: outputs[index],
-			reference: { workDirectory: driver.workDirectory }
+			reference: { workDirectory: driver.workDirectory },
+			// A precompiled header is valid only for this exact front-end command.
+			...(tool === 'cc1plus'
+				? {
+						frontEndFlags: argv
+							.filter((argument) => argument !== '{source}')
+							.map((argument) => values[argument] ?? argument)
+					}
+				: {})
 		})),
 		cpu: 'x86-64' as const,
 		emit: 'executable' as const,
