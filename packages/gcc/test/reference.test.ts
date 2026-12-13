@@ -282,6 +282,32 @@ describe('GCC reference driver manifest', () => {
 			parseCrossGccManifest(manifest({ ...referenceDriver, schemaVersion: 2 }))
 		).toThrow('Unsupported GCC reference driver');
 	});
+
+	it('refuses links and targets the output checks would reject', () => {
+		const broken = (edit: (driver: typeof referenceDriver) => void) => {
+			const driver = structuredClone(referenceDriver);
+			edit(driver);
+			return () => parseCrossGccManifest(manifest(driver));
+		};
+		const link = (driver: typeof referenceDriver) => driver.languages.cpp.stages[2].argv;
+		// A dynamic or position-independent link is not the static executable checked later.
+		expect(broken((driver) => link(driver).splice(link(driver).indexOf('-static'), 1))).toThrow(
+			'reference stage'
+		);
+		expect(broken((driver) => link(driver).push('-pie'))).toThrow('reference stage');
+		// Artifacts are labelled cpu x86-64.
+		expect(
+			broken((driver) => driver.languages.cpp.stages[0].argv.push('-march=x86-64-v3'))
+		).toThrow('reference stage');
+		expect(broken((driver) => driver.languages.c.stages[0].argv.push('-mtune=native'))).toThrow(
+			'reference stage'
+		);
+		expect(
+			broken((driver) =>
+				driver.languages.c.stages[0].argv.push('-march=x86-64', '-mtune=generic')
+			)()
+		).toBeTruthy();
+	});
 });
 
 describe('GCC reference plan', () => {

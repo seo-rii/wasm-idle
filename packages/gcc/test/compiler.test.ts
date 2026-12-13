@@ -2451,7 +2451,9 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			const precompiled = await compiler.precompileHeader({
 				optimization: '2',
 				includePaths: ['includes', '.'],
-				defines: ['ONLINE_JUDGE=1']
+				defines: ['ONLINE_JUDGE=1'],
+				// A shared options object may say so explicitly, as compile() accepts.
+				reference: false
 			});
 			expect(
 				vi
@@ -2650,14 +2652,16 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 					? serve(path, Uint8Array.from(bytes))
 					: new Response(Uint8Array.from(bytes));
 			}) as unknown as typeof fetch;
+			// Streaming trusts only the platform's fetch to enforce the integrity.
+			vi.stubGlobal('fetch', fetchImpl);
 			return {
 				fixture,
 				module,
 				requests,
+				fetchImpl,
 				options: {
-					...fixture.options,
+					manifestUrl: fixture.options.manifestUrl,
 					manifestSha256: hash(manifest),
-					fetchImpl,
 					lazyTools: true,
 					streamingTools: true
 				}
@@ -2770,6 +2774,41 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			compiler.dispose();
 			await expect(pending).rejects.toThrow('disposed');
 			expect(requests.map(({ path }) => path)).not.toContain('cc1plus.wasm.gz');
+		});
+
+		afterEach(() => void vi.unstubAllGlobals());
+
+		it('never streams through a caller-supplied fetch', async () => {
+			const { requests, options, fetchImpl } = streamedBundle(wasmResponse);
+			const compiler = await createCrossGccCompiler({ ...options, fetchImpl });
+			try {
+				const result = await compiler.compile(request);
+				expect(result.stages[0].load?.delivery).toBe('bytes');
+				expect(requests.map(({ path }) => path)).not.toContain('cc1plus.wasm');
+			} finally {
+				compiler.dispose();
+			}
+		});
+
+		it('reports only the loads of its own call', async () => {
+			const { options } = streamedBundle(wasmResponse);
+			const compiler = await createCrossGccCompiler(options);
+			try {
+				// cc1plus fails, so as and ld were loaded by a call that never ran them.
+				host.mode = 'fail-cc1plus';
+				const failed = await compiler.compile({ code: '', language: 'cpp' });
+				expect(failed.exitCode).not.toBe(0);
+				host.mode = '';
+				const result = await compiler.compile({ code: '', language: 'cpp' });
+				expect(result.exitCode).toBe(0);
+				expect(result.stages.map((stage) => stage.load)).toEqual([
+					undefined,
+					undefined,
+					undefined
+				]);
+			} finally {
+				compiler.dispose();
+			}
 		});
 
 		it('loads every tool by its receipt when the option is off', async () => {

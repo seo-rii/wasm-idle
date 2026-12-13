@@ -81,7 +81,8 @@ export interface CreateCrossGccCompilerOptions {
 	 * compiles from such a response with its HTTP cache entry, so a later page skips most of
 	 * the JIT warm-up. Serve those files as `application/wasm`, cacheable, and with an HTTP
 	 * `Content-Encoding`; without one they download uncompressed. Any failure falls back to
-	 * the receipt's own path. Ignored where `WebAssembly.compileStreaming` is missing.
+	 * the receipt's own path. Ignored with a `fetchImpl`, which may not enforce the
+	 * integrity, and where `WebAssembly.compileStreaming` is missing.
 	 */
 	readonly streamingTools?: boolean;
 }

@@ -155,8 +155,11 @@ export async function createGccCompiler(
 		if (asset.bytes > maxAssetBytes)
 			throw new Error('GCC asset exceeds the configured byte limit');
 	const lazyTools = options.lazyTools === true;
+	// Only the platform's own fetch is known to enforce the integrity it is given.
 	const streamingTools =
-		options.streamingTools === true && typeof WebAssembly.compileStreaming === 'function';
+		options.streamingTools === true &&
+		!options.fetchImpl &&
+		typeof WebAssembly.compileStreaming === 'function';
 	// The WASI linker is checked as a standalone command from its bytes.
 	const streamed = (tool: CrossGccTool) =>
 		streamingTools && !(manifest.target === 'wasm32-wasi' && tool === 'ld');
@@ -545,6 +548,8 @@ export async function createGccCompiler(
 		const workspaceTime = Date.now();
 		const workspace = new Map(files.map((file) => [file.path, file.contents]));
 		// Intermediate files live directly in /tmp (x86) or /workspace (WASI).
+		// A load reported by an earlier call that ended before its tool ran is not this call's.
+		loads.clear();
 		const workspaceDirs = new Set(['/workspace', '/tmp']);
 		for (const { path } of files) workspaceDirs.add(path.slice(0, path.lastIndexOf('/')));
 		const results: CrossGccStageResult[] = [];
@@ -936,6 +941,7 @@ export async function createGccCompiler(
 		const source = plan.files[0].path;
 		// GCC searches its C++ directory before the multiarch one.
 		const multiarch = front.argv.indexOf('-imultiarch') + 1;
+		if (multiarch === front.argv.length) throw new Error('This GCC reference has no multiarch');
 		const major = manifest.compiler.version.split('.')[0];
 		const header = [
 			`c++/${major}`,
@@ -993,7 +999,8 @@ export async function createGccCompiler(
 			typeof request !== 'object' ||
 			Object.keys(request).some(
 				(key) =>
-					!['cpu', 'optimization', 'standard', 'defines', 'includePaths'].includes(key)
+					!['cpu', 'optimization', 'standard', 'defines', 'includePaths'].includes(key) &&
+					!(key === 'reference' && request.reference === false)
 			)
 		)
 			throw new Error('Unsupported GCC precompiled header option');

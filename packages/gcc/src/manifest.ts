@@ -171,6 +171,13 @@ function parseReferenceDriver(value: unknown): CrossGccReferenceDriver {
 				referencePlaceholders[index].some(
 					(placeholder) =>
 						argv.filter((argument) => argument === placeholder).length !== 1
+				) ||
+				// The output is checked as a static x86-64 executable and labelled cpu x86-64.
+				(stage.tool === 'ld' && (!argv.includes('-static') || argv.includes('-pie'))) ||
+				argv.some(
+					(argument) =>
+						/^-m(?:arch|tune|cpu)=/u.test(argument) &&
+						!['-march=x86-64', '-mtune=generic'].includes(argument)
 				)
 			)
 				throw new Error('Invalid GCC reference stage');

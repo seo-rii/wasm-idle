@@ -832,7 +832,7 @@ offers; it is required). Optimization, defines, CPU, include paths and the outpu
 come from the captured commands, and any of those options in the request is rejected
 rather than ignored. The source is written under the reference's own work directory and
 every tool runs there, with the bundle's `usr/` tree mounted at `/usr` instead of
-`/sysroot`; `/workspace` does not exist. Bundles without `referenceDriver` reject the
+`/sysroot`; nothing is placed under `/workspace`. Bundles without `referenceDriver` reject the
 request.
 
 `precompileHeader({ reference: true, standard })` precompiles the reference system's own
@@ -871,7 +871,8 @@ reference C++ bundle in Chromium, the first compile of a returning visit took 1.
 cacheable, and with an HTTP `Content-Encoding` (brotli sent 8.1 MB of tools where
 the `.gz` files are 9.6 MB); without one they download uncompressed. A missing file,
 another content type or an integrity failure falls back to the receipt's own path.
-The WASI linker always loads from its bytes. A stage that loaded its tool reports
+The WASI linker always loads from its bytes, and so does every tool when a `fetchImpl`
+is supplied: only the platform's own `fetch` is known to enforce the integrity. A stage that loaded its tool reports
 `load: { milliseconds, delivery }` (`bytes`, `streamed` or `fallback`).
 
 The WASI compiler keeps the last inspected command module until disposal or replacement.
