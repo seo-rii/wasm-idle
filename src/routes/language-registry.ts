@@ -117,6 +117,7 @@ export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 
 const preloadedStdinLanguages = new Set<PlaygroundLanguage>([
 	'GRAPHQL',
+	'MINIZINC',
 	'DUCKDB',
 	'POSTGRESQL',
 	'SQLITE'
@@ -179,6 +180,14 @@ export const playgroundLanguageDescriptors: Readonly<
 		argsLabel: 'sed options / input files'
 	},
 	PICAT: { label: 'Picat', editorLanguage: 'plaintext' },
+	MINIZINC: {
+		label: 'MiniZinc 2.11',
+		editorLanguage: 'plaintext',
+		supportsArgs: true,
+		argsLabel: 'MiniZinc options',
+		compilerDiagnostics: true,
+		diagnosticMarkers: true
+	},
 	PARIGP: { label: 'PARI/GP', editorLanguage: 'plaintext' },
 	WREN: { label: 'Wren', editorLanguage: 'plaintext' },
 	SQUIRREL: { label: 'Squirrel', editorLanguage: 'cpp' },
@@ -733,6 +742,8 @@ const playgroundLanguageAliases: Record<string, PlaygroundLanguage> = {
 	coq: 'COQ',
 	smalltalk: 'SMALLTALK',
 	picat: 'PICAT',
+	minizinc: 'MINIZINC',
+	mzn: 'MINIZINC',
 	moonbit: 'MOONBIT',
 	parigp: 'PARIGP',
 	'pari/gp': 'PARIGP',

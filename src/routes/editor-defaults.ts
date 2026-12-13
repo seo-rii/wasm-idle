@@ -5,6 +5,7 @@ export type EditorDefaultLanguage =
 	| 'coq'
 	| 'smalltalk'
 	| 'picat'
+	| 'minizinc'
 	| 'wren'
 	| 'squirrel'
 	| 'whitespace'
@@ -97,6 +98,7 @@ export const editorDefaults: Record<
 	| 'coq'
 	| 'smalltalk'
 	| 'picat'
+	| 'minizinc'
 	| 'wren'
 	| 'squirrel'
 	| 'whitespace'
@@ -190,6 +192,20 @@ export const editorDefaults: Record<
 	smalltalk: '| line |\nline := Stdin nextLine.\nline ifNotNil: [Stdout nextPutAll: line; cr]!\n',
 	picat: 'main =>\n    print("Name? "),\n    flush(),\n    Name = read_line(),\n    println("Hello, " ++ Name).\n',
 	parigp: 'n = input();\nprint(sum(i = 1, n, i));\n',
+	minizinc: `% Instance data comes from Preloaded stdin, as dzn ("n = 8;") or JSON ({"n": 8}).
+include "globals.mzn";
+
+int: n;
+array[1..n] of var 1..n: queen;
+
+constraint all_different(queen);
+constraint all_different([queen[i] + i | i in 1..n]);
+constraint all_different([queen[i] - i | i in 1..n]);
+
+solve satisfy;
+
+output ["\\(n) queens: \\(queen)\\n"];
+`,
 	wren: 'import "io" for Stdin\nSystem.print(Stdin.readLine())\n',
 	lolcode: 'HAI 1.3\nI HAS A name\nGIMMEH name\nVISIBLE name\nKTHXBYE\n',
 	apecode:
@@ -1675,6 +1691,7 @@ export function isEditorDefaultSource(source: string) {
 		source === editorDefaults.coq ||
 		source === editorDefaults.smalltalk ||
 		source === editorDefaults.picat ||
+		source === editorDefaults.minizinc ||
 		source === editorDefaults.parigp ||
 		source === editorDefaults.wren ||
 		source === editorDefaults.squirrel ||

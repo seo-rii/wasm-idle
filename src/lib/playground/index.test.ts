@@ -97,6 +97,11 @@ vi.mock('$lib/playground/picat', () => {
 	return { default: createMockSandboxClass('PICAT') };
 });
 
+vi.mock('$lib/playground/minizinc', () => {
+	moduleLoads.add('MINIZINC');
+	return { default: createMockSandboxClass('MINIZINC') };
+});
+
 vi.mock('$lib/playground/c3', () => {
 	moduleLoads.add('C3');
 	return { default: createMockSandboxClass('C3') };
@@ -571,6 +576,12 @@ describe('playground runtime binding', () => {
 		await playground('HYLANG');
 		expect(sandboxInstances.get('HY')).toHaveLength(1);
 		expect(moduleLoads).toContain('HY');
+	});
+
+	it('routes the MZN alias through the MiniZinc sandbox', async () => {
+		await playground('MZN');
+		expect(sandboxInstances.get('MINIZINC')).toHaveLength(1);
+		expect(moduleLoads).toContain('MINIZINC');
 	});
 
 	it('routes the CLJS alias through the ClojureScript sandbox', async () => {
