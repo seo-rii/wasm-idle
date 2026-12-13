@@ -69,6 +69,11 @@ const runtimeReadinessAudit = {
 		hostModule: 'uiua',
 		producerPath: 'src/lib/playground/worker/wasm.ts'
 	},
+	JQ: {
+		strategy: 'entry-signal',
+		hostModule: 'jq',
+		producerPath: 'src/lib/playground/worker/wasm.ts'
+	},
 	SED: {
 		strategy: 'entry-signal',
 		hostModule: 'sed',

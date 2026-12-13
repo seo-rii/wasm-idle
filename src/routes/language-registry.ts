@@ -112,6 +112,7 @@ export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 	'BC',
 	'SML',
 	'SED',
+	'JQ',
 	'UIUA'
 ]);
 
@@ -177,6 +178,12 @@ export const playgroundLanguageDescriptors: Readonly<
 		editorLanguage: 'plaintext',
 		supportsArgs: true,
 		argsLabel: 'sed options / input files'
+	},
+	JQ: {
+		label: 'jq 1.8.2',
+		editorLanguage: 'plaintext',
+		supportsArgs: true,
+		argsLabel: 'jq options / input files'
 	},
 	PICAT: { label: 'Picat', editorLanguage: 'plaintext' },
 	PARIGP: { label: 'PARI/GP', editorLanguage: 'plaintext' },
@@ -816,6 +823,8 @@ const playgroundLanguageAliases: Record<string, PlaygroundLanguage> = {
 	nim: 'NIM',
 	nimrod: 'NIM',
 	sed: 'SED',
+	jq: 'JQ',
+	jqlang: 'JQ',
 	bash: 'BASH',
 	sh: 'BASH',
 	shell: 'BASH',

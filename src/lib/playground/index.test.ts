@@ -87,6 +87,11 @@ vi.mock('$lib/playground/bc', () => {
 	return { default: createMockSandboxClass('BC') };
 });
 
+vi.mock('$lib/playground/jq', () => {
+	moduleLoads.add('JQ');
+	return { default: createMockSandboxClass('JQ') };
+});
+
 vi.mock('$lib/playground/uiua', () => {
 	moduleLoads.add('UIUA');
 	return { default: createMockSandboxClass('UIUA') };

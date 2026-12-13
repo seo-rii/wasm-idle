@@ -51,6 +51,7 @@ export type EditorDefaultLanguage =
 	| 'julia'
 	| 'nim'
 	| 'sed'
+	| 'jq'
 	| 'bash'
 	| 'clojurescript'
 	| 'rescript'
@@ -141,6 +142,7 @@ export const editorDefaults: Record<
 	| 'julia'
 	| 'nim'
 	| 'sed'
+	| 'jq'
 	| 'bash'
 	| 'clojurescript'
 	| 'rescript'
@@ -919,6 +921,15 @@ let n =
 echo "fibonacci=", fibonacci(n) + bonus`,
 	sed: `# Replace world in each input line. Type input, then send EOF.
 s/world/sed/g
+`,
+	jq: `# Each JSON value read from stdin is filtered as soon as it is complete.
+# Type: {"name": "Ada", "scores": [90, 85, 77]}  then send EOF.
+{
+  name,
+  total: (.scores | add),
+  average: (.scores | add / length | . * 100 | round / 100),
+  best: (.scores | max)
+}
 `,
 	bash: `bonus=3
 declare -A memo=( [0]=1 [1]=1 )
@@ -1716,6 +1727,7 @@ export function isEditorDefaultSource(source: string) {
 		source === editorDefaults.julia ||
 		source === editorDefaults.nim ||
 		source === editorDefaults.sed ||
+		source === editorDefaults.jq ||
 		source === editorDefaults.bash ||
 		source === editorDefaults.clojurescript ||
 		source === editorDefaults.rescript ||

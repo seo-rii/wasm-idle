@@ -81,6 +81,14 @@ export const RUNTIMES = [
 		manual: true
 	},
 	{
+		name: 'wasm-jq',
+		module: './sync-wasm-jq.mjs',
+		exportName: 'syncWasmJqAssets',
+		sourceArg: 'sourceDir',
+		targetArg: 'targetDir',
+		manual: true
+	},
+	{
 		name: 'wasm-uiua',
 		module: './sync-wasm-uiua.mjs',
 		exportName: 'syncWasmUiuaAssets',
