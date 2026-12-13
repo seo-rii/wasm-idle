@@ -809,6 +809,44 @@ read by the compiler/linker. Source revisions, file hashes and licenses belong t
 producer bundle's provenance files. The common sysroot contract is shared with the
 Clang cross compiler, with GCC's own internal headers added by the GCC producer.
 
+### Reproducing one server's build
+
+A bundle may carry `manifest.referenceDriver`: the commands one particular native GCC
+driver runs, captured from that system, together with that system's own headers and
+libraries at their own paths (see the producer's
+[reference recipe](https://github.com/seo-rii/wasm-llvm/tree/main/producer/gcc-browser/reference)).
+With such a bundle, `reference: true` compiles exactly as that system does, so the
+executable has the same bytes as the one its driver produces from the same source:
+
+```ts
+const result = await compiler.compile({
+	code,
+	language: 'cpp',
+	standard: 'c++17',
+	reference: true
+});
+```
+
+A reference request takes only `code`, `language` and `standard` (one the reference
+offers; it is required). Optimization, defines, CPU, include paths and the output kind
+come from the captured commands, and any of those options in the request is rejected
+rather than ignored. The source is written under the reference's own work directory and
+every tool runs there, with the bundle's `usr/` tree mounted at `/usr` instead of
+`/sysroot`; nothing is placed under `/workspace`. Bundles without `referenceDriver` reject the
+request.
+
+`precompileHeader({ reference: true, standard })` precompiles the reference system's own
+`bits/stdc++.h` with its C++ command for that standard, the way its driver precompiles a
+header, and offers it to later reference compiles of the same standard. The reference
+system itself may never precompile anything: the executable is the same with or without
+the header, because GCC restores the state it had after reading it. The producer's
+corpus is compared both ways. Sources that include `<bits/stdc++.h>` spend most of their
+compile time in that header and compile about three times faster with it.
+
+The result is only as close as the bundle is to its reference. Programs that embed their
+own path (`__FILE__`, `assert`) get the bundle's fixed work directory, which a server
+that compiles in a per-job directory does not reproduce either.
+
 ## Integrity, state and measurements
 
 Manifest bytes are pinned before parsing; all loaders, Wasm modules and sysroot
@@ -822,6 +860,20 @@ Pass `lazyTools: true` to `createGccCompiler()` or `createGccWorker()` for eithe
 to load the verified sysroot at startup and fetch the tools required by each request on first use.
 The default verifies and initializes the entire bundle at startup. The WASI linker loads its
 standalone Wasm command only for executable builds in lazy mode.
+
+Pass `streamingTools: true` as well to compile each Emscripten-hosted tool with
+`WebAssembly.compileStreaming` from the uncompressed file its receipt names
+(`cc1plus.wasm` for `cc1plus.wasm.gz`), fetched with the receipt's SHA-256 as
+Subresource Integrity. A browser keeps the code it compiles from such a response
+with its HTTP cache entry, so a later page skips most of the JIT warm-up: with the
+reference C++ bundle in Chromium, the first compile of a returning visit took 1.9 to
+2.8 seconds instead of 3.8 to 4.0. Serve those files as `application/wasm`,
+cacheable, and with an HTTP `Content-Encoding` (brotli sent 8.1 MB of tools where
+the `.gz` files are 9.6 MB); without one they download uncompressed. A missing file,
+another content type or an integrity failure falls back to the receipt's own path.
+The WASI linker always loads from its bytes, and so does every tool when a `fetchImpl`
+is supplied: only the platform's own `fetch` is known to enforce the integrity. A stage that loaded its tool reports
+`load: { milliseconds, delivery }` (`bytes`, `streamed` or `fallback`).
 
 The WASI compiler keeps the last inspected command module until disposal or replacement.
 Reuse requires the same bytes and feature profile. Each invocation gets fresh memory and files.

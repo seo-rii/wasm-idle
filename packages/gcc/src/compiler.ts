@@ -14,7 +14,7 @@ import {
 	parseWasiGccManifest
 } from './manifest.js';
 import { loadGccModuleFactory, type GccModule, type GccModuleFactory } from './module-loader.js';
-import { gccCompilePlan, gccRelativePath, gccUtf8ByteLength } from './plan.js';
+import { gccCompilePlan, gccReferencePlan, gccRelativePath, gccUtf8ByteLength } from './plan.js';
 import {
 	gccSysrootTree,
 	mountGccSysroot,
@@ -47,6 +47,7 @@ import type {
 	CrossGccCompileRequest,
 	CrossGccCompiler,
 	CrossGccEmit,
+	CrossGccManifest,
 	CrossGccPrecompileRequest,
 	CrossGccStageResult,
 	CrossGccTool,
@@ -154,6 +155,55 @@ export async function createGccCompiler(
 		if (asset.bytes > maxAssetBytes)
 			throw new Error('GCC asset exceeds the configured byte limit');
 	const lazyTools = options.lazyTools === true;
+	// Only the platform's own fetch is known to enforce the integrity it is given.
+	const streamingTools =
+		options.streamingTools === true &&
+		!options.fetchImpl &&
+		typeof WebAssembly.compileStreaming === 'function';
+	// The WASI linker is checked as a standalone command from its bytes.
+	const streamed = (tool: CrossGccTool) =>
+		streamingTools && !(manifest.target === 'wasm32-wasi' && tool === 'ld');
+	const loads = new Map<CrossGccTool, NonNullable<CrossGccStageResult['load']>>();
+	/** A stage reports its tool's load once: on the first result after the tool was loaded. */
+	function takeLoad(tool: CrossGccTool) {
+		const load = loads.get(tool);
+		loads.delete(tool);
+		return load ? { load } : {};
+	}
+	/** Compile from the uncompressed response, which the browser may answer from its code cache. */
+	async function streamTool(tool: CrossGccTool, signal: AbortSignal) {
+		const receipt = manifestAssets[`${tool}Wasm`]!;
+		const url = new URL(receipt.path.replace(/\.gz$/u, ''), manifestUrl).href;
+		const digest = receipt.sha256.match(/../gu)!.map((pair) => parseInt(pair, 16));
+		const response = await waitForRuntimeAssetOperation(
+			Promise.resolve(
+				fetchImpl(url, {
+					credentials: 'omit',
+					redirect: 'error',
+					referrerPolicy: 'no-referrer',
+					// The browser refuses the body unless its bytes are the receipt's.
+					integrity: 'sha256-' + btoa(String.fromCharCode(...digest)),
+					signal
+				})
+			),
+			signal,
+			(late) => void late.body?.cancel().catch(() => {})
+		);
+		if (!response.ok || (response.url && response.url !== url)) {
+			void response.body?.cancel().catch(() => {});
+			throw new Error(`GCC ${tool} stream failed: ${response.status}`);
+		}
+		try {
+			return await waitForRuntimeAssetOperation(
+				WebAssembly.compileStreaming(response),
+				signal
+			);
+		} catch (error) {
+			// A refused MIME type leaves the body unread.
+			if (!response.bodyUsed) void response.body?.cancel().catch(() => {});
+			throw error;
+		}
+	}
 	async function readAssets(
 		names: readonly CrossGccAssetName[],
 		parent: AbortSignal,
@@ -191,7 +241,12 @@ export async function createGccCompiler(
 		}
 	}
 	const assets = await readAssets(
-		lazyTools ? ['sysroot'] : (Object.keys(manifest.assets) as CrossGccAssetName[]),
+		lazyTools
+			? ['sysroot']
+			: (Object.keys(manifest.assets) as CrossGccAssetName[]).filter(
+					(name) =>
+						!(name.endsWith('Wasm') && streamed(name.slice(0, -4) as CrossGccTool))
+				),
 		signal,
 		controller
 	);
@@ -368,19 +423,69 @@ export async function createGccCompiler(
 	async function prepareTools(
 		required: readonly CrossGccTool[],
 		assets: ReadonlyMap<CrossGccAssetName, Uint8Array<ArrayBuffer>>,
-		signal: AbortSignal
+		signal: AbortSignal,
+		start = performance.now()
 	) {
-		for (const tool of required) {
-			signal.throwIfAborted();
-			const bytes = assets.get(`${tool}Wasm`)!;
-			if (bytes[0] !== 0 || bytes[1] !== 97 || bytes[2] !== 115 || bytes[3] !== 109)
-				throw new Error(`GCC ${tool} host asset is not WebAssembly`);
-			if (manifest.target === 'wasm32-wasi' && tool === 'ld') {
-				const { module: wasm } = await compileGccWasm(bytes, 'executable');
+		// Streamed downloads overlap; modules are still compiled in plan order, and every
+		// one is in hand and verified before any loader JS runs.
+		const batch = new AbortController();
+		const streaming = required.filter(streamed);
+		const streamSignal = streaming.length ? AbortSignal.any([signal, batch.signal]) : signal;
+		const streams = new Map(
+			streaming.map((tool) => {
+				const pending = streamTool(tool, streamSignal);
+				pending.catch(() => {});
+				return [tool, pending] as const;
+			})
+		);
+		const modules = new Map<
+			CrossGccTool,
+			{
+				wasm: WebAssembly.Module;
+				milliseconds: number;
+				delivery: 'bytes' | 'streamed' | 'fallback';
+			}
+		>();
+		try {
+			for (const tool of required) {
 				signal.throwIfAborted();
+				const stream = streams.get(tool);
+				if (stream)
+					try {
+						const wasm = await stream;
+						modules.set(tool, {
+							wasm,
+							milliseconds: performance.now() - start,
+							delivery: 'streamed'
+						});
+						continue;
+					} catch {
+						signal.throwIfAborted();
+					}
+				const bytes =
+					assets.get(`${tool}Wasm`) ??
+					(await readAssets([`${tool}Wasm`], signal)).get(`${tool}Wasm`)!;
+				if (bytes[0] !== 0 || bytes[1] !== 97 || bytes[2] !== 115 || bytes[3] !== 109)
+					throw new Error(`GCC ${tool} host asset is not WebAssembly`);
+				const wasm =
+					manifest.target === 'wasm32-wasi' && tool === 'ld'
+						? (await compileGccWasm(bytes, 'executable')).module
+						: await WebAssembly.compile(bytes);
+				modules.set(tool, {
+					wasm,
+					milliseconds: performance.now() - start,
+					delivery: stream ? 'fallback' : 'bytes'
+				});
+			}
+		} finally {
+			batch.abort(new Error('GCC tool loading ended'));
+		}
+		for (const [tool, { wasm, milliseconds, delivery }] of modules) {
+			signal.throwIfAborted();
+			const loading = performance.now();
+			if (manifest.target === 'wasm32-wasi' && tool === 'ld')
 				factories.set(tool, { revoke() {}, wasm });
-			} else {
-				const wasm = await WebAssembly.compile(bytes);
+			else {
 				const loader = await loadGccModuleFactory(assets.get(`${tool}Js`)!);
 				if (signal.aborted) {
 					loader.revoke();
@@ -388,11 +493,17 @@ export async function createGccCompiler(
 				}
 				factories.set(tool, { ...loader, wasm });
 			}
+			loads.set(tool, {
+				milliseconds: milliseconds + performance.now() - loading,
+				delivery
+			});
 		}
 		signal.throwIfAborted();
 	}
 	try {
 		if (!lazyTools) await prepareTools(tools, assets, signal);
+		// Results report loads made by their own call.
+		loads.clear();
 		assets.clear();
 	} catch (error) {
 		dispose();
@@ -407,6 +518,8 @@ export async function createGccCompiler(
 			precompiledHeader?: NonNullable<typeof precompiled>;
 			preparePch?: { directories: readonly string[]; lookups: Map<string, number> };
 			coverageNote?: { path: string; dataPath: string };
+			/** Run with the reference system's layout: its files at /usr, its work directory. */
+			reference?: { workDirectory: string };
 		}[],
 		files: readonly { path: string; contents: Uint8Array }[],
 		simdEnabled = false,
@@ -435,6 +548,8 @@ export async function createGccCompiler(
 		const workspaceTime = Date.now();
 		const workspace = new Map(files.map((file) => [file.path, file.contents]));
 		// Intermediate files live directly in /tmp (x86) or /workspace (WASI).
+		// A load reported by an earlier call that ended before its tool ran is not this call's.
+		loads.clear();
 		const workspaceDirs = new Set(['/workspace', '/tmp']);
 		for (const { path } of files) workspaceDirs.add(path.slice(0, path.lastIndexOf('/')));
 		const results: CrossGccStageResult[] = [];
@@ -501,10 +616,13 @@ export async function createGccCompiler(
 					const names = missing.flatMap<CrossGccAssetName>((tool) =>
 						tool === 'ld' && manifest.target === 'wasm32-wasi'
 							? ['ldWasm']
-							: [`${tool}Js`, `${tool}Wasm`]
+							: streamed(tool)
+								? [`${tool}Js`]
+								: [`${tool}Js`, `${tool}Wasm`]
 					);
+					const start = performance.now();
 					const assets = await readAssets(names, controller.signal);
-					await prepareTools(missing, assets, controller.signal);
+					await prepareTools(missing, assets, controller.signal, start);
 				}
 			}
 			const moduleFiles = stdModulesEnabled ? await loadStdModules() : undefined;
@@ -562,7 +680,8 @@ export async function createGccCompiler(
 						argv: [...stage.argv],
 						exitCode: linked.exitCode,
 						milliseconds: performance.now() - start,
-						peakMemoryBytes: linked.peakMemoryBytes
+						peakMemoryBytes: linked.peakMemoryBytes,
+						...takeLoad(stage.tool)
 					});
 					if (linked.exitCode !== 0)
 						return {
@@ -631,7 +750,17 @@ export async function createGccCompiler(
 				for (const dir of workspaceDirs) module.FS.mkdirTree(dir);
 				if (stage.output === pchPath) module.FS.mkdirTree(`${pchDirectory}/bits`);
 				const watAssembler = manifest.target === 'wasm32-wasi' && stage.tool === 'as';
-				if (!watAssembler) mountGccSysroot(module.FS, sysrootTree, '/sysroot', sysrootTime);
+				const reference = stage.reference;
+				if (reference) {
+					// The reference commands name that system's own paths, so its files
+					// are mounted where they are installed there instead of at /sysroot.
+					const usr = sysrootTree.get('usr');
+					if (!(usr instanceof Map))
+						throw new Error('GCC reference bundle has no /usr tree');
+					mountGccSysroot(module.FS, usr, '/usr', sysrootTime);
+					module.FS.mkdirTree(reference.workDirectory);
+				} else if (!watAssembler)
+					mountGccSysroot(module.FS, sysrootTree, '/sysroot', sysrootTime);
 				for (const [path, bytes] of workspace) {
 					// wat2wasm accepts one self-contained WAT file. It has no GNU as
 					// .include or .incbin support and never needs system headers.
@@ -643,13 +772,20 @@ export async function createGccCompiler(
 					if (manifest.target === 'x86_64-linux-gnu' && path.startsWith('/tmp/')) {
 						// GNU as has always resolved .include and .incbin from the workspace,
 						// including outputs of earlier units. Only its private FS gets these aliases.
-						if (stage.tool === 'as')
+						// A reference stage sees only what the reference system has.
+						if (stage.tool === 'as' && !reference)
 							writeGccWorkspaceFile(
 								module.FS,
 								'/workspace/' + path.slice('/tmp/'.length),
 								bytes
 							);
-						if (!stage.argv.includes(path)) continue;
+						// The reference driver runs every tool in the directory that holds
+						// the source, so each of them may open it by a relative name.
+						if (
+							!stage.argv.includes(path) &&
+							!(reference && path.startsWith(`${reference.workDirectory}/`))
+						)
+							continue;
 					}
 					// The x86 plan owns private snapshots of user files and prior stage
 					// outputs. Its tools only write to distinct, reserved output paths.
@@ -669,13 +805,14 @@ export async function createGccCompiler(
 							// GCC mmap writes into MEMFS: each frontend owns a fresh BMI copy.
 							module.FS.writeFile(path, Uint8Array.from(bytes), { canOwn: true });
 				}
-				module.FS.chdir('/workspace');
+				module.FS.chdir(reference ? reference.workDirectory : '/workspace');
 				if (manifest.target === 'x86_64-linux-gnu') requireGccDirectoryTraversal(module.FS);
 				const argv = [...stage.argv];
 				const pch = stage.precompiledHeader;
 				if (pch && matchesGccPchWorkspace(module.FS, pch.workspaceLookups)) {
 					mountGccPch(module.FS, pchPath, pch.bytes);
-					argv.splice(argv.indexOf('-isystem'), 0, '-isystem', pchDirectory);
+					// A reference command has no -isystem of its own to go before.
+					argv.splice(Math.max(argv.indexOf('-isystem'), 0), 0, '-isystem', pchDirectory);
 				}
 				if (stage.preparePch?.directories.length) {
 					for (const dir of stage.preparePch.directories) module.FS.mkdirTree(dir);
@@ -703,7 +840,8 @@ export async function createGccCompiler(
 					argv,
 					exitCode,
 					milliseconds: performance.now() - start,
-					peakMemoryBytes: module.HEAPU8.byteLength
+					peakMemoryBytes: module.HEAPU8.byteLength,
+					...takeLoad(stage.tool)
 				});
 				if (exitCode !== 0)
 					return {
@@ -783,17 +921,86 @@ export async function createGccCompiler(
 			active = false;
 		}
 	}
+	/**
+	 * Precompile the reference system's own bits/stdc++.h with its own C++
+	 * command, the way its driver precompiles a header: the same front-end
+	 * arguments as a compile, the header in place of the source.
+	 */
+	async function precompileReferenceHeader(
+		request: CrossGccPrecompileRequest,
+		manifest: CrossGccManifest
+	) {
+		if (Object.keys(request).some((key) => !['reference', 'standard'].includes(key)))
+			throw new Error('A GCC reference precompilation accepts only standard');
+		const plan = gccReferencePlan(
+			{ code: '', language: 'cpp', standard: request.standard, reference: true },
+			manifest
+		);
+		const front = plan.stages[0];
+		if (!front.frontEndFlags) throw new Error('This GCC reference has no C++ front end');
+		const source = plan.files[0].path;
+		// GCC searches its C++ directory before the multiarch one.
+		const multiarch = front.argv.indexOf('-imultiarch') + 1;
+		if (multiarch === front.argv.length) throw new Error('This GCC reference has no multiarch');
+		const major = manifest.compiler.version.split('.')[0];
+		const header = [
+			`c++/${major}`,
+			...(multiarch ? [`${front.argv[multiarch]}/c++/${major}`] : [])
+		]
+			.map((directory) => `/usr/include/${directory}/bits/stdc++.h`)
+			.find((path) => {
+				let entry: GccSysrootDirectory | Uint8Array | undefined = sysrootTree;
+				for (const name of path.slice(1).split('/'))
+					entry = entry instanceof Map ? entry.get(name) : undefined;
+				return entry instanceof Uint8Array;
+			});
+		if (!header) throw new Error('GCC sysroot has no bits/stdc++.h');
+		precompiled = undefined;
+		const argv = front.argv.map((argument, index, all) =>
+			argument === source
+				? header
+				: all[index - 1] === '-dumpbase'
+					? 'stdc++.h'
+					: all[index - 1] === '-dumpbase-ext'
+						? '.h'
+						: argument
+		);
+		const result = await run(
+			[
+				{
+					tool: 'cc1plus',
+					argv: [...argv, '--output-pch', pchPath],
+					output: pchPath,
+					reference: front.reference
+				}
+			],
+			[]
+		);
+		if (!result.workspace) return result;
+		const bytes = result.workspace.get(pchPath)!;
+		precompiled = { flags: front.frontEndFlags, bytes, workspaceLookups: new Map() };
+		return {
+			exitCode: result.exitCode,
+			stdout: result.stdout,
+			stderr: result.stderr,
+			stages: result.stages,
+			bytes: bytes.byteLength
+		};
+	}
 	async function precompileHeader(request: CrossGccPrecompileRequest = {}) {
 		if (disposed) throw new Error('GCC compiler is disposed');
 		if (active) throw new Error('GCC compiler is busy');
 		if (manifest.target !== 'x86_64-linux-gnu' || !manifest.capabilities.precompiledHeaders)
 			throw new Error('This GCC bundle cannot load precompiled headers');
+		if (request && typeof request === 'object' && request.reference === true)
+			return precompileReferenceHeader(request, manifest);
 		if (
 			!request ||
 			typeof request !== 'object' ||
 			Object.keys(request).some(
 				(key) =>
-					!['cpu', 'optimization', 'standard', 'defines', 'includePaths'].includes(key)
+					!['cpu', 'optimization', 'standard', 'defines', 'includePaths'].includes(key) &&
+					!(key === 'reference' && request.reference === false)
 			)
 		)
 			throw new Error('Unsupported GCC precompiled header option');
@@ -865,7 +1072,9 @@ export async function createGccCompiler(
 			const plan =
 				manifest.target === 'wasm32-wasi'
 					? wasiGccCompilePlan(request as WasiGccCompileRequest, manifest)
-					: gccCompilePlan(request as CrossGccCompileRequest, manifest, sysroot);
+					: (request as CrossGccCompileRequest | undefined)?.reference === true
+						? gccReferencePlan(request as CrossGccCompileRequest, manifest)
+						: gccCompilePlan(request as CrossGccCompileRequest, manifest, sysroot);
 			const result = await run(
 				plan.stages.map((stage) => {
 					const flags = 'frontEndFlags' in stage ? stage.frontEndFlags : undefined;

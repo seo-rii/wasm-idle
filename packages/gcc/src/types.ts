@@ -34,7 +34,34 @@ export interface CrossGccManifest {
 	readonly gnu: Readonly<{ gccVersion: string; glibcVersion: string; distribution: string }>;
 	/** Optional producer capabilities; absent fields are false for older bundles. */
 	readonly capabilities: Readonly<{ precompiledHeaders: boolean }>;
+	/** Present when the bundle reproduces one system's own compiler. See `reference`. */
+	readonly referenceDriver?: CrossGccReferenceDriver;
 	readonly qualification: Readonly<{ status: 'unverified' | 'verified' }>;
+}
+
+/**
+ * The commands a reference system's own gcc/g++ driver runs for its compile
+ * command, captured on that system. `{source}`, `{standard}`, `{assembly}`,
+ * `{object}` and `{output}` stand for what differs between two compilations.
+ */
+export interface CrossGccReferenceDriver {
+	readonly schemaVersion: 1;
+	readonly profile: string;
+	/** Where the reference system keeps the source; also the working directory. */
+	readonly workDirectory: string;
+	readonly languages: Readonly<
+		Partial<
+			Record<
+				'c' | 'cpp',
+				Readonly<{
+					source: string;
+					/** Accepted `standard` values and the argument the driver passes for each. */
+					standards: Readonly<Record<string, string>>;
+					stages: readonly Readonly<{ tool: CrossGccTool; argv: readonly string[] }>[];
+				}>
+			>
+		>
+	>;
 }
 
 export interface CreateCrossGccCompilerOptions {
@@ -47,6 +74,17 @@ export interface CreateCrossGccCompilerOptions {
 	readonly maxAssetBytes?: number;
 	/** Load and verify x86 or WASI tools when first needed. The default verifies the whole bundle during initialization. */
 	readonly lazyTools?: boolean;
+	/**
+	 * Compile each Emscripten-hosted tool with `WebAssembly.compileStreaming` from the
+	 * uncompressed file its receipt names (`cc1plus.wasm` for `cc1plus.wasm.gz`), fetched
+	 * with the receipt's SHA-256 as Subresource Integrity. A browser keeps the code it
+	 * compiles from such a response with its HTTP cache entry, so a later page skips most of
+	 * the JIT warm-up. Serve those files as `application/wasm`, cacheable, and with an HTTP
+	 * `Content-Encoding`; without one they download uncompressed. Any failure falls back to
+	 * the receipt's own path. Ignored with a `fetchImpl`, which may not enforce the
+	 * integrity, and where `WebAssembly.compileStreaming` is missing.
+	 */
+	readonly streamingTools?: boolean;
 }
 
 /** Select a per-file profile for a translation unit in an x86 executable. */
@@ -76,12 +114,24 @@ export interface CrossGccCompileRequest {
 	readonly includePaths?: readonly string[];
 	/** Object-like macro definitions passed as real -D arguments, e.g. ONLINE_JUDGE=1. */
 	readonly defines?: readonly string[];
+	/**
+	 * Compile as the bundle's reference system does: its driver's own commands,
+	 * with the bundle's files at that system's paths. Requires
+	 * `manifest.referenceDriver`. Only `code`, `language` and `standard` (one of
+	 * the reference standards, required) may accompany it; every other choice
+	 * belongs to the reference command.
+	 */
+	readonly reference?: boolean;
 }
 
-/** The C++ profile a precompiled header serves; defaults match compile(). */
+/**
+ * The C++ profile a precompiled header serves; defaults match compile(). With
+ * `reference: true` it is the reference system's C++ command for `standard`
+ * (required), and only reference compiles of that standard are offered it.
+ */
 export type CrossGccPrecompileRequest = Pick<
 	CrossGccCompileRequest,
-	'cpu' | 'optimization' | 'standard' | 'defines' | 'includePaths'
+	'cpu' | 'optimization' | 'standard' | 'defines' | 'includePaths' | 'reference'
 >;
 
 export interface CrossGccIdentity {
@@ -111,6 +161,15 @@ export interface CrossGccStageResult {
 	readonly milliseconds: number;
 	/** Final linear memory size (Wasm memory only grows); excludes JS/MEMFS allocations. */
 	readonly peakMemoryBytes: number;
+	/**
+	 * Present when this call loaded the tool: milliseconds from the start of the call's tool
+	 * downloads until this tool was ready, and how its Wasm came.
+	 */
+	readonly load?: {
+		readonly milliseconds: number;
+		/** `streamed`: compiled from its uncompressed response; `fallback`: that failed. */
+		readonly delivery: 'bytes' | 'streamed' | 'fallback';
+	};
 }
 
 export interface CrossGccCompileResult {

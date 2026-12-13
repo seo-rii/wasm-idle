@@ -183,7 +183,11 @@ export const scenarios = [
 		// The shared asset cancellation helper adds one JS/declaration pair.
 		// The shared x86 ELF check adds one JavaScript/declaration pair.
 		// The pinned JSPI install measures 2,979,890 bytes in 212 files.
-		budget: { maxBytes: 2981888, maxFiles: 212, maxPackages: 4 },
+		// Reference-driver compilation (CI job 150761504197) measures 2,990,296 bytes with the
+		// same files/dependencies. Another 9 KiB covers the 8,408-byte overflow.
+		// The reference precompiled header adds 3,939 bytes, projecting 2,994,235; round to the next KiB.
+		// Streamed tool loading and its review fixes add 7,376 bytes, projecting 3,001,611; round to the next KiB.
+		budget: { maxBytes: 3002368, maxFiles: 212, maxPackages: 4 },
 		absentPackageNames: [
 			'wasm-idle',
 			'@wasm-idle/llvm-core',
@@ -553,7 +557,10 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Private debugger flow control brings the pinned aggregate to 43,930,645 bytes.
 		// Per-key terminal input, EOF handling and Bash readiness measure 43,932,887 bytes.
 		// With all adapters, the pinned install measures 44,058,646 bytes in 3,615 files.
-		budget: { maxBytes: 44060672, maxFiles: 3615, maxPackages: 70 },
+		// GCC reference-driver compilation (CI job 150814159586) measures 44,069,989 bytes.
+		// The GCC reference precompiled header adds 3,939 bytes, projecting 44,073,928.
+		// GCC streamed tool loading and its review fixes add 7,376 bytes, projecting 44,081,304.
+		budget: { maxBytes: 44082176, maxFiles: 3615, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
