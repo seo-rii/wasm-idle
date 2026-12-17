@@ -578,16 +578,16 @@ describe('playground runtime binding', () => {
 		expect(moduleLoads).toContain('HY');
 	});
 
-	it('routes the MZN alias through the MiniZinc sandbox', async () => {
-		await playground('MZN');
-		expect(sandboxInstances.get('MINIZINC')).toHaveLength(1);
-		expect(moduleLoads).toContain('MINIZINC');
-	});
-
 	it('routes the CLJS alias through the ClojureScript sandbox', async () => {
 		const sandbox = await playground('CLJS');
 		expect(sandboxInstances.get('CLOJURESCRIPT')).toHaveLength(1);
 		expect(moduleLoads).toContain('CLOJURESCRIPT');
+	});
+
+	it('routes the MZN alias through the MiniZinc sandbox', async () => {
+		await playground('MZN');
+		expect(sandboxInstances.get('MINIZINC')).toHaveLength(1);
+		expect(moduleLoads).toContain('MINIZINC');
 	});
 
 	it('routes the VLANG alias through the V sandbox', async () => {
