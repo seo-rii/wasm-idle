@@ -26,6 +26,7 @@ const RUNTIME_ENVIRONMENT_FIELDS = {
 	wat: { moduleUrl: 'PUBLIC_WASM_WAT_MODULE_URL' },
 	lua: { moduleUrl: 'PUBLIC_WASM_LUA_MODULE_URL' },
 	fennel: { compilerUrl: 'PUBLIC_WASM_FENNEL_COMPILER_URL' },
+	teal: { compilerUrl: 'PUBLIC_WASM_TEAL_COMPILER_URL' },
 	zig: {
 		compilerUrl: 'PUBLIC_WASM_ZIG_COMPILER_URL',
 		stdlibUrl: 'PUBLIC_WASM_ZIG_STDLIB_URL'

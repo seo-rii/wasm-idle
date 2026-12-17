@@ -1,0 +1,46 @@
+{
+	"schemaVersion": 1,
+	"upstream": {
+		"repository": "https://github.com/teal-language/tl",
+		"tag": "v0.24.8",
+		"version": "0.24.8",
+		"license": "MIT",
+		"files": {
+			"tl.lua": {
+				"url": "https://raw.githubusercontent.com/teal-language/tl/v0.24.8/tl.lua",
+				"bytes": 435346,
+				"sha256": "ddb28d177f057ebe4face7aa69d92e9f8ad9bd17004fa88c53ec9370f1862c29"
+			},
+			"LICENSE": {
+				"url": "https://raw.githubusercontent.com/teal-language/tl/v0.24.8/LICENSE",
+				"bytes": 1055,
+				"sha256": "fd7197574a01768847524cdec0c80bdc3b48c22b2057c854adab6b385b3ee69f"
+			}
+		},
+		"luarocks": {
+			"url": "https://luarocks.org/tl-0.24.8-1.src.rock",
+			"bytes": 441759,
+			"sha256": "61a98433b83fb8ae708f8ed348f5deb35a476d09c20404ce321f49757f17c90e",
+			"note": "tl/tl.lua and tl/LICENSE in the published rock are byte-identical to the tagged files above."
+		}
+	},
+	"compression": {
+		"tool": "GNU gzip",
+		"version": "1.12",
+		"arguments": ["-9", "-n", "-c"]
+	},
+	"assets": {
+		"tl-0.24.8.lua.gz.bin": {
+			"source": "tl.lua",
+			"bytes": 75034,
+			"sha256": "fd5cd0b1d18de708c54b81f9d7ba7835775145e7e1494b21601a6bbe048f9bbf",
+			"uncompressedBytes": 435346,
+			"uncompressedSha256": "ddb28d177f057ebe4face7aa69d92e9f8ad9bd17004fa88c53ec9370f1862c29"
+		},
+		"LICENSE.txt": {
+			"source": "LICENSE",
+			"bytes": 1055,
+			"sha256": "fd7197574a01768847524cdec0c80bdc3b48c22b2057c854adab6b385b3ee69f"
+		}
+	}
+}

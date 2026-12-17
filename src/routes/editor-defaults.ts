@@ -65,6 +65,7 @@ export type EditorDefaultLanguage =
 	| 'wasm'
 	| 'lua'
 	| 'fennel'
+	| 'teal'
 	| 'zig'
 	| 'lisp'
 	| 'commonlisp'
@@ -156,6 +157,7 @@ export const editorDefaults: Record<
 	| 'wasm'
 	| 'lua'
 	| 'fennel'
+	| 'teal'
 	| 'zig'
 	| 'lisp'
 	| 'commonlisp'
@@ -1148,6 +1150,26 @@ print("fibonacci=" .. tostring(fibonacci(n) + bonus))`,
 (let [line (io.read)
       n (or (tonumber (or line "")) (tonumber (or (. arg 1) "")) 4)]
   (print (.. "fibonacci=" (+ (fibonacci n) bonus))))`,
+	teal: `local bonus: integer = 3
+
+local memo: {integer:integer} = { [0] = 1, [1] = 1 }
+
+local function fibonacci(n: integer): integer
+    if n <= 1 then
+        return 1
+    end
+    local cached = memo[n]
+    if cached then
+        return cached
+    end
+    local value = fibonacci(n - 1) + fibonacci(n - 2)
+    memo[n] = value
+    return value
+end
+
+local input = io.read("l")
+local n = math.tointeger(tonumber(input or "")) or math.tointeger(tonumber(arg[1] or "")) or 4
+print("fibonacci=" .. tostring(fibonacci(n) + bonus))`,
 	zig: `const std = @import("std");
 
 const bonus: i32 = 3;
@@ -1743,6 +1765,7 @@ export function isEditorDefaultSource(source: string) {
 		source === editorDefaults.wasm ||
 		source === editorDefaults.lua ||
 		source === editorDefaults.fennel ||
+		source === editorDefaults.teal ||
 		source === editorDefaults.zig ||
 		source === editorDefaults.lisp ||
 		source === editorDefaults.commonlisp ||

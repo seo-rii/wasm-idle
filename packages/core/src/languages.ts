@@ -70,6 +70,7 @@ const canonicalLanguageIds = [
 	'BEFUNGE93',
 	'LUA',
 	'FENNEL',
+	'TEAL',
 	'ZIG',
 	'LISP',
 	'COMMONLISP',
@@ -164,6 +165,7 @@ const languageAliasDefinitions = {
 		message: 'PYPY3 runs the Pyodide implementation; use PYTHON3 instead.'
 	},
 	FNL: { canonicalId: 'FENNEL', kind: 'spelling' },
+	TL: { canonicalId: 'TEAL', kind: 'spelling' },
 	HS: { canonicalId: 'HASKELL', kind: 'spelling' },
 	RB: { canonicalId: 'RUBY', kind: 'spelling' },
 	SCHEME: {

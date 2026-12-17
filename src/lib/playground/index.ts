@@ -557,6 +557,13 @@ const sandboxRoutes = [
 		}
 	},
 	{
+		languageId: 'TEAL',
+		load: async () => {
+			const { default: Teal } = await import('$lib/playground/teal');
+			return new Teal();
+		}
+	},
+	{
 		languageId: 'ZIG',
 		load: async () => {
 			const { default: Zig } = await import('$lib/playground/zig');

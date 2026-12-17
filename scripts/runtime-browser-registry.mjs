@@ -71,6 +71,7 @@ export const runtimeBrowserRegistry = [
 	runtime('wasm', 'stdin'),
 	runtime('lua', 'stdin'),
 	runtime('fennel', 'stdin', { dependencies: ['lua'] }),
+	runtime('teal', 'stdin', { dependencies: ['lua'] }),
 	runtime('zig', 'stdin'),
 	runtime('lisp', 'stdin'),
 	runtime('haskell', 'stdin'),

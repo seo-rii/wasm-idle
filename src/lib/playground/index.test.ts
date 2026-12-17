@@ -475,6 +475,13 @@ vi.mock('$lib/playground/fennel', () => {
 	};
 });
 
+vi.mock('$lib/playground/teal', () => {
+	moduleLoads.add('TEAL');
+	return {
+		default: createMockSandboxClass('TEAL')
+	};
+});
+
 vi.mock('$lib/playground/zig', () => {
 	moduleLoads.add('ZIG');
 	return {
@@ -1390,6 +1397,29 @@ End Module`;
 		expect(sandboxInstances.get('FENNEL')).toHaveLength(1);
 		expect(sandboxInstances.get('FENNEL')?.[0]?.loadCalls).toEqual([
 			[runtimeAssets, '(print "hello")', true, ['demo'], expectedBoundOptions(), progress]
+		]);
+	});
+
+	it('routes Teal and TL requests through the Teal sandbox on wasm-lua', async () => {
+		const runtimeAssets = {
+			rootUrl: '/absproxy/5173',
+			lua: {
+				moduleUrl: '/absproxy/5173/wasm-lua/index.js?v=test'
+			},
+			teal: {
+				compilerUrl: '/absproxy/5173/wasm-teal/tl-0.24.8.lua.gz.bin?v=test'
+			}
+		};
+		const binding = createPlaygroundBinding(runtimeAssets);
+		const progress = { set() {} };
+		const sandbox = await binding.load('TL');
+
+		await sandbox.load('print("hello")', true, ['demo'], {}, progress);
+
+		expect(sandbox.runtimeAssets).toEqual(runtimeAssets);
+		expect(sandboxInstances.get('TEAL')).toHaveLength(1);
+		expect(sandboxInstances.get('TEAL')?.[0]?.loadCalls).toEqual([
+			[runtimeAssets, 'print("hello")', true, ['demo'], expectedBoundOptions(), progress]
 		]);
 	});
 

@@ -87,6 +87,7 @@ export interface RuntimeAssetKeySource {
 	wat?: { moduleUrl?: string };
 	lua?: { moduleUrl?: string };
 	fennel?: { compilerUrl?: string };
+	teal?: { compilerUrl?: string };
 	haskell?: {
 		moduleUrl?: string;
 		rootfsUrl?: string;
@@ -783,6 +784,7 @@ const RUNTIME_ASSET_KEY_FIELDS = [
 	{ runtime: 'wat', property: 'moduleUrl', key: 'watModuleUrl' },
 	{ runtime: 'lua', property: 'moduleUrl', key: 'luaModuleUrl' },
 	{ runtime: 'fennel', property: 'compilerUrl', key: 'fennelCompilerUrl' },
+	{ runtime: 'teal', property: 'compilerUrl', key: 'tealCompilerUrl' },
 	{ runtime: 'haskell', property: 'moduleUrl', key: 'haskellModuleUrl' },
 	{ runtime: 'haskell', property: 'rootfsUrl', key: 'haskellRootfsUrl' },
 	{ runtime: 'haskell', property: 'bsdtarUrl', key: 'haskellBsdtarUrl' },

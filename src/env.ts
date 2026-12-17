@@ -104,6 +104,7 @@ export const variables = defineEnvVars({
 	PUBLIC_WASM_SWIFT_WORKER_URL: optionalPublicString,
 	PUBLIC_WASM_TCL_BASE_URL: optionalPublicString,
 	PUBLIC_WASM_TCL_WORKER_URL: optionalPublicString,
+	PUBLIC_WASM_TEAL_COMPILER_URL: optionalPublicString,
 	PUBLIC_WASM_TINYGO_APP_URL: optionalPublicString,
 	PUBLIC_WASM_TINYGO_MODULE_URL: optionalPublicString,
 	PUBLIC_WASM_TYPESCRIPT_MODULE_URL: optionalPublicString,

@@ -1529,6 +1529,7 @@ describe('example route debug actions', () => {
 		'GOLFSCRIPT',
 		'LUA',
 		'FENNEL',
+		'TEAL',
 		'R',
 		'AWK',
 		'LEAN4',
