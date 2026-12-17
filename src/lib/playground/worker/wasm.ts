@@ -341,7 +341,7 @@ self.onmessage = async (event: { data: any }) => {
 							: [])
 					]
 				: args,
-			['USER=wasm-idle'],
+			['USER=wasm-idle', ...(interpreter?.env ?? [])],
 			[
 				stdinReader,
 				stdout,

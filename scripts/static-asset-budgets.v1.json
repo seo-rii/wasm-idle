@@ -202,6 +202,10 @@
 			"maxBytes": 800000,
 			"maxFiles": 8
 		},
+		"wasm-jq": {
+			"maxBytes": 1150000,
+			"maxFiles": 4
+		},
 		"wasm-julia": {
 			"maxBytes": 32000000,
 			"maxFiles": 13

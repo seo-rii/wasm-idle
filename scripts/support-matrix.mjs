@@ -290,6 +290,19 @@ export const supportMatrixRows = [
 		}
 	},
 	{
+		language: 'jq',
+		ids: ['JQ'],
+		runtime: 'jq 1.8.2 (with Oniguruma) / WASI',
+		stdin: 'Yes (JSON input stream)',
+		editorSupport: 'plain text',
+		debug: '-',
+		browserTest: {
+			file: 'src/lib/playground/jq.playwright.test.ts',
+			env: 'WASM_IDLE_RUN_REAL_BROWSER_JQ',
+			marker: 'runJqConsumer'
+		}
+	},
+	{
 		language: 'Picat',
 		ids: ['PICAT'],
 		runtime: 'Official Picat WebAssembly playground VM',
@@ -1437,6 +1450,16 @@ const runtimeDetailsByLanguage = new Map([
 			execution:
 				'Runs the original sed applet with -f and the active source file; supports patterns, substitutions, hold space, branching, extended regular expressions and input files; stdin streams to EOF; the upstream WASI profile rejects -i',
 			customization: `${code('runtimeAssets.rootUrl')}, ${code('stdin')}, ${code('programArgs')}, ${code('activePath')}, ${code('workspaceFiles')}; readonly source snapshots, private per-run filesystem, execution limits and cancellation; prepare compiles the interpreter without executing user source`
+		}
+	],
+	[
+		'jq',
+		{
+			packageBase:
+				'Original jqlang jq 1.8.2 release (MIT) with its bundled Oniguruma 6.9.10 and decNumber, Zig 0.17.1 wasm32-wasi build',
+			execution:
+				'Runs the original jq CLI as jq -f <activePath>; JSON values on stdin stream to the filter as they arrive; original compile/runtime errors and exit codes (3, 5, halt_error); colour off by default via NO_COLOR, -C re-enables it',
+			customization: `${code('runtimeAssets.rootUrl')}, ${code('stdin')}, ${code('programArgs')}, ${code('activePath')}, ${code('workspaceFiles')}; jq options, --arg/--argjson/--slurpfile/--rawfile, input files and -L module paths from the workspace; execution limits, cancellation and fresh private state`
 		}
 	],
 	[

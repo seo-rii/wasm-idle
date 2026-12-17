@@ -64,6 +64,13 @@ const sandboxRoutes = [
 		}
 	},
 	{
+		languageId: 'JQ',
+		load: async () => {
+			const { default: Jq } = await import('$lib/playground/jq');
+			return new Jq();
+		}
+	},
+	{
 		languageId: 'UIUA',
 		load: async () => {
 			const { default: Uiua } = await import('$lib/playground/uiua');

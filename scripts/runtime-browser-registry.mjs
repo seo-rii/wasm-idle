@@ -54,6 +54,7 @@ export const runtimeBrowserRegistry = [
 	runtime('bc', 'esolangs'),
 	runtime('uiua', 'esolangs'),
 	runtime('sed', 'esolangs', { dependencies: ['wasm'] }),
+	runtime('jq', 'esolangs', { dependencies: ['wasm'] }),
 	runtime('picat', 'specialized'),
 	runtime('moonbit', 'specialized'),
 	runtime('wren', 'esolangs'),

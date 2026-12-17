@@ -42,6 +42,7 @@ const canonicalLanguageIds = [
 	'NIM',
 	'BASH',
 	'SED',
+	'JQ',
 	'CLOJURESCRIPT',
 	'RESCRIPT',
 	'HY',
