@@ -99,7 +99,9 @@ export const scenarios = [
 		// SDK 1.6.0 measures 7,730,053 bytes and 887 files in the pinned root install.
 		// The private debugger flow-control update measures 8,041,780 pinned root bytes.
 		// With nested LLVM calls, the pinned install measures 8,106,009 bytes in 952 files.
-		budget: { maxBytes: 8108032, maxFiles: 952, maxPackages: 6 },
+		// Teal, Coconut, jq and MiniZinc root installs measure 18,717 + 14,755 + 4,062 + 23,459 bytes over main in CI
+		// (24 files); the three jq runtime lock entries add about 600 more. Round the 8,168,672-byte projection up with 2 KiB of headroom.
+		budget: { maxBytes: 8171520, maxFiles: 976, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',
 			'java-parser',
@@ -187,7 +189,8 @@ export const scenarios = [
 		// same files/dependencies. Another 9 KiB covers the 8,408-byte overflow.
 		// The reference precompiled header adds 3,939 bytes, projecting 2,994,235; round to the next KiB.
 		// Streamed tool loading and its review fixes add 7,376 bytes, projecting 3,001,611; round to the next KiB.
-		budget: { maxBytes: 3002368, maxFiles: 212, maxPackages: 4 },
+		// Teal, Coconut, jq and MiniZinc grow the shared core by at most about 6 KiB (language metadata and lock entries); no files.
+		budget: { maxBytes: 3008512, maxFiles: 212, maxPackages: 4 },
 		absentPackageNames: [
 			'wasm-idle',
 			'@wasm-idle/llvm-core',
@@ -351,7 +354,8 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 		// The private debugger flow-control update measures 8,608,585 pinned container bytes.
 		// Reporting interactive Bash stdin readiness adds 535 bytes to the pinned install.
 		// With live WASI and Clang, the pinned install measures 8,689,417 bytes in 1,069 files.
-		budget: { maxBytes: 8690688, maxFiles: 1100, maxPackages: 7 },
+		// Teal, Coconut, jq and MiniZinc add the same 61,593 projected bytes and 24 files as the root install; keep 2 KiB of headroom.
+		budget: { maxBytes: 8754176, maxFiles: 1100, maxPackages: 7 },
 		absentPackageNames: [
 			'@wasm-idle/terminal',
 			'@wasm-idle/debug',
@@ -410,7 +414,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Preserving a foreground input draft through output and resize measures 17,724,322 bytes.
 		// Per-key input, EOF handling and documentation bring the pinned install to 17,756,500 bytes.
 		// The pinned JSPI install measures 17,775,054 bytes in 1,352 files.
-		budget: { maxBytes: 17776640, maxFiles: 1370, maxPackages: 32 },
+		// Teal, Coconut, jq and MiniZinc grow the shared core by at most about 6 KiB (language metadata and lock entries); no files.
+		budget: { maxBytes: 17781760, maxFiles: 1370, maxPackages: 32 },
 		absentPackageNames: [
 			'@wasm-idle/debug',
 			'@wasm-idle/lsp',
@@ -429,7 +434,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Current install verification measures 8,208,067 bytes; round to the next KiB.
 		// Installing the supported Svelte 5.58.0 peer measures 8,218,040 bytes.
 		// The pinned JSPI install measures 8,302,773 bytes in 1,207 files.
-		budget: { maxBytes: 8304640, maxFiles: 1207, maxPackages: 25 },
+		// Teal, Coconut, jq and MiniZinc grow the shared core by at most about 6 KiB (language metadata and lock entries); no files.
+		budget: { maxBytes: 8309760, maxFiles: 1207, maxPackages: 25 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/lsp',
@@ -455,7 +461,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The Ruby outline and language-service fixes measure 5,909,865 bytes in the pinned LSP install.
 		// The LSP install includes llvm-core and measures 6,067,289 pinned bytes.
 		// With streaming JS language servers, the pinned install measures 6,123,371 bytes in 896 files.
-		budget: { maxBytes: 6124544, maxFiles: 1050, maxPackages: 10 },
+		// Teal, Coconut, jq and MiniZinc grow the shared core by at most about 6 KiB (language metadata and lock entries); no files.
+		budget: { maxBytes: 6129664, maxFiles: 1050, maxPackages: 10 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/debug',
@@ -560,7 +567,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// GCC reference-driver compilation (CI job 150814159586) measures 44,069,989 bytes.
 		// The GCC reference precompiled header adds 3,939 bytes, projecting 44,073,928.
 		// GCC streamed tool loading and its review fixes add 7,376 bytes, projecting 44,081,304.
-		budget: { maxBytes: 44082176, maxFiles: 3615, maxPackages: 70 },
+		// Teal, Coconut, jq and MiniZinc add the same 61,593 projected bytes and 24 files as the root install; keep 2 KiB of headroom.
+		budget: { maxBytes: 44145664, maxFiles: 3639, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
