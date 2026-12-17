@@ -190,6 +190,10 @@
 			"maxBytes": 200000,
 			"maxFiles": 2
 		},
+		"wasm-coconut": {
+			"maxBytes": 750000,
+			"maxFiles": 2
+		},
 		"wasm-j": {
 			"maxBytes": 3200000,
 			"maxFiles": 8
@@ -387,7 +391,7 @@
 	},
 	"schemaVersion": 1,
 	"total": {
-		"maxBytes": 1217250000,
-		"maxFiles": 2064
+		"maxBytes": 1226250000,
+		"maxFiles": 2083
 	}
 }

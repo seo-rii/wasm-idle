@@ -557,6 +557,19 @@ export const supportMatrixRows = [
 		}
 	},
 	{
+		language: 'Coconut',
+		ids: ['COCONUT'],
+		runtime: 'Coconut 3.3.1 on Pyodide',
+		stdin: 'Yes',
+		editorSupport: 'syntax + compiler diagnostics',
+		debug: '-',
+		browserTest: {
+			file: 'src/lib/playground/coconut.playwright.test.ts',
+			env: 'WASM_IDLE_RUN_REAL_BROWSER_COCONUT',
+			language: 'COCONUT'
+		}
+	},
+	{
 		language: 'Java',
 		ids: ['JAVA'],
 		runtime: 'TeaVM',
@@ -1921,6 +1934,16 @@ const runtimeDetailsByLanguage = new Map([
 				`receipt-verifies the bundled wheels, unpacks them into Pyodide site-packages, and compiles Hy with ${code('hy.compiler.hy_compile')}; ` +
 				`${code('(input)')}/${code('(print)')} share the Python stdin/stdout bridge; no debugger or automatic package loading`,
 			customization: `${code('runtimeAssets.hy.baseUrl')} or ${code('PUBLIC_WASM_HY_BASE_URL')} plus the Python runtime assets; ${code('stdin')}, ${code('activePath')}`
+		}
+	],
+	[
+		'Coconut',
+		{
+			packageBase: `Coconut 3.3.1 + pyparsing 2.4.7 pure-Python wheels on ${npmPackage('pyodide')}`,
+			execution:
+				`receipt-verifies the bundled wheels, unpacks them into Pyodide site-packages, compiles with Coconut's own ${code('coconut.compiler.Compiler')} (${code('--target sys')}), and runs the generated Python like a Python program; ` +
+				`compile errors print Coconut's report, become editor diagnostics and exit with status 1; no debugger, program arguments or automatic package loading`,
+			customization: `${code('runtimeAssets.coconut.baseUrl')} or ${code('PUBLIC_WASM_COCONUT_BASE_URL')} plus the Python runtime assets; ${code('stdin')}, ${code('activePath')}, ${code('workspaceFiles')}`
 		}
 	],
 	[

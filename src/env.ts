@@ -17,6 +17,7 @@ export const variables = defineEnvVars({
 	PUBLIC_WASM_CLOJURESCRIPT_BASE_URL: optionalPublicString,
 	PUBLIC_WASM_CLOJURESCRIPT_WORKER_URL: optionalPublicString,
 	PUBLIC_WASM_COBOL_BASE_URL: optionalPublicString,
+	PUBLIC_WASM_COCONUT_BASE_URL: optionalPublicString,
 	PUBLIC_WASM_DEBUG_RUNTIME_MANIFEST_SHA256: optionalPublicString,
 	PUBLIC_WASM_DEBUG_RUNTIME_URL: optionalPublicString,
 	PUBLIC_WASM_DOTNET_MODULE_URL: optionalPublicString,

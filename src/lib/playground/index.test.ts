@@ -293,6 +293,11 @@ vi.mock('$lib/playground/hy', () => {
 	return { default: createMockSandboxClass('HY') };
 });
 
+vi.mock('$lib/playground/coconut', () => {
+	moduleLoads.add('COCONUT');
+	return { default: createMockSandboxClass('COCONUT') };
+});
+
 vi.mock('$lib/playground/clojurescript', () => {
 	moduleLoads.add('CLOJURESCRIPT');
 	return {
@@ -571,6 +576,12 @@ describe('playground runtime binding', () => {
 		await playground('HYLANG');
 		expect(sandboxInstances.get('HY')).toHaveLength(1);
 		expect(moduleLoads).toContain('HY');
+	});
+
+	it('routes the COCO alias through the Coconut sandbox', async () => {
+		await playground('COCO');
+		expect(sandboxInstances.get('COCONUT')).toHaveLength(1);
+		expect(moduleLoads).toContain('COCONUT');
 	});
 
 	it('routes the CLJS alias through the ClojureScript sandbox', async () => {

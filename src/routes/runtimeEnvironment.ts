@@ -139,7 +139,8 @@ const RUNTIME_ENVIRONMENT_FIELDS = {
 	},
 	c3: { baseUrl: 'PUBLIC_WASM_C3_BASE_URL' },
 	grain: { baseUrl: 'PUBLIC_WASM_GRAIN_BASE_URL' },
-	hy: { baseUrl: 'PUBLIC_WASM_HY_BASE_URL' }
+	hy: { baseUrl: 'PUBLIC_WASM_HY_BASE_URL' },
+	coconut: { baseUrl: 'PUBLIC_WASM_COCONUT_BASE_URL' }
 } satisfies {
 	[Runtime in keyof PlaygroundRuntimeAssets]?: Partial<
 		Record<keyof NonNullable<PlaygroundRuntimeAssets[Runtime]>, string>

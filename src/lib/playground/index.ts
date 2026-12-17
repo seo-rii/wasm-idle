@@ -228,6 +228,13 @@ const sandboxRoutes = [
 		}
 	},
 	{
+		languageId: 'COCONUT',
+		load: async () => {
+			const { default: Coconut } = await import('$lib/playground/coconut');
+			return new Coconut();
+		}
+	},
+	{
 		languageId: 'C',
 		load: async () => {
 			const { default: Clang } = await import('$lib/playground/clang');

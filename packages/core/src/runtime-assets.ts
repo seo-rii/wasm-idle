@@ -309,6 +309,7 @@ export interface RuntimeAssetKeySource {
 	c3?: { baseUrl?: string };
 	grain?: { baseUrl?: string };
 	hy?: { baseUrl?: string };
+	coconut?: { baseUrl?: string };
 	aheui?: { baseUrl?: string };
 	apecode?: { baseUrl?: string };
 	golfscript?: { interpreterUrl?: string };
@@ -1318,6 +1319,7 @@ const RUNTIME_ASSET_KEY_FIELDS = [
 	{ runtime: 'grain', property: 'baseUrl', key: 'grainBaseUrl' },
 	{ runtime: 'scala', property: 'baseUrl', key: 'scalaBaseUrl' },
 	{ runtime: 'hy', property: 'baseUrl', key: 'hyBaseUrl' },
+	{ runtime: 'coconut', property: 'baseUrl', key: 'coconutBaseUrl' },
 	{ runtime: 'aheui', property: 'baseUrl', key: 'aheuiBaseUrl' },
 	{ runtime: 'apecode', property: 'baseUrl', key: 'apecodeBaseUrl' },
 	{ runtime: 'golfscript', property: 'interpreterUrl', key: 'golfscriptInterpreterUrl' },

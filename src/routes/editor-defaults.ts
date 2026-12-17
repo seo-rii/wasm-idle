@@ -55,6 +55,7 @@ export type EditorDefaultLanguage =
 	| 'clojurescript'
 	| 'rescript'
 	| 'hy'
+	| 'coconut'
 	| 'ocaml'
 	| 'coffeescript'
 	| 'javascript'
@@ -145,6 +146,7 @@ export const editorDefaults: Record<
 	| 'clojurescript'
 	| 'rescript'
 	| 'hy'
+	| 'coconut'
 	| 'ocaml'
 	| 'coffeescript'
 	| 'javascript'
@@ -951,6 +953,17 @@ printf 'fibonacci=%d\\n' "$(( $(fibonacci "$n") + bonus ))"`,
 (setv line (.strip (input)))
 (setv n (if (.isdigit line) (int line) 4))
 (print (+ "fibonacci=" (str (+ (fibonacci n) bonus))))`,
+	coconut: `bonus = 3
+
+@memoize()
+def fibonacci(n) = 1 if n < 2 else fibonacci(n - 1) + fibonacci(n - 2)
+
+match [word] in input().split() if word.isdigit():
+    n = int(word)
+else:
+    n = 4
+
+n |> fibonacci |> (+)$(bonus) |> "fibonacci={}".format |> print`,
 	clojurescript: `(ns wasm-idle.main
   (:require [wasm-idle.runtime :as runtime]))
 
@@ -1720,6 +1733,7 @@ export function isEditorDefaultSource(source: string) {
 		source === editorDefaults.clojurescript ||
 		source === editorDefaults.rescript ||
 		source === editorDefaults.hy ||
+		source === editorDefaults.coconut ||
 		source === editorDefaults.ocaml ||
 		source === editorDefaults.coffeescript ||
 		source === editorDefaults.javascript ||
