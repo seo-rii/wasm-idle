@@ -1255,6 +1255,7 @@
 			'.coq': 'COQ',
 			'.st': 'SMALLTALK',
 			'.pi': 'PICAT',
+			'.mzn': 'MINIZINC',
 			'.mbt': 'MOONBIT',
 			'.gp': 'PARIGP',
 			'.wren': 'WREN',
@@ -1445,6 +1446,7 @@
 			COQ: 'main.coq',
 			SMALLTALK: 'main.st',
 			PICAT: 'main.pi',
+			MINIZINC: 'main.mzn',
 			MOONBIT: 'main.mbt',
 			PARIGP: 'main.gp',
 			WREN: 'main.wren',
@@ -1543,6 +1545,7 @@
 			COQ: 'coq',
 			SMALLTALK: 'smalltalk',
 			PICAT: 'picat',
+			MINIZINC: 'minizinc',
 			MOONBIT: 'moonbit',
 			PARIGP: 'parigp',
 			WREN: 'wren',
@@ -5895,6 +5898,8 @@
 								<span>
 									{language === 'GRAPHQL'
 										? 'Optional JSON input: rootValue, variables and operationName. Leave empty to use the schema alone. Input is read when you click Run.'
+										: language === 'MINIZINC'
+											? 'Instance data for the model: dzn assignments (n = 8;) or a JSON object, passed to MiniZinc as stdin.dzn or stdin.json. Leave empty when the model needs no data.'
 										: language === 'SCALA'
 											? 'Enter Scala stdin before Run when the terminal service worker is unavailable.'
 											: language === 'DUCKDB'

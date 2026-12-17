@@ -174,6 +174,7 @@ describe('application runtime asset root', () => {
 			'lfortran',
 			'lisp',
 			'lua',
+			'minizinc',
 			'nim',
 			'objectivec',
 			'ocaml',
@@ -1267,6 +1268,14 @@ it('pins the independent CoffeeScript entry and includes it in runtime cache ide
 			}
 		})
 	);
+});
+
+describe('MiniZinc application assets', () => {
+	it('keeps the MiniZinc runtime under the configured application root', () => {
+		expect(createApplicationRuntimeAssets('/demo').minizinc?.baseUrl).toBe(
+			'/demo/wasm-minizinc/'
+		);
+	});
 });
 
 describe('Picat application assets', () => {

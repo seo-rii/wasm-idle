@@ -123,6 +123,7 @@ describe('all-language browser test runner', () => {
 			'lean4',
 			'commonlisp',
 			'picat',
+			'minizinc',
 			'parigp',
 			'dart',
 			'scala'
@@ -133,6 +134,7 @@ describe('all-language browser test runner', () => {
 			'LEAN4',
 			'COMMONLISP',
 			'PICAT',
+			'MINIZINC',
 			'PARIGP',
 			'OCAML',
 			'SCALA'
@@ -169,6 +171,7 @@ describe('all-language browser test runner', () => {
 				'lean4',
 				'commonlisp',
 				'picat',
+				'minizinc',
 				'parigp',
 				'dart',
 				'scala'
@@ -534,6 +537,7 @@ describe('all-language browser test runner', () => {
 				'lean4',
 				'commonlisp',
 				'picat',
+				'minizinc',
 				'parigp',
 				'dart',
 				'scala'

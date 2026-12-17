@@ -78,6 +78,7 @@ static/wasm-lfortran/
 /static/wasm-scala/
 
 /static/wasm-picat/
+/static/wasm-minizinc/
 
 # Original MoonBit compiler and matching compiled core are prepared from pinned sources.
 /static/wasm-moonbit/moonc.js

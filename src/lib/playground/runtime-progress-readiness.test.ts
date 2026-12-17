@@ -81,6 +81,7 @@ const runtimeReadinessAudit = {
 	},
 	GRAPHQL: { strategy: 'static-worker-fallback', hostModule: 'graphql' },
 	PICAT: { strategy: 'static-worker-fallback', hostModule: 'picat' },
+	MINIZINC: { strategy: 'static-worker-fallback', hostModule: 'minizinc' },
 	PARIGP: { strategy: 'static-worker-fallback', hostModule: 'parigp' },
 	WREN: {
 		strategy: 'entry-signal',

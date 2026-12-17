@@ -99,6 +99,13 @@ const sandboxRoutes = [
 		}
 	},
 	{
+		languageId: 'MINIZINC',
+		load: async () => {
+			const { default: MiniZinc } = await import('$lib/playground/minizinc');
+			return new MiniZinc();
+		}
+	},
+	{
 		languageId: 'PARIGP',
 		load: async () => {
 			const { default: PariGp } = await import('$lib/playground/parigp');

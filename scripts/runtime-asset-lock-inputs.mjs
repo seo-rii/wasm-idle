@@ -32,6 +32,7 @@ const groups = {
 	'wasm-lean4': 'lean4',
 	'wasm-commonlisp': 'commonlisp',
 	'wasm-picat': 'picat',
+	'wasm-minizinc': 'minizinc',
 	'wasm-parigp': 'parigp',
 	'wasm-debug': 'debug'
 };
@@ -229,11 +230,12 @@ async function defaultPrepareGroup(group, { rootDir, manifest, missing, cacheDir
 				versionModulePath,
 				temporaryParentDir: temporary
 			});
-		} else if (['lean4', 'commonlisp', 'picat', 'parigp'].includes(group)) {
+		} else if (['lean4', 'commonlisp', 'picat', 'minizinc', 'parigp'].includes(group)) {
 			const definitions = {
 				lean4: ['./sync-wasm-lean4.mjs', 'syncWasmLean4Assets'],
 				commonlisp: ['./sync-wasm-commonlisp.mjs', 'syncWasmCommonLispAssets'],
 				picat: ['./sync-wasm-picat.mjs', 'syncWasmPicatAssets'],
+				minizinc: ['./sync-wasm-minizinc.mjs', 'syncWasmMiniZincAssets'],
 				parigp: ['./sync-wasm-parigp.mjs', 'syncWasmPariGpAssets']
 			};
 			const [module, method] = definitions[group];

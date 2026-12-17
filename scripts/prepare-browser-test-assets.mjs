@@ -34,6 +34,7 @@ const ASSET_GROUPS = [
 	'lean4',
 	'commonlisp',
 	'picat',
+	'minizinc',
 	'moonbit',
 	'parigp',
 	'dart',
@@ -317,6 +318,15 @@ export async function prepareBrowserTestAssets({
 			).syncWasmPicatAssets({ targetDir: path.join(staticDir, 'wasm-picat'), fetchImpl });
 			continue;
 		}
+		if (group === 'minizinc') {
+			await (
+				await import('./sync-wasm-minizinc.mjs')
+			).syncWasmMiniZincAssets({
+				targetDir: path.join(staticDir, 'wasm-minizinc'),
+				fetchImpl
+			});
+			continue;
+		}
 		if (group === 'parigp') {
 			await (
 				await import('./sync-wasm-parigp.mjs')
@@ -565,6 +575,22 @@ export async function verifyBrowserTestAssets({
 		})) {
 			receipts.push({
 				target: `wasm-picat/${name}`,
+				size: receipt.bytes,
+				sha256: receipt.sha256
+			});
+		}
+	}
+	if (selectedGroups.includes('minizinc')) {
+		const { WASM_MINIZINC_PROFILE: profile } = await loadBundledProfile(
+			new URL('../src/lib/playground/wasmMiniZincVersion.ts', import.meta.url)
+		);
+		for (const [name, receipt] of Object.entries({
+			...profile.storage,
+			...profile.notices,
+			'runner-worker.js': profile.workerReceipt
+		})) {
+			receipts.push({
+				target: `wasm-minizinc/${name}`,
 				size: receipt.bytes,
 				sha256: receipt.sha256
 			});

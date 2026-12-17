@@ -316,6 +316,19 @@ export const supportMatrixRows = [
 		}
 	},
 	{
+		language: 'MiniZinc',
+		ids: ['MINIZINC'],
+		runtime: 'Official MiniZinc 2.11.0 / minizinc-js Wasm',
+		stdin: 'Data file (stdin.dzn/stdin.json)',
+		editorSupport: 'plain text + compiler diagnostics',
+		debug: '-',
+		browserTest: {
+			file: 'src/lib/playground/minizinc.playwright.test.ts',
+			env: 'WASM_IDLE_RUN_REAL_BROWSER_MINIZINC',
+			marker: 'real MINIZINC browser compiler'
+		}
+	},
+	{
 		language: 'PARI/GP',
 		ids: ['PARIGP'],
 		runtime: 'Official PARI/GP 2.19.0 Emscripten wasm32',
@@ -1471,6 +1484,16 @@ const runtimeDetailsByLanguage = new Map([
 				'Real Picat VM, CP and SAT in a fresh Worker; unchanged source, line/byte stdin and EOF; entry module must be absent or named user_code',
 			customization:
 				'runtimeAssets.picat.baseUrl, rootUrl, stdin, activePath and workspace data files; cancellation and bounded Wasm memory; no MIP/SMT, timers, program arguments or ASP pre-transpilation'
+		}
+	],
+	[
+		'MiniZinc',
+		{
+			packageBase:
+				'Official minizinc@4.6.0 npm release (MPL-2.0): MiniZinc 2.11.0, Gecode 6.6.0, Chuffed 0.14.0, HiGHS 1.16.0 (MIT), COIN-BC 2.10.13 (EPL-2.0); SHA-256 pinned',
+			execution:
+				'The real MiniZinc driver flattens the model and solves it with a bundled solver in a fresh Worker; solutions stream as printed, UNSATISFIABLE prints =====UNSATISFIABLE=====, model errors give diagnostics and a nonzero exit; single-threaded, bounded Wasm memory and cancellation',
+			customization: `${code('runtimeAssets.minizinc.baseUrl')}, ${code('rootUrl')}, ${code('stdin')} (JSON object: stdin.json, other text: stdin.dzn, empty: no file), ${code('programArgs')} (whitelisted driver options such as ${code('--solver')}, ${code('-a')}, ${code('--time-limit')}), ${code('activePath')}, ${code('workspaceFiles')}`
 		}
 	],
 	[

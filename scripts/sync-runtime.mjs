@@ -260,6 +260,14 @@ export const RUNTIMES = [
 		manual: true
 	},
 	{
+		name: 'wasm-minizinc',
+		module: './sync-wasm-minizinc.mjs',
+		exportName: 'syncWasmMiniZincAssets',
+		sourceArg: 'sourceTarball',
+		targetArg: 'targetDir',
+		manual: true
+	},
+	{
 		name: 'wasm-parigp',
 		module: './sync-wasm-parigp.mjs',
 		exportName: 'syncWasmPariGpAssets',
