@@ -10,6 +10,14 @@ import {
 	stripHostLuaTraceback,
 	type FennelCompilerAsset
 } from '$lib/playground/fennelBootstrap';
+import {
+	buildTealCheckChunk,
+	buildTealRunChunk,
+	formatTealDiagnostics,
+	loadTealCompilerSource,
+	parseTealCheckOutput,
+	type TealCompilerAsset
+} from '$lib/playground/tealBootstrap';
 
 declare var self: any;
 
@@ -73,8 +81,23 @@ let runtimePromise: Promise<{
 }> | null = null;
 let compiledArtifact: any = null;
 let compiledCacheKey = '';
-// Set when this worker hosts Fennel: the verified official fennel.lua compiler source.
-let fennelSource: string | null = null;
+type LuaRuntime = Awaited<ReturnType<typeof loadRuntime>>;
+type LuaCompileResult = Awaited<ReturnType<LuaRuntime['compiler']['compile']>>;
+/**
+ * A language whose official compiler is a Lua program evaluated on this VM (Fennel's
+ * fennel.lua, Teal's tl.lua). Its errors are reported once, without the host Lua traceback.
+ */
+interface HostedLuaDialect {
+	label: string;
+	compile(
+		runtime: LuaRuntime,
+		code: string,
+		fileName: string,
+		workspaceFiles: SandboxWorkspaceFile[]
+	): Promise<LuaCompileResult>;
+}
+// Set when this worker hosts a Lua dialect with a verified official compiler source.
+let hostedDialect: HostedLuaDialect | null = null;
 let runtimeLabel = 'Lua';
 
 async function loadRuntime(url: string) {
@@ -130,12 +153,7 @@ function normalizeDiagnostic(diagnostic: any) {
 	};
 }
 
-async function compileFennel(
-	runtime: Awaited<ReturnType<typeof loadRuntime>>,
-	fennel: string,
-	code: string,
-	fileName: string
-) {
+async function compileFennel(runtime: LuaRuntime, fennel: string, code: string, fileName: string) {
 	// Run the official Fennel compiler once without stdin so syntax and compile errors are
 	// reported before execution starts.
 	const check = await runtime.executeBrowserLuaArtifact(
@@ -160,6 +178,39 @@ async function compileFennel(
 	};
 }
 
+async function compileTeal(
+	runtime: LuaRuntime,
+	tl: string,
+	code: string,
+	fileName: string,
+	workspaceFiles: SandboxWorkspaceFile[]
+) {
+	// Run the official Teal compiler once without stdin, like `tl run`: syntax errors and type
+	// errors stop here, before the program starts; warnings are reported and the program runs.
+	const check = await runtime.executeBrowserLuaArtifact(
+		{ source: buildTealCheckChunk(tl, code, fileName), fileName },
+		{ stdin: () => null, workspaceFiles }
+	);
+	const report = parseTealCheckOutput(check.stdout);
+	const formatted = formatTealDiagnostics(report.diagnostics);
+	if (check.exitCode !== 0 || report.lua === null) {
+		const failure = check.exitCode !== 0 ? stripHostLuaTraceback(check.stderr) : '';
+		return {
+			success: false,
+			diagnostics: report.diagnostics,
+			stdout: '',
+			stderr: [formatted.trimEnd(), failure].filter(Boolean).join('\n')
+		};
+	}
+	return {
+		success: true,
+		artifact: { source: buildTealRunChunk(tl, report.lua, fileName), fileName },
+		diagnostics: report.diagnostics,
+		stdout: '',
+		stderr: formatted
+	};
+}
+
 self.onmessage = async (event: { data: any }) => {
 	if (programInput.handleMessage(event.data)) return;
 	if (event.data?.control === 'lua-debug') {
@@ -171,6 +222,7 @@ self.onmessage = async (event: { data: any }) => {
 		load,
 		moduleUrl: nextModuleUrl,
 		fennelCompiler,
+		tealCompiler,
 		buffer,
 		code,
 		prepare,
@@ -188,10 +240,24 @@ self.onmessage = async (event: { data: any }) => {
 			}
 			const runtime = await loadRuntime(moduleUrl);
 			if (fennelCompiler) {
-				fennelSource = await loadFennelCompilerSource(
+				const fennelSource = await loadFennelCompilerSource(
 					fennelCompiler as FennelCompilerAsset
 				);
-				runtimeLabel = 'Fennel';
+				hostedDialect = {
+					label: 'Fennel',
+					compile: (runtime, code, fileName) =>
+						compileFennel(runtime, fennelSource, code, fileName)
+				};
+			} else if (tealCompiler) {
+				const tlSource = await loadTealCompilerSource(tealCompiler as TealCompilerAsset);
+				hostedDialect = {
+					label: 'Teal',
+					compile: (runtime, code, fileName, files) =>
+						compileTeal(runtime, tlSource, code, fileName, files)
+				};
+			}
+			if (hostedDialect) {
+				runtimeLabel = hostedDialect.label;
 				compiledArtifact = null;
 				compiledCacheKey = '';
 			}
@@ -211,8 +277,8 @@ self.onmessage = async (event: { data: any }) => {
 					`[wasm-idle:lua-worker] compile start prepare=${String(prepare)} bytes=${code.length}`
 				);
 			}
-			const result = fennelSource
-				? await compileFennel(runtime, fennelSource, code, activePath)
+			const result = hostedDialect
+				? await hostedDialect.compile(runtime, code, activePath, workspaceFiles)
 				: await runtime.compiler.compile({
 						code,
 						fileName: activePath,
@@ -260,8 +326,8 @@ self.onmessage = async (event: { data: any }) => {
 				);
 			return chunk;
 		};
-		if (event.data.debug && fennelSource)
-			throw new Error('Fennel source debugging is not supported.');
+		if (event.data.debug && hostedDialect)
+			throw new Error(`${hostedDialect.label} source debugging is not supported.`);
 		const execution = await runtime.executeBrowserLuaArtifact(compiledArtifact, {
 			args,
 			workspaceFiles,
@@ -299,13 +365,13 @@ self.onmessage = async (event: { data: any }) => {
 				if (output) postMessage({ output });
 			},
 			stderr: (output) => {
-				// Fennel errors are reported once, without the host Lua traceback, below.
-				if (output && !fennelSource) postMessage({ output });
+				// Hosted dialect errors are reported once, without the host Lua traceback, below.
+				if (output && !hostedDialect) postMessage({ output });
 			}
 		});
 		if (execution.exitCode !== 0) {
-			// Lua stderr was already streamed above; Fennel stderr is only reported here.
-			const stderr = fennelSource ? stripHostLuaTraceback(execution.stderr) : '';
+			// Lua stderr was already streamed above; hosted dialect stderr is only reported here.
+			const stderr = hostedDialect ? stripHostLuaTraceback(execution.stderr) : '';
 			throw new Error(
 				stderr
 					? `${runtimeLabel} program exited with code ${execution.exitCode}\n${stderr}`

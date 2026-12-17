@@ -26,6 +26,7 @@ import { WASM_JULIA_RUNTIME_BUNDLE } from './wasmJuliaVersion';
 import { WASM_LISP_ASSET_VERSION } from './wasmLispVersion';
 import { WASM_LUA_ASSET_VERSION } from './wasmLuaVersion';
 import { WASM_FENNEL_ASSET_VERSION, WASM_FENNEL_COMPILER_RECEIPT } from './wasmFennelVersion';
+import { WASM_TEAL_ASSET_VERSION, WASM_TEAL_COMPILER_RECEIPT } from './wasmTealVersion';
 import { WASM_NIM_RUNTIME_BUNDLE } from './wasmNimVersion';
 import {
 	WASM_OBJECTIVEC_ASSET_RECEIPTS,
@@ -355,6 +356,9 @@ export function createApplicationRuntimeAssets(rootUrl: string): PlaygroundRunti
 		},
 		fennel: {
 			compilerUrl: asset(WASM_FENNEL_COMPILER_RECEIPT.path, WASM_FENNEL_ASSET_VERSION)
+		},
+		teal: {
+			compilerUrl: asset(WASM_TEAL_COMPILER_RECEIPT.path, WASM_TEAL_ASSET_VERSION)
 		},
 		zig: {
 			compilerUrl: asset('wasm-zig/zig_small.wasm.gz', WASM_ZIG_ASSET_VERSION),

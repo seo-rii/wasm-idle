@@ -69,6 +69,11 @@ const runtimeReadinessAudit = {
 		hostModule: 'uiua',
 		producerPath: 'src/lib/playground/worker/wasm.ts'
 	},
+	JQ: {
+		strategy: 'entry-signal',
+		hostModule: 'jq',
+		producerPath: 'src/lib/playground/worker/wasm.ts'
+	},
 	SED: {
 		strategy: 'entry-signal',
 		hostModule: 'sed',
@@ -193,6 +198,11 @@ const runtimeReadinessAudit = {
 		hostModule: 'hy',
 		producerPath: 'src/lib/playground/worker/python.ts'
 	},
+	COCONUT: {
+		strategy: 'entry-signal',
+		hostModule: 'coconut',
+		producerPath: 'src/lib/playground/worker/python.ts'
+	},
 	CLOJURESCRIPT: {
 		strategy: 'static-worker-fallback',
 		hostModule: 'clojurescript'
@@ -247,6 +257,12 @@ const runtimeReadinessAudit = {
 	},
 	// Fennel's host extends the Lua host and runs on the same wasm-lua worker.
 	FENNEL: {
+		strategy: 'entry-signal',
+		hostModule: 'lua',
+		producerPath: 'src/lib/playground/worker/lua.ts'
+	},
+	// Teal's host extends the Lua host and runs its generated Lua on the same wasm-lua worker.
+	TEAL: {
 		strategy: 'entry-signal',
 		hostModule: 'lua',
 		producerPath: 'src/lib/playground/worker/lua.ts'

@@ -52,10 +52,12 @@ export type EditorDefaultLanguage =
 	| 'julia'
 	| 'nim'
 	| 'sed'
+	| 'jq'
 	| 'bash'
 	| 'clojurescript'
 	| 'rescript'
 	| 'hy'
+	| 'coconut'
 	| 'ocaml'
 	| 'coffeescript'
 	| 'javascript'
@@ -65,6 +67,7 @@ export type EditorDefaultLanguage =
 	| 'wasm'
 	| 'lua'
 	| 'fennel'
+	| 'teal'
 	| 'zig'
 	| 'lisp'
 	| 'commonlisp'
@@ -143,10 +146,12 @@ export const editorDefaults: Record<
 	| 'julia'
 	| 'nim'
 	| 'sed'
+	| 'jq'
 	| 'bash'
 	| 'clojurescript'
 	| 'rescript'
 	| 'hy'
+	| 'coconut'
 	| 'ocaml'
 	| 'coffeescript'
 	| 'javascript'
@@ -156,6 +161,7 @@ export const editorDefaults: Record<
 	| 'wasm'
 	| 'lua'
 	| 'fennel'
+	| 'teal'
 	| 'zig'
 	| 'lisp'
 	| 'commonlisp'
@@ -936,6 +942,15 @@ echo "fibonacci=", fibonacci(n) + bonus`,
 	sed: `# Replace world in each input line. Type input, then send EOF.
 s/world/sed/g
 `,
+	jq: `# Each JSON value read from stdin is filtered as soon as it is complete.
+# Type: {"name": "Ada", "scores": [90, 85, 77]}  then send EOF.
+{
+  name,
+  total: (.scores | add),
+  average: (.scores | add / length | . * 100 | round / 100),
+  best: (.scores | max)
+}
+`,
 	bash: `bonus=3
 declare -A memo=( [0]=1 [1]=1 )
 
@@ -967,6 +982,17 @@ printf 'fibonacci=%d\\n' "$(( $(fibonacci "$n") + bonus ))"`,
 (setv line (.strip (input)))
 (setv n (if (.isdigit line) (int line) 4))
 (print (+ "fibonacci=" (str (+ (fibonacci n) bonus))))`,
+	coconut: `bonus = 3
+
+@memoize()
+def fibonacci(n) = 1 if n < 2 else fibonacci(n - 1) + fibonacci(n - 2)
+
+match [word] in input().split() if word.isdigit():
+    n = int(word)
+else:
+    n = 4
+
+n |> fibonacci |> (+)$(bonus) |> "fibonacci={}".format |> print`,
 	clojurescript: `(ns wasm-idle.main
   (:require [wasm-idle.runtime :as runtime]))
 
@@ -1151,6 +1177,26 @@ print("fibonacci=" .. tostring(fibonacci(n) + bonus))`,
 (let [line (io.read)
       n (or (tonumber (or line "")) (tonumber (or (. arg 1) "")) 4)]
   (print (.. "fibonacci=" (+ (fibonacci n) bonus))))`,
+	teal: `local bonus: integer = 3
+
+local memo: {integer:integer} = { [0] = 1, [1] = 1 }
+
+local function fibonacci(n: integer): integer
+    if n <= 1 then
+        return 1
+    end
+    local cached = memo[n]
+    if cached then
+        return cached
+    end
+    local value = fibonacci(n - 1) + fibonacci(n - 2)
+    memo[n] = value
+    return value
+end
+
+local input = io.read("l")
+local n = math.tointeger(tonumber(input or "")) or math.tointeger(tonumber(arg[1] or "")) or 4
+print("fibonacci=" .. tostring(fibonacci(n) + bonus))`,
 	zig: `const std = @import("std");
 
 const bonus: i32 = 3;
@@ -1733,10 +1779,12 @@ export function isEditorDefaultSource(source: string) {
 		source === editorDefaults.julia ||
 		source === editorDefaults.nim ||
 		source === editorDefaults.sed ||
+		source === editorDefaults.jq ||
 		source === editorDefaults.bash ||
 		source === editorDefaults.clojurescript ||
 		source === editorDefaults.rescript ||
 		source === editorDefaults.hy ||
+		source === editorDefaults.coconut ||
 		source === editorDefaults.ocaml ||
 		source === editorDefaults.coffeescript ||
 		source === editorDefaults.javascript ||
@@ -1746,6 +1794,7 @@ export function isEditorDefaultSource(source: string) {
 		source === editorDefaults.wasm ||
 		source === editorDefaults.lua ||
 		source === editorDefaults.fennel ||
+		source === editorDefaults.teal ||
 		source === editorDefaults.zig ||
 		source === editorDefaults.lisp ||
 		source === editorDefaults.commonlisp ||

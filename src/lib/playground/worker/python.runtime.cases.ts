@@ -258,7 +258,7 @@ describe('Python worker runtime dispatch', () => {
 		}
 	);
 
-	it.each(['hy', 'aheui', 'apecode', 'unrecognized'])('rejects bytecode requests for %s', async (language) => {
+	it.each(['hy', 'coconut', 'aheui', 'apecode', 'unrecognized'])('rejects bytecode requests for %s', async (language) => {
 		const { onmessage, postMessage, runtimeOptions } = await createRuntimeHarness();
 		await onmessage({ data: {
 			compile: true, code: 'pass', fileName: 'main.py', optimize: 0,

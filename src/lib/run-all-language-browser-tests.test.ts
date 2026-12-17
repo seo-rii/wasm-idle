@@ -252,14 +252,16 @@ describe('all-language browser test runner', () => {
 			'src/lib/playground/sml.playwright.test.ts',
 			'src/lib/playground/bc.playwright.test.ts',
 			'src/lib/playground/uiua.playwright.test.ts',
-			'src/lib/playground/esolangs.playwright.test.ts'
+			'src/lib/playground/esolangs.playwright.test.ts',
+			'src/lib/playground/jq.playwright.test.ts'
 		]);
 		expect(plan.env).toEqual({
 			...Object.fromEntries(interpreterRows.map((row) => [row.browserTest!.env, '1'])),
 			WASM_IDLE_RUN_REAL_BROWSER_APL: '1',
 			WASM_IDLE_RUN_REAL_BROWSER_SML: '1',
 			WASM_IDLE_RUN_REAL_BROWSER_BC: '1',
-			WASM_IDLE_RUN_REAL_BROWSER_UIUA: '1'
+			WASM_IDLE_RUN_REAL_BROWSER_UIUA: '1',
+			WASM_IDLE_RUN_REAL_BROWSER_JQ: '1'
 		});
 		expect(plan.env.WASM_IDLE_RUN_REAL_BROWSER_BRAINFUCK).toBe('1');
 		const invocation = createVitestChildInvocation(plan, 'http://127.0.0.1:4573/wasm-idle/');
@@ -268,6 +270,7 @@ describe('all-language browser test runner', () => {
 		expect(invocation.env.WASM_IDLE_RUN_REAL_BROWSER_SML).toBe('1');
 		expect(invocation.env.WASM_IDLE_RUN_REAL_BROWSER_BC).toBe('1');
 		expect(invocation.env.WASM_IDLE_RUN_REAL_BROWSER_UIUA).toBe('1');
+		expect(invocation.env.WASM_IDLE_RUN_REAL_BROWSER_JQ).toBe('1');
 	});
 
 	it('runs C++ standard and long-double regressions with the Clang family', () => {

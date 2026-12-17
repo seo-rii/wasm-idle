@@ -81,6 +81,14 @@ export const RUNTIMES = [
 		manual: true
 	},
 	{
+		name: 'wasm-jq',
+		module: './sync-wasm-jq.mjs',
+		exportName: 'syncWasmJqAssets',
+		sourceArg: 'sourceDir',
+		targetArg: 'targetDir',
+		manual: true
+	},
+	{
 		name: 'wasm-uiua',
 		module: './sync-wasm-uiua.mjs',
 		exportName: 'syncWasmUiuaAssets',
@@ -100,6 +108,13 @@ export const RUNTIMES = [
 		name: 'wasm-wren',
 		module: './sync-wasm-wren.mjs',
 		exportName: 'syncWasmWrenDist',
+		sourceArg: 'sourceDir',
+		targetArg: 'targetDir'
+	},
+	{
+		name: 'wasm-teal',
+		module: './sync-wasm-teal.mjs',
+		exportName: 'syncWasmTealAssets',
 		sourceArg: 'sourceDir',
 		targetArg: 'targetDir'
 	},

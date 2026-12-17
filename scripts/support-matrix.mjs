@@ -290,6 +290,19 @@ export const supportMatrixRows = [
 		}
 	},
 	{
+		language: 'jq',
+		ids: ['JQ'],
+		runtime: 'jq 1.8.2 (with Oniguruma) / WASI',
+		stdin: 'Yes (JSON input stream)',
+		editorSupport: 'plain text',
+		debug: '-',
+		browserTest: {
+			file: 'src/lib/playground/jq.playwright.test.ts',
+			env: 'WASM_IDLE_RUN_REAL_BROWSER_JQ',
+			marker: 'runJqConsumer'
+		}
+	},
+	{
 		language: 'Picat',
 		ids: ['PICAT'],
 		runtime: 'Official Picat WebAssembly playground VM',
@@ -567,6 +580,19 @@ export const supportMatrixRows = [
 			file: 'src/lib/playground/hy.playwright.test.ts',
 			env: 'WASM_IDLE_RUN_REAL_BROWSER_HY',
 			language: 'HY'
+		}
+	},
+	{
+		language: 'Coconut',
+		ids: ['COCONUT'],
+		runtime: 'Coconut 3.3.1 on Pyodide',
+		stdin: 'Yes',
+		editorSupport: 'syntax + compiler diagnostics',
+		debug: '-',
+		browserTest: {
+			file: 'src/lib/playground/coconut.playwright.test.ts',
+			env: 'WASM_IDLE_RUN_REAL_BROWSER_COCONUT',
+			language: 'COCONUT'
 		}
 	},
 	{
@@ -1038,6 +1064,19 @@ export const supportMatrixRows = [
 		}
 	},
 	{
+		language: 'Teal',
+		ids: ['TEAL'],
+		runtime: 'tl.lua on Wasmoon',
+		stdin: 'Yes',
+		editorSupport: 'syntax',
+		debug: '-',
+		browserTest: {
+			file: 'src/lib/playground/teal.playwright.test.ts',
+			env: 'WASM_IDLE_RUN_REAL_BROWSER_TEAL',
+			language: 'TEAL'
+		}
+	},
+	{
 		language: 'Zig',
 		ids: ['ZIG'],
 		runtime: 'zig_small.wasm',
@@ -1424,6 +1463,16 @@ const runtimeDetailsByLanguage = new Map([
 			execution:
 				'Runs the original sed applet with -f and the active source file; supports patterns, substitutions, hold space, branching, extended regular expressions and input files; stdin streams to EOF; the upstream WASI profile rejects -i',
 			customization: `${code('runtimeAssets.rootUrl')}, ${code('stdin')}, ${code('programArgs')}, ${code('activePath')}, ${code('workspaceFiles')}; readonly source snapshots, private per-run filesystem, execution limits and cancellation; prepare compiles the interpreter without executing user source`
+		}
+	],
+	[
+		'jq',
+		{
+			packageBase:
+				'Original jqlang jq 1.8.2 release (MIT) with its bundled Oniguruma 6.9.10 and decNumber, Zig 0.17.1 wasm32-wasi build',
+			execution:
+				'Runs the original jq CLI as jq -f <activePath>; JSON values on stdin stream to the filter as they arrive; original compile/runtime errors and exit codes (3, 5, halt_error); colour off by default via NO_COLOR, -C re-enables it',
+			customization: `${code('runtimeAssets.rootUrl')}, ${code('stdin')}, ${code('programArgs')}, ${code('activePath')}, ${code('workspaceFiles')}; jq options, --arg/--argjson/--slurpfile/--rawfile, input files and -L module paths from the workspace; execution limits, cancellation and fresh private state`
 		}
 	],
 	[
@@ -1947,6 +1996,16 @@ const runtimeDetailsByLanguage = new Map([
 		}
 	],
 	[
+		'Coconut',
+		{
+			packageBase: `Coconut 3.3.1 + pyparsing 2.4.7 pure-Python wheels on ${npmPackage('pyodide')}`,
+			execution:
+				`receipt-verifies the bundled wheels, unpacks them into Pyodide site-packages, compiles with Coconut's own ${code('coconut.compiler.Compiler')} (${code('--target sys')}), and runs the generated Python like a Python program; ` +
+				`compile errors print Coconut's report, become editor diagnostics and exit with status 1; no debugger, program arguments or automatic package loading`,
+			customization: `${code('runtimeAssets.coconut.baseUrl')} or ${code('PUBLIC_WASM_COCONUT_BASE_URL')} plus the Python runtime assets; ${code('stdin')}, ${code('activePath')}, ${code('workspaceFiles')}`
+		}
+	],
+	[
 		'C3',
 		{
 			packageBase: 'wasm-llvm/c3-browser: C3 0.8.5_1 / LLVM 22.1.8',
@@ -2134,6 +2193,18 @@ const runtimeDetailsByLanguage = new Map([
 			customization:
 				`${code('runtimeAssets.fennel.compilerUrl')} or ${code('PUBLIC_WASM_FENNEL_COMPILER_URL')} plus the Lua module URL; ` +
 				`${code('programArgs')}`
+		}
+	],
+	[
+		'Teal',
+		{
+			packageBase: `static wasm-teal ${code('tl-0.24.8.lua.gz.bin')} (official Teal 0.24.8 ${code('tl.lua')}) on ${workspacePackage('runtimes/wasm-lua')}`,
+			execution:
+				`receipt-verified ${code('tl.lua')} type-checks the program like ${code('tl run')} (syntax and type errors block execution, warnings do not) ` +
+				`and its generated Lua 5.4 runs on the Wasmoon Lua VM; supports ${code('stdin')}, ${code('programArgs')} and ${code('require')} of workspace ${code('.tl')} modules`,
+			customization:
+				`${code('runtimeAssets.teal.compilerUrl')} or ${code('PUBLIC_WASM_TEAL_COMPILER_URL')} plus the Lua module URL; ` +
+				`${code('programArgs')}, ${code('workspaceFiles')}`
 		}
 	],
 	[

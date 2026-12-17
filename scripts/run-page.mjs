@@ -16,6 +16,7 @@ const ASSET_PREPARATION = new Set([
 	'sync:wasm-sml',
 	'sync:wasm-verilog',
 	'sync:wasm-bc',
+	'sync:wasm-jq',
 	'sync:wasm-uiua',
 	'prepare:test-assets',
 	'build:page-runtimes',

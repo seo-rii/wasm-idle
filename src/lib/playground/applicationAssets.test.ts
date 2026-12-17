@@ -194,6 +194,7 @@ describe('application runtime asset root', () => {
 			'sqlite',
 			'swift',
 			'tcl',
+			'teal',
 			'tinygo',
 			'typescript',
 			'v',

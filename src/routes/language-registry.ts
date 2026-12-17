@@ -80,6 +80,7 @@ export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 	'GOLFSCRIPT',
 	'LUA',
 	'FENNEL',
+	'TEAL',
 	'JAVA',
 	'LEAN4',
 	'RUST',
@@ -96,6 +97,7 @@ export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 	'TINYGO',
 	'PYTHON',
 	'HY',
+	'COCONUT',
 	'FORTRAN',
 	'WASM',
 	'WAT',
@@ -112,6 +114,7 @@ export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 	'BC',
 	'SML',
 	'SED',
+	'JQ',
 	'UIUA'
 ]);
 
@@ -178,6 +181,12 @@ export const playgroundLanguageDescriptors: Readonly<
 		editorLanguage: 'plaintext',
 		supportsArgs: true,
 		argsLabel: 'sed options / input files'
+	},
+	JQ: {
+		label: 'jq 1.8.2',
+		editorLanguage: 'plaintext',
+		supportsArgs: true,
+		argsLabel: 'jq options / input files'
 	},
 	PICAT: { label: 'Picat', editorLanguage: 'plaintext' },
 	MINIZINC: {
@@ -431,6 +440,14 @@ export const playgroundLanguageDescriptors: Readonly<
 		diagnosticMarkers: true
 	},
 	HY: { label: 'Hy — Pyodide', editorLanguage: 'clojure' },
+	COCONUT: {
+		label: 'Coconut — Pyodide',
+		editorLanguage: 'python',
+		// Python highlighting only: the Python language server would reject Coconut syntax.
+		lspLanguageOverride: 'coconut',
+		compilerDiagnostics: true,
+		diagnosticMarkers: true
+	},
 	OCAML: {
 		label: 'OCaml',
 		editorLanguage: 'ocaml',
@@ -492,6 +509,13 @@ export const playgroundLanguageDescriptors: Readonly<
 		label: 'Fennel',
 		editorLanguage: 'clojure',
 		lspLanguageOverride: 'fennel',
+		supportsArgs: true,
+		compilerDiagnostics: true,
+		diagnosticMarkers: true
+	},
+	TEAL: {
+		label: 'Teal',
+		editorLanguage: 'lua',
 		supportsArgs: true,
 		compilerDiagnostics: true,
 		diagnosticMarkers: true
@@ -827,6 +851,8 @@ const playgroundLanguageAliases: Record<string, PlaygroundLanguage> = {
 	nim: 'NIM',
 	nimrod: 'NIM',
 	sed: 'SED',
+	jq: 'JQ',
+	jqlang: 'JQ',
 	bash: 'BASH',
 	sh: 'BASH',
 	shell: 'BASH',
@@ -836,6 +862,8 @@ const playgroundLanguageAliases: Record<string, PlaygroundLanguage> = {
 	res: 'RESCRIPT',
 	hy: 'HY',
 	hylang: 'HY',
+	coconut: 'COCONUT',
+	coco: 'COCONUT',
 	ocaml: 'OCAML',
 	coffeescript: 'COFFEESCRIPT',
 	coffee: 'COFFEESCRIPT',
@@ -852,6 +880,8 @@ const playgroundLanguageAliases: Record<string, PlaygroundLanguage> = {
 	lua: 'LUA',
 	fennel: 'FENNEL',
 	fnl: 'FENNEL',
+	teal: 'TEAL',
+	tl: 'TEAL',
 	zig: 'ZIG',
 	lisp: 'LISP',
 	scheme: 'LISP',

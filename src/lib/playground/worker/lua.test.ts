@@ -6,6 +6,10 @@ vi.mock('$lib/playground/fennelBootstrap', async (importOriginal) => ({
 	...(await importOriginal<typeof import('$lib/playground/fennelBootstrap')>()),
 	loadFennelCompilerSource: vi.fn(async () => '-- fennel compiler')
 }));
+vi.mock('$lib/playground/tealBootstrap', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/playground/tealBootstrap')>()),
+	loadTealCompilerSource: vi.fn(async () => '-- teal compiler\nreturn tl')
+}));
 
 async function createMockLuaRuntimeModule(source: string) {
 	return `data:text/javascript;base64,${Buffer.from(source, 'utf8').toString('base64')}`;
@@ -275,6 +279,110 @@ describe('Lua worker', () => {
 		expect(messages.filter((message: any) => 'output' in message)).toEqual([]);
 		expect(messages.at(-1)).toEqual({
 			error: 'Fennel program exited with code 1\nmain.fnl:2: boom'
+		});
+	});
+
+	const tealRuntimeModule = (checkStdout: string) =>
+		createMockLuaRuntimeModule(`
+			export async function createLuaCompiler() {
+				return { async compile() { throw new Error('Teal must not use the Lua compiler'); } };
+			}
+
+			export async function executeBrowserLuaArtifact(artifact, options = {}) {
+				(globalThis.__executions ??= []).push({ artifact, options });
+				if (artifact.source.includes('tl.check_string')) {
+					return { exitCode: 0, stdout: ${JSON.stringify(checkStdout)}, stderr: '' };
+				}
+				options.onReady?.();
+				options.stdout?.('before\\n');
+				const stderr = 'main.tl:3: boom\\nstack traceback:\\n\\t[C]: in ?\\n';
+				options.stderr?.(stderr);
+				return { exitCode: 1, stdout: 'before\\n', stderr };
+			}
+
+			export default createLuaCompiler;
+		`);
+
+	async function runTealWorker(checkStdout: string) {
+		(globalThis as any).__executions = [];
+		const moduleUrl = await tealRuntimeModule(checkStdout);
+		await import('./lua');
+		await (globalThis as any).self.onmessage({
+			data: {
+				load: true,
+				moduleUrl,
+				tealCompiler: { url: 'https://runtime.example/tl.lua.gz.bin' }
+			}
+		});
+		await (globalThis as any).self.onmessage({
+			data: {
+				code: 'local unused = 1\nprint("before")\nerror("boom")\n',
+				prepare: false,
+				buffer: new SharedArrayBuffer(1024),
+				stdin: '',
+				args: ['demo'],
+				activePath: 'main.tl',
+				workspaceFiles: [{ path: 'util.tl', content: 'return {}' }]
+			}
+		});
+		return {
+			executions: (globalThis as any).__executions as any[],
+			messages: (globalThis as any).postMessage.mock.calls.map(([message]: [any]) => message)
+		};
+	}
+
+	it('blocks Teal programs with type errors before they run', async () => {
+		const { executions, messages } = await runTealWorker(
+			'\u0001TEAL\terror\tmain.tl\t2\t20\t\tin local declaration: n: got string "five", expected integer\n'
+		);
+		expect(executions).toHaveLength(1);
+		expect(executions[0].options.workspaceFiles).toEqual([
+			{ path: 'util.tl', content: 'return {}' }
+		]);
+		expect(messages.filter((message: any) => 'diagnostic' in message)).toEqual([
+			{
+				diagnostic: {
+					fileName: 'main.tl',
+					lineNumber: 2,
+					columnNumber: 20,
+					endColumnNumber: undefined,
+					severity: 'error',
+					message: 'in local declaration: n: got string "five", expected integer'
+				}
+			}
+		]);
+		expect(messages.at(-1)).toEqual({
+			error:
+				'========================================\n1 error:\n' +
+				'main.tl:2:20: in local declaration: n: got string "five", expected integer\n' +
+				'----------------------------------------\n1 error'
+		});
+	});
+
+	it('reports Teal warnings, runs the generated Lua and strips the host traceback', async () => {
+		const { executions, messages } = await runTealWorker(
+			'\u0001TEAL\twarning\tmain.tl\t1\t7\tunused\tunused variable unused: integer\n' +
+				'\u0001TEAL-LUA\nlocal unused = 1\nprint("before")\nerror("boom")\n'
+		);
+		expect(executions).toHaveLength(2);
+		expect(executions[1].artifact.fileName).toBe('main.tl');
+		expect(executions[1].artifact.source).toContain('tl.loader()');
+		expect(executions[1].artifact.source).toContain('error(\\"boom\\")');
+		expect(executions[1].options.args).toEqual(['demo']);
+		expect(messages.filter((message: any) => 'diagnostic' in message)).toEqual([
+			{ diagnostic: expect.objectContaining({ lineNumber: 1, severity: 'warning' }) }
+		]);
+		expect(messages.filter((message: any) => 'output' in message)).toEqual([
+			{
+				output:
+					'========================================\n1 warning:\n' +
+					'main.tl:1:7: unused variable unused: integer\n' +
+					'----------------------------------------\n1 warning\n'
+			},
+			{ output: 'before\n' }
+		]);
+		expect(messages.at(-1)).toEqual({
+			error: 'Teal program exited with code 1\nmain.tl:3: boom'
 		});
 	});
 });

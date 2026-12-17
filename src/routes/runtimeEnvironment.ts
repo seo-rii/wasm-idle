@@ -26,6 +26,7 @@ const RUNTIME_ENVIRONMENT_FIELDS = {
 	wat: { moduleUrl: 'PUBLIC_WASM_WAT_MODULE_URL' },
 	lua: { moduleUrl: 'PUBLIC_WASM_LUA_MODULE_URL' },
 	fennel: { compilerUrl: 'PUBLIC_WASM_FENNEL_COMPILER_URL' },
+	teal: { compilerUrl: 'PUBLIC_WASM_TEAL_COMPILER_URL' },
 	zig: {
 		compilerUrl: 'PUBLIC_WASM_ZIG_COMPILER_URL',
 		stdlibUrl: 'PUBLIC_WASM_ZIG_STDLIB_URL'
@@ -139,7 +140,8 @@ const RUNTIME_ENVIRONMENT_FIELDS = {
 	},
 	c3: { baseUrl: 'PUBLIC_WASM_C3_BASE_URL' },
 	grain: { baseUrl: 'PUBLIC_WASM_GRAIN_BASE_URL' },
-	hy: { baseUrl: 'PUBLIC_WASM_HY_BASE_URL' }
+	hy: { baseUrl: 'PUBLIC_WASM_HY_BASE_URL' },
+	coconut: { baseUrl: 'PUBLIC_WASM_COCONUT_BASE_URL' }
 } satisfies {
 	[Runtime in keyof PlaygroundRuntimeAssets]?: Partial<
 		Record<keyof NonNullable<PlaygroundRuntimeAssets[Runtime]>, string>

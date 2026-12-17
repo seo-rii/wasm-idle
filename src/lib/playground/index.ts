@@ -64,6 +64,13 @@ const sandboxRoutes = [
 		}
 	},
 	{
+		languageId: 'JQ',
+		load: async () => {
+			const { default: Jq } = await import('$lib/playground/jq');
+			return new Jq();
+		}
+	},
+	{
 		languageId: 'UIUA',
 		load: async () => {
 			const { default: Uiua } = await import('$lib/playground/uiua');
@@ -232,6 +239,13 @@ const sandboxRoutes = [
 		load: async () => {
 			const { default: Hy } = await import('$lib/playground/hy');
 			return new Hy();
+		}
+	},
+	{
+		languageId: 'COCONUT',
+		load: async () => {
+			const { default: Coconut } = await import('$lib/playground/coconut');
+			return new Coconut();
 		}
 	},
 	{
@@ -554,6 +568,13 @@ const sandboxRoutes = [
 		load: async () => {
 			const { default: Fennel } = await import('$lib/playground/fennel');
 			return new Fennel();
+		}
+	},
+	{
+		languageId: 'TEAL',
+		load: async () => {
+			const { default: Teal } = await import('$lib/playground/teal');
+			return new Teal();
 		}
 	},
 	{

@@ -54,6 +54,7 @@ export const runtimeBrowserRegistry = [
 	runtime('bc', 'esolangs'),
 	runtime('uiua', 'esolangs'),
 	runtime('sed', 'esolangs', { dependencies: ['wasm'] }),
+	runtime('jq', 'esolangs', { dependencies: ['wasm'] }),
 	runtime('picat', 'specialized'),
 	runtime('minizinc', 'specialized'),
 	runtime('moonbit', 'specialized'),
@@ -72,6 +73,7 @@ export const runtimeBrowserRegistry = [
 	runtime('wasm', 'stdin'),
 	runtime('lua', 'stdin'),
 	runtime('fennel', 'stdin', { dependencies: ['lua'] }),
+	runtime('teal', 'stdin', { dependencies: ['lua'] }),
 	runtime('zig', 'stdin'),
 	runtime('lisp', 'stdin'),
 	runtime('haskell', 'stdin'),
@@ -112,7 +114,8 @@ export const runtimeBrowserRegistry = [
 	].map((id) => runtime(id, 'specialized')),
 	runtime('ocaml', 'specialized', { sourceNames: ['ocaml', 'of-js-of-ocaml'] }),
 	runtime('erlang', 'specialized', { dependencies: ['elixir'] }),
-	runtime('hy', 'specialized', { dependencies: ['python'] })
+	runtime('hy', 'specialized', { dependencies: ['python'] }),
+	runtime('coconut', 'specialized', { dependencies: ['python'] })
 ];
 
 export const ALL_BROWSER_FAMILIES = /** @type {BrowserFamily[]} */ ([
@@ -183,7 +186,7 @@ export function runtimeBrowserFamiliesForSource(file) {
 			.filter(({ sourceNames }) => sourceNames.some((name) => ownsSource(file, name)))
 			.map(({ id }) => id)
 	);
-	// Expand transitive consumers, e.g. Python -> Aheui/APECode/Hy and Ruby -> GolfScript.
+	// Expand transitive consumers, e.g. Python -> Aheui/APECode/Hy/Coconut and Ruby -> GolfScript.
 	for (let previousSize = -1; affected.size !== previousSize;) {
 		previousSize = affected.size;
 		for (const { id, dependencies } of runtimeBrowserRegistry) {
