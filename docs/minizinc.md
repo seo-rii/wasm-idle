@@ -69,14 +69,20 @@ downloaded. Timeouts and Stop terminate the Worker, so a long solve can be cance
 
 ## Assets and provenance
 
-The bundle is not committed. Run `pnpm sync:wasm-minizinc` or
-`pnpm prepare:test-assets -- minizinc`. The sync downloads the npm tarball, checks its npm
+The [standalone adapter](standalone-sandbox.md) and the compiler payload ship in
+`static/wasm-minizinc/`. Regenerate the payload with `pnpm sync:wasm-minizinc`
+or `pnpm prepare:test-assets -- minizinc`. The sync downloads the npm tarball, checks its npm
 integrity and SHA-256 from `scripts/wasm-minizinc-assets.lock.json`, verifies
 `minizinc.wasm`, `minizinc.data` and `minizinc-worker.js`, and writes deterministic gzip
 `.gz.bin` deliveries to `static/wasm-minizinc/`. The Wasm program and data package are unchanged.
 The loader is `minizinc-worker.js` with only the package's `postMessage` bridge removed and an ES
-module export added. The adapter and the Worker verify every decoded asset again before use, and
-nothing is loaded from the package's CDN defaults.
+module export added. The loader also uses `.gz.bin` so a host that serves JavaScript
+as plain text can deliver the pinned bytes without executing them directly. Both the adapter
+and Worker verify every decoded asset again before use. The host supplies the complete runtime
+from its own asset root.
+
+After a successful sync, the old `minizinc.mjs` is removed only when it is a regular file
+that matches the verified loader byte for byte. Local edits and symlinks are preserved.
 
 The npm release carries a registry provenance attestation. Its workflow packages the
 `minizinc-compiler-only-wasm32-emscripten` asset of the matching
