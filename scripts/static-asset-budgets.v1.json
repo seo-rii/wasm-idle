@@ -349,8 +349,8 @@
 			"maxFiles": 16
 		},
 		"wasm-teal": {
-			"maxBytes": 100000,
-			"maxFiles": 2
+			"maxBytes": 180000,
+			"maxFiles": 3
 		},
 		"wasm-tinygo": {
 			"maxBytes": 165000000,

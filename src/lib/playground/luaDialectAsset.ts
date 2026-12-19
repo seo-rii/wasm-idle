@@ -100,3 +100,7 @@ export async function loadLuaDialectSource(
 	}
 	return await verifyLuaDialectSourceBytes(bytes, asset.receipt, label);
 }
+
+export function loadLuaModule(url: string) {
+	return import(/* @vite-ignore */ url);
+}
