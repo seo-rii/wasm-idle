@@ -237,9 +237,8 @@
 			"maxFiles": 3
 		},
 		"wasm-minizinc": {
-			"maxBytes": 7000000,
-			"maxFiles": 11,
-			"optional": true
+			"maxBytes": 6400000,
+			"maxFiles": 11
 		},
 		"wasm-moonbit": {
 			"maxBytes": 14000000,
