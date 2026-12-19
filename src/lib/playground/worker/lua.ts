@@ -1,3 +1,4 @@
+import { loadLuaModule } from '$lib/playground/luaDialectAsset';
 import { WorkerProgramInput } from './programInput';
 import { readLuaDebugCommand } from '$lib/playground/luaDebug';
 import type { LuaDebugEvent } from '../../../../runtimes/wasm-lua/src/mobdebug';
@@ -111,7 +112,7 @@ async function loadRuntime(url: string) {
 	compiledArtifact = null;
 	compiledCacheKey = '';
 	runtimePromise = (async () => {
-		const module = await import(/* @vite-ignore */ url);
+		const module = await loadLuaModule(url);
 		const factory =
 			typeof module.createLuaCompiler === 'function'
 				? module.createLuaCompiler

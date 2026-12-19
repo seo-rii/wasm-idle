@@ -99,6 +99,13 @@ const sandboxRoutes = [
 		}
 	},
 	{
+		languageId: 'RATTLE',
+		load: async () => {
+			const { default: Rattle } = await import('$lib/playground/rattle');
+			return new Rattle();
+		}
+	},
+	{
 		languageId: 'MINIZINC',
 		load: async () => {
 			const { default: MiniZinc } = await import('$lib/playground/minizinc');

@@ -251,6 +251,8 @@
 		"sync:wasm-picat": "node scripts/sync-wasm-picat.mjs",
 		"test:browser:picat": "WASM_IDLE_RUN_REAL_BROWSER_PICAT=1 pnpm exec vitest run src/lib/playground/picat.playwright.test.ts",
 		"test:node:picat": "WASM_IDLE_RUN_REAL_NODE_PICAT=1 pnpm exec vitest run src/lib/playground/picat.runtime.test.ts",
+		"sync:wasm-rattle": "node scripts/sync-wasm-rattle.mjs",
+		"test:browser:rattle": "WASM_IDLE_RUN_REAL_BROWSER_RATTLE=1 pnpm exec vitest run src/lib/playground/rattle.playwright.test.ts",
 		"sync:wasm-minizinc": "node scripts/sync-wasm-minizinc.mjs",
 		"test:browser:minizinc": "WASM_IDLE_RUN_REAL_BROWSER_MINIZINC=1 pnpm exec vitest run src/lib/playground/minizinc.playwright.test.ts",
 		"test:node:minizinc": "WASM_IDLE_RUN_REAL_NODE_MINIZINC=1 pnpm exec vitest run src/lib/playground/minizinc.runtime.test.ts",

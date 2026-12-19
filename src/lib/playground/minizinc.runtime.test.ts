@@ -25,12 +25,13 @@ const base = new URL('../../../static/wasm-minizinc/', import.meta.url);
  * evaluated with Node's CommonJS helpers it expects in that environment.
  */
 async function createRunner() {
-	const [workerSource, loaderSource, wasm, data] = await Promise.all([
+	const [workerSource, loader, wasm, data] = await Promise.all([
 		readFile(new URL('runner-worker.js', base), 'utf8'),
-		readFile(new URL('minizinc.mjs', base), 'utf8'),
+		readFile(new URL('minizinc.mjs.gz.bin', base)),
 		readFile(new URL('minizinc.wasm.gz.bin', base)),
 		readFile(new URL('minizinc.data.gz.bin', base))
 	]);
+	const loaderSource = gunzipSync(loader).toString('utf8');
 	const factory = new Function(
 		'require',
 		'__filename',

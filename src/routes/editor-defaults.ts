@@ -5,6 +5,7 @@ export type EditorDefaultLanguage =
 	| 'coq'
 	| 'smalltalk'
 	| 'picat'
+	| 'rattle'
 	| 'minizinc'
 	| 'wren'
 	| 'squirrel'
@@ -102,6 +103,7 @@ export const editorDefaults: Record<
 	| 'coq'
 	| 'smalltalk'
 	| 'picat'
+	| 'rattle'
 	| 'minizinc'
 	| 'wren'
 	| 'squirrel'
@@ -200,6 +202,18 @@ export const editorDefaults: Record<
 	smalltalk: '| line |\nline := Stdin nextLine.\nline ifNotNil: [Stdout nextPutAll: line; cr]!\n',
 	picat: 'main =>\n    print("Name? "),\n    flush(),\n    Name = read_line(),\n    println("Hello, " ++ Name).\n',
 	parigp: 'n = input();\nprint(sum(i = 1, n, i));\n',
+	rattle: `use std::io::{self, Read};
+
+#[unconfined]
+fn main() {
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input).unwrap();
+    let mut words = input.split_whitespace();
+    let a = words.next().unwrap().parse::<i64>().unwrap();
+    let b = words.next().unwrap().parse::<i64>().unwrap();
+    println!("{}", a + b);
+}
+`,
 	minizinc: `% Instance data comes from Preloaded stdin, as dzn ("n = 8;") or JSON ({"n": 8}).
 include "globals.mzn";
 
@@ -1752,6 +1766,7 @@ export function isEditorDefaultSource(source: string) {
 		source === editorDefaults.coq ||
 		source === editorDefaults.smalltalk ||
 		source === editorDefaults.picat ||
+		source === editorDefaults.rattle ||
 		source === editorDefaults.minizinc ||
 		source === editorDefaults.parigp ||
 		source === editorDefaults.wren ||

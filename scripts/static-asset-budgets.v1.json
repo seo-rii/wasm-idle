@@ -191,8 +191,8 @@
 			"maxFiles": 2
 		},
 		"wasm-coconut": {
-			"maxBytes": 750000,
-			"maxFiles": 2
+			"maxBytes": 950000,
+			"maxFiles": 3
 		},
 		"wasm-j": {
 			"maxBytes": 3200000,
@@ -204,7 +204,7 @@
 		},
 		"wasm-jq": {
 			"maxBytes": 1150000,
-			"maxFiles": 4
+			"maxFiles": 5
 		},
 		"wasm-julia": {
 			"maxBytes": 32000000,
@@ -237,9 +237,8 @@
 			"maxFiles": 3
 		},
 		"wasm-minizinc": {
-			"maxBytes": 7000000,
-			"maxFiles": 11,
-			"optional": true
+			"maxBytes": 6400000,
+			"maxFiles": 11
 		},
 		"wasm-moonbit": {
 			"maxBytes": 14000000,
@@ -311,6 +310,10 @@
 			"maxBytes": 3950000,
 			"maxFiles": 6
 		},
+		"wasm-rattle": {
+			"maxBytes": 61600000,
+			"maxFiles": 9
+		},
 		"wasm-rescript": {
 			"maxBytes": 1400000,
 			"maxFiles": 6
@@ -353,8 +356,8 @@
 			"maxFiles": 16
 		},
 		"wasm-teal": {
-			"maxBytes": 100000,
-			"maxFiles": 2
+			"maxBytes": 180000,
+			"maxFiles": 3
 		},
 		"wasm-tinygo": {
 			"maxBytes": 165000000,
@@ -408,7 +411,7 @@
 	},
 	"schemaVersion": 1,
 	"total": {
-		"maxBytes": 1230200000,
-		"maxFiles": 2089
+		"maxBytes": 1291800000,
+		"maxFiles": 2098
 	}
 }

@@ -188,6 +188,7 @@ describe('application runtime asset root', () => {
 			'prolog',
 			'purescript',
 			'r',
+			'rattle',
 			'rescript',
 			'rootUrl',
 			'ruby',
@@ -1269,6 +1270,12 @@ it('pins the independent CoffeeScript entry and includes it in runtime cache ide
 			}
 		})
 	);
+});
+
+describe('Rattle application assets', () => {
+	it('keeps the Rattle runtime under the configured application root', () => {
+		expect(createApplicationRuntimeAssets('/demo').rattle?.baseUrl).toBe('/demo/wasm-rattle/');
+	});
 });
 
 describe('MiniZinc application assets', () => {
