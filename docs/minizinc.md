@@ -81,6 +81,9 @@ as plain text can deliver the pinned bytes without executing them directly. Both
 and Worker verify every decoded asset again before use. The host supplies the complete runtime
 from its own asset root.
 
+After a successful sync, the old `minizinc.mjs` is removed only when it is a regular file
+that matches the verified loader byte for byte. Local edits and symlinks are preserved.
+
 The npm release carries a registry provenance attestation. Its workflow packages the
 `minizinc-compiler-only-wasm32-emscripten` asset of the matching
 [libminizinc](https://github.com/MiniZinc/libminizinc) release; the package does not record the

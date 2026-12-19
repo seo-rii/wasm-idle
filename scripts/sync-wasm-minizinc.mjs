@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
@@ -36,6 +36,20 @@ export function deriveMiniZincLoader(bytes) {
 			text.slice(1, bridge) +
 			'return i}();\nexport default createMiniZincModule;\n'
 	);
+}
+
+/**
+ * Older syncs wrote the verified loader verbatim. Never follow a link or discard local edits.
+ * @param {string} targetDir
+ * @param {Uint8Array} verifiedLoader
+ */
+export async function removeLegacyMiniZincLoader(targetDir, verifiedLoader) {
+	const file = path.join(targetDir, 'minizinc.mjs');
+	const stat = await lstat(file).catch((error) => {
+		if (error.code !== 'ENOENT') throw error;
+	});
+	if (!stat?.isFile() || stat.size !== verifiedLoader.byteLength) return;
+	if ((await readFile(file)).equals(verifiedLoader)) await unlink(file);
 }
 
 /** @param {{sourceTarball?:string,targetDir?:string,versionModulePath?:string,fetchImpl?:typeof fetch}} [options] */
@@ -133,6 +147,7 @@ export async function syncWasmMiniZincAssets({
 			}
 		)
 	);
+	await removeLegacyMiniZincLoader(targetDir, assets['minizinc.mjs']);
 	return { targetDir, workerReceipt };
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) console.log(await syncWasmMiniZincAssets());
