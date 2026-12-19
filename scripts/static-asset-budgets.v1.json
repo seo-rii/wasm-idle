@@ -307,6 +307,10 @@
 			"maxBytes": 5000000,
 			"maxFiles": 10
 		},
+		"wasm-rattle": {
+			"maxBytes": 61600000,
+			"maxFiles": 9
+		},
 		"wasm-rescript": {
 			"maxBytes": 1400000,
 			"maxFiles": 6
@@ -404,7 +408,7 @@
 	},
 	"schemaVersion": 1,
 	"total": {
-		"maxBytes": 1226250000,
-		"maxFiles": 2083
+		"maxBytes": 1287850000,
+		"maxFiles": 2092
 	}
 }

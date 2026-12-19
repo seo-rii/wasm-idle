@@ -316,6 +316,19 @@ export const supportMatrixRows = [
 		}
 	},
 	{
+		language: 'Rattle',
+		ids: ['RATTLE'],
+		runtime: 'Rattle 3237c14 preview on Roomette Linux/Wasm',
+		stdin: 'Yes (JSPI)',
+		editorSupport: 'Rust syntax highlighting',
+		debug: '-',
+		browserTest: {
+			file: 'src/lib/playground/rattle.playwright.test.ts',
+			env: 'WASM_IDLE_RUN_REAL_BROWSER_RATTLE',
+			marker: 'real RATTLE browser compiler'
+		}
+	},
+	{
 		language: 'MiniZinc',
 		ids: ['MINIZINC'],
 		runtime: 'Official MiniZinc 2.11.0 / minizinc-js Wasm',
@@ -1484,6 +1497,17 @@ const runtimeDetailsByLanguage = new Map([
 				'Real Picat VM, CP and SAT in a fresh Worker; unchanged source, line/byte stdin and EOF; entry module must be absent or named user_code',
 			customization:
 				'runtimeAssets.picat.baseUrl, rootUrl, stdin, activePath and workspace data files; cancellation and bounded Wasm memory; no MIP/SMT, timers, program arguments or ASP pre-transpilation'
+		}
+	],
+	[
+		'Rattle',
+		{
+			packageBase:
+				'Unofficial Rattle 3237c14 x86-64 build (Apache-2.0) with Roomette f827406 (MIT). SHA-256 pinned, including the Linux kernel from raw.githubusercontent.com.',
+			execution:
+				'Experimental local compilation with --unproved and one thread, then native ELF execution inside the same WebAssembly guest. Requires JSPI, up to 836 MiB of Wasm memory and about 68 MiB of downloads. Initial compilation can take several minutes.',
+			customization:
+				'Use runtimeAssets.rattle.baseUrl, rootUrl, streaming stdin, programArgs and workspaceFiles. See [setup and limitations](docs/language-ports/rattle.md).'
 		}
 	],
 	[
