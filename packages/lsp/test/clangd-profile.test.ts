@@ -19,8 +19,10 @@ describe('clangd compile profiles', () => {
 	it.each([
 		['C', 'main.c', 'c'],
 		['CPP', 'main.cpp', 'c++'],
-		['OBJC', 'main.m', 'objective-c']
-	] as const)('uses the execution profile for %s', (language, path, mode) => {
+		['CPP', 'main.C', 'c++'],
+		['OBJC', 'main.m', 'objective-c'],
+		['OBJCXX', 'main.mm', 'objective-c++']
+	] as const)('uses the %s execution profile for %s', (language, path, mode) => {
 		const configurations = createClangdConfiguration()
 			.split('\n---\n')
 			.map((entry) => JSON.parse(entry));
@@ -28,13 +30,13 @@ describe('clangd compile profiles', () => {
 			new RegExp(`^(?:${entry.If.PathMatch})$`).test(path)
 		);
 		expect(matching).toHaveLength(1);
-		expect(matching[0].CompileFlags.Add).toContain(
-			resolveClangLanguageArgs(language, {}).standardArg
-		);
-		expect(matching[0].CompileFlags.Add).toContain(mode);
-		expect(matching[0].CompileFlags.Add).toContain('--target=wasm32-wasip1');
-		if (language !== 'CPP')
-			expect(matching[0].CompileFlags.Add.join(' ')).not.toContain('c++/v1');
+		const flags: string[] = matching[0].CompileFlags.Add;
+		expect(flags).toContain(resolveClangLanguageArgs(language, {}).standardArg);
+		expect(flags).toContain(mode);
+		expect(flags).toContain('--target=wasm32-wasip1');
+		expect(flags.includes('-D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES')).toBe(language === 'CPP');
+		if (language === 'C' || language === 'OBJC')
+			expect(flags.join(' ')).not.toContain('c++/v1');
 	});
 	it('preserves chosen standards and Objective-C runtime flags', () => {
 		expect(createClangdCompileFlags('CPP', { cppVersion: 'CPP17' })).toContain('-std=gnu++17');

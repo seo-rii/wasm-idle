@@ -199,6 +199,11 @@ export function resolveClangLanguageArgs(
 	};
 }
 
+/** Skip libc++'s compatibility includes so missing headers surface even in older C++ modes. */
+export function clangCppHeaderArgs(language: ClangSourceLanguage | 'OBJCXX') {
+	return language === 'CPP' ? ['-D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES'] : [];
+}
+
 /** Logical sysroot paths are shared; each host mounts its sysroot at a different root. */
 export function clangSystemIncludePaths(
 	language: ClangSourceLanguage | 'OBJCXX',

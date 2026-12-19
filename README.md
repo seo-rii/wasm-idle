@@ -141,6 +141,12 @@ diagnostics, and GNU extensions. C supports C89 through C23 and the C2y draft; C
 through the C++26 draft. The selected C-family flags also configure clangd, so definitions,
 include paths, warnings, and explicit standard overrides agree with execution.
 
+The C++ playground, SDK and clangd define `_LIBCPP_REMOVE_TRANSITIVE_INCLUDES` by default.
+Include the header for each library feature you use. For example, `std::sort` needs
+`#include <algorithm>` even if the program already includes `<iostream>`. To restore libc++'s
+compatibility includes for the selected standard, add `-U_LIBCPP_REMOVE_TRANSITIVE_INCLUDES`
+to the compiler arguments.
+
 | Language                              | Additional compiler arguments                                                         |
 | ------------------------------------- | ------------------------------------------------------------------------------------- |
 | C / C++ / Objective-C / Objective-C++ | Clang flags such as `-DVALUE=42 -Iinclude -Wno-unused-variable`                       |

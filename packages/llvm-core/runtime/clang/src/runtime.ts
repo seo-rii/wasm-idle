@@ -25,6 +25,7 @@ import App from './app.js';
 import {
 	CLANG_WASI_TARGET,
 	OBJECTIVE_C_RUNTIME_FLAGS,
+	clangCppHeaderArgs,
 	clangSystemIncludePaths,
 	clangWorkspaceBuildSources,
 	resolveClangLanguageArgs,
@@ -1585,6 +1586,7 @@ class Clang {
 			// WAMR's qualified LLDB profile excludes SIMD. Normal and trace runs
 			// execute through the browser's native WebAssembly SIMD implementation.
 			...(this.simdCompatibility && !lldbDebug ? clangSimdFrontendArgs() : []),
+			...clangCppHeaderArgs(language),
 			...includeArgs,
 			...(objectiveC ? ['-I.'] : []),
 			'-ferror-limit',

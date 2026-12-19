@@ -17,6 +17,7 @@ import {
 } from '@wasm-idle/core';
 import {
 	CLANG_WASI_DRIVER_TARGET,
+	clangCppHeaderArgs,
 	clangInputModeLanguage,
 	clangOptionTakesValue,
 	clangWorkspaceUnitLanguage,
@@ -562,6 +563,7 @@ export class ContainerClangRuntime {
 				...(finalLanguage !== 'C' ? ['--driver-mode=g++'] : []),
 				...(!mixed && language === 'C' && override && !filenameCpp ? ['-x', 'c'] : []),
 				...(standard ? [`-std=${standard}`] : []),
+				...clangCppHeaderArgs(finalLanguage ?? filenameLanguage),
 				'-fcolor-diagnostics',
 				'-fno-exceptions',
 				...userArgs
