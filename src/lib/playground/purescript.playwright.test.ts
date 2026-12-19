@@ -1,7 +1,10 @@
 // @vitest-environment node
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser } from 'playwright-core';
-import { startBrowserPreviewServer } from '../../../scripts/browser-preview-server.mjs';
+import {
+	shouldReuseProvidedBrowserUrl,
+	startBrowserPreviewServer
+} from '../../../scripts/browser-preview-server.mjs';
 import { addBrowserTestCookies } from '../../../scripts/browser-test-cookies.mjs';
 import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-lib.mjs';
 import { prepareContainerRuntimePage } from '../../../scripts/container-runtime-browser-observer.mjs';
@@ -51,10 +54,14 @@ readInt = pure 21
 describe.skipIf(!enabled)('real PURESCRIPT browser compiler', () => {
 	let server: Awaited<ReturnType<typeof startBrowserPreviewServer>>, browser: Browser;
 	beforeAll(async () => {
-		server = await startBrowserPreviewServer({
-			origin: 'http://127.0.0.1:4988',
-			serverMode: 'dev'
-		});
+		const browserUrl = process.env.WASM_IDLE_BROWSER_URL || '';
+		server = shouldReuseProvidedBrowserUrl(browserUrl)
+			? { browserUrl, origin: new URL(browserUrl).origin, close: async () => {} }
+			: await startBrowserPreviewServer({
+					origin: 'http://127.0.0.1:4988',
+					serverMode:
+						process.env.WASM_IDLE_BROWSER_SERVER_MODE === 'preview' ? 'preview' : 'dev'
+				});
 		browser = await chromium.launch({
 			headless: true,
 			executablePath: await resolveChromiumExecutable(
