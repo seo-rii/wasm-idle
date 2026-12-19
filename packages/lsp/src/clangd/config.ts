@@ -105,7 +105,7 @@ export const createClangdConfiguration = (
 ) => {
 	const extensions: Record<ClangdSourceLanguage, string[]> = {
 		C: ['c'],
-		CPP: ['cc', 'cpp', 'cxx', 'hh', 'hpp', 'hxx'],
+		CPP: ['C', 'cc', 'cpp', 'cxx', 'hh', 'hpp', 'hxx'],
 		OBJC: ['m'],
 		OBJCXX: ['mm']
 	};
