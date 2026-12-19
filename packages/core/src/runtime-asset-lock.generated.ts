@@ -1194,6 +1194,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-jq/THIRD_PARTY_NOTICES.txt": {"sha256":"cd8d0f2c7b92f8bf291f1a7cce1397f1f6d117a5ae6338fafe2cd2e1cb845a37","bytes":32563,"mediaType":"application/octet-stream"},
 		"wasm-jq/jq.wasm": {"sha256":"7becc7ca2c9de55ec7cfeef07af78f5e1075e7ddcac24a08573d7fbd97d5633c","bytes":993030,"mediaType":"application/wasm"},
 		"wasm-jq/runtime-build.json": {"sha256":"da08c076ecb5d11c6c777fc31d8fbd14615c9d021b391b8527c9d17c0b5e8a93","bytes":3859,"mediaType":"application/json"},
+		"wasm-jq/sandbox.mjs": {"sha256":"f6e613193d42588dcc76918d057ba26d01c58be0fd81480420c61f1e96557eb4","bytes":96942,"mediaType":"text/javascript"},
 		"wasm-julia/julia.data": {"sha256":"8e9347b29cb8b4301cf40fdc4e1f4bdc51a7f06f3f12958fbd2730fba2ba38b1","bytes":42960896,"mediaType":"application/octet-stream","deliveryPath":"wasm-julia/julia.data.gz"},
 		"wasm-julia/julia.data.gz": {"sha256":"6c35eea7607974239cb3350273311c9458b890aa7d5c57c879388395b042e6f8","bytes":14260930,"encoding":"gzip","mediaType":"application/octet-stream","uncompressedSha256":"8e9347b29cb8b4301cf40fdc4e1f4bdc51a7f06f3f12958fbd2730fba2ba38b1","uncompressedBytes":42960896},
 		"wasm-julia/julia.data.gz.bin": {"sha256":"6c35eea7607974239cb3350273311c9458b890aa7d5c57c879388395b042e6f8","bytes":14260930,"encoding":"gzip","mediaType":"application/octet-stream","uncompressedSha256":"8e9347b29cb8b4301cf40fdc4e1f4bdc51a7f06f3f12958fbd2730fba2ba38b1","uncompressedBytes":42960896},
