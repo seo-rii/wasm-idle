@@ -113,6 +113,8 @@ export interface StaticWorkerRuntimeConfig {
 	/** Opt in only when the worker enforces the resolved limits and reports execution-ready. */
 	includeExecutionLimits?: boolean;
 	enforcePhaseTimeouts?: boolean;
+	/** Ask the worker to compile during prepare instead of stopping at worker startup. */
+	prepareInWorker?: boolean;
 	onEvidence?: (evidence: unknown) => void;
 	stdin: StaticWorkerRuntimeStdin;
 	workerLifetime?: RuntimeWorkerLifetimePolicy;
@@ -2394,7 +2396,7 @@ self.postMessage = (message, transferOrOptions) => {
 		}
 		const progress = lifecycle.progress;
 
-		if (prepare) {
+		if (prepare && !this.config.prepareInWorker) {
 			let startup: Promise<Worker>;
 			try {
 				startup = this.ensureWorkerStarted(progress, controls);
@@ -2660,6 +2662,7 @@ self.postMessage = (message, transferOrOptions) => {
 							);
 							const message = {
 								run: true,
+								...(this.config.prepareInWorker ? { prepare } : {}),
 								runId: id,
 								baseUrl: this.baseUrl,
 								manifestUrl: this.manifestUrl,

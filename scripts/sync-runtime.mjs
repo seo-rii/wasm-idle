@@ -412,6 +412,14 @@ export const RUNTIMES = [
 		targetArg: 'targetDir'
 	},
 	{
+		name: 'wasm-purescript',
+		module: './sync-wasm-purescript.mjs',
+		exportName: 'syncWasmPureScriptAssets',
+		sourceArg: 'sourceDir',
+		targetArg: 'targetDir',
+		manual: true
+	},
+	{
 		name: 'wasm-rescript',
 		module: './sync-wasm-rescript.mjs',
 		exportName: 'syncWasmReScriptAssets',

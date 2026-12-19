@@ -403,6 +403,13 @@ const sandboxRoutes = [
 		}
 	},
 	{
+		languageId: 'PURESCRIPT',
+		load: async () => {
+			const { default: PureScript } = await import('$lib/playground/purescript');
+			return new PureScript();
+		}
+	},
+	{
 		languageId: 'RESCRIPT',
 		load: async () => {
 			const { default: ReScript } = await import('$lib/playground/rescript');

@@ -921,6 +921,19 @@ export const supportMatrixRows = [
 		}
 	},
 	{
+		language: 'PureScript',
+		ids: ['PURESCRIPT'],
+		runtime: 'PureScript 0.15.16 (WASI) + QuickJS',
+		stdin: 'Yes (Judge)',
+		editorSupport: 'Haskell syntax highlighting',
+		debug: '-',
+		browserTest: {
+			file: 'src/lib/playground/purescript.playwright.test.ts',
+			env: 'WASM_IDLE_RUN_REAL_BROWSER_PURESCRIPT',
+			marker: 'real PURESCRIPT browser compiler'
+		}
+	},
+	{
 		language: 'ReScript',
 		ids: ['RESCRIPT'],
 		runtime: 'ReScript 12.3.1 compiler (js_of_ocaml)',
@@ -2059,6 +2072,17 @@ const runtimeDetailsByLanguage = new Map([
 				`static worker compiles and evaluates with the official ${code('cljs.js')} self-hosted compiler; ` +
 				`supports ${code('stdin')}, ${code('programArgs')}, ${code('activePath')}, and ${code('workspaceFiles')}`,
 			customization: staticWorkerCustomizationFor('clojurescript', 'CLOJURESCRIPT')
+		}
+	],
+	[
+		'PureScript',
+		{
+			packageBase:
+				'PureScript 0.15.16 built from source for WASI with prelude 6.0.2, effect 4.0.0 and console 6.1.0 from registry package set 77.4.1.',
+			execution:
+				'Compiles Main.purs and workspace sources locally. QuickJS runs the emitted ES modules and their FFI in an isolated WebAssembly context. Streaming Judge.readLine, readInt and readAll work without shared memory or JSPI.',
+			customization:
+				'Use runtimeAssets.purescript.baseUrl, rootUrl, stdin, activePath and workspaceFiles. See [usage and rebuild instructions](docs/language-ports/purescript.md).'
 		}
 	],
 	[

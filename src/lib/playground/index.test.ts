@@ -315,6 +315,11 @@ vi.mock('$lib/playground/clojurescript', () => {
 	};
 });
 
+vi.mock('$lib/playground/purescript', () => {
+	moduleLoads.add('PURESCRIPT');
+	return { default: createMockSandboxClass('PURESCRIPT') };
+});
+
 vi.mock('$lib/playground/rescript', () => {
 	moduleLoads.add('RESCRIPT');
 	return {
@@ -557,6 +562,7 @@ describe('playground runtime binding', () => {
 				'NIM',
 				'BASH',
 				'CLOJURESCRIPT',
+				'PURESCRIPT',
 				'RESCRIPT',
 				'LFORTRAN',
 				'COMMONLISP',
