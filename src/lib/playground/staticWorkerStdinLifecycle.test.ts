@@ -37,12 +37,16 @@ class FakeWorker {
 	}
 }
 
-function createSandbox(mode: 'prebuffered' | 'streaming') {
+function createSandbox(mode: 'prebuffered' | 'streaming' | 'message', prepareInWorker = false) {
 	return new StaticWorkerRuntimeSandbox({
 		languageId: 'STDIN_LIFECYCLE_TEST',
 		displayName: 'Stdin lifecycle test',
 		defaultActivePath: 'main.txt',
-		stdin: { mode, sourceHintPattern: /read/ },
+		prepareInWorker,
+		stdin:
+			mode === 'message'
+				? { mode: 'streaming', useMessageStdin: () => true, sourceHintPattern: /read/ }
+				: { mode, sourceHintPattern: /read/ },
 		resolveRuntimeAssets: () => ({
 			baseUrl: '/stdin-lifecycle-test/',
 			workerUrl: '/stdin-lifecycle-test/worker.js'
@@ -52,7 +56,9 @@ function createSandbox(mode: 'prebuffered' | 'streaming') {
 
 async function waitForDispatchedRun() {
 	return vi.waitFor(() => {
-		const worker = workers.find((candidate) => candidate.runs.length > 0);
+		const worker = workers.find(
+			(candidate) => candidate.runs.length > 0 && !candidate.terminate.mock.calls.length
+		);
 		expect(worker).toBeDefined();
 		return worker!;
 	});
@@ -89,6 +95,61 @@ describe('static worker stdin lifecycle', () => {
 		} else {
 			Reflect.deleteProperty(globalThis, 'crossOriginIsolated');
 		}
+	});
+
+	it('keeps queued input and EOF for execution when a worker only prepares the program', async () => {
+		const sandbox = createSandbox('message', true);
+		await sandbox.load();
+		for (const timing of ['before', 'during']) {
+			const write = () => {
+				sandbox.write(timing + '\n');
+				sandbox.eof();
+			};
+			if (timing === 'before') write();
+			const preparing = sandbox.run('read()', true);
+			if (timing === 'during') write();
+			sandbox.write('ignored after EOF');
+			const compiler = await waitForDispatchedRun();
+			expect(compiler.runs[0]).toMatchObject({ prepare: true, stdinEof: false });
+			expect(compiler.runs[0].stdinChannel).toBeUndefined();
+			expect(compiler.runs[0].stdin).toBeUndefined();
+			compiler.finishRun();
+			await expect(preparing).resolves.toBe(true);
+
+			const running = sandbox.run('read()', false);
+			const worker = await waitForDispatchedRun();
+			const { runId } = worker.runs[0];
+			for (const chunk of [timing + '\n', null]) {
+				worker.onmessage?.({ data: { runId, type: 'stdin-request' } } as MessageEvent);
+				expect(worker.postMessage).toHaveBeenLastCalledWith({
+					runId,
+					type: 'stdin-response',
+					chunk
+				});
+			}
+			worker.finishRun();
+			await expect(running).resolves.toBe(true);
+		}
+		await sandbox.dispose();
+	});
+
+	it('does not wait for or consume buffered input during worker preparation', async () => {
+		const sandbox = createSandbox('prebuffered', true);
+		await sandbox.load();
+		const preparing = sandbox.run('read()', true);
+		const compiler = await waitForDispatchedRun();
+		expect(compiler.runs[0]).toMatchObject({ prepare: true, stdinEof: false });
+		sandbox.write('saved\n');
+		sandbox.eof();
+		compiler.finishRun();
+		await expect(preparing).resolves.toBe(true);
+
+		const running = sandbox.run('read()', false);
+		const worker = await waitForDispatchedRun();
+		expect(worker.runs[0]).toMatchObject({ prepare: false, stdin: 'saved\n', stdinEof: true });
+		worker.finishRun();
+		await expect(running).resolves.toBe(true);
+		await sandbox.dispose();
 	});
 
 	it('recreates a prewarmed worker after the service worker claims the page', async () => {

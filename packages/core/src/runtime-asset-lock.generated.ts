@@ -2536,7 +2536,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-rattle/rattle.erofs.3.gz.bin": {"sha256":"77907533f85f516e38fc7460fe1605825dfa1a3de2f239d5cf6e55547e4a9453","bytes":8491972,"encoding":"gzip","mediaType":"application/octet-stream","uncompressedSha256":"abad6fa51ca910dc1220f19695786fd4da88e60d9a8014072389f593be96eb22","uncompressedBytes":33554432},
 		"wasm-rattle/rattle.erofs.4.gz.bin": {"sha256":"c5419decebf8e90bbd35359df7bc6fd685d2b4f640faa2e5333b56471e4456d5","bytes":3991753,"encoding":"gzip","mediaType":"application/octet-stream","uncompressedSha256":"22c07b33b76124ed40cb2343a527478289b56b038570174751ee4af596599929","uncompressedBytes":12591104},
 		"wasm-rattle/runner-worker.js": {"sha256":"bcac3c8a141b2b1c067cd1f24f33100723e581f451b342fd3bbee243ad42153c","bytes":52554,"mediaType":"text/javascript"},
-		"wasm-rattle/sandbox.mjs": {"sha256":"aa2ec50aa8aee4ac3cdc7d9ed2d4670112b9e4b69d39c445e094646bc2fa07c7","bytes":124741,"mediaType":"text/javascript"},
+		"wasm-rattle/sandbox.mjs": {"sha256":"52157242660953c2bbd4d4a2ffa40c91f9122c30fdd32abca2c645d27a7a8e67","bytes":124824,"mediaType":"text/javascript"},
 		"wasm-rescript-lsp/SOURCE.txt": {"sha256":"e87d6d49711365a5fab57ede8c04728d799c6b15c01d3fffacb398b86eebf034","bytes":521,"mediaType":"application/octet-stream"},
 		"wasm-rescript-lsp/THIRD_PARTY_NOTICES.txt": {"sha256":"1f4d128bbed7a6ddd2d99a1cd133c83277440b85c2e9170889b22d8abf16be80","bytes":149000,"mediaType":"application/octet-stream"},
 		"wasm-rescript-lsp/runtime-manifest.json": {"sha256":"18a50e71703a8bb683b173565c710a4203cf9dd5faf76592920d529ea309ba81","bytes":1891,"mediaType":"application/json"},

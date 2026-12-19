@@ -106,10 +106,14 @@ describe.skipIf(!enabled)('real RATTLE browser compiler', () => {
 							if (!compiled) throw new Error(output);
 							await sandbox.clear();
 							await sandbox.load(assets, code, true, [], workspace);
-							const cached = await sandbox.run(code, true, false, undefined, [], {
+							sandbox.write('4');
+							const preparing = sandbox.run(code, true, false, undefined, [], {
 								...workspace,
 								limits: { compileTimeoutMs: 1500 }
 							});
+							sandbox.write('1\n');
+							sandbox.eof();
+							const cached = await preparing;
 							const events: string[] = [];
 							const running = sandbox.run(
 								code,
@@ -123,16 +127,13 @@ describe.skipIf(!enabled)('real RATTLE browser compiler', () => {
 								["it's data", '-a'],
 								workspace
 							);
-							sandbox.write('4');
-							sandbox.write('1\n');
-							sandbox.eof();
 							const first = { ok: await running, output };
 							output = '';
+							sandbox.write('19\n');
+							sandbox.eof();
+							await sandbox.run(code, true, false, undefined, [], workspace);
 							const second = {
-								ok: await sandbox.run(code, false, false, undefined, [], {
-									...workspace,
-									stdin: '19\n'
-								}),
+								ok: await sandbox.run(code, false, false, undefined, [], workspace),
 								output
 							};
 							const outputLimit = await attempt(
