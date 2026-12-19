@@ -72,9 +72,9 @@
 		}
 	},
 	"storage": {
-		"minizinc.mjs": {
-			"bytes": 162727,
-			"sha256": "d7ccf58fbc49e8158fccc1efdd9d1b769e6f9b33d05a469e59e15b5459e25326"
+		"minizinc.mjs.gz.bin": {
+			"bytes": 39670,
+			"sha256": "ba6c2c89268ad7ce320491a31de4afb187911ec7e45671872555ff704fe0635c"
 		},
 		"minizinc.wasm.gz.bin": {
 			"bytes": 5759705,

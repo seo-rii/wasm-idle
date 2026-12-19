@@ -106,8 +106,9 @@ export async function syncWasmMiniZincAssets({
 	const profile = { ...lock, workerReceipt };
 	await mkdir(targetDir, { recursive: true });
 	for (const [name, bytes] of Object.entries(assets)) {
-		const stored = name.endsWith('.mjs') ? bytes : gzipSync(bytes, { level: 9, mtime: 0 });
-		const file = name.endsWith('.mjs') ? name : name + '.gz.bin';
+		// All three payloads are verified before use, even on raw hosts serving .mjs as text.
+		const stored = gzipSync(bytes, { level: 9, mtime: 0 });
+		const file = name + '.gz.bin';
 		if (
 			stored.length !== lock.storage[file].bytes ||
 			digest(stored) !== lock.storage[file].sha256

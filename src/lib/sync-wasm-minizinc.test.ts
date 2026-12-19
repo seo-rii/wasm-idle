@@ -29,7 +29,7 @@ describe('MiniZinc pinned sync', () => {
 					versionModulePath: path.join(dir, 'version.ts')
 				})
 			).rejects.toThrow(/tarball receipt mismatch/);
-			await expect(readFile(path.join(dir, 'minizinc.mjs'))).rejects.toMatchObject({
+			await expect(readFile(path.join(dir, 'minizinc.mjs.gz.bin'))).rejects.toMatchObject({
 				code: 'ENOENT'
 			});
 		} finally {

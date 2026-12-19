@@ -15,7 +15,7 @@ import { WASM_MINIZINC_PROFILE as profile } from './wasmMiniZincVersion';
 export const MINIZINC_MINIMUM_MEMORY_BYTES = 32 * 1024 * 1024;
 
 const deliveryAssets = Object.entries(profile.assets).map(([key, receipt]) => {
-	const path = key.endsWith('.mjs') ? key : `${key}.gz.bin`;
+	const path = `${key}.gz.bin`;
 	const storage = profile.storage[path as keyof typeof profile.storage];
 	return {
 		key,
@@ -24,7 +24,7 @@ const deliveryAssets = Object.entries(profile.assets).map(([key, receipt]) => {
 		uncompressedSha256: receipt.sha256,
 		compressedBytes: storage.bytes,
 		uncompressedBytes: receipt.bytes,
-		encoding: key.endsWith('.mjs') ? ('identity' as const) : ('gzip' as const),
+		encoding: 'gzip' as const,
 		mediaType: key.endsWith('.mjs')
 			? 'text/javascript'
 			: key.endsWith('.wasm')
@@ -142,45 +142,39 @@ export async function preflightMiniZincRuntimeAssets(
 		fingerprint: profile.assets['minizinc.wasm'].sha256
 	};
 	for (const asset of deliveryAssets) {
-		let bytes = result.assets[asset.key].bytes;
-		if (asset.encoding === 'gzip') {
-			const reader = new Response(Uint8Array.from(bytes))
-				.body!.pipeThrough(new DecompressionStream('gzip'))
-				.getReader();
-			const output = new Uint8Array(asset.uncompressedBytes);
-			let offset = 0;
-			try {
-				for (;;) {
-					options.signal?.throwIfAborted();
-					const part = await reader.read();
-					if (part.done) break;
-					if (offset + part.value.length > output.length)
-						throw new AssetIntegrityError(
-							'MiniZinc decompression exceeded its receipt',
-							{
-								runtimeId: 'MINIZINC'
-							}
-						);
-					output.set(part.value, offset);
-					offset += part.value.length;
-				}
-			} catch (error) {
-				await reader.cancel().catch(() => {});
-				throw error;
+		const stored = result.assets[asset.key].bytes;
+		const reader = new Response(Uint8Array.from(stored))
+			.body!.pipeThrough(new DecompressionStream('gzip'))
+			.getReader();
+		const output = new Uint8Array(asset.uncompressedBytes);
+		let offset = 0;
+		try {
+			for (;;) {
+				options.signal?.throwIfAborted();
+				const part = await reader.read();
+				if (part.done) break;
+				if (offset + part.value.length > output.length)
+					throw new AssetIntegrityError('MiniZinc decompression exceeded its receipt', {
+						runtimeId: 'MINIZINC'
+					});
+				output.set(part.value, offset);
+				offset += part.value.length;
 			}
-			if (offset !== output.length)
-				throw new AssetIntegrityError('MiniZinc decompression size mismatch', {
-					runtimeId: 'MINIZINC'
-				});
-			bytes = output;
+		} catch (error) {
+			await reader.cancel().catch(() => {});
+			throw error;
 		}
+		if (offset !== output.length)
+			throw new AssetIntegrityError('MiniZinc decompression size mismatch', {
+				runtimeId: 'MINIZINC'
+			});
 		await verifyRuntimeAssetIntegrity({
 			asset: asset.key,
-			bytes,
+			bytes: output,
 			expected: profile.assets[asset.key as keyof typeof profile.assets],
 			runtimeId: 'MINIZINC'
 		});
-		payload[asset.key] = bytes;
+		payload[asset.key] = output;
 	}
 	return Object.freeze(payload);
 }

@@ -3,3 +3,6 @@ static/wasm-tcl/tcl/*.bin -text -whitespace
 scripts/duckdb-backport/apache-arrow-44715.patch -text -whitespace
 runtimes/wasm-elixir/scripts/atomvm-jspi.patch -whitespace
 static/wasm-elixir/AtomVM.mjs -whitespace
+
+# Preserve byte-for-byte copies of the upstream MiniZinc and solver license receipts.
+static/wasm-minizinc/LICENSE* -text -whitespace
