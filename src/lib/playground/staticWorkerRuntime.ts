@@ -113,6 +113,8 @@ export interface StaticWorkerRuntimeConfig {
 	/** Opt in only when the worker enforces the resolved limits and reports execution-ready. */
 	includeExecutionLimits?: boolean;
 	enforcePhaseTimeouts?: boolean;
+	/** Ask the worker to compile during prepare instead of stopping at worker startup. */
+	prepareInWorker?: boolean;
 	onEvidence?: (evidence: unknown) => void;
 	stdin: StaticWorkerRuntimeStdin;
 	workerLifetime?: RuntimeWorkerLifetimePolicy;
@@ -186,6 +188,7 @@ type ActiveRun = {
 	id: string;
 	limits: ExecutionLimits;
 	outputBytes: number;
+	prepare: boolean;
 	progress?: SandboxProgress;
 	readyReported: boolean;
 	resolve: (result: boolean | string) => void;
@@ -599,6 +602,7 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 	write(input: string) {
 		if (this.disposed) return;
 		const activeRun = this.activeRun;
+		if (activeRun?.prepare && this.pendingEof) return;
 		if (activeRun?.stdinRing) {
 			// The terminal keeps accepting input after EOF; late input must not fail the run.
 			if (activeRun.stdinRingClosed) return;
@@ -2147,7 +2151,7 @@ self.postMessage = (message, transferOrOptions) => {
 				runtimeId: this.config.languageId
 			})
 		);
-		this.clearPendingStdin();
+		if (!activeRun.prepare) this.clearPendingStdin();
 		this.releaseWorkerLease(true);
 		this.cleanupRun(activeRun);
 		activeRun.resolve(result);
@@ -2176,7 +2180,7 @@ self.postMessage = (message, transferOrOptions) => {
 		this.elapse = Date.now() - this.begin;
 		this.exit = true;
 		this.rejectStdinWaiters(reason);
-		this.clearPendingStdin();
+		if (!activeRun.prepare) this.clearPendingStdin();
 		this.startupReject?.(reason);
 		this.disposeWorker();
 		this.cleanupRun(activeRun);
@@ -2394,7 +2398,7 @@ self.postMessage = (message, transferOrOptions) => {
 		}
 		const progress = lifecycle.progress;
 
-		if (prepare) {
+		if (prepare && !this.config.prepareInWorker) {
 			let startup: Promise<Worker>;
 			try {
 				startup = this.ensureWorkerStarted(progress, controls);
@@ -2440,8 +2444,9 @@ self.postMessage = (message, transferOrOptions) => {
 		return new Promise<boolean | string>((resolve, reject) => {
 			let stdinRing: StaticStdinRingHost | StaticPullStdinHost | undefined;
 			let stdinRingClosed = false;
-			const channel = this.stdinChannel;
-			if (channel !== 'preload') {
+			// Preparing a program must leave queued and incoming stdin for its next execution.
+			const channel = prepare ? undefined : this.stdinChannel;
+			if (channel && channel !== 'preload') {
 				try {
 					const maxBufferedBytes = Math.min(
 						128 * 1024,
@@ -2512,6 +2517,7 @@ self.postMessage = (message, transferOrOptions) => {
 				id,
 				limits: controls.limits,
 				outputBytes: 0,
+				prepare,
 				progress,
 				readyReported: false,
 				resolve,
@@ -2549,9 +2555,10 @@ self.postMessage = (message, transferOrOptions) => {
 						worker = await this.ensureWorkerStarted(progress, controls);
 						if (this.activeRun !== activeRun) return;
 					}
-					const { stdin, stdinEof } = activeRun.stdinRing
-						? { stdin: undefined, stdinEof: false }
-						: await this.collectStdinForRun(code, options, activeRun);
+					const { stdin, stdinEof } =
+						prepare || activeRun.stdinRing
+							? { stdin: undefined, stdinEof: false }
+							: await this.collectStdinForRun(code, options, activeRun);
 					if (this.activeRun?.id !== id) return;
 					const setDeadline = (timeoutMs: number, phase: 'compile' | 'execute') => {
 						timeoutMs = Math.min(2_147_483_647, timeoutMs);
@@ -2660,6 +2667,7 @@ self.postMessage = (message, transferOrOptions) => {
 							);
 							const message = {
 								run: true,
+								...(this.config.prepareInWorker ? { prepare } : {}),
 								runId: id,
 								baseUrl: this.baseUrl,
 								manifestUrl: this.manifestUrl,

@@ -5,6 +5,7 @@ const canonicalLanguageIds = [
 	'SMALLTALK',
 	'PICAT',
 	'MINIZINC',
+	'RATTLE',
 	'WREN',
 	'SQUIRREL',
 	'C',

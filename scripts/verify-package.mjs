@@ -101,7 +101,8 @@ export const scenarios = [
 		// With nested LLVM calls, the pinned install measures 8,106,009 bytes in 952 files.
 		// Teal, Coconut, jq and MiniZinc root installs measure 18,717 + 14,755 + 4,062 + 23,459 bytes over main in CI
 		// (24 files); the three jq runtime lock entries add about 600 more. Round the 8,168,672-byte projection up with 2 KiB of headroom.
-		budget: { maxBytes: 8171520, maxFiles: 976, maxPackages: 6 },
+		// Rattle adds three JS/declaration pairs and asset receipts. This install measures 8,191,735 bytes in 982 files.
+		budget: { maxBytes: 8194048, maxFiles: 982, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',
 			'java-parser',
@@ -355,7 +356,8 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 		// Reporting interactive Bash stdin readiness adds 535 bytes to the pinned install.
 		// With live WASI and Clang, the pinned install measures 8,689,417 bytes in 1,069 files.
 		// Teal, Coconut, jq and MiniZinc add the same 61,593 projected bytes and 24 files as the root install; keep 2 KiB of headroom.
-		budget: { maxBytes: 8754176, maxFiles: 1100, maxPackages: 7 },
+		// Rattle adds three JS/declaration pairs and asset receipts. This install measures 8,775,110 bytes in 1,099 files.
+		budget: { maxBytes: 8776704, maxFiles: 1100, maxPackages: 7 },
 		absentPackageNames: [
 			'@wasm-idle/terminal',
 			'@wasm-idle/debug',
@@ -568,7 +570,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The GCC reference precompiled header adds 3,939 bytes, projecting 44,073,928.
 		// GCC streamed tool loading and its review fixes add 7,376 bytes, projecting 44,081,304.
 		// Teal, Coconut, jq and MiniZinc add the same 61,593 projected bytes and 24 files as the root install; keep 2 KiB of headroom.
-		budget: { maxBytes: 44145664, maxFiles: 3639, maxPackages: 70 },
+		// Rattle adds three JS/declaration pairs and asset receipts. This install measures 44,166,026 bytes in 3,645 files.
+		budget: { maxBytes: 44168192, maxFiles: 3645, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",

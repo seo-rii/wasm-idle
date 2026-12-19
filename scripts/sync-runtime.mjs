@@ -260,6 +260,14 @@ export const RUNTIMES = [
 		manual: true
 	},
 	{
+		name: 'wasm-rattle',
+		module: './sync-wasm-rattle.mjs',
+		exportName: 'syncWasmRattleAssets',
+		sourceArg: 'sourceTarball',
+		targetArg: 'targetDir',
+		manual: true
+	},
+	{
 		name: 'wasm-minizinc',
 		module: './sync-wasm-minizinc.mjs',
 		exportName: 'syncWasmMiniZincAssets',

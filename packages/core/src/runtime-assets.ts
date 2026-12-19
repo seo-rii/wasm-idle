@@ -101,6 +101,7 @@ export interface RuntimeAssetKeySource {
 	commonlisp?: { baseUrl?: string };
 	picat?: { baseUrl?: string };
 	minizinc?: { baseUrl?: string };
+	rattle?: { baseUrl?: string };
 	parigp?: { baseUrl?: string };
 	fortran?: {
 		baseUrl?: string;
@@ -807,6 +808,7 @@ const RUNTIME_ASSET_KEY_FIELDS = [
 	{ runtime: 'commonlisp', property: 'baseUrl', key: 'commonlispBaseUrl' },
 	{ runtime: 'picat', property: 'baseUrl', key: 'picatBaseUrl' },
 	{ runtime: 'minizinc', property: 'baseUrl', key: 'minizincBaseUrl' },
+	{ runtime: 'rattle', property: 'baseUrl', key: 'rattleBaseUrl' },
 	{ runtime: 'parigp', property: 'baseUrl', key: 'parigpBaseUrl' },
 	{ runtime: 'fortran', property: 'baseUrl', key: 'fortranBaseUrl' },
 	{ runtime: 'fortran', property: 'f2cWasmUrl', key: 'fortranF2cWasmUrl' },
