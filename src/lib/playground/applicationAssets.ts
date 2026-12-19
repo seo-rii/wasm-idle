@@ -299,6 +299,7 @@ export function createApplicationRuntimeAssets(rootUrl: string): PlaygroundRunti
 			manifestFingerprint: WASM_CLOJURESCRIPT_ASSET_VERSION,
 			workerReceipt: WASM_CLOJURESCRIPT_RUNNER_RECEIPT
 		},
+		purescript: { baseUrl: asset('wasm-purescript/') },
 		rescript: {
 			baseUrl: asset('wasm-rescript/'),
 			workerUrl: asset('wasm-rescript/runner-worker.js', WASM_RESCRIPT_RUNNER_RECEIPT.sha256),

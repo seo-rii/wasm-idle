@@ -105,6 +105,7 @@ export const runtimeBrowserRegistry = [
 		'c3',
 		'grain',
 		'bash',
+		'purescript',
 		'rescript',
 		'tinygo',
 		'commonlisp',

@@ -186,6 +186,7 @@ describe('application runtime asset root', () => {
 			'picat',
 			'postgresql',
 			'prolog',
+			'purescript',
 			'r',
 			'rattle',
 			'rescript',

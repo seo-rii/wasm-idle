@@ -21,11 +21,7 @@
 		"bytes": 9336421,
 		"sha256": "30aa969b6d88daf49de8e8a05058170e69f45963a207a65ec33160985e866672"
 	},
-	"memoryMiB": {
-		"guest": 192,
-		"cpu": 640,
-		"translators": 4
-	},
+	"memoryMiB": { "guest": 192, "cpu": 640, "translators": 4 },
 	"assets": {
 		"cpu.wasm": {
 			"bytes": 16094717,
@@ -116,8 +112,8 @@
 			"sha256": "c5419decebf8e90bbd35359df7bc6fd685d2b4f640faa2e5333b56471e4456d5"
 		},
 		"sandbox.mjs": {
-			"bytes": 124824,
-			"sha256": "52157242660953c2bbd4d4a2ffa40c91f9122c30fdd32abca2c645d27a7a8e67"
+			"bytes": 124885,
+			"sha256": "b0d0ee9be6c4e889ecba62fbd811fd0ee2ed3a87c505801bcfd483f7549e6880"
 		}
 	}
 }

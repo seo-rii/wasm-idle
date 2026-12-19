@@ -143,6 +143,8 @@ export function selectStdinTransport(
 		bundledPhp?: boolean;
 	}
 ) {
+	// QuickJS Asyncify suspends synchronous effects while the worker requests input.
+	if (language === 'PURESCRIPT') return 'message';
 	if (preloadedStdinLanguages.has(language)) return 'preload';
 	if (['COQ', 'R', 'AWK'].includes(language) || (language === 'PHP' && capabilities.bundledPhp))
 		return 'runtime';
@@ -432,6 +434,7 @@ export const playgroundLanguageDescriptors: Readonly<
 		diagnosticMarkers: true
 	},
 	CLOJURESCRIPT: { label: 'ClojureScript', editorLanguage: 'clojure', supportsArgs: true },
+	PURESCRIPT: { label: 'PureScript', editorLanguage: 'haskell' },
 	RESCRIPT: {
 		label: 'ReScript',
 		lspLanguageOverride: 'rescript',
@@ -861,6 +864,8 @@ const playgroundLanguageAliases: Record<string, PlaygroundLanguage> = {
 	shell: 'BASH',
 	clojurescript: 'CLOJURESCRIPT',
 	cljs: 'CLOJURESCRIPT',
+	purescript: 'PURESCRIPT',
+	purs: 'PURESCRIPT',
 	rescript: 'RESCRIPT',
 	res: 'RESCRIPT',
 	hy: 'HY',

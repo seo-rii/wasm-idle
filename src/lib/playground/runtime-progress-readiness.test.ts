@@ -208,6 +208,7 @@ const runtimeReadinessAudit = {
 		strategy: 'static-worker-fallback',
 		hostModule: 'clojurescript'
 	},
+	PURESCRIPT: { strategy: 'static-worker-fallback', hostModule: 'purescript' },
 	RESCRIPT: { strategy: 'static-worker-fallback', hostModule: 'rescript' },
 	LFORTRAN: { strategy: 'static-worker-fallback', hostModule: 'lfortran' },
 	LEAN4: { strategy: 'static-worker-fallback', hostModule: 'lean4' },

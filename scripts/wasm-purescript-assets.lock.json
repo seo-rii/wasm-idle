@@ -1,0 +1,83 @@
+{
+	"profileId": "purescript-0.15.16-wasi-quickjs-v1",
+	"version": "0.15.16",
+	"sourceRevision": "4c66c05a59a08b698ba5c34b48e8bf7744ecb9f6",
+	"memoryMiB": { "compiler": 256, "quickjs": 64 },
+	"packageSet": "77.4.1",
+	"packages": {
+		"prelude": {
+			"version": "6.0.2",
+			"bytes": 31185,
+			"sha256": "22aca4ac346ab86503fcb45269def2ef9859bf76d4b0643892773cb5d7b3f10c"
+		},
+		"effect": {
+			"version": "4.0.0",
+			"bytes": 8250,
+			"sha256": "0dda94ddb9dc4538e03153cf46502e18755e6a348f11c45a46136e8a8ee27fab"
+		},
+		"console": {
+			"version": "6.1.0",
+			"bytes": 2973,
+			"sha256": "dd3e4f3f3d660136665740b81b39029292e509ae711bbbbc64d8272ebaeb2354"
+		}
+	},
+	"quickjs": {
+		"version": "0.32.0",
+		"sha256": "b790f3842eef48d154984cea48d35303b5c3c3696fedab4dc79f314bde005dba"
+	},
+	"assets": {
+		"purs.wasm": {
+			"bytes": 21610364,
+			"sha256": "6fa33d4e6b5819beca9a6e6bee91559e6a47b0ae07a8c51c95f37e91b82a8b20",
+			"path": "purs.wasm.gz.bin",
+			"compressed": {
+				"bytes": 3103868,
+				"sha256": "f72ad859e7cdce19c44dca1027785b968177aa7784f506ae803ac5348dd238e4"
+			}
+		},
+		"quickjs.wasm": {
+			"bytes": 1027523,
+			"sha256": "b790f3842eef48d154984cea48d35303b5c3c3696fedab4dc79f314bde005dba",
+			"path": "quickjs.wasm.gz.bin",
+			"compressed": {
+				"bytes": 378648,
+				"sha256": "3ebdc43a8ad559b669846f5abe454dc4db97cd9d881cbb266c541e63a6fc4be2"
+			}
+		},
+		"libraries.json": {
+			"bytes": 1661826,
+			"sha256": "779601b96819b31a9a45fd8cd1566f1c424d36ad3887033a38faf951938cd7d9",
+			"path": "libraries.json.gz.bin",
+			"compressed": {
+				"bytes": 201347,
+				"sha256": "a8f60691202f56bc1690fbdaa3496801eb2f26874edb9b2d501558bcab30e6c0"
+			}
+		}
+	},
+	"storage": {
+		"runner-worker.js": {
+			"bytes": 86882,
+			"sha256": "d6513305dce0670a3abc96b6fc77474160cad41288b009ba339d46523e6b10ba"
+		},
+		"NOTICE.txt.gz": {
+			"bytes": 44526,
+			"sha256": "7e9c0e4813d5a98a75cc87d06340b89118f8856aab7e484615a8c47566fbd3d6"
+		},
+		"purs.wasm.gz.bin": {
+			"bytes": 3103868,
+			"sha256": "f72ad859e7cdce19c44dca1027785b968177aa7784f506ae803ac5348dd238e4"
+		},
+		"quickjs.wasm.gz.bin": {
+			"bytes": 378648,
+			"sha256": "3ebdc43a8ad559b669846f5abe454dc4db97cd9d881cbb266c541e63a6fc4be2"
+		},
+		"libraries.json.gz.bin": {
+			"bytes": 201347,
+			"sha256": "a8f60691202f56bc1690fbdaa3496801eb2f26874edb9b2d501558bcab30e6c0"
+		},
+		"sandbox.mjs": {
+			"bytes": 123372,
+			"sha256": "6903f2740e22520824b4858d879b14f60fbbe0dfe42b0cc632a4c3c610686879"
+		}
+	}
+}

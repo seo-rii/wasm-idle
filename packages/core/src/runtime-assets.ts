@@ -368,6 +368,7 @@ export interface RuntimeAssetKeySource {
 		compilerReceipt?: RuntimeAssetIntegrityEntry;
 		workerReceipt?: RuntimeAssetIntegrityEntry;
 	};
+	purescript?: { baseUrl?: string };
 	rescript?: {
 		baseUrl?: string;
 		workerUrl?: string;
@@ -1480,6 +1481,7 @@ const RUNTIME_ASSET_KEY_FIELDS = [
 		key: 'clojurescriptWorkerReceipt',
 		serialize: serializeIntegrityEntry
 	},
+	{ runtime: 'purescript', property: 'baseUrl', key: 'purescriptBaseUrl' },
 	{ runtime: 'rescript', property: 'baseUrl', key: 'rescriptBaseUrl' },
 	{ runtime: 'rescript', property: 'workerUrl', key: 'rescriptWorkerUrl' },
 	{ runtime: 'rescript', property: 'manifestUrl', key: 'rescriptManifestUrl' },

@@ -56,6 +56,7 @@ export type EditorDefaultLanguage =
 	| 'jq'
 	| 'bash'
 	| 'clojurescript'
+	| 'purescript'
 	| 'rescript'
 	| 'hy'
 	| 'coconut'
@@ -151,6 +152,7 @@ export const editorDefaults: Record<
 	| 'jq'
 	| 'bash'
 	| 'clojurescript'
+	| 'purescript'
 	| 'rescript'
 	| 'hy'
 	| 'coconut'
@@ -1027,6 +1029,19 @@ n |> fibonacci |> (+)$(bonus) |> "fibonacci={}".format |> print`,
       parsed (js/parseInt (or line arg "4") 10)
       n (if (js/isNaN parsed) 4 parsed)]
   (println (str "fibonacci=" (+ (fibonacci n) bonus))))`,
+	purescript: `module Main where
+
+import Prelude
+import Effect (Effect)
+import Effect.Console (logShow)
+import Judge (readInt)
+
+main :: Effect Unit
+main = do
+  a <- readInt
+  b <- readInt
+  logShow (a + b)
+`,
 	rescript: `// stdin uses the same Node-style fs binding as the JavaScript runtime.
 @module("fs") external readLineSync: int => string = "readLineSync"
 
@@ -1797,6 +1812,7 @@ export function isEditorDefaultSource(source: string) {
 		source === editorDefaults.jq ||
 		source === editorDefaults.bash ||
 		source === editorDefaults.clojurescript ||
+		source === editorDefaults.purescript ||
 		source === editorDefaults.rescript ||
 		source === editorDefaults.hy ||
 		source === editorDefaults.coconut ||
