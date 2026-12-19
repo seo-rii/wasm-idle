@@ -1254,7 +1254,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-minizinc/minizinc.mjs.gz.bin": {"sha256":"ba6c2c89268ad7ce320491a31de4afb187911ec7e45671872555ff704fe0635c","bytes":39670,"encoding":"gzip","mediaType":"text/javascript","uncompressedSha256":"d7ccf58fbc49e8158fccc1efdd9d1b769e6f9b33d05a469e59e15b5459e25326","uncompressedBytes":162727},
 		"wasm-minizinc/minizinc.wasm.gz.bin": {"sha256":"1b422fa27da2c14b41b33412113fe2680e977e3af953f971041b67368ccbbfb8","bytes":5759705,"encoding":"gzip","mediaType":"application/wasm","uncompressedSha256":"349dea7288c4ec61271fc69e96519aa302aa2457bfd711ff06567c48f287e61c","uncompressedBytes":20779160},
 		"wasm-minizinc/runner-worker.js": {"sha256":"ea4d8358a72be62076032ac30ff152844154216d0936178c0f6de8d415427b13","bytes":14729,"mediaType":"text/javascript"},
-		"wasm-minizinc/sandbox.mjs": {"sha256":"49c75e1b8317bfd8e7736cc7493fc287c13817a8306627be03447e360062e5dc","bytes":124008,"mediaType":"text/javascript"},
+		"wasm-minizinc/sandbox.mjs": {"sha256":"b88326ad5e75949a0e5051de2a7d4afa233ddfff53460982c4b45246440f82c5","bytes":124176,"mediaType":"text/javascript"},
 		"wasm-moonbit/COMPILER-LICENSE.txt": {"sha256":"c4ed4d95e9fcbd1334ca52054177520833bd0453a87d7cf535a1b2762d515be5","bytes":31060,"mediaType":"application/octet-stream"},
 		"wasm-moonbit/CORE-LICENSE.txt": {"sha256":"86460c45017ffacb9aa9e18850fa9fdb036339dc8851125465f4a3f3442fc894","bytes":11367,"mediaType":"application/octet-stream"},
 		"wasm-moonbit/CORE-NOTICE.txt": {"sha256":"a20a618afc132a32e340f567fc2fb4296cfbefda7284422b6085afcd394e478d","bytes":7992,"mediaType":"application/octet-stream"},
