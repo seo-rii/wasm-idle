@@ -105,7 +105,15 @@ export function testStandaloneSandbox(spec) {
 								? 'text/javascript'
 								: 'text/plain; charset=utf-8'
 							: 'application/octet-stream';
-						return route.fulfill({ headers, contentType, body });
+						// Exercise both bodies exposed by fetch() for the Lua .gz URL. A host
+						// serving Content-Encoding: gzip delivers decoded bytes to the Worker.
+						const decodedLua =
+							isolated && directory === 'wasm-lua' && file === 'glue.wasm.gz';
+						return route.fulfill({
+							headers,
+							contentType,
+							body: decodedLua ? gunzipSync(body) : body
+						});
 					});
 					const page = await context.newPage();
 					page.on('pageerror', (error) => errors.push(error.message));
