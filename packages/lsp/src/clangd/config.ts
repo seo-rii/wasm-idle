@@ -2,6 +2,7 @@ import {
 	CLANG_WASI_DRIVER_TARGET,
 	OBJECTIVE_C_LSP_DEFINES,
 	OBJECTIVE_C_RUNTIME_FLAGS,
+	clangCppHeaderArgs,
 	clangSystemIncludePaths,
 	resolveClangLanguageArgs,
 	type ClangSourceLanguage
@@ -77,6 +78,7 @@ export const createClangdCompileFlags = (
 		'-x',
 		profile.languageArg,
 		`--target=${CLANG_WASI_DRIVER_TARGET}`,
+		...clangCppHeaderArgs(language),
 		// Find the Wasm implementations before Clang's native x86 intrinsic headers.
 		...(options.simd === false ? [] : clangSimdDriverArgs('/usr', !omitBuiltinIncludes)),
 		...(options.resourceDir ? ['-resource-dir', options.resourceDir] : []),

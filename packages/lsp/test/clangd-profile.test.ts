@@ -65,6 +65,9 @@ describe('clangd compile profiles', () => {
 				language === 'C' || language === 'OBJC' ? '-std=c11' : '-std=c++20'
 			];
 			const defaults = createClangdCompileFlags(language);
+			expect(defaults.includes('-D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES')).toBe(
+				language === 'CPP'
+			);
 			const flags = createClangdCompileFlags(language, { compileArgs });
 			expect(flags).toEqual([...defaults, ...compileArgs]);
 			expect(flags.at(-1)).toBe(compileArgs.at(-1));

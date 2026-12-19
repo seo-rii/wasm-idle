@@ -229,6 +229,26 @@ describe('Clang compile/debug flow', () => {
 		expect(compileArgs).toContain(standardArg);
 	});
 
+	it.each(['C', 'CPP', 'OBJC', 'OBJCXX'] as const)(
+		'applies the libc++ header policy only to C++ and before user flags for %s',
+		async (language) => {
+			const { clang } = createClangHarness();
+			const override = '-U_LIBCPP_REMOVE_TRANSITIVE_INCLUDES';
+			await clang.compile({
+				input: 'main.cc',
+				code: 'int main() {}',
+				obj: 'main.o',
+				language,
+				compileArgs: [override]
+			});
+			const args = vi.mocked(clang.run).mock.calls[0].slice(2);
+			const define = '-D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES';
+			expect(args.filter((arg) => arg === define || arg === override)).toEqual(
+				language === 'CPP' ? [define, override] : [override]
+			);
+		}
+	);
+
 	it('uses the manifest clang resource directory for compiler headers', async () => {
 		const { clang } = createClangHarness({
 			resourceDir: '/lib/clang/22.1.8'

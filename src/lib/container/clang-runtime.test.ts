@@ -577,6 +577,8 @@ describe('website container Clang compilation', () => {
 		expect(f.profile.prepareClang).toHaveBeenCalledWith('full', expect.any(AbortSignal));
 		const [c, link] = f.spawn.mock.calls.map((call) => call[1]);
 		expect(c).toEqual(expect.arrayContaining(['-c', 'main.c', '-std=gnu23']));
+		expect(c).not.toContain('-D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES');
+		expect(link).toContain('-D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES');
 		expect(link).toEqual(
 			expect.arrayContaining(['helper.cpp', '--driver-mode=g++', '-std=gnu++17'])
 		);
@@ -664,6 +666,9 @@ describe('website container Clang compilation', () => {
 			await f.prepare('int main() {}', { activePath, compileArgs: [...flags] }, 'C');
 			const standards = f.spawn.mock.calls[0][1].filter((arg) => arg.startsWith('-std='));
 			expect(standards).toEqual(expected ? [expected] : []);
+			expect(f.spawn.mock.calls[0][1].includes('-D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES')).toBe(
+				expected === '-std=gnu++20'
+			);
 			if (expected === '-std=gnu11')
 				expect(f.spawn.mock.calls[0][1]).not.toContain('--driver-mode=g++');
 		}
