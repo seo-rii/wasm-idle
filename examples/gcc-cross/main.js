@@ -1,8 +1,46 @@
 import { createCrossGccWorker } from '@wasm-idle/gcc';
 
 const element = (id) => document.getElementById(id);
-let executable, activeController, downloadUrl, compiler, loadedUrl, loadedDigest;
+let executable, activeController, downloadUrl, compiler, loadedKey;
 let preparedHeader, inputController;
+
+function optionalNumber(id) {
+	const field = element(id);
+	return field.value === '' ? undefined : field.valueAsNumber;
+}
+
+function updateStandard() {
+	const cpp = element('language').value === 'cpp';
+	const choices = cpp
+		? ['c++03', 'c++11', 'c++14', 'c++17', 'c++20', 'c++23', 'c++26']
+		: ['c90', 'c99', 'c11', 'c17', 'c23'];
+	const standard = element('standard');
+	standard.replaceChildren(...choices.map((value) => new Option(value.toUpperCase(), value)));
+	standard.value = cpp ? 'c++17' : 'c11';
+}
+
+function updateProfile() {
+	const judge = element('compiler').value === 'aonohako';
+	const settings = element('aonohako-settings');
+	settings.hidden = settings.disabled = !judge;
+	for (const id of ['cpu', 'emit', 'optimization']) element(id).closest('label').hidden = judge;
+	const [cpp, c] = element('language').options;
+	cpp.textContent = judge ? 'C++' : 'GNU C++20';
+	c.textContent = judge ? 'C' : 'GNU C17';
+	const standard = element('standard');
+	standard.closest('label').hidden = standard.disabled = !judge;
+	element('run-id').closest('label').hidden = !judge;
+	if (judge) updateStandard();
+}
+
+element('compiler').addEventListener('change', () => {
+	releaseCompiler();
+	clearDownload();
+	updateProfile();
+	element('diagnostics').hidden = true;
+	element('status').textContent = 'Ready to load a verified GCC bundle.';
+});
+updateProfile();
 
 function releaseCompiler() {
 	compiler?.dispose();
@@ -10,32 +48,41 @@ function releaseCompiler() {
 	preparedHeader = undefined;
 }
 
-async function prepareHeader({ cpu, optimization }, signal) {
+async function prepareHeader({ cpu, optimization, reference, standard }, signal) {
 	const status = element('status');
 	if (!compiler.manifest.capabilities.precompiledHeaders) {
 		status.textContent = 'This GCC bundle does not support precompiled headers.';
 		return;
 	}
-	if (preparedHeader?.cpu === cpu && preparedHeader.optimization === optimization) {
+	const profile = reference ? { reference, standard } : { cpu, optimization };
+	const key = JSON.stringify(profile);
+	if (preparedHeader === key) {
 		status.textContent = 'The header is already prepared for these settings.';
 		return;
 	}
 	preparedHeader = undefined;
 	status.textContent = 'Precompiling bits/stdc++.h…';
-	const result = await compiler.precompileHeader({ cpu, optimization }, { signal });
+	const result = await compiler.precompileHeader(profile, { signal });
 	if (result.exitCode !== 0)
 		throw new Error(result.stderr || result.stdout || 'Header preparation failed.');
-	preparedHeader = { cpu, optimization };
-	status.textContent = `Header ready for C++20, ${cpu}, -O${optimization}.`;
+	preparedHeader = key;
+	status.textContent = reference
+		? `Header ready for Aonohako ${standard.toUpperCase()}.`
+		: `Header ready for C++20, ${cpu}, -O${optimization}.`;
 }
 
-function updateHeaderButton() {
+function updateControls() {
+	element('compiler').disabled = Boolean(activeController);
+	element('run-id').disabled = Boolean(activeController);
 	const button = element('prepare-header');
 	button.hidden = element('language').value !== 'cpp';
 	button.disabled = Boolean(activeController);
 }
-element('language').addEventListener('change', updateHeaderButton);
-updateHeaderButton();
+element('language').addEventListener('change', () => {
+	if (!element('standard').disabled) updateStandard();
+	updateControls();
+});
+updateControls();
 
 function clearDownload() {
 	executable = undefined;
@@ -76,8 +123,10 @@ function showOutput(id, text) {
 
 element('run').addEventListener('click', async () => {
 	if (activeController || !executable) return;
-	const controller = new AbortController();
 	const program = executable;
+	if (program.aonohako && !element('run-id').reportValidity()) return;
+	const aonohako = program.aonohako && { ...program.aonohako, runId: optionalNumber('run-id') };
+	const controller = new AbortController();
 	const interactive = element('interactive').checked;
 	const input = interactive
 		? new ReadableStream(
@@ -98,7 +147,7 @@ element('run').addEventListener('click', async () => {
 	element('end-input').hidden = !interactive;
 	element('end-input').disabled = false;
 	activeController = controller;
-	updateHeaderButton();
+	updateControls();
 	element('run').disabled = true;
 	element('compile').disabled = true;
 	element('cancel').disabled = false;
@@ -106,7 +155,8 @@ element('run').addEventListener('click', async () => {
 	element('run-status').textContent = 'Starting a fresh Linux guest…';
 	try {
 		const { runElf } = await import('./run-elf.js');
-		const result = await runElf(program, input, {
+		const result = await runElf(program.bytes, input, {
+			aonohako,
 			signal: controller.signal,
 			onStdout: (text) => showOutput('stdout', text),
 			onStderr: (text) => showOutput('stderr', text),
@@ -129,7 +179,7 @@ element('run').addEventListener('click', async () => {
 		element('send-input').hidden = true;
 		element('end-input').hidden = true;
 		activeController = undefined;
-		updateHeaderButton();
+		updateControls();
 		element('run').disabled = !executable;
 		element('compile').disabled = false;
 		element('cancel').disabled = true;
@@ -143,13 +193,26 @@ element('form').addEventListener('submit', async (event) => {
 	const preparingHeader = event.submitter === element('prepare-header');
 	const manifestInput = element('manifest').value.trim();
 	const manifestSha256 = element('sha256').value.trim();
-	const request = {
-		code: element('source').value,
-		language: element('language').value,
-		cpu: element('cpu').value,
-		emit: element('emit').value,
-		optimization: element('optimization').value
-	};
+	const code = element('source').value;
+	const language = element('language').value;
+	const aonohako =
+		element('compiler').value === 'aonohako'
+			? {
+					workRoot: element('work-root').value,
+					compileId: optionalNumber('compile-id'),
+					epochSeconds: optionalNumber('epoch'),
+					sourceMtimeSeconds: optionalNumber('source-mtime')
+				}
+			: undefined;
+	const request = aonohako
+		? { code, language, reference: true, standard: element('standard').value }
+		: {
+				code,
+				language,
+				cpu: element('cpu').value,
+				emit: element('emit').value,
+				optimization: element('optimization').value
+			};
 	if (preparingHeader) element('run').disabled = true;
 	else clearDownload();
 	element('diagnostics').hidden = true;
@@ -157,21 +220,22 @@ element('form').addEventListener('submit', async (event) => {
 	element('compile').disabled = true;
 	element('cancel').disabled = false;
 	activeController = new AbortController();
-	updateHeaderButton();
+	updateControls();
 	const started = performance.now();
 	try {
 		const manifestUrl = new URL(manifestInput, document.baseURI).href;
-		if (!compiler || loadedUrl !== manifestUrl || loadedDigest !== manifestSha256) {
+		const key = JSON.stringify([manifestUrl, manifestSha256, aonohako]);
+		if (!compiler || loadedKey !== key) {
 			releaseCompiler();
 			element('status').textContent = 'Verifying and loading the GCC bundle…';
 			compiler = await createCrossGccWorker({
 				manifestUrl,
 				manifestSha256,
+				aonohako,
 				lazyTools: true,
 				signal: activeController.signal
 			});
-			loadedUrl = manifestUrl;
-			loadedDigest = manifestSha256;
+			loadedKey = key;
 		}
 		if (preparingHeader) {
 			await prepareHeader(request, activeController.signal);
@@ -207,7 +271,10 @@ element('form').addEventListener('submit', async (event) => {
 		download.textContent = `Download ${artifact.fileName}`;
 		download.hidden = false;
 		if (artifact.format === 'elf-executable') {
-			executable = artifact.bytes;
+			executable = {
+				bytes: artifact.bytes,
+				aonohako: aonohako && { workRoot: aonohako.workRoot }
+			};
 			element('execution').hidden = false;
 			element('run').disabled = false;
 		}
@@ -223,7 +290,7 @@ element('form').addEventListener('submit', async (event) => {
 				: `${operation} failed: ${error?.message || error}`;
 	} finally {
 		activeController = undefined;
-		updateHeaderButton();
+		updateControls();
 		if (preparingHeader) element('run').disabled = !executable;
 		element('compile').disabled = false;
 		element('cancel').disabled = true;

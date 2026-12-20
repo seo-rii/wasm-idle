@@ -14,6 +14,7 @@ import {
 	parseWasiGccManifest
 } from './manifest.js';
 import { loadGccModuleFactory, type GccModule, type GccModuleFactory } from './module-loader.js';
+import { aonohakoDirectory, aonohakoOptions, installAonohakoClock } from './aonohako.js';
 import { gccCompilePlan, gccReferencePlan, gccRelativePath, gccUtf8ByteLength } from './plan.js';
 import {
 	gccSysrootTree,
@@ -116,6 +117,8 @@ export async function createGccCompiler(
 ): Promise<CrossGccCompiler | WasiGccCompiler> {
 	if (options.target !== 'x86_64-linux-gnu' && options.target !== 'wasm32-wasi')
 		throw new Error('GCC requires an explicit supported output target');
+	const aonohako = options.aonohako === undefined ? undefined : aonohakoOptions(options.aonohako);
+	const jobDirectory = () => (aonohako ? aonohakoDirectory(aonohako) : undefined);
 	const manifestSha256 = gccDigest(options.manifestSha256);
 	const manifestUrl = new URL(options.manifestUrl.toString());
 	if (
@@ -150,6 +153,13 @@ export async function createGccCompiler(
 	const manifest = (
 		options.target === 'wasm32-wasi' ? parseWasiGccManifest : parseCrossGccManifest
 	)(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes)));
+	if (
+		aonohako &&
+		(manifest.target !== 'x86_64-linux-gnu' ||
+			manifest.compiler.version !== '16.2.0' ||
+			manifest.referenceDriver?.profile !== 'aonohako')
+	)
+		throw new Error('Expected an Aonohako reference bundle');
 	const manifestAssets: Partial<Record<CrossGccAssetName, CrossGccAsset>> = manifest.assets;
 	for (const asset of Object.values(manifest.assets))
 		if (asset.bytes > maxAssetBytes)
@@ -287,6 +297,15 @@ export async function createGccCompiler(
 		}
 	});
 	if (!sysroot.size) throw new Error('GCC sysroot is empty');
+	if (aonohako) {
+		for (const path of [
+			'/usr/include/zlib.h',
+			'/usr/include/zconf.h',
+			'/usr/local/include/testlib.h'
+		])
+			if (!sysroot.get('/sysroot' + path)?.byteLength)
+				throw new Error(`Aonohako sysroot is missing ${path}`);
+	}
 	if (
 		manifest.target === 'wasm32-wasi' &&
 		manifest.capabilities.timezoneDatabase &&
@@ -545,7 +564,9 @@ export async function createGccCompiler(
 		if (disposed) throw new Error('GCC compiler is disposed');
 		if (active) throw new Error('GCC compiler is busy');
 		active = true;
-		const workspaceTime = Date.now();
+		const job = stages[0]?.reference ? aonohako : undefined;
+		const workspaceTime =
+			job?.sourceMtimeSeconds === undefined ? Date.now() : job.sourceMtimeSeconds * 1000;
 		const workspace = new Map(files.map((file) => [file.path, file.contents]));
 		// Intermediate files live directly in /tmp (x86) or /workspace (WASI).
 		// A load reported by an earlier call that ended before its tool ran is not this call's.
@@ -695,6 +716,7 @@ export async function createGccCompiler(
 					workspace.set(stage.output, linked.output!);
 					continue;
 				}
+				let activeModule: GccModule | undefined;
 				const module = await new Promise<GccModule>((resolve, reject) => {
 					loaded.factory!({
 						noInitialRun: true,
@@ -708,6 +730,12 @@ export async function createGccCompiler(
 						) {
 							// The generated loader waits for receive(). Route asynchronous linking
 							// errors to the caller as well, so a failed stage cannot hang.
+							if (job && (stage.tool === 'cc1' || stage.tool === 'cc1plus'))
+								installAonohakoClock(
+									imports,
+									job.epochSeconds,
+									() => activeModule?.HEAPU8
+								);
 							WebAssembly.instantiate(loaded.wasm, imports)
 								.then((instance) => receive(instance, loaded.wasm))
 								.catch(reject);
@@ -819,6 +847,7 @@ export async function createGccCompiler(
 					watchGccPchWorkspace(module.FS, stage.preparePch.lookups);
 				}
 				try {
+					activeModule = module;
 					const status = module.callMain([...argv]);
 					if (typeof status === 'number') exitCode = status;
 				} catch (error) {
@@ -934,7 +963,8 @@ export async function createGccCompiler(
 			throw new Error('A GCC reference precompilation accepts only standard');
 		const plan = gccReferencePlan(
 			{ code: '', language: 'cpp', standard: request.standard, reference: true },
-			manifest
+			manifest,
+			jobDirectory()
 		);
 		const front = plan.stages[0];
 		if (!front.frontEndFlags) throw new Error('This GCC reference has no C++ front end');
@@ -1073,7 +1103,11 @@ export async function createGccCompiler(
 				manifest.target === 'wasm32-wasi'
 					? wasiGccCompilePlan(request as WasiGccCompileRequest, manifest)
 					: (request as CrossGccCompileRequest | undefined)?.reference === true
-						? gccReferencePlan(request as CrossGccCompileRequest, manifest)
+						? gccReferencePlan(
+								request as CrossGccCompileRequest,
+								manifest,
+								jobDirectory()
+							)
 						: gccCompilePlan(request as CrossGccCompileRequest, manifest, sysroot);
 			const result = await run(
 				plan.stages.map((stage) => {

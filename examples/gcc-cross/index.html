@@ -20,10 +20,16 @@
 			p {
 				line-height: 1.6;
 			}
-			label {
+			label:not([hidden]) {
 				display: grid;
+				grid-template-columns: minmax(0, 1fr);
 				gap: 0.45rem;
 				margin: 1rem 0;
+			}
+			fieldset,
+			input,
+			select {
+				min-width: 0;
 			}
 			input,
 			select,
@@ -47,11 +53,12 @@
 			.profiles {
 				display: flex;
 				flex-wrap: wrap;
+				align-items: end;
 				gap: 1rem;
 			}
 			.profiles label {
 				flex: 1;
-				min-width: 150px;
+				min-width: min(100%, 180px);
 			}
 			.actions {
 				display: flex;
@@ -102,8 +109,55 @@
 				>Compiler
 				<select id="compiler">
 					<option value="gcc">GNU GCC (WebAssembly host)</option>
+					<option value="aonohako">Aonohako (reference GCC)</option>
 				</select></label
 			>
+			<fieldset id="aonohako-settings" hidden disabled>
+				<legend>Aonohako workspace</legend>
+				<p class="muted">
+					Use a prepared Aonohako bundle. Leave the numbers blank for a fresh compile
+					directory and the current UTC time. File times default to the build time.
+				</p>
+				<div class="profiles">
+					<label
+						>Work root
+						<select id="work-root">
+							<option>/work</option>
+							<option>/tmp</option>
+						</select>
+					</label>
+					<label
+						>Compile directory ID
+						<input
+							id="compile-id"
+							type="number"
+							min="0"
+							max="4294967295"
+							placeholder="Random"
+						/>
+					</label>
+					<label
+						>Build time (Unix seconds)
+						<input
+							id="epoch"
+							type="number"
+							min="0"
+							max="4294967295"
+							placeholder="Current time"
+						/>
+					</label>
+					<label
+						>Source file time (Unix seconds)
+						<input
+							id="source-mtime"
+							type="number"
+							min="0"
+							max="4294967295"
+							placeholder="Build time"
+						/>
+					</label>
+				</div>
+			</fieldset>
 			<label
 				>Bundle manifest URL
 				<input
@@ -132,6 +186,10 @@
 						<option value="c">GNU C17</option>
 					</select></label
 				>
+				<label hidden>
+					Language standard
+					<select id="standard" disabled></select>
+				</label>
 				<label
 					>CPU
 					<select id="cpu">
@@ -193,6 +251,20 @@ int main() {
 		<p id="status" role="status">Ready to load a verified GCC bundle.</p>
 		<pre id="diagnostics" aria-label="Compiler diagnostics" hidden></pre>
 		<section id="execution" aria-label="Run the compiled executable" hidden>
+			<label hidden>
+				Run directory ID
+				<input
+					id="run-id"
+					type="number"
+					min="0"
+					max="4294967295"
+					placeholder="Random for each run"
+				/>
+				<small class="muted">
+					Each run starts in a fresh guest. Reuse the same ID to repeat a path without
+					recompiling.
+				</small>
+			</label>
 			<label for="stdin">Standard input</label>
 			<textarea id="stdin" rows="3" spellcheck="false">5 10 20 30 40 50</textarea>
 			<div class="actions">

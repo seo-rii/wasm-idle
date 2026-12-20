@@ -815,8 +815,8 @@ A bundle may carry `manifest.referenceDriver`: the commands one particular nativ
 driver runs, captured from that system, together with that system's own headers and
 libraries at their own paths (see the producer's
 [reference recipe](https://github.com/seo-rii/wasm-llvm/tree/main/producer/gcc-browser/reference)).
-With such a bundle, `reference: true` compiles exactly as that system does, so the
-executable has the same bytes as the one its driver produces from the same source:
+With such a bundle, `reference: true` uses the captured commands. Matching executable
+bytes also requires matching inputs such as the header tree, source path and build time.
 
 ```ts
 const result = await compiler.compile({
@@ -843,9 +843,47 @@ the header, because GCC restores the state it had after reading it. The producer
 corpus is compared both ways. Sources that include `<bits/stdc++.h>` spend most of their
 compile time in that header and compile about three times faster with it.
 
-The result is only as close as the bundle is to its reference. Programs that embed their
-own path (`__FILE__`, `assert`) get the bundle's fixed work directory, which a server
-that compiles in a per-job directory does not reproduce either.
+### Aonohako reference jobs
+
+By default, reference builds use the bundle's fixed work directory and the browser's
+clock. With a [prepared Aonohako bundle](https://github.com/seo-rii/wasm-idle/tree/main/examples/gcc-cross#the-aonohako-profile),
+pass `aonohako: {}` when creating the compiler or Worker. Each reference compile then
+gets a fresh `/work/aonohako-compile-<uint32>` directory. GCC expands time macros in
+UTC using the job's own clock and source modification time. This option requires the
+Aonohako driver and a sysroot containing `zlib.h`, `zconf.h` and `testlib.h`.
+
+```ts
+const compiler = await createCrossGccWorker({
+	manifestUrl,
+	manifestSha256,
+	aonohako: { workRoot: '/work', compileId: 42, epochSeconds: 1797755304 }
+});
+try {
+	const result = await compiler.compile({
+		code,
+		language: 'cpp',
+		standard: 'c++17',
+		reference: true
+	});
+} finally {
+	compiler.dispose();
+}
+```
+
+The optional fields belong to the compiler instance and apply to reference builds,
+including header preparation. Requests cannot supply their own environment.
+
+- `workRoot` selects `/work` (default) or `/tmp`.
+- `compileId` selects the directory suffix. For example, `42` under the default
+  root produces `/work/aonohako-compile-42/Main.cpp` for C++.
+- `epochSeconds` fixes the build time for `__DATE__` and `__TIME__`.
+- `sourceMtimeSeconds` sets the source modification time for `__TIMESTAMP__`.
+  It defaults to `epochSeconds` when supplied, otherwise to file creation time.
+
+Each number is an integer from 0 to 4294967295. Times count seconds since the Unix
+epoch. Replay requires the original job's values. Independent builds can have different
+paths and times even on the same Linux server. Pin the new manifest digest when
+switching header sets. Include explicit job inputs when caching a replay.
 
 ## Integrity, state and measurements
 

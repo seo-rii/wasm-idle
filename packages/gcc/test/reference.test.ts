@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCrossGccCompiler } from '../src/compiler.js';
+import { installAonohakoClock } from '../src/aonohako.js';
 import { parseCrossGccManifest } from '../src/manifest.js';
 import { gccCompilePlan, gccReferencePlan } from '../src/plan.js';
 
@@ -13,9 +14,27 @@ interface FixtureNode {
 }
 
 const host = vi.hoisted(() => ({
+	mtimes: new Map<string, number>(),
 	calls: [] as { tool: string; argv: string[]; cwd: string; files: string[]; mounts: string[] }[],
 	fail: undefined as string | undefined
 }));
+
+function clockImports() {
+	return {
+		x: function __localtime_js() {
+			return 'local';
+		},
+		y: function __gmtime_js() {
+			return 'UTC';
+		},
+		t: function _clock_time_get(_id: number, _precision: bigint, _result: number) {
+			return 123;
+		},
+		d: function _emscripten_date_now() {
+			return 456;
+		}
+	};
+}
 
 /** Synthetic tools: they record how they were run and never compile anything. */
 vi.mock('../src/module-loader.js', () => ({
@@ -33,7 +52,7 @@ vi.mock('../src/module-loader.js', () => ({
 			const mounts: string[] = [];
 			let cwd = '/';
 			const instance = await new Promise<WebAssembly.Instance>((resolve) => {
-				options.instantiateWasm({}, resolve);
+				options.instantiateWasm({ a: clockImports() }, resolve);
 			});
 			return {
 				HEAPU8: new Uint8Array((instance.exports.memory as WebAssembly.Memory).buffer),
@@ -43,7 +62,9 @@ vi.mock('../src/module-loader.js', () => ({
 					chdir(path: string) {
 						cwd = path;
 					},
-					utime() {},
+					utime(path: string, _atime: number, mtime: number) {
+						host.mtimes.set(path, mtime);
+					},
 					writeFile(path: string, bytes: Uint8Array) {
 						files.set(path, Uint8Array.from(bytes));
 					},
@@ -220,8 +241,14 @@ function manifest(driver: unknown = referenceDriver, files?: Map<string, Uint8Ar
 	};
 }
 
-function bundle(driver: unknown = referenceDriver, header = 'usr/include/stdio.h') {
-	const files = new Map<string, Uint8Array>([['sysroot.tar', tar(header)]]);
+function bundle(
+	driver: unknown = referenceDriver,
+	header: string | string[] = 'usr/include/stdio.h'
+) {
+	const paths = typeof header === 'string' ? [header] : header;
+	const archive = new Uint8Array(1024 * (paths.length + 1));
+	paths.forEach((path, i) => archive.set(tar(path).subarray(0, 1024), i * 1024));
+	const files = new Map<string, Uint8Array>([['sysroot.tar', archive]]);
 	for (const tool of ['cc1', 'cc1plus', 'as', 'ld']) {
 		files.set(`${tool}.mjs`, encoder.encode(`synthetic-fixture:${tool}`));
 		files.set(`${tool}.wasm`, Uint8Array.from(wasm));
@@ -241,8 +268,118 @@ function bundle(driver: unknown = referenceDriver, header = 'usr/include/stdio.h
 }
 
 beforeEach(() => {
+	host.mtimes.clear();
 	host.calls.length = 0;
 	host.fail = undefined;
+});
+
+describe('Aonohako reference environment', () => {
+	const driver = { ...referenceDriver, profile: 'aonohako' };
+	const headers = [
+		'usr/include/zlib.h',
+		'usr/include/zconf.h',
+		'usr/local/include/testlib.h',
+		'usr/include/c++/16/bits/stdc++.h'
+	];
+	const request = { code: 'int main(){}', standard: 'c++17', reference: true };
+
+	it('uses UTC and pins only this instance’s realtime clock, including after heap growth', () => {
+		const clock = clockImports();
+		let heap: Uint8Array | undefined;
+		installAonohakoClock({ a: clock }, 41, () => heap);
+		expect(clock.x()).toBe('UTC');
+		expect(clock.d()).toBe(41_000);
+		expect(clock.t(0, 0n, 8)).toBe(123);
+		for (const size of [32, 64]) {
+			heap = new Uint8Array(size);
+			expect(clock.t(1, 0n, 8)).toBe(123);
+			expect(clock.t(0, 0n, 8)).toBe(0);
+			expect(new DataView(heap.buffer).getBigUint64(8, true)).toBe(41_000_000_000n);
+		}
+		const live = clockImports();
+		expect(live.x()).toBe('local');
+		installAonohakoClock({ b: live }, undefined, () => heap);
+		expect(live.x()).toBe('UTC');
+		expect(live.d()).toBe(456);
+		expect(live.t(0, 0n, 8)).toBe(123);
+		expect(() => installAonohakoClock({}, 1, () => heap)).toThrow(/clock import/);
+	});
+
+	it('pins the same source path across all tools, and leaves ordinary compiles alone', async () => {
+		const options = { compileId: 91, epochSeconds: 401, sourceMtimeSeconds: 400 };
+		const pending = createCrossGccCompiler({ ...bundle(driver, headers), aonohako: options });
+		options.compileId = 37;
+		const compiler = await pending;
+		try {
+			await compiler.precompileHeader({ standard: 'c++17', reference: true });
+			await compiler.compile(request);
+			const dir = '/work/aonohako-compile-91';
+			expect(host.calls.map((call) => call.cwd)).toEqual([dir, dir, dir, dir]);
+			expect(host.calls[1].argv).toContain(dir + '/Main.cpp');
+			expect(host.calls[1].argv).toContain('/pch');
+			expect(host.mtimes.get(dir + '/Main.cpp')).toBe(400_000);
+			await compiler.compile({ code: request.code, language: 'c' });
+			expect(host.calls.at(-1)?.cwd).toBe('/workspace');
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it('allocates a fresh unpadded uint32 for each job and supports the /tmp root', async () => {
+		const compiler = await createCrossGccCompiler({
+			...bundle(driver, headers),
+			aonohako: { workRoot: '/tmp', epochSeconds: 0 }
+		});
+		const random = vi.spyOn(crypto, 'getRandomValues');
+		try {
+			random
+				.mockReturnValueOnce(Uint32Array.of(0))
+				.mockReturnValueOnce(Uint32Array.of(0xffffffff));
+			for (const suffix of ['0', '4294967295']) {
+				await compiler.compile({ ...request, language: 'c', standard: 'c11' });
+				const dir = '/tmp/aonohako-compile-' + suffix;
+				expect(host.calls.at(-1)?.cwd).toBe(dir);
+				expect(host.mtimes.get(dir + '/Main.c')).toBe(0);
+			}
+		} finally {
+			random.mockRestore();
+			compiler.dispose();
+		}
+	});
+
+	it('rejects missing or incompatible reference files and untrusted compile options', async () => {
+		await expect(createCrossGccCompiler({ ...bundle(), aonohako: {} })).rejects.toThrow(
+			/Aonohako/
+		);
+		await expect(createCrossGccCompiler({ ...bundle(driver), aonohako: {} })).rejects.toThrow(
+			/zlib\.h/
+		);
+		const compiler = await createCrossGccCompiler(bundle(driver));
+		try {
+			await expect(compiler.compile({ ...request, aonohako: {} })).rejects.toThrow(/only/);
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it.each([
+		null,
+		[],
+		new Date(0),
+		new Map(),
+		new Set(),
+		{ workRoot: '/usr' },
+		{ workRoot: '/work/..' },
+		{ compileId: -1 },
+		{ compileId: 2 ** 32 },
+		{ epochSeconds: 3.5 },
+		{ sourceMtimeSeconds: Infinity },
+		{ extra: '-include' }
+	])('rejects invalid environment %j', async (aonohako) => {
+		await expect(
+			createCrossGccCompiler({ ...bundle(driver, headers), aonohako })
+		).rejects.toThrow(/Aonohako/);
+	});
 });
 
 describe('GCC reference driver manifest', () => {

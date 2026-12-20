@@ -36,6 +36,62 @@ The optional `onStdout(text)` and `onStderr(text)` callbacks receive UTF-8
 text incrementally. The completed result includes `stdout`, `stderr`,
 `exitCode`, and `signal`.
 
+## The Aonohako profile
+
+Select **Aonohako** in the compiler menu and choose a language standard. C defaults
+to C11 and C++ to C++17. The reference bundle supports C90, C99, C11, C17 and C23,
+and C++03, C++11, C++14, C++17, C++20, C++23 and C++26. Precompiling
+`bits/stdc++.h` uses the selected C++ standard.
+
+Use **Work root** and **Compile directory ID** to replay a source path. **Build time**
+sets the UTC clock for `__DATE__` and `__TIME__`. **Source file time** can set a
+different modification time for `__TIMESTAMP__`. Enter times as whole Unix seconds.
+Blank fields use a fresh random ID and the current time, with the file time defaulting
+to the build time.
+
+After compiling, set **Run directory ID** to repeat a guest path or leave it blank
+for a random ID. Each run gets a fresh Unkernel guest, even when reusing the same ID.
+Changing the run ID reuses the compiled ELF. Changes to the work root and other
+compiler settings apply on the next build.
+
+Start with an Aonohako GCC 16.2.0 reference bundle and its trusted manifest digest.
+The following commands prepare the additional headers from pinned upstream inputs.
+You can also use a local root with the same files and the Debian copyright notice.
+
+```sh
+inputs=$(mktemp -d)
+headers="$inputs/headers"
+mkdir -p "$headers/usr/local/include"
+curl -fL https://deb.debian.org/debian/pool/main/z/zlib/zlib1g-dev_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb \
+  -o "$inputs/zlib-dev.deb"
+echo "88ebb839a7a54c97dceb647e2a2bfa2451d6f440801ceef3d56f654022637eb9  $inputs/zlib-dev.deb" | sha256sum --check - &&
+  dpkg-deb -x "$inputs/zlib-dev.deb" "$headers"
+curl -fL https://raw.githubusercontent.com/MikeMirzayanov/testlib/1e4e8a24c79c6bad3becbdb5a332ffc352b7d5dd/testlib.h \
+  -o "$headers/usr/local/include/testlib.h"
+python3 scripts/prepare-gcc-aonohako.py "$MANIFEST" "$TRUSTED_SHA256" "$headers" .cache/gcc-aonohako
+```
+
+The offline packer verifies the input manifest, tool files, inventory, archive and
+header hashes. It creates a new directory with the same manifest filename and delivery
+format. Use the **printed SHA-256** and new URL in the form. The generated manifest
+records the added headers and notices and starts as unverified. The extra headers
+enable feature checks and inclusion without adding `-lz` to the captured linker command.
+
+After preparing the guest assets, run
+`node scripts/verify-gcc-cross-unkernel.mjs ".cache/gcc-aonohako/$(basename "$MANIFEST")"`
+to exercise both the default and Aonohako configurations in Chromium.
+
+The JavaScript APIs also work separately. Pass `aonohako: {}` to
+[`createCrossGccWorker`](../../packages/gcc/README.md#aonohako-reference-jobs)
+for compiler defaults. Pass `{ aonohako: { workRoot: '/work', runId: 42 } }` as
+the third argument of `runElf` to run in `/work/aonohako-run-42/box`.
+`workRoot` may also be `/tmp`. Without a `runId`, the guest picks a random unsigned
+32-bit integer. The guest creates its own home, cache and temporary directories,
+sets the judge's locale, `ONLINE_JUDGE=1` and `OMP_NUM_THREADS=1`, and launches
+`Main` by its absolute path in the box. The root-owned `Main` link points to the
+read-only ELF. Programs run as an unprivileged user with the example's resource
+limits. The example does not measure judge performance.
+
 ## Hosting and verification
 
 The preparation script checks the size and SHA-256 of each pinned download. To prepare
@@ -172,3 +228,21 @@ new handle when changing them or the prefix. Values already expanded in the
 prefix, such as `__TIME__`, retain their values at capture. The toolchain includes
 the frontend and headers for `-std=gnu++20 -O2 -S`. The snapshot stays in memory for the lifetime of the
 handle, and the regular example downloads none of these optional compiler assets.
+
+To try the Aonohako settings with the snapshot, use the header root prepared above.
+
+```sh
+pnpm --dir packages/core build
+pnpm --dir packages/gcc build
+python3 scripts/prepare-gcc-snapshot-fixture.py "$work/host/usr" "$work/target" "$work/judge-fixture" \
+  --aonohako-headers "$headers" --kernel examples/gcc-cross/public/unkernel/sdk/dist/unkernel.wasm
+node scripts/verify-gcc-cross-snapshot.mjs "$work/judge-fixture" "$work/debian.erofs" --aonohako
+```
+
+Both `createIsolatedCppCompiler` and `compileFreshCpp` accept the same `aonohako`
+options as the GCC Worker, plus a top-level `standard` (`c++17` by default).
+The snapshot fixes the directory and inputs at capture. Recreate it to select another
+job. GCC maps the include file used for input to the job's `Main.cpp` for source-location
+macros. This path still uses GCC 12 and emits assembly. Include depth, the prefix and
+the compiler version can affect the result. Use the GCC 16.2 reference Worker for ELF
+comparisons.

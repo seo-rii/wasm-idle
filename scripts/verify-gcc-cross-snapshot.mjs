@@ -11,8 +11,12 @@ import { preview } from 'vite';
 import { resolveChromiumExecutable } from './rust-browser-probe-lib.mjs';
 
 const args = process.argv.slice(2);
+const aonohako = args[2] === '--aonohako';
+if (aonohako) args.splice(2, 1);
 if (args.includes('--help') || args.length !== 2) {
-	console.log('Usage: node scripts/verify-gcc-cross-snapshot.mjs FIXTURE_DIR DEBIAN_EROFS');
+	console.log(
+		'Usage: node scripts/verify-gcc-cross-snapshot.mjs FIXTURE_DIR DEBIAN_EROFS [--aonohako]'
+	);
 	process.exit(args.includes('--help') ? 0 : 1);
 }
 const fixture = await realpath(args[0]);
@@ -32,6 +36,14 @@ let server, browser, timer, timedOutStep;
 try {
 	const publicDir = path.join(root, 'dist');
 	await mkdir(publicDir);
+	if (aonohako) {
+		const dist = path.join(publicDir, 'packages/gcc/dist');
+		await mkdir(dist, { recursive: true });
+		await symlink(
+			await realpath(path.join(example, '../../packages/gcc/dist/aonohako.js')),
+			path.join(dist, 'aonohako.js')
+		);
+	}
 	for (const [url, file] of [
 		['compiler.index', path.join(fixture, 'compiler.index')],
 		['compiler.payload', path.join(fixture, 'compiler.payload')],
@@ -80,7 +92,8 @@ try {
 	await page.exposeFunction('startVerificationStep', startStep);
 	startStep('loading the fixture');
 	await page.goto(`http://127.0.0.1:${address.port}/`);
-	const result = await page.evaluate(async (hasCompressedKernel) => {
+	const settings = { hasCompressedKernel, aonohako };
+	const result = await page.evaluate(async ({ hasCompressedKernel, aonohako }) => {
 		const sdk = await import('/sdk/web.mjs');
 		const { createIsolatedCppCompiler, compileFreshCpp } =
 			await import('/isolated-compiler.mjs');
@@ -103,6 +116,16 @@ try {
 		}
 		const options = {
 			sdk,
+			...(aonohako
+				? {
+						aonohako: {
+							compileId: 42,
+							epochSeconds: 1797755304,
+							sourceMtimeSeconds: 1797755303
+						},
+						standard: 'c++20'
+					}
+				: {}),
 			prefix: '#include <array>\nusing A = std::array<int, 1>;\n',
 			guestOptions: {
 				kernel: hasCompressedKernel
@@ -118,12 +141,30 @@ try {
 				}
 			}
 		};
+		const checks = aonohako
+			? `
+#if !__has_include(<testlib.h>) || !__has_include(<zlib.h>) || !ONLINE_JUDGE
+#error missing judge headers or define
+#endif
+#include <zlib.h>
+#include <source_location>
+static_assert(__cplusplus == 202002L);
+static_assert(__builtin_strcmp(ZLIB_VERSION, "1.3.1") == 0);
+#define EXPECTED "/work/aonohako-compile-42/Main.cpp"
+static_assert(__builtin_strcmp(__FILE__, EXPECTED) == 0);
+static_assert(__builtin_strcmp(__BASE_FILE__, EXPECTED) == 0);
+static_assert(__builtin_strcmp(std::source_location::current().file_name(), EXPECTED) == 0);
+static_assert(__builtin_strcmp(__DATE__ " " __TIME__, "Dec 20 2026 08:28:24") == 0);
+static_assert(__builtin_strcmp(__TIMESTAMP__, "Sun Dec 20 08:28:23 2026") == 0);
+`
+			: '';
 		await globalThis.startVerificationStep('capturing the compiler');
 		const compiler = await createIsolatedCppCompiler(options);
 		const restoredCases = [];
 		for (const value of [17, 43]) {
 			const padding = value === 43 ? '/*' + 'x'.repeat(150 * 1024) + '*/\n' : '';
-			const body = padding + `extern "C" int value(){ A a{${value}}; return a[0]; }\n`;
+			const body =
+				padding + checks + `extern "C" int value(){ A a{${value}}; return a[0]; }\n`;
 			await globalThis.startVerificationStep(`restoring input ${value}`);
 			const start = performance.now();
 			const restored = await compiler.compile(body);
@@ -165,13 +206,14 @@ try {
 			runs.push({ value, freshMs, restoredMs });
 		}
 		return {
+			aonohako,
 			snapshotBytes: compiler.snapshotBytes,
 			kernelRequests: kernelLoads.length,
 			kernelPath: new URL(kernelUrl).pathname,
 			kernelEncodedBytes: kernelLoads[0].encodedBodySize,
 			runs
 		};
-	}, hasCompressedKernel);
+	}, settings);
 	console.log(JSON.stringify({ chromium: browser.version(), ...result }, null, 2));
 } catch (error) {
 	if (timedOutStep)

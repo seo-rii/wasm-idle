@@ -484,9 +484,14 @@ export function gccCompilePlan(
  * the bundle's captured driver output supplies every argument, and the request
  * only selects the language and one of the standards that system accepts.
  */
-export function gccReferencePlan(request: CrossGccCompileRequest, manifest: CrossGccManifest) {
+export function gccReferencePlan(
+	request: CrossGccCompileRequest,
+	manifest: CrossGccManifest,
+	workDirectory = manifest.referenceDriver?.workDirectory
+) {
 	const driver = manifest.referenceDriver;
-	if (!driver) throw new Error('This GCC bundle does not reproduce a reference system');
+	if (!driver || !workDirectory)
+		throw new Error('This GCC bundle does not reproduce a reference system');
 	if (!request || typeof request !== 'object' || typeof request.code !== 'string')
 		throw new Error('GCC requires source text');
 	if (
@@ -504,7 +509,7 @@ export function gccReferencePlan(request: CrossGccCompileRequest, manifest: Cros
 	if (gccUtf8ByteLength(request.code, maxWorkspaceBytes) > maxWorkspaceBytes)
 		throw new Error('GCC workspace exceeds its limit');
 	const values: Record<string, string> = {
-		'{source}': `${driver.workDirectory}/${entry.source}`,
+		'{source}': `${workDirectory}/${entry.source}`,
 		'{standard}': entry.standards[standard],
 		'{assembly}': '/tmp/program.s',
 		'{object}': '/tmp/program.o',
@@ -517,7 +522,7 @@ export function gccReferencePlan(request: CrossGccCompileRequest, manifest: Cros
 			tool,
 			argv: argv.map((argument) => values[argument] ?? argument),
 			output: outputs[index],
-			reference: { workDirectory: driver.workDirectory },
+			reference: { workDirectory },
 			// A precompiled header is valid only for this exact front-end command.
 			...(tool === 'cc1plus'
 				? {

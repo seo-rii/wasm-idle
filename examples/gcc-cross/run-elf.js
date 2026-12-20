@@ -13,8 +13,15 @@ function inputBytes(value, remaining) {
 	return bytes;
 }
 
-/** Run a static x86-64 ELF with preloaded text or a ReadableStream of text or bytes. */
-export async function runElf(bytes, stdin = '', { signal, onStarted, onStdout, onStderr } = {}) {
+/**
+ * Run a static x86-64 ELF with preloaded text or a ReadableStream of text or bytes.
+ * Pass aonohako: {} for a fresh judge workspace or specify workRoot and runId to replay one.
+ */
+export async function runElf(
+	bytes,
+	stdin = '',
+	{ signal, onStarted, onStdout, onStderr, aonohako } = {}
+) {
 	signal?.throwIfAborted();
 	if (!(bytes instanceof Uint8Array) || bytes.byteLength < 64 || bytes.byteLength > maxElfBytes) {
 		throw new Error('Expected an ELF executable of at most 64 MiB.');
@@ -70,7 +77,7 @@ export async function runElf(bytes, stdin = '', { signal, onStarted, onStdout, o
 				}
 			};
 			worker.postMessage(
-				{ program, input, assetsUrl },
+				{ program, input, assetsUrl, aonohako },
 				input ? [program.buffer, input.buffer] : [program.buffer]
 			);
 		});

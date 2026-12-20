@@ -60,7 +60,61 @@ async function forwardOutput(stream, name) {
 	if (tail) self.postMessage({ [name]: tail });
 }
 
-async function run({ program, input, assetsUrl }) {
+function runDirectory(options) {
+	if (options === undefined) return;
+	if (
+		!options ||
+		Object.getPrototypeOf(options) !== Object.prototype ||
+		Object.keys(options).some((key) => key !== 'workRoot' && key !== 'runId')
+	)
+		throw new TypeError('Expected Aonohako options with optional workRoot and runId.');
+	const { workRoot = '/work', runId = crypto.getRandomValues(new Uint32Array(1))[0] } = options;
+	if (workRoot !== '/work' && workRoot !== '/tmp')
+		throw new TypeError('Aonohako workRoot must be /work or /tmp.');
+	if (!Number.isInteger(runId) || runId < 0 || runId > 0xffffffff)
+		throw new TypeError('Aonohako runId must be an unsigned 32-bit integer.');
+	return `${workRoot}/aonohako-run-${runId}`;
+}
+
+async function prepareWorkspace(vm, root) {
+	// All writable paths live on the guest's disposable overlay, inside its memory limit.
+	// Only fixed setup commands run as root. Never run the ELF as root.
+	async function setup(file, args) {
+		const { exitCode, stderr } = await vm.exec(file, args, { user: 'root' });
+		if (exitCode !== 0) throw new Error(stderr || 'Failed to prepare Aonohako workspace.');
+	}
+	const cwd = `${root}/box`;
+	const home = `${root}/.home`;
+	const tmp = `${root}/.tmp`;
+	const cache = `${root}/.cache`;
+	// Match Aonohako: the guest can traverse the job root but cannot replace box.
+	await setup('/bin/mkdir', ['-p', '-m', '710', root]);
+	await setup('/bin/chown', ['root:user', root]);
+	await setup('/bin/mkdir', ['-m', '700', home, tmp, cache]);
+	await setup('/bin/chown', ['user:user', home, tmp, cache]);
+	// The guest user can write to the box but cannot replace its root-owned Main.
+	// Keep one copy of the executable on the read-only input mount.
+	await setup('/bin/mkdir', ['-m', '1777', cwd]);
+	await setup('/bin/ln', ['-s', '/input/program.elf', `${cwd}/Main`]);
+	return {
+		cwd,
+		env: {
+			LANG: 'C.UTF-8',
+			LC_ALL: 'C.UTF-8',
+			ONLINE_JUDGE: '1',
+			OMP_NUM_THREADS: '1',
+			HOME: home,
+			XDG_CACHE_HOME: cache,
+			TMPDIR: tmp,
+			TMP: tmp,
+			TEMP: tmp,
+			TEMPDIR: tmp
+		}
+	};
+}
+
+async function run({ program, input, assetsUrl, aonohako }) {
+	const root = runDirectory(aonohako);
 	checkProgram(program);
 	const sdkUrl = new URL('sdk/dist/web.mjs', assetsUrl);
 	const { BaseDisk, checkSupport, createKernel, MemoryFs } = await import(
@@ -95,7 +149,10 @@ async function run({ program, input, assetsUrl }) {
 		mounts: { '/input': { fs: files, readOnly: true } }
 	});
 	try {
-		const child = await vm.spawn('/input/qemu-x86_64', ['/input/program.elf'], {
+		const workspace = root && (await prepareWorkspace(vm, root));
+		const executable = workspace ? `${workspace.cwd}/Main` : '/input/program.elf';
+		const child = await vm.spawn('/input/qemu-x86_64', [executable], {
+			...workspace,
 			pty: false,
 			user: 'user'
 		});
