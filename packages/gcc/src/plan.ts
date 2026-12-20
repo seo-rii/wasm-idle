@@ -34,6 +34,10 @@ export function gccLinuxPathTooLong(path: string) {
 	return path.length > 4095 || (path.length > 1365 && encoder.encode(path).length > 4095);
 }
 
+export function gccLinuxNameTooLong(name: string) {
+	return name.length > 255 || (name.length > 85 && encoder.encode(name).length > 255);
+}
+
 export function gccRelativePath(value: unknown, linux = false): string {
 	if (
 		typeof value !== 'string' ||
@@ -44,12 +48,7 @@ export function gccRelativePath(value: unknown, linux = false): string {
 			.split('/')
 			.some(
 				(part) =>
-					!part ||
-					part === '.' ||
-					part === '..' ||
-					(linux &&
-						(part.length > 255 ||
-							(part.length > 85 && encoder.encode(part).length > 255)))
+					!part || part === '.' || part === '..' || (linux && gccLinuxNameTooLong(part))
 			)
 	)
 		throw new Error('Invalid GCC relative path');
@@ -487,9 +486,10 @@ export function gccCompilePlan(
 export function gccReferencePlan(
 	request: CrossGccCompileRequest,
 	manifest: CrossGccManifest,
-	workDirectory = manifest.referenceDriver?.workDirectory
+	jobDirectory?: string
 ) {
 	const driver = manifest.referenceDriver;
+	const workDirectory = jobDirectory ?? driver?.workDirectory;
 	if (!driver || !workDirectory)
 		throw new Error('This GCC bundle does not reproduce a reference system');
 	if (!request || typeof request !== 'object' || typeof request.code !== 'string')
@@ -508,14 +508,17 @@ export function gccReferencePlan(
 		throw new Error('Unsupported GCC language standard');
 	if (gccUtf8ByteLength(request.code, maxWorkspaceBytes) > maxWorkspaceBytes)
 		throw new Error('GCC workspace exceeds its limit');
+	// GCC creates private intermediates in the job's TMPDIR. A predictable
+	// /tmp/program.s would be observable via __has_include during compilation.
+	const temporary = () => `${workDirectory}/.tmp/cc${crypto.randomUUID().slice(0, 6)}`;
 	const values: Record<string, string> = {
 		'{source}': `${workDirectory}/${entry.source}`,
 		'{standard}': entry.standards[standard],
-		'{assembly}': '/tmp/program.s',
-		'{object}': '/tmp/program.o',
-		'{output}': '/tmp/program.elf'
+		'{assembly}': jobDirectory ? temporary() + '.s' : '/tmp/program.s',
+		'{object}': jobDirectory ? temporary() + '.o' : '/tmp/program.o',
+		'{output}': jobDirectory ? workDirectory + '/Main' : '/tmp/program.elf'
 	};
-	const outputs = ['/tmp/program.s', '/tmp/program.o', '/tmp/program.elf'];
+	const outputs = [values['{assembly}'], values['{object}'], values['{output}']];
 	return {
 		files: [{ path: values['{source}'], contents: encoder.encode(request.code) }],
 		stages: entry.stages.map(({ tool, argv }, index) => ({
@@ -523,11 +526,13 @@ export function gccReferencePlan(
 			argv: argv.map((argument) => values[argument] ?? argument),
 			output: outputs[index],
 			reference: { workDirectory },
-			// A precompiled header is valid only for this exact front-end command.
+			// The input and output paths vary per request. Only flags affect PCH reuse.
 			...(tool === 'cc1plus'
 				? {
 						frontEndFlags: argv
-							.filter((argument) => argument !== '{source}')
+							.filter(
+								(argument) => argument !== '{source}' && argument !== '{assembly}'
+							)
 							.map((argument) => values[argument] ?? argument)
 					}
 				: {})

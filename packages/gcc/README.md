@@ -850,7 +850,16 @@ clock. With a [prepared Aonohako bundle](https://github.com/seo-rii/wasm-idle/tr
 pass `aonohako: {}` when creating the compiler or Worker. Each reference compile then
 gets a fresh `/work/aonohako-compile-<uint32>` directory. GCC expands time macros in
 UTC using the job's own clock and source modification time. This option requires the
-Aonohako driver and a sysroot containing `zlib.h`, `zconf.h` and `testlib.h`.
+GCC 16.2.0 Aonohako driver and the complete type-i reference sysroot. Rebuild older
+three-header overlays with `scripts/prepare-gcc-aonohako.py` and pin the new manifest.
+The profile includes the image's system headers, aliases, job subdirectories and
+static link inputs. It preserves the captured linker arguments. Intermediate names
+in the job's `.tmp` directory vary even when the compile ID is fixed.
+
+The pinned front ends emit C.UTF-8 diagnostics with the judge's file and path limits.
+Each diagnostic stream retains up to one MiB. Check `stdoutTruncated` and
+`stderrTruncated` on compile or header results. Further warnings can be discarded
+while compilation continues. A reference executable larger than 32 MiB is rejected.
 
 ```ts
 const compiler = await createCrossGccWorker({

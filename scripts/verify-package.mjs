@@ -194,7 +194,9 @@ export const scenarios = [
 		// Allow 3 KiB for the PureScript and Rattle registry entries and shared delivery receipts.
 		// The Aonohako job helper adds one JS/declaration pair. CI job 156191025419
 		// measured 3,016,292 bytes in 214 files with the same four packages.
-		budget: { maxBytes: 3016704, maxFiles: 214, maxPackages: 4 },
+		// The type-i filesystem and diagnostic adapters add 11,621 unpacked bytes,
+		// totaling 3,027,913 bytes. Headers and guest images stay external.
+		budget: { maxBytes: 3027968, maxFiles: 214, maxPackages: 4 },
 		absentPackageNames: [
 			'wasm-idle',
 			'@wasm-idle/llvm-core',
@@ -578,7 +580,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Teal, Coconut, jq and MiniZinc add the same 61,593 projected bytes and 24 files as the root install; keep 2 KiB of headroom.
 		// PureScript and Rattle each add three JS/declaration pairs and asset receipts.
 		// The same 7,343-byte GCC increase brings the pinned aggregate to 44,191,598 bytes.
-		budget: { maxBytes: 44191744, maxFiles: 3653, maxPackages: 70 },
+		// The 11,621-byte GCC increase brings the total to 44,203,219 bytes with the same files.
+		budget: { maxBytes: 44204032, maxFiles: 3653, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",

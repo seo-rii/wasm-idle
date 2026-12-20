@@ -14,7 +14,13 @@ import {
 	parseWasiGccManifest
 } from './manifest.js';
 import { loadGccModuleFactory, type GccModule, type GccModuleFactory } from './module-loader.js';
-import { aonohakoDirectory, aonohakoOptions, installAonohakoClock } from './aonohako.js';
+import {
+	aonohakoDirectory,
+	aonohakoOptions,
+	installAonohakoImports,
+	installAonohakoLocale,
+	prepareAonohakoDirectory
+} from './aonohako.js';
 import { gccCompilePlan, gccReferencePlan, gccRelativePath, gccUtf8ByteLength } from './plan.js';
 import {
 	gccSysrootTree,
@@ -298,13 +304,21 @@ export async function createGccCompiler(
 	});
 	if (!sysroot.size) throw new Error('GCC sysroot is empty');
 	if (aonohako) {
+		// Reject the earlier three-header overlay before a feature test can
+		// silently choose a different branch. The packer pins the entire tree.
 		for (const path of [
 			'/usr/include/zlib.h',
 			'/usr/include/zconf.h',
-			'/usr/local/include/testlib.h'
+			'/usr/local/include/testlib.h',
+			'/usr/include/zstd.h',
+			'/usr/include/zstd_errors.h',
+			'/usr/include/c++/14/vector',
+			'/usr/lib/x86_64-linux-gnu/libpthread.a'
 		])
 			if (!sysroot.get('/sysroot' + path)?.byteLength)
-				throw new Error(`Aonohako sysroot is missing ${path}`);
+				throw new Error(
+					`Aonohako sysroot is missing ${path}. Run prepare-gcc-aonohako.py.`
+				);
 	}
 	if (
 		manifest.target === 'wasm32-wasi' &&
@@ -555,6 +569,8 @@ export async function createGccCompiler(
 		exitCode: number;
 		stdout: string;
 		stderr: string;
+		stdoutTruncated?: boolean;
+		stderrTruncated?: boolean;
 		stages: CrossGccStageResult[];
 		workspace?: Map<string, Uint8Array>;
 		wasmInspection?: GccWasmInspection;
@@ -568,10 +584,9 @@ export async function createGccCompiler(
 		const workspaceTime =
 			job?.sourceMtimeSeconds === undefined ? Date.now() : job.sourceMtimeSeconds * 1000;
 		const workspace = new Map(files.map((file) => [file.path, file.contents]));
-		// Intermediate files live directly in /tmp (x86) or /workspace (WASI).
 		// A load reported by an earlier call that ended before its tool ran is not this call's.
 		loads.clear();
-		const workspaceDirs = new Set(['/workspace', '/tmp']);
+		const workspaceDirs = new Set(job ? ['/tmp'] : ['/workspace', '/tmp']);
 		for (const { path } of files) workspaceDirs.add(path.slice(0, path.lastIndexOf('/')));
 		const results: CrossGccStageResult[] = [];
 		const coverageNotes: WasiGccCoverageNote[] = [];
@@ -617,14 +632,32 @@ export async function createGccCompiler(
 		let stdout = '',
 			stderr = '',
 			diagnosticBytes = 0;
+		const remaining = { stdout: 1 << 20, stderr: 1 << 20 };
+		const truncated: { stdoutTruncated?: boolean; stderrTruncated?: boolean } = {};
 		const print = (stream: 'stdout' | 'stderr') => (line: unknown) => {
-			const text = String(line);
-			diagnosticBytes +=
-				gccUtf8ByteLength(text, maxDiagnosticsBytes - diagnosticBytes - 1) + 1;
-			if (diagnosticBytes > maxDiagnosticsBytes)
-				throw new Error('GCC diagnostics exceeded four MiB');
-			if (stream === 'stdout') stdout += text + '\n';
-			else stderr += text + '\n';
+			let text = String(line) + '\n';
+			if (job) {
+				// compilewire.OutputBytes limits each stream independently.
+				// Excess warnings do not turn a successful compile into an error.
+				const budget = remaining[stream];
+				const size = gccUtf8ByteLength(text, budget);
+				if (size > budget) {
+					truncated[stream === 'stdout' ? 'stdoutTruncated' : 'stderrTruncated'] = true;
+					if (!budget) return;
+					const bytes = new Uint8Array(budget);
+					const { written } = new TextEncoder().encodeInto(text, bytes);
+					text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(
+						bytes.subarray(0, written)
+					);
+				}
+				remaining[stream] = Math.max(0, budget - size);
+			} else {
+				diagnosticBytes += gccUtf8ByteLength(text, maxDiagnosticsBytes - diagnosticBytes);
+				if (diagnosticBytes > maxDiagnosticsBytes)
+					throw new Error('GCC diagnostics exceeded four MiB');
+			}
+			if (stream === 'stdout') stdout += text;
+			else stderr += text;
 		};
 		try {
 			if (lazyTools) {
@@ -717,10 +750,15 @@ export async function createGccCompiler(
 					continue;
 				}
 				let activeModule: GccModule | undefined;
+				let wasmExports: WebAssembly.Exports;
+				const frontEnd = job && (stage.tool === 'cc1' || stage.tool === 'cc1plus');
 				const module = await new Promise<GccModule>((resolve, reject) => {
 					loaded.factory!({
 						noInitialRun: true,
 						noExitRuntime: false,
+						...(job && {
+							thisProgram: stage.tool === 'ld' ? '/usr/bin/ld' : stage.tool
+						}),
 						instantiateWasm(
 							imports: WebAssembly.Imports,
 							receive: (
@@ -730,14 +768,17 @@ export async function createGccCompiler(
 						) {
 							// The generated loader waits for receive(). Route asynchronous linking
 							// errors to the caller as well, so a failed stage cannot hang.
-							if (job && (stage.tool === 'cc1' || stage.tool === 'cc1plus'))
-								installAonohakoClock(
+							if (frontEnd)
+								installAonohakoImports(
 									imports,
 									job.epochSeconds,
 									() => activeModule?.HEAPU8
 								);
 							WebAssembly.instantiate(loaded.wasm, imports)
-								.then((instance) => receive(instance, loaded.wasm))
+								.then((instance) => {
+									wasmExports = instance.exports;
+									receive(instance, loaded.wasm);
+								})
 								.catch(reject);
 							return {};
 						},
@@ -787,6 +828,8 @@ export async function createGccCompiler(
 						throw new Error('GCC reference bundle has no /usr tree');
 					mountGccSysroot(module.FS, usr, '/usr', sysrootTime);
 					module.FS.mkdirTree(reference.workDirectory);
+					if (job)
+						prepareAonohakoDirectory(module.FS, reference.workDirectory, stage.tool);
 				} else if (!watAssembler)
 					mountGccSysroot(module.FS, sysrootTree, '/sysroot', sysrootTime);
 				for (const [path, bytes] of workspace) {
@@ -848,6 +891,12 @@ export async function createGccCompiler(
 				}
 				try {
 					activeModule = module;
+					if (frontEnd)
+						installAonohakoLocale(
+							manifest.assets[`${stage.tool}Wasm`].sha256,
+							wasmExports!,
+							module.HEAPU8
+						);
 					const status = module.callMain([...argv]);
 					if (typeof status === 'number') exitCode = status;
 				} catch (error) {
@@ -864,6 +913,10 @@ export async function createGccCompiler(
 				}
 				if (!Number.isSafeInteger(exitCode))
 					throw new Error('GCC tool returned an invalid exit code');
+				// The browser drives ld directly. GCC's collect2 also reports its
+				// failure on the same bounded stderr stream.
+				if (job && stage.tool === 'ld' && exitCode !== 0)
+					print('stderr')(`collect2: error: ld returned ${exitCode} exit status`);
 				results.push({
 					tool: stage.tool,
 					argv,
@@ -877,6 +930,7 @@ export async function createGccCompiler(
 						exitCode,
 						stdout,
 						stderr,
+						...truncated,
 						stages: results,
 						...(linkedInputs ? { linkInputs: linkedInputs } : {})
 					};
@@ -905,6 +959,14 @@ export async function createGccCompiler(
 						contents: Uint8Array.from(contents)
 					});
 				}
+				// compilewire.ArtifactBytes applies to the returned Main, not the
+				// intermediate object or the compiler's private precompiled header.
+				if (
+					job &&
+					stage.tool === 'ld' &&
+					module.FS.stat(stage.output).size > 32 * 1024 * 1024
+				)
+					throw new Error('artifact too large: Main');
 				// Emscripten FS.readFile already returns a fresh array of the requested size.
 				const output = module.FS.readFile(stage.output);
 				if (watAssembler) {
@@ -926,6 +988,7 @@ export async function createGccCompiler(
 				exitCode: 0,
 				stdout,
 				stderr,
+				...truncated,
 				stages: results,
 				workspace,
 				wasmInspection,
@@ -1007,15 +1070,10 @@ export async function createGccCompiler(
 			[]
 		);
 		if (!result.workspace) return result;
-		const bytes = result.workspace.get(pchPath)!;
+		const { workspace, ...completed } = result;
+		const bytes = workspace.get(pchPath)!;
 		precompiled = { flags: front.frontEndFlags, bytes, workspaceLookups: new Map() };
-		return {
-			exitCode: result.exitCode,
-			stdout: result.stdout,
-			stderr: result.stderr,
-			stages: result.stages,
-			bytes: bytes.byteLength
-		};
+		return { ...completed, bytes: bytes.byteLength };
 	}
 	async function precompileHeader(request: CrossGccPrecompileRequest = {}) {
 		if (disposed) throw new Error('GCC compiler is disposed');

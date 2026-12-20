@@ -185,19 +185,21 @@ export interface CrossGccStageResult {
 	};
 }
 
-export interface CrossGccCompileResult {
+interface CrossGccDiagnostics {
 	readonly exitCode: number;
 	readonly stdout: string;
 	readonly stderr: string;
+	/** Set when an Aonohako diagnostic stream exceeded its one MiB capture limit. */
+	readonly stdoutTruncated?: boolean;
+	readonly stderrTruncated?: boolean;
 	readonly stages: readonly CrossGccStageResult[];
+}
+
+export interface CrossGccCompileResult extends CrossGccDiagnostics {
 	readonly artifact?: CrossGccArtifact;
 }
 
-export interface CrossGccPrecompileResult {
-	readonly exitCode: number;
-	readonly stdout: string;
-	readonly stderr: string;
-	readonly stages: readonly CrossGccStageResult[];
+export interface CrossGccPrecompileResult extends CrossGccDiagnostics {
 	/** Size of the retained precompiled header after a successful run. */
 	readonly bytes?: number;
 }
