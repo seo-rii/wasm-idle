@@ -169,6 +169,10 @@ try {
 	}
 
 	await compile('executable');
+	const standard = page.locator('#standard');
+	const runId = page.locator('#run-id');
+	assert(await standard.isHidden());
+	assert(await runId.isHidden());
 	const elf = await captureDownload();
 	assert.equal(elf.subarray(0, 4).toString('hex'), '7f454c46');
 	assert.equal(elf.readUInt16LE(16), 2);
@@ -309,17 +313,29 @@ try {
 		);
 	}
 	if (manifest.provenance?.aonohakoHeaders) {
+		async function checkStandards(language, defaultStandard) {
+			const choices = await standard.evaluate((select) =>
+				Array.from(select.options, (option) => option.value)
+			);
+			const driver = manifest.referenceDriver.languages[language];
+			assert.deepEqual(choices.sort(), Object.keys(driver.standards).sort());
+			assert.equal(await standard.inputValue(), defaultStandard);
+		}
 		await page.locator('#compiler').selectOption('aonohako');
 		assert(await page.locator('#emit').isHidden());
 		assert(await page.locator('#download').isHidden());
+		await checkStandards('c', 'c11');
 		await page.locator('#language').selectOption('cpp');
+		await checkStandards('cpp', 'c++17');
+		await standard.selectOption('c++20');
 		await page.locator('#compile-id').fill('42');
 		await page.locator('#epoch').fill('1797755304');
+		await page.locator('#source-mtime').fill('0');
 		await page.locator('#source').fill(`#include <bits/stdc++.h>
 #include <zlib.h>
 #include <unistd.h>
-#if !__has_include(<testlib.h>) || !ONLINE_JUDGE || __cplusplus != 201703L
-#error missing Aonohako defaults
+#if !__has_include(<testlib.h>) || !ONLINE_JUDGE || __cplusplus != 202002L
+#error missing Aonohako settings
 #endif
 int main() {
     char dir[256];
@@ -335,7 +351,7 @@ int main() {
 		await page.waitForFunction(() => document.querySelector('#cancel').disabled, undefined, {
 			timeout: 120_000
 		});
-		assert.match(await page.locator('#status').innerText(), /Header ready for Aonohako/);
+		assert.equal(await page.locator('#status').innerText(), 'Header ready for Aonohako C++20.');
 		await compile();
 		assert.equal(digest(await captureDownload()), cold);
 
@@ -350,19 +366,30 @@ int main() {
 			assert.match(await page.locator('#run-status').innerText(), /exited with code 0/i);
 			return (await page.locator('#stdout').textContent()).trimEnd().split('\n');
 		}
-		// Changing a form input applies to the next build, not a previously downloaded ELF.
+		// The build owns its work root. Each fresh guest can use a different run ID.
 		await page.locator('#work-root').selectOption('/tmp');
-		const lines = await output();
-		assert.deepEqual(lines.slice(0, -1), [
-			'/work/aonohako-compile-42/Main.cpp',
-			'Dec 20 2026 08:28:24',
-			'Sun Dec 20 08:28:24 2026',
-			'1.3.1'
-		]);
-		assert.match(lines.at(-1), /^\/work\/aonohako-run-\d+\/box$/);
+		const href = await page.locator('#download').getAttribute('href');
+		await runId.fill('4294967296');
+		await page.locator('#run').click();
+		assert(await runId.evaluate((input) => input.validity.rangeOverflow));
+		assert(await page.locator('#cancel').isDisabled());
+		for (const id of ['0', '4294967295']) {
+			await runId.fill(id);
+			assert.deepEqual(await output(), [
+				'/work/aonohako-compile-42/Main.cpp',
+				'Dec 20 2026 08:28:24',
+				'Thu Jan  1 00:00:00 1970',
+				'1.3.1',
+				`/work/aonohako-run-${id}/box`
+			]);
+			assert.equal(await page.locator('#download').getAttribute('href'), href);
+		}
+		await runId.fill('');
 		await page.locator('#compile-id').fill('');
 		await page.locator('#epoch').fill('');
+		await page.locator('#source-mtime').fill('');
 		await page.locator('#language').selectOption('c');
+		await checkStandards('c', 'c11');
 		await page.locator('#source').fill(`#include <stdio.h>
 #include <unistd.h>
 #if !__has_include(<zlib.h>) || !ONLINE_JUDGE || __STDC_VERSION__ != 201112L
@@ -383,8 +410,9 @@ int main(void) {
 		assert.match(cwd, /^\/tmp\/aonohako-run-\d+\/box$/);
 		await page.locator('#compiler').selectOption('gcc');
 		assert(await page.locator('#emit').isVisible());
+		assert(await standard.isHidden());
 		assert(await page.locator('#run').isHidden());
-		console.log('Passed Aonohako C/C++ reference compilation, clock replay and PCH checks.');
+		console.log('Passed Aonohako standards, PCH, clock replay and Unkernel run ID checks.');
 	}
 	console.log(
 		`Passed GCC compile, Aonohako workspaces, preloaded and delayed UTF-8 guest stdin, EOF, live stdout/stderr, byte limits, exit, fresh runs, cancellation, hard timeout, download, and compile-only checks in Chromium ${browser.version()}.`

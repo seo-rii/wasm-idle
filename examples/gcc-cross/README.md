@@ -38,11 +38,21 @@ text incrementally. The completed result includes `stdout`, `stderr`,
 
 ## The Aonohako profile
 
-Select **Aonohako** in the compiler menu to use the reference driver's C11 or C++17
-command and run its static ELF in a fresh Unkernel workspace. The form accepts the
-work root and optional compile directory ID and build time. Blank fields use a fresh
-random ID and the current UTC time. To replay a particular compile, supply its values.
-Independent jobs can embed different paths and timestamps.
+Select **Aonohako** in the compiler menu and choose a language standard. C defaults
+to C11 and C++ to C++17. The reference bundle supports C90, C99, C11, C17 and C23,
+and C++03, C++11, C++14, C++17, C++20, C++23 and C++26. Precompiling
+`bits/stdc++.h` uses the selected C++ standard.
+
+Use **Work root** and **Compile directory ID** to replay a source path. **Build time**
+sets the UTC clock for `__DATE__` and `__TIME__`. **Source file time** can set a
+different modification time for `__TIMESTAMP__`. Enter times as whole Unix seconds.
+Blank fields use a fresh random ID and the current time, with the file time defaulting
+to the build time.
+
+After compiling, set **Run directory ID** to repeat a guest path or leave it blank
+for a random ID. Each run gets a fresh Unkernel guest, even when reusing the same ID.
+Changing the run ID reuses the compiled ELF. Changes to the work root and other
+compiler settings apply on the next build.
 
 Start with an Aonohako GCC 16.2.0 reference bundle and its trusted manifest digest.
 The following commands prepare the additional headers from pinned upstream inputs.

@@ -4,14 +4,33 @@ const element = (id) => document.getElementById(id);
 let executable, activeController, downloadUrl, compiler, loadedKey;
 let preparedHeader, inputController;
 
+function optionalNumber(id) {
+	const field = element(id);
+	return field.value === '' ? undefined : field.valueAsNumber;
+}
+
+function updateStandard() {
+	const cpp = element('language').value === 'cpp';
+	const choices = cpp
+		? ['c++03', 'c++11', 'c++14', 'c++17', 'c++20', 'c++23', 'c++26']
+		: ['c90', 'c99', 'c11', 'c17', 'c23'];
+	const standard = element('standard');
+	standard.replaceChildren(...choices.map((value) => new Option(value.toUpperCase(), value)));
+	standard.value = cpp ? 'c++17' : 'c11';
+}
+
 function updateProfile() {
 	const judge = element('compiler').value === 'aonohako';
 	const settings = element('aonohako-settings');
 	settings.hidden = settings.disabled = !judge;
 	for (const id of ['cpu', 'emit', 'optimization']) element(id).closest('label').hidden = judge;
 	const [cpp, c] = element('language').options;
-	cpp.textContent = judge ? 'C++17' : 'GNU C++20';
-	c.textContent = judge ? 'C11' : 'GNU C17';
+	cpp.textContent = judge ? 'C++' : 'GNU C++20';
+	c.textContent = judge ? 'C' : 'GNU C17';
+	const standard = element('standard');
+	standard.closest('label').hidden = standard.disabled = !judge;
+	element('run-id').closest('label').hidden = !judge;
+	if (judge) updateStandard();
 }
 
 element('compiler').addEventListener('change', () => {
@@ -48,18 +67,22 @@ async function prepareHeader({ cpu, optimization, reference, standard }, signal)
 		throw new Error(result.stderr || result.stdout || 'Header preparation failed.');
 	preparedHeader = key;
 	status.textContent = reference
-		? 'Header ready for Aonohako C++17.'
+		? `Header ready for Aonohako ${standard.toUpperCase()}.`
 		: `Header ready for C++20, ${cpu}, -O${optimization}.`;
 }
 
-function updateHeaderButton() {
+function updateControls() {
 	element('compiler').disabled = Boolean(activeController);
+	element('run-id').disabled = Boolean(activeController);
 	const button = element('prepare-header');
 	button.hidden = element('language').value !== 'cpp';
 	button.disabled = Boolean(activeController);
 }
-element('language').addEventListener('change', updateHeaderButton);
-updateHeaderButton();
+element('language').addEventListener('change', () => {
+	if (!element('standard').disabled) updateStandard();
+	updateControls();
+});
+updateControls();
 
 function clearDownload() {
 	executable = undefined;
@@ -100,8 +123,10 @@ function showOutput(id, text) {
 
 element('run').addEventListener('click', async () => {
 	if (activeController || !executable) return;
-	const controller = new AbortController();
 	const program = executable;
+	if (program.aonohako && !element('run-id').reportValidity()) return;
+	const aonohako = program.aonohako && { ...program.aonohako, runId: optionalNumber('run-id') };
+	const controller = new AbortController();
 	const interactive = element('interactive').checked;
 	const input = interactive
 		? new ReadableStream(
@@ -122,7 +147,7 @@ element('run').addEventListener('click', async () => {
 	element('end-input').hidden = !interactive;
 	element('end-input').disabled = false;
 	activeController = controller;
-	updateHeaderButton();
+	updateControls();
 	element('run').disabled = true;
 	element('compile').disabled = true;
 	element('cancel').disabled = false;
@@ -131,7 +156,7 @@ element('run').addEventListener('click', async () => {
 	try {
 		const { runElf } = await import('./run-elf.js');
 		const result = await runElf(program.bytes, input, {
-			aonohako: program.aonohako,
+			aonohako,
 			signal: controller.signal,
 			onStdout: (text) => showOutput('stdout', text),
 			onStderr: (text) => showOutput('stderr', text),
@@ -154,7 +179,7 @@ element('run').addEventListener('click', async () => {
 		element('send-input').hidden = true;
 		element('end-input').hidden = true;
 		activeController = undefined;
-		updateHeaderButton();
+		updateControls();
 		element('run').disabled = !executable;
 		element('compile').disabled = false;
 		element('cancel').disabled = true;
@@ -174,16 +199,13 @@ element('form').addEventListener('submit', async (event) => {
 		element('compiler').value === 'aonohako'
 			? {
 					workRoot: element('work-root').value,
-					compileId: element('compile-id').valueAsNumber,
-					epochSeconds: element('epoch').valueAsNumber
+					compileId: optionalNumber('compile-id'),
+					epochSeconds: optionalNumber('epoch'),
+					sourceMtimeSeconds: optionalNumber('source-mtime')
 				}
 			: undefined;
-	if (aonohako) {
-		if (Number.isNaN(aonohako.compileId)) delete aonohako.compileId;
-		if (Number.isNaN(aonohako.epochSeconds)) delete aonohako.epochSeconds;
-	}
 	const request = aonohako
-		? { code, language, reference: true, standard: language === 'c' ? 'c11' : 'c++17' }
+		? { code, language, reference: true, standard: element('standard').value }
 		: {
 				code,
 				language,
@@ -198,7 +220,7 @@ element('form').addEventListener('submit', async (event) => {
 	element('compile').disabled = true;
 	element('cancel').disabled = false;
 	activeController = new AbortController();
-	updateHeaderButton();
+	updateControls();
 	const started = performance.now();
 	try {
 		const manifestUrl = new URL(manifestInput, document.baseURI).href;
@@ -268,7 +290,7 @@ element('form').addEventListener('submit', async (event) => {
 				: `${operation} failed: ${error?.message || error}`;
 	} finally {
 		activeController = undefined;
-		updateHeaderButton();
+		updateControls();
 		if (preparingHeader) element('run').disabled = !executable;
 		element('compile').disabled = false;
 		element('cancel').disabled = true;
