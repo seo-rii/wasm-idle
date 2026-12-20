@@ -29,6 +29,7 @@ const base = '/qualification/';
 const source = `#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 int main(int argc, char **argv) {
     int n;
@@ -56,15 +57,21 @@ int main(int argc, char **argv) {
     }
     if (n == -5) {
         char cwd[256];
+        struct stat dir;
         if (!getuid() || !getcwd(cwd, sizeof(cwd)) || argc != 1) return 5;
         puts(cwd);
         puts(argv[0]);
+        if (stat("..", &dir) || dir.st_uid != 0 || dir.st_gid != getgid() ||
+            (dir.st_mode & 07777) != 0710 || access("..", X_OK) || !access("..", W_OK)) return 11;
+        if (stat(".", &dir) || dir.st_uid != 0 || (dir.st_mode & 07777) != 01777) return 12;
         if (access("Main", R_OK | X_OK) || !access("Main", W_OK) || !unlink("Main")) return 10;
         const char *vars[] = {"LANG", "LC_ALL", "ONLINE_JUDGE", "OMP_NUM_THREADS", "HOME", "XDG_CACHE_HOME",
                               "TMPDIR", "TMP", "TEMP", "TEMPDIR"};
         for (size_t i = 0; i < sizeof(vars) / sizeof(vars[0]); ++i) {
             const char *value = getenv(vars[i]);
             if (!value || (i >= 4 && access(value, W_OK))) return 6;
+            if (i >= 4 && (stat(value, &dir) || dir.st_uid != getuid() ||
+                dir.st_gid != getgid() || (dir.st_mode & 07777) != 0700)) return 13;
             puts(value);
         }
         FILE *file = fopen("marker", "wx");

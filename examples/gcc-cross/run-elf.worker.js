@@ -79,21 +79,23 @@ function runDirectory(options) {
 async function prepareWorkspace(vm, root) {
 	// All writable paths live on the guest's disposable overlay, inside its memory limit.
 	// Only fixed setup commands run as root. Never run the ELF as root.
-	async function setup(file, args, user) {
-		const { exitCode, stderr } = await vm.exec(file, args, { user });
+	async function setup(file, args) {
+		const { exitCode, stderr } = await vm.exec(file, args, { user: 'root' });
 		if (exitCode !== 0) throw new Error(stderr || 'Failed to prepare Aonohako workspace.');
 	}
 	const cwd = `${root}/box`;
 	const home = `${root}/.home`;
 	const tmp = `${root}/.tmp`;
 	const cache = `${root}/.cache`;
-	await setup('/bin/mkdir', ['-p', '-m', '700', root], 'root');
-	await setup('/bin/chown', ['user', root], 'root');
-	await setup('/bin/mkdir', ['-m', '700', home, tmp, cache], 'user');
+	// Match Aonohako: the guest can traverse the job root but cannot replace box.
+	await setup('/bin/mkdir', ['-p', '-m', '710', root]);
+	await setup('/bin/chown', ['root:user', root]);
+	await setup('/bin/mkdir', ['-m', '700', home, tmp, cache]);
+	await setup('/bin/chown', ['user:user', home, tmp, cache]);
 	// The guest user can write to the box but cannot replace its root-owned Main.
 	// Keep one copy of the executable on the read-only input mount.
-	await setup('/bin/mkdir', ['-m', '1777', cwd], 'root');
-	await setup('/bin/ln', ['-s', '/input/program.elf', `${cwd}/Main`], 'root');
+	await setup('/bin/mkdir', ['-m', '1777', cwd]);
+	await setup('/bin/ln', ['-s', '/input/program.elf', `${cwd}/Main`]);
 	return {
 		cwd,
 		env: {
