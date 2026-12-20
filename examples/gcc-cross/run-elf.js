@@ -1,21 +1,48 @@
-const maxElfBytes = 64 * 1024 * 1024;
+const MiB = 1024 * 1024;
+const maxElfBytes = 64 * MiB;
 const maxStdinBytes = 64 * 1024;
 const timeoutMs = 60_000;
 
-function inputBytes(value, remaining) {
+function judgeOptions(options) {
+	if (options === undefined) return;
+	const allowed = ['workRoot', 'runId', 'stdinBytes', 'stdoutBytes', 'stderrBytes'];
+	if (
+		!options ||
+		Object.getPrototypeOf(options) !== Object.prototype ||
+		Object.keys(options).some((key) => !allowed.includes(key))
+	)
+		throw new TypeError(`Expected Aonohako options with optional ${allowed.join(', ')}.`);
+	const {
+		workRoot,
+		runId,
+		stdinBytes = 8 * MiB,
+		stdoutBytes = 8 * MiB,
+		stderrBytes = MiB
+	} = options;
+	const limits = { stdinBytes, stdoutBytes, stderrBytes };
+	for (const [name, value] of Object.entries(limits)) {
+		if (!Number.isInteger(value) || value < 1 || value > 64 * MiB)
+			throw new TypeError(`Aonohako ${name} must be an integer from 1 to 67108864.`);
+	}
+	return { workRoot, runId, ...limits };
+}
+
+function inputBytes(value, limit, remaining = limit) {
 	if (typeof value !== 'string' && !(value instanceof Uint8Array)) {
 		throw new TypeError('Standard input must contain text or Uint8Array chunks.');
 	}
-	if (value.length > remaining) throw new Error('Standard input exceeds 64 KiB.');
+	const size = limit === maxStdinBytes ? '64 KiB' : `${limit} bytes`;
+	if (value.length > remaining) throw new Error(`Standard input exceeds ${size}.`);
 	const bytes =
 		typeof value === 'string' ? new TextEncoder().encode(value) : new Uint8Array(value);
-	if (bytes.byteLength > remaining) throw new Error('Standard input exceeds 64 KiB.');
+	if (bytes.byteLength > remaining) throw new Error(`Standard input exceeds ${size}.`);
 	return bytes;
 }
 
 /**
  * Run a static x86-64 ELF with preloaded text or a ReadableStream of text or bytes.
  * Pass aonohako: {} for a fresh judge workspace or specify workRoot and runId to replay one.
+ * Its stdinBytes (preloaded only), stdoutBytes and stderrBytes default to 8, 8 and 1 MiB.
  */
 export async function runElf(
 	bytes,
@@ -26,8 +53,9 @@ export async function runElf(
 	if (!(bytes instanceof Uint8Array) || bytes.byteLength < 64 || bytes.byteLength > maxElfBytes) {
 		throw new Error('Expected an ELF executable of at most 64 MiB.');
 	}
+	const judge = judgeOptions(aonohako);
 	const streaming = typeof stdin?.getReader === 'function';
-	const input = streaming ? null : inputBytes(stdin, maxStdinBytes);
+	const input = streaming ? null : inputBytes(stdin, judge?.stdinBytes ?? maxStdinBytes);
 	// Keep the compiler's artifact available for another run or download.
 	const program = new Uint8Array(bytes);
 	const assetsUrl = new URL('../../unkernel/', document.baseURI).href;
@@ -55,7 +83,7 @@ export async function runElf(
 					else if (data.read) {
 						const { done, value } = await reader.read();
 						if (!active) return;
-						const chunk = done ? null : inputBytes(value, remaining);
+						const chunk = done ? null : inputBytes(value, maxStdinBytes, remaining);
 						remaining -= chunk?.byteLength ?? 0;
 						worker.postMessage({ stdin: chunk }, chunk ? [chunk.buffer] : []);
 					} else if (data.stdout !== undefined) {
@@ -77,7 +105,7 @@ export async function runElf(
 				}
 			};
 			worker.postMessage(
-				{ program, input, assetsUrl, aonohako },
+				{ program, input, assetsUrl, aonohako: judge },
 				input ? [program.buffer, input.buffer] : [program.buffer]
 			);
 		});

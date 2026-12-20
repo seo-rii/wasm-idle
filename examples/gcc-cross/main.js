@@ -169,6 +169,8 @@ element('run').addEventListener('click', async () => {
 			result.exitCode === null
 				? `Terminated by signal ${result.signal}.`
 				: `Exited with code ${result.exitCode}.`;
+		if (result.stdoutTruncated || result.stderrTruncated)
+			element('run-status').textContent += ' Output was truncated.';
 	} catch (error) {
 		element('run-status').textContent = controller.signal.aborted
 			? 'Execution cancelled.'
@@ -247,6 +249,7 @@ element('form').addEventListener('submit', async (event) => {
 		element('diagnostics').textContent = [
 			result.stdout,
 			result.stderr,
+			(result.stdoutTruncated || result.stderrTruncated) && 'Compiler output was truncated.',
 			...result.stages.map(
 				(stage) =>
 					`${stage.tool}: exit ${stage.exitCode}, ${stage.milliseconds.toFixed(0)} ms, ${(stage.peakMemoryBytes / 1048576).toFixed(1)} MiB Wasm memory`
