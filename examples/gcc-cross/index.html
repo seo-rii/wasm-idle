@@ -20,10 +20,16 @@
 			p {
 				line-height: 1.6;
 			}
-			label {
+			label:not([hidden]) {
 				display: grid;
+				grid-template-columns: minmax(0, 1fr);
 				gap: 0.45rem;
 				margin: 1rem 0;
+			}
+			fieldset,
+			input,
+			select {
+				min-width: 0;
 			}
 			input,
 			select,
@@ -51,7 +57,7 @@
 			}
 			.profiles label {
 				flex: 1;
-				min-width: 150px;
+				min-width: min(100%, 180px);
 			}
 			.actions {
 				display: flex;
@@ -102,8 +108,45 @@
 				>Compiler
 				<select id="compiler">
 					<option value="gcc">GNU GCC (WebAssembly host)</option>
+					<option value="aonohako">Aonohako (reference GCC)</option>
 				</select></label
 			>
+			<fieldset id="aonohako-settings" hidden disabled>
+				<legend>Aonohako workspace</legend>
+				<p class="muted">
+					Use a prepared Aonohako bundle. Leave both numbers blank for a fresh compile
+					directory and the current UTC time. Each run starts in a new guest.
+				</p>
+				<div class="profiles">
+					<label
+						>Work root
+						<select id="work-root">
+							<option>/work</option>
+							<option>/tmp</option>
+						</select>
+					</label>
+					<label
+						>Compile directory ID
+						<input
+							id="compile-id"
+							type="number"
+							min="0"
+							max="4294967295"
+							placeholder="Random"
+						/>
+					</label>
+					<label
+						>Build time (Unix seconds)
+						<input
+							id="epoch"
+							type="number"
+							min="0"
+							max="4294967295"
+							placeholder="Current time"
+						/>
+					</label>
+				</div>
+			</fieldset>
 			<label
 				>Bundle manifest URL
 				<input
