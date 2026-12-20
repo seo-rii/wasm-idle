@@ -48,6 +48,20 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('GCC Worker ownership and cancellation', () => {
+	it('passes a snapshot of the optional Aonohako environment to the Worker', async () => {
+		const aonohako = { compileId: 123, epochSeconds: 50 };
+		const compiler = await createCrossGccWorker({ ...options, aonohako });
+		try {
+			aonohako.compileId = 321;
+			expect(FixtureWorker.instances[0].messages[0]).toMatchObject({
+				type: 'initialize',
+				options: { aonohako: { compileId: 123, epochSeconds: 50 } }
+			});
+		} finally {
+			compiler.dispose();
+		}
+	});
+
 	it('forwards opt-in x86 tool loading to the compiler Worker', async () => {
 		const compiler = await createCrossGccWorker({
 			...options,

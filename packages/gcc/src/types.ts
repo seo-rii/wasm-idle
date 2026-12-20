@@ -64,10 +64,23 @@ export interface CrossGccReferenceDriver {
 	>;
 }
 
+/** Aonohako job inputs. Omit the numeric fields for a fresh job on the UTC clock. */
+export interface GccAonohakoOptions {
+	readonly workRoot?: '/work' | '/tmp';
+	/** The unsigned 32-bit suffix of the compile directory, without zero padding. */
+	readonly compileId?: number;
+	/** Optional wall time for replay, in whole Unix seconds. */
+	readonly epochSeconds?: number;
+	/** Source modification time in whole Unix seconds. Defaults to epochSeconds or file creation. */
+	readonly sourceMtimeSeconds?: number;
+}
+
 export interface CreateCrossGccCompilerOptions {
 	readonly manifestUrl: string | URL;
 	/** Obtained independently of the fetched manifest (for example, from the CI receipt). */
 	readonly manifestSha256: string;
+	/** Opt in for reference compiles with a prepared Aonohako bundle. */
+	readonly aonohako?: GccAonohakoOptions;
 	readonly fetchImpl?: typeof fetch;
 	readonly signal?: AbortSignal;
 	/** Limit per asset and for the expanded GNU sysroot. Default: 512 MiB. */
