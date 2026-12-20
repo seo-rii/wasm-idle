@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Add pinned Aonohako headers to a trusted GCC reference bundle, offline."""
+
+import argparse
+import gzip
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path, PurePosixPath
+import tarfile
+import tempfile
+import zlib
+
+from gcc_aonohako_headers import TESTLIB, ZLIB_NOTICE, headers, read_file, relative_path
+
+
+MAX_BYTES = 512 * 1024 * 1024
+TOOLS = ("cc1", "cc1plus", "as", "ld")
+RECEIPTS = {
+    "compilerReceipt": "compiler-build.json",
+    "gnuReceipt": "gnu-provenance.json",
+    "sources": "sources.lock.json",
+    "profile": "profile.json",
+    "referenceDriver": "reference-driver.json",
+}
+
+
+def encoded(value):
+    return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def receipt(name, data):
+    return {"path": name, "bytes": len(data), "sha256": sha256(data).hexdigest()}
+
+
+def read_asset(root, name, expected, compressible=False):
+    # Gzip delivery receipts describe the decoded bytes consumed by the worker.
+    compressed = compressible and expected["path"] == name + ".gz"
+    if compressed:
+        name += ".gz"
+    if expected["path"] != name or not 0 < expected["bytes"] <= MAX_BYTES:
+        raise ValueError(f"Invalid receipt for {name}")
+    raw = read_file(root, name, MAX_BYTES)
+    data = raw
+    if compressed:
+        with gzip.GzipFile(fileobj=BytesIO(raw)) as stream:
+            data = stream.read(expected["bytes"] + 1)
+    if len(data) != expected["bytes"] or sha256(data).hexdigest() != expected["sha256"]:
+        raise ValueError(f"{name}: size or SHA-256 mismatch")
+    return raw, data
+
+
+def extend_sysroot(data, inventory, additions):
+    # Never extract the archive on the host. Keep the original USTAR records.
+    output = BytesIO(data)
+    with tarfile.open(fileobj=output, mode="a", format=tarfile.USTAR_FORMAT) as archive:
+        files, directories = {}, set()
+        for member in archive:
+            name = member.name
+            relative_path(name)
+            if name in files or name in directories:
+                raise ValueError(f"Duplicate sysroot entry: {name}")
+            if member.isdir():
+                directories.add(name)
+            elif member.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not member.sparse:
+                start = member.offset_data
+                files[name] = receipt(name, memoryview(data)[start:start + member.size])
+            else:
+                raise ValueError(f"Unsupported sysroot entry: {name}")
+        if len(data) - archive.offset < 1024 or any(data[archive.offset:]):
+            raise ValueError("Invalid sysroot trailer")
+        if (len(inventory) != len(files)
+                or sorted(inventory, key=lambda row: row["path"]) != [files[k] for k in sorted(files)]):
+            raise ValueError("Sysroot contents differ from the original inventory")
+        for name, contents in additions.items():
+            if name in files:
+                raise ValueError(f"Conflicting sysroot file: {name}")
+            files[name] = receipt(name, contents)
+        parents = {str(p) for name in files.keys() | directories
+                   for p in PurePosixPath(name).parents if p.parts}
+        if files.keys() & (parents | directories):
+            raise ValueError("Conflicting sysroot directory")
+        for name in sorted(parents - directories):
+            directory = tarfile.TarInfo(name)
+            directory.type, directory.mode = tarfile.DIRTYPE, 0o755
+            archive.addfile(directory)
+        for name, contents in additions.items():
+            item = tarfile.TarInfo(name)
+            item.size = len(contents)
+            archive.addfile(item, BytesIO(contents))
+    if output.tell() > MAX_BYTES:
+        raise ValueError("Extended sysroot exceeds GCC's asset limit")
+    return output.getvalue(), [files[name] for name in sorted(files)]
+
+
+def copy_provenance(root, stage, provenance):
+    # Keep the upstream source receipts intact. The extra files are accounted
+    # for separately by the new inventory and the header provenance below.
+    for field, name in RECEIPTS.items():
+        raw, _ = read_asset(root, name, provenance[field])
+        (stage / name).write_bytes(raw)
+    for item in provenance["hostLicenseFiles"]:
+        name = item["path"]
+        if not name.startswith("licenses/"):
+            raise ValueError(f"Unexpected license path: {name}")
+        raw, _ = read_asset(root, name, item)
+        (stage / name).parent.mkdir(parents=True, exist_ok=True)
+        (stage / name).write_bytes(raw)
+    for item in provenance["sourcePatches"]:
+        # The source-lock patch paths are producer-relative. The distribution
+        # keeps them under patches/<source>/<basename> instead.
+        name = f"patches/{item['source']}/{PurePosixPath(item['path']).name}"
+        data = read_file(root, name, MAX_BYTES)
+        if sha256(data).hexdigest() != item["sha256"]:
+            raise ValueError(f"{name}: SHA-256 mismatch")
+        (stage / name).parent.mkdir(parents=True, exist_ok=True)
+        (stage / name).write_bytes(data)
+    for name in ("wasm-idle-LICENSE.txt", "wasm-llvm-LICENSE.txt"):
+        if os.path.lexists(root / name):
+            (stage / name).write_bytes(read_file(root, name, 1024 * 1024))
+    # The producer's instructions may refer to the original directory digest,
+    # verification results and sibling representations. Keep their scope explicit.
+    if os.path.lexists(root / "SOURCE.txt"):
+        (stage / "SOURCE.txt").write_bytes(
+            b"This bundle adds Aonohako headers. See provenance.aonohakoHeaders in the new "
+            b"manifest for source and notice paths. Use the digest printed by "
+            b"prepare-gcc-aonohako.py. Upstream qualification applies only to the original "
+            b"bundle described below.\n\n" + read_file(root, "SOURCE.txt", 1024 * 1024)
+        )
+
+
+def prepare(manifest_path, trusted_sha256, headers_root, output):
+    if os.path.lexists(output):
+        raise ValueError(f"Output already exists: {output}")
+    root = manifest_path.parent.resolve(strict=True)
+    name = manifest_path.name
+    if name not in ("gcc-toolchain.v1.json", "gcc-toolchain.gzip.v1.json"):
+        raise ValueError("Expected the plain or gzip GCC v1 manifest")
+    original = read_file(root, name, 1024 * 1024)
+    if sha256(original).hexdigest() != trusted_sha256:
+        raise ValueError("Source manifest SHA-256 mismatch")
+    manifest = json.loads(original)
+    if (manifest["schemaVersion"] != 1 or manifest["kind"] != "gcc-x86_64-linux-gnu"
+            or manifest["host"] != "wasm32-emscripten" or manifest["target"] != "x86_64-linux-gnu"
+            or manifest["compiler"] != {"family": "gcc", "version": "16.2.0"}
+            or manifest["linkMode"] != "static" or manifest["sysrootPath"] != "/sysroot"
+            or manifest.get("referenceDriver", {}).get("profile") != "aonohako"):
+        raise ValueError("Expected the Aonohako GCC 16.2.0 reference profile")
+    additions = headers(headers_root)
+    assets, provenance = manifest["assets"], manifest["provenance"]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
+        stage = Path(scratch) / "bundle"
+        stage.mkdir()
+        for tool in TOOLS:
+            for role, suffix in (("Js", ".mjs"), ("Wasm", ".wasm")):
+                asset = assets[tool + role]
+                raw, _ = read_asset(root, tool + suffix, asset, role == "Wasm")
+                (stage / asset["path"]).write_bytes(raw)
+        copy_provenance(root, stage, provenance)
+        _, inventory = read_asset(root, "sysroot-files.json", provenance["inventory"])
+        inventory = json.loads(inventory)
+        if not isinstance(inventory, list) or len(inventory) != manifest["fileCount"]:
+            raise ValueError("Invalid source inventory")
+        _, data = read_asset(root, "sysroot.tar", assets["sysroot"], True)
+        data, records = extend_sysroot(data, inventory, additions)
+        archive_name = assets["sysroot"]["path"]
+        assets["sysroot"] = receipt(archive_name, data)
+        if archive_name.endswith(".gz"):
+            with (stage / archive_name).open("wb") as raw:
+                with gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as stream:
+                    stream.write(data)
+        else:
+            (stage / archive_name).write_bytes(data)
+        index = encoded(records)
+        (stage / "sysroot-files.json").write_bytes(index)
+        manifest["fileCount"] = len(records)
+        provenance["inventory"] = receipt("sysroot-files.json", index)
+        provenance["aonohakoHeaders"] = {
+            "zlib": "zlib1g-dev:amd64 1:1.3.dfsg+really1.3.1-1+deb13u1",
+            "testlib": "https://github.com/MikeMirzayanov/testlib/tree/1e4e8a24c79c6bad3becbdb5a332ffc352b7d5dd",
+            "files": [row for row in records if row["path"] in additions],
+            "licenses": [ZLIB_NOTICE, TESTLIB],
+        }
+        manifest["qualification"] = {
+            "status": "unverified", "sourceManifestSha256": trusted_sha256,
+            "sourceQualification": manifest["qualification"],
+        }
+        result = encoded(manifest)
+        (stage / name).write_bytes(result)
+        stage.rename(output)
+    return sha256(result).hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("trusted_sha256")
+    parser.add_argument("headers_root", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    try:
+        digest = prepare(args.manifest, args.trusted_sha256, args.headers_root, args.output)
+    except (EOFError, KeyError, OSError, TypeError, ValueError, tarfile.TarError, zlib.error) as exc:
+        parser.error(str(exc))
+    print(f"{digest}  {args.output / args.manifest.name}")
+
+
+if __name__ == "__main__":
+    main()
