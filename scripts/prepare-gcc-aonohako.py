@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add pinned Aonohako headers to a trusted GCC reference bundle, offline."""
+"""Complete a trusted GCC reference sysroot from the pinned Aonohako image, offline."""
 
 import argparse
 import gzip
@@ -12,7 +12,8 @@ import tarfile
 import tempfile
 import zlib
 
-from gcc_aonohako_headers import TESTLIB, ZLIB_NOTICE, headers, read_file, relative_path
+import gcc_aonohako_headers as profile
+from gcc_aonohako_headers import read_file, relative_path
 
 
 MAX_BYTES = 512 * 1024 * 1024
@@ -51,7 +52,7 @@ def read_asset(root, name, expected, compressible=False):
     return raw, data
 
 
-def extend_sysroot(data, inventory, additions):
+def extend_sysroot(data, inventory, image):
     # Never extract the archive on the host. Keep the original USTAR records.
     output = BytesIO(data)
     with tarfile.open(fileobj=output, mode="a", format=tarfile.USTAR_FORMAT) as archive:
@@ -73,10 +74,20 @@ def extend_sysroot(data, inventory, additions):
         if (len(inventory) != len(files)
                 or sorted(inventory, key=lambda row: row["path"]) != [files[k] for k in sorted(files)]):
             raise ValueError("Sysroot contents differ from the original inventory")
-        for name, contents in additions.items():
-            if name in files:
+        # The original bundle already carries most GCC headers. Keep each
+        # original record exactly once, and reject a different compiler image.
+        unexpected = files.keys() - image.keys()
+        if unexpected:
+            raise ValueError(f"Conflicting sysroot file: {min(unexpected)}")
+        additions = {}
+        for name in sorted(image):
+            contents = image[name]
+            row = receipt(name, contents)
+            if name in files and files[name] != row:
                 raise ValueError(f"Conflicting sysroot file: {name}")
-            files[name] = receipt(name, contents)
+            if name not in files:
+                files[name] = row
+                additions[name] = contents
         parents = {str(p) for name in files.keys() | directories
                    for p in PurePosixPath(name).parents if p.parts}
         if files.keys() & (parents | directories):
@@ -130,7 +141,7 @@ def copy_provenance(root, stage, provenance):
         )
 
 
-def prepare(manifest_path, trusted_sha256, headers_root, output):
+def prepare(manifest_path, trusted_sha256, image_root, output):
     if os.path.lexists(output):
         raise ValueError(f"Output already exists: {output}")
     root = manifest_path.parent.resolve(strict=True)
@@ -147,8 +158,10 @@ def prepare(manifest_path, trusted_sha256, headers_root, output):
             or manifest["linkMode"] != "static" or manifest["sysrootPath"] != "/sysroot"
             or manifest.get("referenceDriver", {}).get("profile") != "aonohako"):
         raise ValueError("Expected the Aonohako GCC 16.2.0 reference profile")
-    additions = headers(headers_root)
     assets, provenance = manifest["assets"], manifest["provenance"]
+    image = profile.image_files(image_root)
+    if not set(provenance["omittedLinkInputs"]).issubset(profile.LINK_INPUTS):
+        raise ValueError("Unexpected link input in source provenance")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
         stage = Path(scratch) / "bundle"
@@ -164,7 +177,7 @@ def prepare(manifest_path, trusted_sha256, headers_root, output):
         if not isinstance(inventory, list) or len(inventory) != manifest["fileCount"]:
             raise ValueError("Invalid source inventory")
         _, data = read_asset(root, "sysroot.tar", assets["sysroot"], True)
-        data, records = extend_sysroot(data, inventory, additions)
+        data, records = extend_sysroot(data, inventory, image)
         archive_name = assets["sysroot"]["path"]
         assets["sysroot"] = receipt(archive_name, data)
         if archive_name.endswith(".gz"):
@@ -177,11 +190,15 @@ def prepare(manifest_path, trusted_sha256, headers_root, output):
         (stage / "sysroot-files.json").write_bytes(index)
         manifest["fileCount"] = len(records)
         provenance["inventory"] = receipt("sysroot-files.json", index)
+        provenance["omittedLinkInputs"] = []
         provenance["aonohakoHeaders"] = {
+            "image": profile.IMAGE,
+            "imageFilesSha256": profile.IMAGE_FILES_SHA256,
+            "imageFileCount": len(image),
+            "addedFileCount": len(records) - len(inventory),
             "zlib": "zlib1g-dev:amd64 1:1.3.dfsg+really1.3.1-1+deb13u1",
             "testlib": "https://github.com/MikeMirzayanov/testlib/tree/1e4e8a24c79c6bad3becbdb5a332ffc352b7d5dd",
-            "files": [row for row in records if row["path"] in additions],
-            "licenses": [ZLIB_NOTICE, TESTLIB],
+            "licenses": [*profile.NOTICES, *profile.COMMON_LICENSES, profile.TESTLIB],
         }
         manifest["qualification"] = {
             "status": "unverified", "sourceManifestSha256": trusted_sha256,
@@ -197,12 +214,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("trusted_sha256")
-    parser.add_argument("headers_root", type=Path)
+    parser.add_argument("image_root", type=Path, help=f"extracted type-i root ({profile.IMAGE})")
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     try:
-        digest = prepare(args.manifest, args.trusted_sha256, args.headers_root, args.output)
-    except (EOFError, KeyError, OSError, TypeError, ValueError, tarfile.TarError, zlib.error) as exc:
+        digest = prepare(args.manifest, args.trusted_sha256, args.image_root, args.output)
+    except (EOFError, KeyError, OSError, RuntimeError, TypeError, ValueError, tarfile.TarError, zlib.error) as exc:
         parser.error(str(exc))
     print(f"{digest}  {args.output / args.manifest.name}")
 

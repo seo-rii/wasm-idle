@@ -6,6 +6,7 @@ import importlib.util
 from io import BytesIO, StringIO
 import json
 from pathlib import Path
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -45,6 +46,37 @@ class HeaderTests(unittest.TestCase):
         pins = patch.dict(headers.PINS, {n: sha256(b).hexdigest() for n, b in self.files.items()})
         pins.start()
         self.addCleanup(pins.stop)
+        self.archive = "usr/lib/x86_64-linux-gnu/libpthread.a"
+        self.notice = "usr/share/doc/demo-dev/copyright"
+        self.common = "usr/share/common-licenses/GPL"
+        self.image = {
+            **self.files,
+            self.archive: b"!<arch>\n",
+            "usr/include/stdio.h": b"old",
+            "usr/include/zstd.h": b"#include <zstd_errors.h>\n",
+            "usr/include/zstd_errors.h": b"dependency",
+            "usr/include/libpng16/png.h": b"png",
+            "usr/lib/linux/uapi/x86/asm/errno.h": b"kernel",
+            headers.GCC + "/include/omp.h": b"gcc",
+        }
+        for name, data in self.image.items():
+            write(self.extras / name, data)
+        (self.extras / "usr/include/libpng").symlink_to("libpng16")
+        (self.extras / "usr/include/errno.h").symlink_to("../lib/linux/uapi/x86/asm/errno.h")
+        write(self.extras / "usr/share/doc/demo/copyright", b"notice")
+        (self.extras / "usr/share/doc/demo-dev").symlink_to("demo")
+        write(self.extras / "usr/share/common-licenses/GPL-3", b"license")
+        (self.extras / self.common).symlink_to("GPL-3")
+        self.image.update({self.notice: b"notice", self.common: b"license"})
+        self.image.update({"usr/include/libpng/png.h": b"png", "usr/include/errno.h": b"kernel"})
+        digest = sha256()
+        for name, data in sorted(self.image.items()):
+            digest.update(f"{sha256(data).hexdigest()}  {name}\n".encode())
+        profile = patch.multiple(headers, NOTICES=(headers.ZLIB_NOTICE, self.notice),
+                                 COMMON_LICENSES=(self.common,), LINK_INPUTS=(self.archive,),
+                                 IMAGE_FILES_SHA256=digest.hexdigest())
+        profile.start()
+        self.addCleanup(profile.stop)
 
     def source(self, compressed=False, path="usr/include/stdio.h"):
         root = self.root / "original"
@@ -68,6 +100,7 @@ class HeaderTests(unittest.TestCase):
         index = bundle.encoded([bundle.receipt(path, b"old")])
         provenance = {field: put(name, b"{}") for field, name in bundle.RECEIPTS.items()}
         provenance.update(inventory=put("sysroot-files.json", index), sourcePatches=[],
+                          omittedLinkInputs=[self.archive],
                           hostLicenseFiles=[put("licenses/gcc/COPYING", b"license")])
         manifest = {
             "schemaVersion": 1, "kind": "gcc-x86_64-linux-gnu", "host": "wasm32-emscripten",
@@ -97,7 +130,12 @@ class HeaderTests(unittest.TestCase):
                 notice = (first / "SOURCE.txt").read_bytes()
                 self.assertIn(b"provenance.aonohakoHeaders", notice)
                 self.assertTrue(notice.endswith((src.parent / "SOURCE.txt").read_bytes()))
-                self.assertEqual(manifest["fileCount"], 5)
+                self.assertEqual(manifest["fileCount"], len(self.image))
+                self.assertEqual(manifest["provenance"]["omittedLinkInputs"], [])
+                profile = manifest["provenance"]["aonohakoHeaders"]
+                self.assertEqual(profile["addedFileCount"], len(self.image) - 1)
+                self.assertEqual(profile["imageFilesSha256"], headers.IMAGE_FILES_SHA256)
+                self.assertIn(headers.ZLIB_NOTICE, profile["licenses"])
                 index = (first / "sysroot-files.json").read_bytes()
                 self.assertEqual(manifest["provenance"]["inventory"],
                                  bundle.receipt("sysroot-files.json", index))
@@ -107,7 +145,9 @@ class HeaderTests(unittest.TestCase):
                 decoded = gzip.decompress(raw) if compressed else raw
                 self.assertEqual(receipt, bundle.receipt(receipt["path"], decoded))
                 with tarfile.open(fileobj=BytesIO(decoded)) as archive:
-                    for name, value in {**self.files, "usr/include/stdio.h": b"old"}.items():
+                    self.assertEqual(sorted(m.name for m in archive if m.isfile()), sorted(self.image))
+                    self.assertTrue(all(m.isdir() or m.isfile() for m in archive))
+                    for name, value in self.image.items():
                         self.assertEqual(archive.extractfile(name).read(), value)
                 with self.assertRaisesRegex(ValueError, "already exists"):
                     bundle.prepare(src, pin, self.extras, first)
@@ -116,13 +156,62 @@ class HeaderTests(unittest.TestCase):
         src, pin = self.source()
         with self.assertRaisesRegex(ValueError, "manifest SHA-256"):
             bundle.prepare(src, "0" * 64, self.extras, self.out)
-        for path in (self.extras / headers.TESTLIB, src.parent / "cc1.wasm"):
+        for path in (self.extras / headers.TESTLIB, self.extras / headers.ZLIB_NOTICE,
+                     self.extras / self.archive, self.extras / "usr/include/zstd_errors.h",
+                     src.parent / "cc1.wasm"):
             original = path.read_bytes()
             path.write_bytes(b"altered contents")
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 bundle.prepare(src, pin, self.extras, self.out)
             self.assertFalse(self.out.exists())
             path.write_bytes(original)
+
+    def test_rejects_drift_in_the_search_tree_and_escaping_or_recursive_aliases(self):
+        src, pin = self.source()
+        tree = self.extras / "usr/include"
+        for target in (self.root, self.extras / "usr/share/doc", tree):
+            alias = tree / "unexpected"
+            alias.symlink_to(target)
+            with self.assertRaisesRegex(ValueError, "symlink|Recursive"):
+                bundle.prepare(src, pin, self.extras, self.out)
+            alias.unlink()
+        extra = write(tree / "new.h", b"new")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            bundle.prepare(src, pin, self.extras, self.out)
+        extra.unlink()
+        (tree / "zstd_errors.h").unlink()
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            bundle.prepare(src, pin, self.extras, self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_flattened_inputs_match_links_and_reject_external_notice_targets(self):
+        copy = shutil.copytree(self.extras, self.root / "copy")
+        self.assertEqual(headers.image_files(copy), headers.image_files(self.extras))
+        for name in (self.notice, self.common, self.archive):
+            path = copy / name
+            destination = self.root / path.name
+            path.rename(destination)
+            path.symlink_to(destination)
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                headers.image_files(copy)
+            path.unlink()
+            destination.rename(path)
+
+    def test_undeclared_link_input_is_rejected(self):
+        src, _ = self.source()
+        manifest = json.loads(src.read_bytes())
+        manifest["provenance"]["omittedLinkInputs"].append("usr/include/unknown.a")
+        data = bundle.encoded(manifest)
+        src.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "Unexpected link"):
+            bundle.prepare(src, sha256(data).hexdigest(), self.extras, self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_rejects_other_versions_of_common_headers(self):
+        src, pin = self.source(path="usr/include/zstd.h")
+        with self.assertRaisesRegex(ValueError, "Conflicting sysroot file"):
+            bundle.prepare(src, pin, self.extras, self.out)
+        self.assertFalse(self.out.exists())
 
     def test_rejects_archive_collision_and_unsafe_input(self):
         for path in (headers.TESTLIB, "usr/local", "../unsafe"):
