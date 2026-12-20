@@ -26,11 +26,22 @@ const configFile = path.join(root, 'examples/gcc-cross/vite.config.mjs');
 const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'gcc-unkernel-qualification-'));
 const outDir = path.join(temporary, 'dist');
 const base = '/qualification/';
-const source = `#include <stdio.h>
+const source = `#define _GNU_SOURCE
+#include <fcntl.h>
+#include <locale.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <wchar.h>
+static __attribute__((noinline)) int stack_test(size_t size) {
+    volatile unsigned char bytes[size];
+    for (size_t i = 0; i < size; i += 4096) bytes[i] = 1;
+    return bytes[size - 4096];
+}
 int main(int argc, char **argv) {
     int n;
     printf("number? ");
@@ -39,6 +50,8 @@ int main(int argc, char **argv) {
     if (n == -1) { for (;;) { } }
     if (n == -2) {
         char value[128], extra;
+        struct stat input;
+        if (fstat(0, &input) || S_ISREG(input.st_mode)) return 17;
         fprintf(stderr, "value? ");
         if (scanf("%127s", value) != 1) return 4;
         printf("[%s] EOF? ", value);
@@ -58,7 +71,20 @@ int main(int argc, char **argv) {
     if (n == -5) {
         char cwd[256];
         struct stat dir;
-        if (!getuid() || !getcwd(cwd, sizeof(cwd)) || argc != 1) return 5;
+        if (getuid() != 65532 || getgid() != 65532 || !getcwd(cwd, sizeof(cwd)) || argc != 1) return 5;
+        if (lstat("Main", &dir) || !S_ISREG(dir.st_mode) || (dir.st_mode & 0777) != 0555 || dir.st_uid != 0) return 14;
+        if (fstat(0, &dir) || !S_ISREG(dir.st_mode) || (dir.st_mode & 0777) != 0400 ||
+            dir.st_size != 3 || (fcntl(0, F_GETFL) & O_ACCMODE) != O_RDONLY) return 15;
+        char *data = mmap(NULL, 3, PROT_READ, MAP_PRIVATE, 0, 0);
+        char digit;
+        if (data == MAP_FAILED || memcmp(data, "-5\\n", 3) || munmap(data, 3) ||
+            pread(0, &digit, 1, 1) != 1 || digit != '5' || fseek(stdin, 0, SEEK_SET) ||
+            scanf("%d", &n) != 1 || n != -5) return 16;
+        struct rlimit limit;
+        if (getrlimit(RLIMIT_NOFILE, &limit) || limit.rlim_cur != 64 ||
+            getrlimit(RLIMIT_FSIZE, &limit) || limit.rlim_cur != 134217728) return 18;
+        if (strcmp(getenv("GOMAXPROCS"), "1") || strcmp(getenv("OPENBLAS_NUM_THREADS"), "1") ||
+            access(getenv("GOMODCACHE"), W_OK) || access(getenv("IMG_OUT_DIR"), W_OK)) return 19;
         puts(cwd);
         puts(argv[0]);
         if (stat("..", &dir) || dir.st_uid != 0 || dir.st_gid != getgid() ||
@@ -77,6 +103,16 @@ int main(int argc, char **argv) {
         FILE *file = fopen("marker", "wx");
         if (!file) return 7;
         return fclose(file);
+    }
+    if (n == -6) {
+        wchar_t c;
+        if (!setlocale(LC_ALL, "") || scanf(" %lc", &c) != 1) return 20;
+        printf("U+%04X stack=%d\\n", (unsigned)c, stack_test(10u << 20));
+        return 0;
+    }
+    if (n == -7) {
+        fputs("\\xef\\xbb\\xbfOK\\xef\\xbf\\xbd\\xff" "ignored", stderr);
+        return 0;
     }
     if (getenv("ONLINE_JUDGE") || strcmp(argv[0], "/input/program.elf")) return 8;
     FILE *marker = fopen("/tmp/gcc-qualification-marker", "wx");
@@ -200,13 +236,20 @@ try {
 			{ runId: '1' },
 			{ runId: 1.5 },
 			{ runId: -1 },
-			{ runId: 2 ** 32 }
+			{ runId: 2 ** 32 },
+			{ stdinBytes: 0 },
+			{ stdoutBytes: 1.5 },
+			{ stderrBytes: 64 * 1024 * 1024 + 1 }
 		]) {
 			try {
 				await probe(invalid);
 				throw new Error('Invalid workspace accepted');
 			} catch (error) {
-				if (!/^(Expected Aonohako options|Aonohako (runId|workRoot))/.test(error.message))
+				if (
+					!/^(Expected Aonohako options|Aonohako (runId|workRoot|std\w+Bytes))/.test(
+						error.message
+					)
+				)
 					throw error;
 			}
 		}
@@ -234,6 +277,48 @@ try {
 			...Array(4).fill(`${dir}/.tmp`)
 		]);
 	}
+
+	const streams = await page.evaluate(async () => {
+		const { runElf } = await import('../../run-elf.js');
+		const response = await fetch(document.querySelector('#download').href);
+		const program = new Uint8Array(await response.arrayBuffer());
+		const probe = (input, aonohako = {}) => runElf(program, input, { aonohako });
+		const interactive = new ReadableStream({
+			start(controller) {
+				controller.enqueue('-2\n여름\n');
+				controller.close();
+			}
+		});
+		const failures = [];
+		for (const options of [{ stdinBytes: 4 }, { stdoutBytes: 3 }]) {
+			try {
+				await probe('-6 가', options);
+			} catch (error) {
+				failures.push(error.message);
+			}
+		}
+		return {
+			failures,
+			// The final byte of this character is one byte past 64 KiB.
+			bulk: await probe('-6 ' + ' '.repeat(65531) + '가'),
+			stream: await probe(interactive),
+			clipped: await probe('-4', { stderrBytes: 9 }),
+			invalid: await probe('-7')
+		};
+	});
+	assert.deepEqual(streams.failures, [
+		'Standard input exceeds 4 bytes.',
+		'Guest stdout exceeds 3 bytes.'
+	]);
+	assert.equal(streams.bulk.exitCode, 0, streams.bulk.stderr);
+	assert.equal(streams.bulk.stdout, 'number? U+AC00 stack=1\n');
+	assert.equal(streams.stream.exitCode, 9);
+	assert.equal(streams.stream.stdout, 'number? [여름] EOF? ');
+	assert.equal(streams.clipped.exitCode, 0);
+	assert.equal(streams.clipped.stderr, 'x'.repeat(9));
+	assert.equal(streams.clipped.stderrTruncated, true);
+	assert.equal(streams.invalid.stderr, '\ufeffOK\ufffd');
+	assert.equal(streams.invalid.stderrTruncated, true);
 
 	async function waitForOutput(id, text) {
 		await page.waitForFunction(
@@ -320,6 +405,23 @@ try {
 		);
 	}
 	if (manifest.provenance?.aonohakoHeaders) {
+		async function diagnostic(code, expected) {
+			await page.locator('#source').fill(code);
+			await page.locator('#compile').click();
+			await page.waitForFunction(
+				() => !document.querySelector('#compile').disabled,
+				undefined,
+				{
+					timeout: 120_000
+				}
+			);
+			assert.match(await page.locator('#status').innerText(), /Compilation failed/);
+			const output = await page.locator('#diagnostics').textContent();
+			for (const text of expected) assert(output.includes(text), output.slice(0, 1024));
+		}
+		const longLine = 'int main() { /* ' + '0'.repeat(160) + ' */ return 없는_식별자; }';
+		const quoted = `#error "don't change 'x'"`;
+		const badSource = quoted + '\n' + longLine;
 		async function checkStandards(language, defaultStandard) {
 			const choices = await standard.evaluate((select) =>
 				Array.from(select.options, (option) => option.value)
@@ -340,9 +442,17 @@ try {
 		await page.locator('#source-mtime').fill('0');
 		await page.locator('#source').fill(`#include <bits/stdc++.h>
 #include <zlib.h>
+#include <zstd.h>
+#include <zstd_errors.h>
 #include <unistd.h>
-#if !__has_include(<testlib.h>) || !ONLINE_JUDGE || __cplusplus != 202002L
+#if !__has_include(<testlib.h>) || !__has_include(<c++/14/vector>) || !ONLINE_JUDGE || __cplusplus != 202002L
 #error missing Aonohako settings
+#endif
+#if !__has_include(".tmp/../Main.cpp") || !__has_include("/lib/x86_64-linux-gnu/libm.a") || !__has_include("/usr/lib/x86_64-linux-gnu/libpthread.a")
+#error missing job or library paths
+#endif
+#if __has_include("/tmp/program.s")
+#error unexpected compiler temporary
 #endif
 int main() {
     char dir[256];
@@ -350,6 +460,7 @@ int main() {
     puts(__DATE__ " " __TIME__);
     puts(__TIMESTAMP__);
     puts(ZLIB_VERSION);
+    puts(ZSTD_VERSION_STRING);
     puts(getcwd(dir, sizeof(dir)));
 }`);
 		await compile();
@@ -387,11 +498,14 @@ int main() {
 				'Dec 20 2026 08:28:24',
 				'Thu Jan  1 00:00:00 1970',
 				'1.3.1',
+				'1.5.7',
 				`/work/aonohako-run-${id}/box`
 			]);
 			assert.equal(await page.locator('#download').getAttribute('href'), href);
 		}
 		await runId.fill('');
+		await diagnostic(badSource, [quoted, longLine, '‘없는_식별자’']);
+		assert(await page.locator('#run').isHidden());
 		await page.locator('#compile-id').fill('');
 		await page.locator('#epoch').fill('');
 		await page.locator('#source-mtime').fill('');
@@ -399,8 +513,25 @@ int main() {
 		await checkStandards('c', 'c11');
 		await page.locator('#source').fill(`#include <stdio.h>
 #include <unistd.h>
+#include <bzlib.h>
+#include <lzma.h>
+#include <libpng/png.h>
+#include <openjpeg-2.1/openjpeg.h>
+#include <jpeglib.h>
+#include <crypt.h>
+#include <ffi.h>
+#define PCRE2_CODE_UNIT_WIDTH 8
+#include <pcre2.h>
+#include <unicode/uversion.h>
+#include <asm/errno.h>
 #if !__has_include(<zlib.h>) || !ONLINE_JUDGE || __STDC_VERSION__ != 201112L
 #error missing Aonohako defaults
+#endif
+#if !__has_include(".home/../Main.c") || __has_include(".missing/../Main.c") || __has_include(<sqlite3.h>) || __has_include(<openssl/ssl.h>) || __has_include("/tmp/program.s")
+#error incorrect include search
+#endif
+#if __has_include("/usr/include/stdc-predef.h/${'a'.repeat(256)}")
+#error looked through a regular file
 #endif
 int main(void) {
     char dir[256];
@@ -415,6 +546,43 @@ int main(void) {
 		const time = Date.parse(clock + ' UTC');
 		assert(time >= start && time <= Date.now(), clock);
 		assert.match(cwd, /^\/tmp\/aonohako-run-\d+\/box$/);
+		await diagnostic(badSource, [quoted, longLine, '‘없는_식별자’']);
+		await diagnostic('extern int missing(void); int main(void) { return missing(); }', [
+			'/usr/bin/ld: /tmp/aonohako-compile-',
+			'/.tmp/cc',
+			'undefined reference to',
+			'collect2: error: ld returned 1 exit status'
+		]);
+		for (const [name, error] of [
+			['가'.repeat(86), 'File name too long'],
+			[
+				'/lib/../../'.repeat(41) + 'usr/include/stdc-predef.h',
+				'Too many levels of symbolic links'
+			],
+			['/usr/share/common-licenses/GPL-2', 'Permission denied'],
+			['/usr/share/doc/../../include/zlib.h', 'Permission denied'],
+			['/usr/share/doc/' + 'a'.repeat(256), 'Permission denied']
+		])
+			await diagnostic('#if __has_include("' + name + '")\n#endif\nint main(void){}', [
+				'cc1: fatal error:',
+				error
+			]);
+		const index = await fs.readFile(path.join(bundleDir, 'sysroot-files.json'));
+		assert.equal(digest(index), manifest.provenance.inventory.sha256);
+		const names = JSON.parse(index)
+			.filter(({ path }) => path.startsWith('usr/include/') && path.endsWith('.h'))
+			.slice(0, 61);
+		assert.equal(names.length, 61);
+		const probes = names.map(
+			({ path }) => '#if !__has_include("/' + path + '")\n#error missing\n#endif\n'
+		);
+		const many = probes.join('') + 'int main(void) { return 0; }';
+		await diagnostic(many, [
+			'cc1: fatal error: /' + names.at(-1).path + ': Too many open files'
+		]);
+		await page.locator('#language').selectOption('cpp');
+		await page.locator('#source').fill(many);
+		await compile(); // The captured C++ driver pipes assembly and has one more fd.
 		await page.locator('#compiler').selectOption('gcc');
 		assert(await page.locator('#emit').isVisible());
 		assert(await standard.isHidden());
