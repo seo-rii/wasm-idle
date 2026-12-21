@@ -17,6 +17,7 @@ from gcc_aonohako_headers import read_file, relative_path
 
 
 MAX_BYTES = 512 * 1024 * 1024
+SYSROOT_INDEX = "__gcc_sysroot__.json"
 TOOLS = ("cc1", "cc1plus", "as", "ld")
 RECEIPTS = {
     "compilerReceipt": "compiler-build.json",
@@ -52,10 +53,10 @@ def read_asset(root, name, expected, compressible=False):
     return raw, data
 
 
-def extend_sysroot(data, inventory, image):
-    # Never extract the archive on the host. Keep the original USTAR records.
-    output = BytesIO(data)
-    with tarfile.open(fileobj=output, mode="a", format=tarfile.USTAR_FORMAT) as archive:
+def inspect_sysroot(data, inventory):
+    # Verify the original archive against its own inventory before repacking.
+    # Never extract to the host filesystem.
+    with tarfile.open(fileobj=BytesIO(data), mode="r:") as archive:
         files, directories = {}, set()
         for member in archive:
             name = member.name
@@ -74,35 +75,73 @@ def extend_sysroot(data, inventory, image):
         if (len(inventory) != len(files)
                 or sorted(inventory, key=lambda row: row["path"]) != [files[k] for k in sorted(files)]):
             raise ValueError("Sysroot contents differ from the original inventory")
-        # The original bundle already carries most GCC headers. Keep each
-        # original record exactly once, and reject a different compiler image.
-        unexpected = files.keys() - image.keys()
-        if unexpected:
-            raise ValueError(f"Conflicting sysroot file: {min(unexpected)}")
-        additions = {}
-        for name in sorted(image):
-            contents = image[name]
-            row = receipt(name, contents)
-            if name in files and files[name] != row:
-                raise ValueError(f"Conflicting sysroot file: {name}")
-            if name not in files:
-                files[name] = row
-                additions[name] = contents
-        parents = {str(p) for name in files.keys() | directories
-                   for p in PurePosixPath(name).parents if p.parts}
-        if files.keys() & (parents | directories):
-            raise ValueError("Conflicting sysroot directory")
-        for name in sorted(parents - directories):
-            directory = tarfile.TarInfo(name)
+    return files, directories
+
+
+def split_sysroot(data, inventory, image):
+    original, directories = inspect_sysroot(data, inventory)
+    records = {name: receipt(name, image[name]) for name in sorted(image)}
+    for name, row in original.items():
+        if records.get(name) != row:
+            raise ValueError(f"Conflicting sysroot file: {name}")
+    directories.update(str(p) for name in records.keys() | directories
+                       for p in PurePosixPath(name).parents if p.parts)
+    if records.keys() & directories or SYSROOT_INDEX in directories or SYSROOT_INDEX in records:
+        raise ValueError("Conflicting sysroot directory or reserved index")
+
+    def pack(name):
+        # Keep all upstream files, including every input to the captured static
+        # link command, available without a network round trip.
+        if name in original:
+            return ""
+        if name.startswith(("usr/include/c++/14/", "usr/include/x86_64-linux-gnu/c++/14/")):
+            return "gcc14"
+        if name in profile.LINK_INPUTS:
+            return "stdcxxexp" if name.endswith("/libstdc++exp.a") else "libraries"
+        return ""
+
+    # The first path for each digest owns its bytes. Eager paths take priority
+    # so an alias never turns a common include into an optional download.
+    owners, aliases, packs = {}, [], {}
+    for name in sorted(records, key=lambda n: (pack(n), n not in original, n)):
+        target = owners.setdefault(records[name]["sha256"], name)
+        if target == name:
+            packs.setdefault(pack(name), {})[name] = image[name]
+        else:
+            aliases.append([name, target])
+    base = packs.pop("")
+    if not packs:
+        raise ValueError("No optional sysroot files to split. Use the original upstream GCC manifest.")
+    index = {
+        "aliases": aliases,
+        "files": {key: [[path, len(value)] for path, value in files.items()]
+                  for key, files in packs.items()},
+    }
+    base[SYSROOT_INDEX] = json.dumps(index, separators=(",", ":"), ensure_ascii=False).encode()
+    return base, directories, packs, list(records.values())
+
+
+def write_archive(stage, name, files, directories=()):
+    output = BytesIO()
+    with tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        for path in sorted(directories):
+            directory = tarfile.TarInfo(path)
             directory.type, directory.mode = tarfile.DIRTYPE, 0o755
             archive.addfile(directory)
-        for name, contents in additions.items():
-            item = tarfile.TarInfo(name)
+        for path, contents in files.items():
+            item = tarfile.TarInfo(path)
             item.size = len(contents)
             archive.addfile(item, BytesIO(contents))
     if output.tell() > MAX_BYTES:
         raise ValueError("Extended sysroot exceeds GCC's asset limit")
-    return output.getvalue(), [files[name] for name in sorted(files)]
+    data = output.getvalue()
+    if name.endswith(".gz"):
+        with (stage / name).open("wb") as raw:
+            with gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0, compresslevel=9) as stream:
+                stream.write(data)
+    else:
+        (stage / name).write_bytes(data)
+    return receipt(name, data)
 
 
 def copy_provenance(root, stage, provenance):
@@ -134,7 +173,8 @@ def copy_provenance(root, stage, provenance):
     # verification results and sibling representations. Keep their scope explicit.
     if os.path.lexists(root / "SOURCE.txt"):
         (stage / "SOURCE.txt").write_bytes(
-            b"This bundle adds Aonohako headers. See provenance.aonohakoHeaders in the new "
+            b"Serve the main sysroot and every archive listed in sysrootPacks together. "
+            b"See provenance.aonohakoHeaders in the new "
             b"manifest for source and notice paths. Use the digest printed by "
             b"prepare-gcc-aonohako.py. Upstream qualification applies only to the original "
             b"bundle described below.\n\n" + read_file(root, "SOURCE.txt", 1024 * 1024)
@@ -158,6 +198,8 @@ def prepare(manifest_path, trusted_sha256, image_root, output):
             or manifest["linkMode"] != "static" or manifest["sysrootPath"] != "/sysroot"
             or manifest.get("referenceDriver", {}).get("profile") != "aonohako"):
         raise ValueError("Expected the Aonohako GCC 16.2.0 reference profile")
+    if "sysrootPacks" in manifest:
+        raise ValueError("This bundle is already split. Use the original upstream GCC manifest.")
     assets, provenance = manifest["assets"], manifest["provenance"]
     image = profile.image_files(image_root)
     if not set(provenance["omittedLinkInputs"]).issubset(profile.LINK_INPUTS):
@@ -177,15 +219,14 @@ def prepare(manifest_path, trusted_sha256, image_root, output):
         if not isinstance(inventory, list) or len(inventory) != manifest["fileCount"]:
             raise ValueError("Invalid source inventory")
         _, data = read_asset(root, "sysroot.tar", assets["sysroot"], True)
-        data, records = extend_sysroot(data, inventory, image)
+        base, directories, packs, records = split_sysroot(data, inventory, image)
         archive_name = assets["sysroot"]["path"]
-        assets["sysroot"] = receipt(archive_name, data)
-        if archive_name.endswith(".gz"):
-            with (stage / archive_name).open("wb") as raw:
-                with gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as stream:
-                    stream.write(data)
-        else:
-            (stage / archive_name).write_bytes(data)
+        assets["sysroot"] = write_archive(stage, archive_name, base, directories)
+        suffix = ".gz" if archive_name.endswith(".gz") else ""
+        manifest["sysrootPacks"] = {
+            key: write_archive(stage, f"sysroot-{key}.tar{suffix}", files)
+            for key, files in packs.items()
+        }
         index = encoded(records)
         (stage / "sysroot-files.json").write_bytes(index)
         manifest["fileCount"] = len(records)

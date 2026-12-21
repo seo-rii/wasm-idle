@@ -47,12 +47,25 @@ class HeaderTests(unittest.TestCase):
         pins.start()
         self.addCleanup(pins.stop)
         self.archive = "usr/lib/x86_64-linux-gnu/libpthread.a"
+        self.experiment = headers.GCC + "/libstdc++exp.a"
+        self.regular = headers.GCC + "/libstdc++.a"
+        self.vector = "usr/include/c++/14/vector"
+        self.config = "usr/include/x86_64-linux-gnu/c++/14/bits/c++config.h"
         self.notice = "usr/share/doc/demo-dev/copyright"
         self.common = "usr/share/common-licenses/GPL"
         self.image = {
             **self.files,
             self.archive: b"!<arch>\n",
+            self.experiment: b"experimental archive",
+            self.regular: b"regular archive",
+            self.vector: b"legacy vector",
+            self.config: b"multiarch header",
+            "usr/include/c++/14/cstdio": b"old",
+            "usr/include/c++/14/wchar.h": b"shared header",
+            "usr/include/c++/16/wchar.h": b"shared header",
+            "usr/include/c++/14/alias": b"legacy vector",
             "usr/include/stdio.h": b"old",
+            "usr/include/stdio-copy.h": b"old",
             "usr/include/zstd.h": b"#include <zstd_errors.h>\n",
             "usr/include/zstd_errors.h": b"dependency",
             "usr/include/libpng16/png.h": b"png",
@@ -73,12 +86,13 @@ class HeaderTests(unittest.TestCase):
         for name, data in sorted(self.image.items()):
             digest.update(f"{sha256(data).hexdigest()}  {name}\n".encode())
         profile = patch.multiple(headers, NOTICES=(headers.ZLIB_NOTICE, self.notice),
-                                 COMMON_LICENSES=(self.common,), LINK_INPUTS=(self.archive,),
+                                 COMMON_LICENSES=(self.common,),
+                                 LINK_INPUTS=(self.archive, self.experiment, self.regular),
                                  IMAGE_FILES_SHA256=digest.hexdigest())
         profile.start()
         self.addCleanup(profile.stop)
 
-    def source(self, compressed=False, path="usr/include/stdio.h"):
+    def source(self, compressed=False, path="usr/include/stdio.h", directory="usr/empty"):
         root = self.root / "original"
         write(root / "SOURCE.txt", b"upstream build instructions")
 
@@ -88,25 +102,31 @@ class HeaderTests(unittest.TestCase):
             write(root / name, gzip.compress(data) if name.endswith(".gz") else data)
             return bundle.receipt(name, data)
 
-        raw = BytesIO()
+        raw, records = BytesIO(), []
         with tarfile.open(fileobj=raw, mode="w") as archive:
-            item = tarfile.TarInfo(path)
-            item.size = 3
-            archive.addfile(item, BytesIO(b"old"))
+            item = tarfile.TarInfo(directory)
+            item.type = tarfile.DIRTYPE
+            archive.addfile(item)
+            for name, data in [(path, b"old"), ("usr/include/stdio-copy.h", b"old"),
+                               (self.regular, self.image[self.regular])]:
+                item = tarfile.TarInfo(name)
+                item.size = len(data)
+                archive.addfile(item, BytesIO(data))
+                records.append(bundle.receipt(name, data))
         assets = {"sysroot": put("sysroot.tar", raw.getvalue(), True)}
         for tool in bundle.TOOLS:
             assets[tool + "Js"] = put(tool + ".mjs", b"fixture loader")
             assets[tool + "Wasm"] = put(tool + ".wasm", b"fixture compiler", True)
-        index = bundle.encoded([bundle.receipt(path, b"old")])
+        index = bundle.encoded(records)
         provenance = {field: put(name, b"{}") for field, name in bundle.RECEIPTS.items()}
         provenance.update(inventory=put("sysroot-files.json", index), sourcePatches=[],
-                          omittedLinkInputs=[self.archive],
+                          omittedLinkInputs=[self.archive, self.experiment],
                           hostLicenseFiles=[put("licenses/gcc/COPYING", b"license")])
         manifest = {
             "schemaVersion": 1, "kind": "gcc-x86_64-linux-gnu", "host": "wasm32-emscripten",
             "target": "x86_64-linux-gnu", "compiler": {"family": "gcc", "version": "16.2.0"},
             "referenceDriver": {"profile": "aonohako"}, "linkMode": "static", "sysrootPath": "/sysroot",
-            "fileCount": 1, "assets": assets,
+            "fileCount": len(records), "assets": assets,
             "provenance": provenance, "qualification": {"status": "verified"},
         }
         name = "gcc-toolchain.gzip.v1.json" if compressed else "gcc-toolchain.v1.json"
@@ -133,31 +153,72 @@ class HeaderTests(unittest.TestCase):
                 self.assertEqual(manifest["fileCount"], len(self.image))
                 self.assertEqual(manifest["provenance"]["omittedLinkInputs"], [])
                 profile = manifest["provenance"]["aonohakoHeaders"]
-                self.assertEqual(profile["addedFileCount"], len(self.image) - 1)
+                self.assertEqual(profile["addedFileCount"], len(self.image) - 3)
                 self.assertEqual(profile["imageFilesSha256"], headers.IMAGE_FILES_SHA256)
                 self.assertIn(headers.ZLIB_NOTICE, profile["licenses"])
                 index = (first / "sysroot-files.json").read_bytes()
                 self.assertEqual(manifest["provenance"]["inventory"],
                                  bundle.receipt("sysroot-files.json", index))
-                receipt = manifest["assets"]["sysroot"]
-                raw = (first / receipt["path"]).read_bytes()
-                self.assertEqual((second / receipt["path"]).read_bytes(), raw)
-                decoded = gzip.decompress(raw) if compressed else raw
-                self.assertEqual(receipt, bundle.receipt(receipt["path"], decoded))
-                with tarfile.open(fileobj=BytesIO(decoded)) as archive:
-                    self.assertEqual(sorted(m.name for m in archive if m.isfile()), sorted(self.image))
-                    self.assertTrue(all(m.isdir() or m.isfile() for m in archive))
-                    for name, value in self.image.items():
-                        self.assertEqual(archive.extractfile(name).read(), value)
+                self.assertEqual(json.loads(index), [
+                    bundle.receipt(name, data) for name, data in sorted(self.image.items())])
+                self.check_split(manifest, first, second, compressed)
                 with self.assertRaisesRegex(ValueError, "already exists"):
                     bundle.prepare(src, pin, self.extras, first)
+
+    def check_split(self, manifest, first, second, compressed):
+        def unpack(asset, stem):
+            path = stem + (".tar.gz" if compressed else ".tar")
+            self.assertEqual(asset["path"], path)
+            raw = (first / path).read_bytes()
+            self.assertEqual((second / path).read_bytes(), raw)
+            decoded = gzip.decompress(raw) if compressed else raw
+            self.assertEqual(asset, bundle.receipt(path, decoded))
+            with tarfile.open(fileobj=BytesIO(decoded)) as archive:
+                members = list(archive)
+                self.assertEqual(len({m.name for m in members}), len(members))
+                if stem == "sysroot":
+                    self.assertTrue(archive.getmember("usr/empty").isdir())
+                    self.assertTrue(all(m.isdir() or m.isfile() for m in members))
+                else:
+                    self.assertTrue(all(m.isfile() for m in members))
+                return {m.name: archive.extractfile(m).read() for m in members if m.isfile()}
+
+        files = unpack(manifest["assets"]["sysroot"], "sysroot")
+        self.assertEqual(files[self.regular], self.image[self.regular])
+        self.assertIn("usr/include/c++/16/wchar.h", files)
+        self.assertFalse(any("/14/" in name for name in files))
+        directory = json.loads(files.pop("__gcc_sysroot__.json"))
+        packs = manifest["sysrootPacks"]
+        self.assertEqual(set(packs), {"gcc14", "libraries", "stdcxxexp"})
+        self.assertEqual(set(packs), set(directory["files"]))
+        for key, asset in packs.items():
+            pack = unpack(asset, f"sysroot-{key}")
+            self.assertEqual(directory["files"][key], [[k, len(v)] for k, v in pack.items()])
+            if key == "gcc14":
+                self.assertIn(self.config, pack)
+                self.assertIn(self.image[self.vector], pack.values())
+                self.assertTrue(all("/14/" in name for name in pack))
+            else:
+                target = self.archive if key == "libraries" else self.experiment
+                self.assertEqual(pack, {target: self.image[target]})
+            self.assertTrue(files.keys().isdisjoint(pack))
+            files.update(pack)
+        self.assertEqual(len(files), len(set(self.image.values())))
+        aliases = {}
+        for name, target in directory["aliases"]:
+            self.assertIn(target, files)
+            self.assertNotIn(name, files)
+            self.assertNotIn(name, aliases)
+            aliases[name] = files[target]
+        self.assertEqual(files | aliases, self.image)
 
     def test_rejects_wrong_manifest_header_or_tool_without_publication(self):
         src, pin = self.source()
         with self.assertRaisesRegex(ValueError, "manifest SHA-256"):
             bundle.prepare(src, "0" * 64, self.extras, self.out)
         for path in (self.extras / headers.TESTLIB, self.extras / headers.ZLIB_NOTICE,
-                     self.extras / self.archive, self.extras / "usr/include/zstd_errors.h",
+                     self.extras / self.archive, self.extras / self.experiment,
+                     self.extras / self.config, self.extras / "usr/include/zstd_errors.h",
                      src.parent / "cc1.wasm"):
             original = path.read_bytes()
             path.write_bytes(b"altered contents")
@@ -213,11 +274,49 @@ class HeaderTests(unittest.TestCase):
             bundle.prepare(src, pin, self.extras, self.out)
         self.assertFalse(self.out.exists())
 
+    def test_checks_duplicate_receipts_and_trailer_before_repacking(self):
+        src, _ = self.source()
+        data = (src.parent / "sysroot.tar").read_bytes()
+        inventory = json.loads((src.parent / "sysroot-files.json").read_bytes())
+        with self.assertRaisesRegex(ValueError, "trailer"):
+            bundle.split_sysroot(data[:-1] + b"x", inventory, self.image)
+        # The two stdio paths share bytes. Both must have valid receipts.
+        inventory[1]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            bundle.split_sysroot(data, inventory, self.image)
+
+    def test_requires_upstream_manifest_instead_of_expanded_or_split_bundle(self):
+        for split in (False, True):
+            with self.subTest(split=split):
+                src, _ = self.source()
+                manifest = json.loads(src.read_bytes())
+                if split:
+                    manifest["sysrootPacks"] = {}
+                else:
+                    manifest["assets"]["sysroot"] = bundle.write_archive(
+                        src.parent, "sysroot.tar", self.image)
+                    inventory = bundle.encoded([bundle.receipt(k, v) for k, v in self.image.items()])
+                    write(src.parent / "sysroot-files.json", inventory)
+                    manifest["provenance"]["inventory"] = bundle.receipt("sysroot-files.json", inventory)
+                    manifest["provenance"]["omittedLinkInputs"] = []
+                    manifest["fileCount"] = len(self.image)
+                data = bundle.encoded(manifest)
+                src.write_bytes(data)
+                output = self.root / f"repacked-{split}"
+                with self.assertRaisesRegex(ValueError, "upstream"):
+                    bundle.prepare(src, sha256(data).hexdigest(), self.extras, output)
+                self.assertFalse(output.exists())
+
     def test_rejects_archive_collision_and_unsafe_input(self):
         for path in (headers.TESTLIB, "usr/local", "../unsafe"):
             src, pin = self.source(path=path)
             with self.assertRaisesRegex(ValueError, "Conflicting|Unsafe path"):
                 bundle.prepare(src, pin, self.extras, self.out)
+        for directory in (self.vector, "__gcc_sysroot__.json", "__gcc_sysroot__.json/sub"):
+            src, pin = self.source(directory=directory)
+            with self.assertRaisesRegex(ValueError, "Conflicting"):
+                bundle.prepare(src, pin, self.extras, self.out)
+            self.assertFalse(self.out.exists())
         src, pin = self.source()
         parent = self.extras / "usr/include"
         parent.rename(self.root / "outside")
