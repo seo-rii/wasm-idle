@@ -78,6 +78,25 @@ and notices, then writes a new directory in the original delivery format. Use th
 **printed SHA-256** and new URL in the form. Older zlib/testlib overlays need to be
 rebuilt. The generated manifest records the image and starts as unverified.
 
+Serve the whole output directory with a GCC host that supports `sysrootPacks`.
+The base archive contains an internal index of names, sizes and aliases.
+`sysroot-files.json` describes the complete filesystem across the four archives.
+For the pinned type-i image, the gzip files have the following sizes.
+
+| Archive                    | Downloaded when                                             |     Size |
+| -------------------------- | ----------------------------------------------------------- | -------: |
+| `sysroot.tar.gz`           | The compiler starts                                         | 14.21 MB |
+| `sysroot-gcc14.tar.gz`     | A tool reads a C++ header unique to the GCC 14 installation |  1.94 MB |
+| `sysroot-libraries.tar.gz` | A tool reads an additional static library or startup object |  0.28 MB |
+| `sysroot-stdcxxexp.tar.gz` | A tool reads `libstdc++exp.a`                               |  3.21 MB |
+
+The ordinary Aonohako C and C++ link commands use only the base archive.
+Selecting the C++14 language standard still uses GCC 16 and its headers.
+Checking for a header with `__has_include` also uses the base index. The first
+read of deferred bytes downloads the corresponding archive once per compiler
+and restarts the interrupted tool. To serve offline, cache all four archives
+and the other manifest assets. Existing single-archive bundles still work.
+
 The compiler sees the image's include trees, including Linux UAPI and multiarch
 headers, plus the static inputs selected by the producer. Search probes can see
 paths such as `<zstd.h>`, `.tmp/../Main.c` and `/lib/x86_64-linux-gnu/libm.a`.
@@ -135,7 +154,7 @@ node scripts/prepare-gcc-cross-compressed.mjs /path/to/gcc-toolchain.v1.json "$T
 ```
 
 The command verifies the original runtime files, writes smaller `.wasm.gz` and
-`sysroot.tar.gz` files alongside them, then prints the SHA-256 and path of
+`.tar.gz` files (including optional sysroot packs) alongside them, then prints the SHA-256 and path of
 `gcc-toolchain.gzip.v1.json`.
 Use that manifest URL and its printed digest in the example. The Worker checks
 the decoded bytes against the original size and SHA-256 for each asset, including

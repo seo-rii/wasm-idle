@@ -150,7 +150,8 @@ try {
 	await fs.mkdir(fixture);
 	const manifestName = path.basename(manifestFile);
 	await fs.writeFile(path.join(fixture, manifestName), manifestBytes);
-	for (const asset of Object.values(manifest.assets)) {
+	const packs = manifest.sysrootPacks;
+	for (const asset of [...Object.values(manifest.assets), ...Object.values(packs ?? {})]) {
 		assert.equal(path.basename(asset.path), asset.path);
 		const file = await fs.realpath(path.join(bundleDir, asset.path));
 		assert.equal(path.dirname(file), bundleDir);
@@ -431,6 +432,14 @@ try {
 			assert.equal(await standard.inputValue(), defaultStandard);
 		}
 		await page.locator('#compiler').selectOption('aonohako');
+		// Switching profiles discards the ordinary compiler. Count only Aonohako
+		// loads, with HTTP caching disabled so duplicate worker fetches are visible.
+		const packRequests = [];
+		if (packs)
+			await context.route('**/compiler-fixture/sysroot-*.tar*', (route) => {
+				packRequests.push(path.basename(new URL(route.request().url()).pathname));
+				return route.continue();
+			});
 		assert(await page.locator('#emit').isHidden());
 		assert(await page.locator('#download').isHidden());
 		await checkStandards('c', 'c11');
@@ -448,8 +457,11 @@ try {
 #if !__has_include(<testlib.h>) || !__has_include(<c++/14/vector>) || !ONLINE_JUDGE || __cplusplus != 202002L
 #error missing Aonohako settings
 #endif
-#if !__has_include(".tmp/../Main.cpp") || !__has_include("/lib/x86_64-linux-gnu/libm.a") || !__has_include("/usr/lib/x86_64-linux-gnu/libpthread.a")
+#if !__has_include(".tmp/../Main.cpp") || !__has_include("/lib/x86_64-linux-gnu/libm.a")
 #error missing job or library paths
+#endif
+#if !__has_include("/usr/lib/x86_64-linux-gnu/libpthread.a") || !__has_include("/usr/lib/gcc/x86_64-linux-gnu/16/libstdc++exp.a")
+#error missing optional archives
 #endif
 #if __has_include("/tmp/program.s")
 #error unexpected compiler temporary
@@ -504,6 +516,61 @@ int main() {
 			assert.equal(await page.locator('#download').getAttribute('href'), href);
 		}
 		await runId.fill('');
+		if (packs) {
+			// Neither stdc++.h nor its PCH nor __has_include above reads deferred bytes.
+			assert.deepEqual(packRequests, []);
+			const header = `#warning checking-legacy-header
+#define LEGACY(name) <c++/14/name>
+#include LEGACY(climits)
+static_assert(CHAR_BIT == 8);
+`;
+			await page.locator('#source').fill(header + 'int main() {}');
+			await compile();
+			assert.deepEqual(packRequests, [packs.gcc14.path]);
+			const warnings = await page.locator('#diagnostics').textContent();
+			assert.equal(warnings.match(/warning: #warning checking-legacy-header/g)?.length, 1);
+
+			// Force a read in GNU as, including a /lib path to a deduplicated archive.
+			// Each replay must preserve prior stages and report its own warning once.
+			async function readArchive(file, count) {
+				await page.locator('#source').fill(
+					header +
+						`extern "C" const char magic[];
+asm(R"(
+.pushsection .rodata
+.warning "checking-archive"
+magic:
+.incbin "${file}", 0, ${count}
+.byte 0
+.popsection
+)");
+int main() { __builtin_puts(magic); }`
+				);
+				await compile();
+				const diagnostics = await page.locator('#diagnostics').textContent();
+				assert.equal(
+					diagnostics.match(/warning: #warning checking-legacy-header/g)?.length,
+					1
+				);
+				assert.equal(diagnostics.match(/checking-archive/g)?.length, 1);
+				return output();
+			}
+			const pthread = '/lib/x86_64-linux-gnu/libpthread.a';
+			const experimental = '/usr/lib/gcc/x86_64-linux-gnu/16/libstdc++exp.a';
+			assert.deepEqual(await readArchive(pthread, 8), ['!<arch>']);
+			assert.deepEqual(packRequests, [packs.gcc14.path, packs.libraries.path]);
+			assert.deepEqual(await readArchive(experimental, 9), ['!<arch>', '/']);
+			const first = digest(await captureDownload());
+			assert.deepEqual(await readArchive(experimental, 9), ['!<arch>', '/']);
+			assert.equal(digest(await captureDownload()), first);
+			assert.deepEqual(packRequests, [
+				packs.gcc14.path,
+				packs.libraries.path,
+				packs.stdcxxexp.path
+			]);
+			packRequests.length = 0;
+			console.log('Passed deferred sysroot reads, alias, diagnostics and reuse checks.');
+		}
 		await diagnostic(badSource, [quoted, longLine, '‘없는_식별자’']);
 		assert(await page.locator('#run').isHidden());
 		await page.locator('#compile-id').fill('');
@@ -583,6 +650,7 @@ int main(void) {
 		await page.locator('#language').selectOption('cpp');
 		await page.locator('#source').fill(many);
 		await compile(); // The captured C++ driver pipes assembly and has one more fd.
+		assert.deepEqual(packRequests, []); // The new C/C++ worker required no deferred reads.
 		await page.locator('#compiler').selectOption('gcc');
 		assert(await page.locator('#emit').isVisible());
 		assert(await standard.isHidden());
