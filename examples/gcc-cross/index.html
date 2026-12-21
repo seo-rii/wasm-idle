@@ -251,20 +251,40 @@ int main() {
 		<p id="status" role="status">Ready to load a verified GCC bundle.</p>
 		<pre id="diagnostics" aria-label="Compiler diagnostics" hidden></pre>
 		<section id="execution" aria-label="Run the compiled executable" hidden>
-			<label hidden>
-				Run directory ID
-				<input
-					id="run-id"
-					type="number"
-					min="0"
-					max="4294967295"
-					placeholder="Random for each run"
-				/>
+			<fieldset id="run-options" hidden>
+				<legend>Aonohako run settings</legend>
+				<div class="profiles">
+					<label>
+						Run directory ID
+						<input
+							id="run-id"
+							type="number"
+							min="0"
+							max="4294967295"
+							placeholder="Random for each run"
+						/>
+					</label>
+					<label>
+						Guest CPUs
+						<input id="run-cpus" type="number" min="1" max="16" value="1" required />
+					</label>
+					<label>
+						Address space (MiB)
+						<input
+							id="run-address-space"
+							type="number"
+							min="512"
+							max="4160"
+							placeholder="Unlimited"
+						/>
+					</label>
+				</div>
 				<small class="muted">
-					Each run starts in a fresh guest. Reuse the same ID to repeat a path without
-					recompiling.
+					Change these settings without recompiling. The address space limit includes QEMU
+					and its stack. Guest RAM stays at 384 MiB.
+					<span id="cpu-hint" hidden>Multiple CPUs require cross-origin isolation.</span>
 				</small>
-			</label>
+			</fieldset>
 			<label for="stdin">Standard input</label>
 			<textarea id="stdin" rows="3" spellcheck="false">5 10 20 30 40 50</textarea>
 			<div class="actions">

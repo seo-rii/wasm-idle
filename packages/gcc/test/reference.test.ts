@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCrossGccCompiler } from '../src/compiler.js';
-import { installAonohakoClock } from '../src/aonohako.js';
+import { installAonohakoImports, installAonohakoLocale } from '../src/aonohako.js';
 import { parseCrossGccManifest } from '../src/manifest.js';
 import { gccCompilePlan, gccReferencePlan } from '../src/plan.js';
 
@@ -15,6 +15,11 @@ interface FixtureNode {
 
 const host = vi.hoisted(() => ({
 	mtimes: new Map<string, number>(),
+	directories: new Set<string>(),
+	symlinks: new Map<string, string>(),
+	maxDescriptors: [] as number[],
+	warnings: [] as string[],
+	artifactBytes: 0,
 	calls: [] as { tool: string; argv: string[]; cwd: string; files: string[]; mounts: string[] }[],
 	fail: undefined as string | undefined
 }));
@@ -32,6 +37,9 @@ function clockImports() {
 		},
 		d: function _emscripten_date_now() {
 			return 456;
+		},
+		s: function _fd_fdstat_get(_fd: number, address: number) {
+			return address === 0 ? 21 : 0;
 		}
 	};
 }
@@ -41,6 +49,8 @@ vi.mock('../src/module-loader.js', () => ({
 	loadGccModuleFactory: vi.fn(async (source: Uint8Array) => ({
 		revoke: vi.fn(),
 		factory: async (options: {
+			thisProgram?: string;
+			print(line: string): void;
 			printErr(line: string): void;
 			instantiateWasm(
 				imports: WebAssembly.Imports,
@@ -54,10 +64,16 @@ vi.mock('../src/module-loader.js', () => ({
 			const instance = await new Promise<WebAssembly.Instance>((resolve) => {
 				options.instantiateWasm({ a: clockImports() }, resolve);
 			});
-			return {
+			const module = {
 				HEAPU8: new Uint8Array((instance.exports.memory as WebAssembly.Memory).buffer),
 				FS: {
-					mkdirTree() {},
+					MAX_OPEN_FDS: 4096,
+					mkdirTree(path: string) {
+						host.directories.add(path);
+					},
+					symlink(target: string, path: string) {
+						host.symlinks.set(path, target);
+					},
 					lookupPath: () => ({ node: { mode: 0o40755, node_ops: {}, stream_ops: {} } }),
 					chdir(path: string) {
 						cwd = path;
@@ -69,6 +85,9 @@ vi.mock('../src/module-loader.js', () => ({
 						files.set(path, Uint8Array.from(bytes));
 					},
 					readFile: (path: string) => files.get(path)!,
+					stat: (path: string) => ({
+						size: host.artifactBytes || files.get(path)!.length
+					}),
 					ErrnoError: class {
 						constructor(readonly errno: number) {}
 					},
@@ -85,9 +104,17 @@ vi.mock('../src/module-loader.js', () => ({
 					}
 				},
 				callMain(argv: string[]) {
+					host.maxDescriptors.push(module.FS.MAX_OPEN_FDS);
 					host.calls.push({ tool, argv, cwd, files: [...files.keys()], mounts });
+					if (tool.startsWith('cc1') && host.warnings.length) {
+						for (const line of host.warnings) options.printErr(line);
+						options.print('ok');
+					}
 					if (host.fail === tool) {
-						options.printErr('synthetic failure');
+						options.printErr(
+							(options.thisProgram ? options.thisProgram + ': ' : '') +
+								'synthetic failure'
+						);
 						return 1;
 					}
 					files.set(
@@ -104,6 +131,7 @@ vi.mock('../src/module-loader.js', () => ({
 					return 0;
 				}
 			};
+			return module;
 		}
 	}))
 }));
@@ -269,6 +297,11 @@ function bundle(
 
 beforeEach(() => {
 	host.mtimes.clear();
+	host.directories.clear();
+	host.symlinks.clear();
+	host.maxDescriptors.length = 0;
+	host.warnings.length = 0;
+	host.artifactBytes = 0;
 	host.calls.length = 0;
 	host.fail = undefined;
 });
@@ -279,6 +312,10 @@ describe('Aonohako reference environment', () => {
 		'usr/include/zlib.h',
 		'usr/include/zconf.h',
 		'usr/local/include/testlib.h',
+		'usr/include/zstd.h',
+		'usr/include/zstd_errors.h',
+		'usr/include/c++/14/vector',
+		'usr/lib/x86_64-linux-gnu/libpthread.a',
 		'usr/include/c++/16/bits/stdc++.h'
 	];
 	const request = { code: 'int main(){}', standard: 'c++17', reference: true };
@@ -286,7 +323,7 @@ describe('Aonohako reference environment', () => {
 	it('uses UTC and pins only this instance’s realtime clock, including after heap growth', () => {
 		const clock = clockImports();
 		let heap: Uint8Array | undefined;
-		installAonohakoClock({ a: clock }, 41, () => heap);
+		installAonohakoImports({ a: clock }, 41, () => heap);
 		expect(clock.x()).toBe('UTC');
 		expect(clock.d()).toBe(41_000);
 		expect(clock.t(0, 0n, 8)).toBe(123);
@@ -298,11 +335,139 @@ describe('Aonohako reference environment', () => {
 		}
 		const live = clockImports();
 		expect(live.x()).toBe('local');
-		installAonohakoClock({ b: live }, undefined, () => heap);
+		installAonohakoImports({ b: live }, undefined, () => heap);
 		expect(live.x()).toBe('UTC');
 		expect(live.d()).toBe(456);
 		expect(live.t(0, 0n, 8)).toBe(123);
-		expect(() => installAonohakoClock({}, 1, () => heap)).toThrow(/clock import/);
+		expect(() => installAonohakoImports({}, 1, () => heap)).toThrow(/GCC import/);
+	});
+
+	it.each([0, undefined])('treats only successful output fd queries as files at %s', (epoch) => {
+		const imports = clockImports();
+		let heap: Uint8Array | undefined;
+		installAonohakoImports({ x: imports }, epoch, () => heap);
+		expect(imports.s(2, 4)).toBe(0);
+		for (const fd of [0, 1, 2, 3]) {
+			heap = new Uint8Array(32).fill(2);
+			expect(imports.s(fd, 0)).toBe(21);
+			expect(heap[0]).toBe(2);
+			expect(imports.s(fd, 4)).toBe(0);
+			expect(heap[4]).toBe(fd === 1 || fd === 2 ? 4 : 2);
+			heap[4] = 6;
+			expect(imports.s(fd, 4)).toBe(0);
+			expect(heap[4]).toBe(6);
+		}
+	});
+
+	it('never changes an unknown or incompatible compiler layout', () => {
+		const bytes = new Uint8Array(16).fill(42);
+		const alloc = vi.fn(() => 0);
+		const digest = 'd9a56e3ecace3a4bf8905ddf18b20a0ee2b2dea0658caf978c72fada60d61197';
+		installAonohakoLocale('0'.repeat(64), { Mh: alloc }, bytes);
+		expect(() => installAonohakoLocale(digest, { Mh: alloc }, bytes)).toThrow(/locale/);
+		expect(alloc).not.toHaveBeenCalled();
+		expect(bytes.every((byte) => byte === 42)).toBe(true);
+	});
+
+	it('keeps musl’s zero offset for success and unmapped errno values', () => {
+		// Minimal cc1 image with the initial state checked by the pinned adapter.
+		const heap = new Uint8Array(8 * 1024 * 1024);
+		const view = new DataView(heap.buffer);
+		const messages = 5865428;
+		const index = messages - 154 * 2;
+		view.setUint32(5901168, 0x17c762, true);
+		view.setUint32(5901172, 0x17c762, true);
+		heap[0x17c762] = 0x27;
+		let offset = 0;
+		for (const [code, text] of [
+			[0, 'Success'],
+			[5, 'Address family not supported by protocol'],
+			[32, 'Symbolic link loop'],
+			[33, 'No file descriptors available'],
+			[37, 'Filename too long']
+		] as const) {
+			view.setUint16(index + 2 * code, offset, true);
+			heap.set(encoder.encode(text), messages + offset);
+			offset += text.length + 1;
+		}
+		installAonohakoLocale(
+			'd9a56e3ecace3a4bf8905ddf18b20a0ee2b2dea0658caf978c72fada60d61197',
+			{ Mh: () => heap.length - 8 },
+			heap
+		);
+		const position = (code: number) => view.getUint16(index + 2 * code, true);
+		expect(position(0)).toBe(0);
+		expect(position(58)).toBe(0);
+		expect(position(5)).toBeGreaterThan(0);
+		const start = messages + position(5);
+		expect(new TextDecoder().decode(heap.subarray(start, heap.indexOf(0, start)))).toBe(
+			'Address family not supported by protocol'
+		);
+	});
+
+	it('caps each reference stream without rejecting builds or splitting UTF-8', async () => {
+		const compiler = await createCrossGccCompiler({ ...bundle(driver, headers), aonohako: {} });
+		try {
+			const limit = 1024 * 1024;
+			host.warnings.push('x'.repeat(limit - 1));
+			const exact = await compiler.precompileHeader({ standard: 'c++17', reference: true });
+			expect(exact.stderr).toHaveLength(limit);
+			expect(exact.stderrTruncated).toBeUndefined();
+			host.warnings[0] = 'x'.repeat(limit - 3);
+			host.warnings.push('가', 'discarded', 'x'.repeat(4 * limit));
+			const result = await compiler.compile(request);
+			expect(result.exitCode).toBe(0);
+			expect(result.stderr).toBe(host.warnings[0] + '\n');
+			expect(result.stderrTruncated).toBe(true);
+			expect(result.stdout).toBe('ok\n');
+			expect(result.stdoutTruncated).toBeUndefined();
+			await expect(compiler.compile({ code: request.code })).rejects.toThrow(/four MiB/);
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it('enforces the judge artifact limit before returning a reference executable', async () => {
+		const compiler = await createCrossGccCompiler({ ...bundle(driver, headers), aonohako: {} });
+		try {
+			host.artifactBytes = 32 * 1024 * 1024;
+			expect((await compiler.compile(request)).exitCode).toBe(0);
+			host.artifactBytes++;
+			await expect(compiler.compile(request)).rejects.toThrow(/artifact too large: Main/);
+			expect((await compiler.compile({ code: request.code })).exitCode).toBe(0);
+		} finally {
+			compiler.dispose();
+		}
+	});
+
+	it('uses job-local intermediate files and reports the linker failure through collect2', async () => {
+		const compiler = await createCrossGccCompiler({
+			...bundle(driver, headers),
+			aonohako: { compileId: 19 }
+		});
+		try {
+			host.fail = 'ld';
+			const result = await compiler.compile(request);
+			expect(result.exitCode).toBe(1);
+			expect(result.stderr).toBe(
+				'/usr/bin/ld: synthetic failure\ncollect2: error: ld returned 1 exit status\n'
+			);
+			const [front, assembler, linker] = host.calls;
+			const output = (argv: string[]) => argv[argv.indexOf('-o') + 1];
+			const assembly = output(front.argv);
+			const object = output(assembler.argv);
+			expect(assembly).toMatch(/^\/work\/aonohako-compile-19\/\.tmp\/cc\w{6}\.s$/);
+			expect(object).toMatch(/^\/work\/aonohako-compile-19\/\.tmp\/cc\w{6}\.o$/);
+			expect(assembler.files).toContain(assembly);
+			expect(linker.files).toContain(object);
+			expect(linker.files).not.toContain(assembly);
+			expect(output(linker.argv)).toBe('/work/aonohako-compile-19/Main');
+			expect((await compiler.compile({ code: request.code })).stderr).toBe(
+				'synthetic failure\n'
+			);
+		} finally {
+			compiler.dispose();
+		}
 	});
 
 	it('pins the same source path across all tools, and leaves ordinary compiles alone', async () => {
@@ -318,8 +483,17 @@ describe('Aonohako reference environment', () => {
 			expect(host.calls[1].argv).toContain(dir + '/Main.cpp');
 			expect(host.calls[1].argv).toContain('/pch');
 			expect(host.mtimes.get(dir + '/Main.cpp')).toBe(400_000);
+			for (const name of ['.tmp', '.home', '.cache', '.gocache', '.julia', '__img__'])
+				expect(host.directories.has(dir + '/' + name)).toBe(true);
+			expect(host.symlinks.get('/lib')).toBe('/usr/lib');
+			expect(host.maxDescriptors).toEqual([64, 64, 63, 63]);
+			host.directories.clear();
+			host.symlinks.clear();
 			await compiler.compile({ code: request.code, language: 'c' });
 			expect(host.calls.at(-1)?.cwd).toBe('/workspace');
+			expect(host.directories.has(dir + '/.tmp')).toBe(false);
+			expect(host.symlinks.has('/lib')).toBe(false);
+			expect(host.maxDescriptors.at(-1)).toBe(4096);
 		} finally {
 			compiler.dispose();
 		}
@@ -354,6 +528,9 @@ describe('Aonohako reference environment', () => {
 		await expect(createCrossGccCompiler({ ...bundle(driver), aonohako: {} })).rejects.toThrow(
 			/zlib\.h/
 		);
+		await expect(
+			createCrossGccCompiler({ ...bundle(driver, headers.slice(0, 3)), aonohako: {} })
+		).rejects.toThrow(/zstd\.h.*prepare-gcc-aonohako/);
 		const compiler = await createCrossGccCompiler(bundle(driver));
 		try {
 			await expect(compiler.compile({ ...request, aonohako: {} })).rejects.toThrow(/only/);

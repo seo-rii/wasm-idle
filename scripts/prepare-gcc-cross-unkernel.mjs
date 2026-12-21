@@ -6,6 +6,7 @@ import {
 	lstat,
 	mkdir,
 	mkdtemp,
+	readdir,
 	readFile,
 	rename,
 	rm,
@@ -16,12 +17,6 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const { values } = parseArgs({ options: { from: { type: 'string' }, help: { type: 'boolean' } } });
-if (values.help) {
-	console.log('Usage: node scripts/prepare-gcc-cross-unkernel.mjs [--from DIRECTORY]');
-	console.log('Offline inputs: sdk.tgz, alpine.erofs and qemu-x86_64.apk');
-	process.exit(0);
-}
-
 const version = '0.3.0-261130-3ef745b';
 const assets = [
 	{
@@ -41,8 +36,21 @@ const assets = [
 		url: 'https://dl-cdn.alpinelinux.org/alpine/v3.24/community/aarch64/qemu-x86_64-11.0.5-r0.apk',
 		size: 1410591,
 		sha256: 'e8645c19f4ef7719a15786cdf7eacfa8fab1420abd0346fde84727aed7991b0e'
+	},
+	{
+		// Debian trixie libc-bin_2.41-12+deb13u6_amd64.deb, preserved after mirror updates.
+		name: 'libc-bin.deb',
+		url: 'https://snapshot.debian.org/file/c422c75c6b688b7af1f0d807de528ef16e42c783',
+		size: 640492,
+		sha256: 'dd40c7d860e114b554160c0c2834b91dd2d8f01d0ed20c7c429621aee15dd3b0'
 	}
 ];
+if (values.help) {
+	console.log('Usage: node scripts/prepare-gcc-cross-unkernel.mjs [--from DIRECTORY]');
+	console.log('Offline inputs:', assets.map(({ name }) => name).join(', '));
+	process.exit(0);
+}
+
 const sdkFiles = [
 	'LICENSE',
 	'LICENSE-MIT',
@@ -78,9 +86,48 @@ async function readAsset({ name, url, size, sha256 }) {
 const exampleDir = fileURLToPath(new URL('../examples/gcc-cross/', import.meta.url));
 const publicDir = path.join(exampleDir, 'public');
 const destination = path.join(publicDir, 'unkernel');
-async function verifyInstalledFile(name, expected) {
+
+async function extractLocale(bytes) {
+	// Extract only the verified Debian locale and its notice. No host glibc or dpkg required.
+	const deb = path.join(stage, 'libc-bin.deb');
+	await writeFile(deb, bytes);
+	const archive = execFileSync('ar', ['p', deb, 'data.tar.xz'], { maxBuffer: bytes.length });
+	await rm(deb);
+	execFileSync(
+		'tar',
+		[
+			'-xJf',
+			'-',
+			'-C',
+			stage,
+			'--strip-components=4',
+			'./usr/lib/locale/C.utf8',
+			'./usr/share/doc/libc-bin/copyright'
+		],
+		{ input: archive }
+	);
+	await rename(path.join(stage, 'libc-bin/copyright'), path.join(stage, 'C.utf8/copyright'));
+	await rm(path.join(stage, 'libc-bin'), { recursive: true });
+}
+
+async function publishDirectory(source, target) {
+	try {
+		await rename(source, target);
+		return true;
+	} catch (error) {
+		if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
+		return false;
+	}
+}
+
+async function verifyInstalled(name) {
+	const expected = path.join(stage, name);
+	if ((await lstat(expected)).isDirectory()) {
+		for (const child of await readdir(expected)) await verifyInstalled(path.join(name, child));
+		return;
+	}
 	const file = path.join(destination, name);
-	if (!(await readFile(file)).equals(expected)) {
+	if (!(await readFile(file)).equals(await readFile(expected))) {
 		throw new Error(`Existing ${file} differs from the pinned asset`);
 	}
 }
@@ -114,19 +161,23 @@ try {
 				{ input: bytes }
 			);
 			await rename(path.join(stage, 'qemu-x86_64'), path.join(stage, executable));
+		} else if (asset.name === 'libc-bin.deb') {
+			await extractLocale(bytes);
 		} else {
 			await writeFile(path.join(stage, asset.name), bytes);
 		}
 	}
 	// mkdtemp creates a private directory. Apply the installer's umask before publishing it.
 	await chmod(stage, directoryMode);
-	try {
-		await rename(stage, destination);
-	} catch (error) {
-		if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
+	if (!(await publishDirectory(stage, destination))) {
 		// A previous or concurrent preparation may already have installed these exact files.
-		for (const name of [...sdkFiles.map((file) => `sdk/${file}`), 'alpine.erofs']) {
-			await verifyInstalledFile(name, await readFile(path.join(stage, name)));
+		await verifyInstalled('sdk');
+		await verifyInstalled('alpine.erofs');
+		// Upgrade older installations with the complete locale in a single rename.
+		if (
+			!(await publishDirectory(path.join(stage, 'C.utf8'), path.join(destination, 'C.utf8')))
+		) {
+			await verifyInstalled('C.utf8');
 		}
 		// Existing Workers may still use the previous emulator. Install the verified update beside it.
 		const qemu = path.join(stage, executable);
@@ -135,7 +186,7 @@ try {
 		} catch (error) {
 			if (error.code !== 'EEXIST') throw error;
 		}
-		await verifyInstalledFile(executable, await readFile(qemu));
+		await verifyInstalled(executable);
 		// Older installations published mkdtemp's owner-only mode.
 		const installed = await lstat(destination);
 		if (installed.isDirectory() && (installed.mode & 0o7777) === 0o700) {

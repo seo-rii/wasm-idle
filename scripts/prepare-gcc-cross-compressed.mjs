@@ -60,12 +60,35 @@ try {
 	for (const tool of ['cc1', 'cc1plus', 'as', 'ld']) {
 		roles.push([`${tool}Js`, `${tool}.mjs`], [`${tool}Wasm`, `${tool}.wasm`]);
 	}
-	for (const [role, name] of roles) {
-		const receipt = manifest.assets[role];
+	const packs = manifest.sysrootPacks;
+	if (packs !== undefined) {
+		assert(
+			manifest.compiler?.family === 'gcc' &&
+				manifest.compiler.version === '16.2.0' &&
+				manifest.referenceDriver?.profile === 'aonohako',
+			'GCC sysroot packs require the Aonohako reference profile'
+		);
+		assert(
+			packs &&
+				typeof packs === 'object' &&
+				!Array.isArray(packs) &&
+				Object.keys(packs).length,
+			'Invalid GCC sysroot packs'
+		);
+		for (const key of Object.keys(packs)) {
+			assert(
+				['gcc14', 'libraries', 'stdcxxexp'].includes(key),
+				'Unsupported GCC sysroot pack'
+			);
+			roles.push([key, `sysroot-${key}.tar`, packs]);
+		}
+	}
+	for (const [role, name, receipts = manifest.assets] of roles) {
+		const receipt = receipts[role];
 		assert.equal(receipt?.path, name, `Expected original ${role} path`);
 		assert(Number.isSafeInteger(receipt.bytes) && receipt.bytes >= 8, `Invalid ${role} size`);
 		const bytes = await readBundleFile(directory, receipt);
-		if (role !== 'sysroot' && !role.endsWith('Wasm')) continue;
+		if (name.endsWith('.mjs')) continue;
 		const gzip = gzipSync(bytes, { level: 9 });
 		if (gzip.length >= bytes.length) continue;
 		const target = name + '.gz';

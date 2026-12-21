@@ -3,7 +3,7 @@ import path from 'node:path';
 import { defineConfig } from 'vite';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-export default defineConfig({
+const example = {
 	root,
 	publicDir: path.join(root, 'examples/gcc-cross/public'),
 	cacheDir: path.join(root, '.cache/gcc-example-vite'),
@@ -28,10 +28,23 @@ export default defineConfig({
 			}
 		]
 	},
-	server: { host: '127.0.0.1', fs: { allow: [root] } },
-	preview: { host: '127.0.0.1' },
 	build: {
 		outDir: path.join(root, '.cache/gcc-example-build'),
 		rollupOptions: { input: path.join(root, 'examples/gcc-cross/index.html') }
 	}
+};
+
+export default defineConfig(({ mode }) => {
+	const headers =
+		mode === 'isolated'
+			? {
+					'Cross-Origin-Opener-Policy': 'same-origin',
+					'Cross-Origin-Embedder-Policy': 'require-corp'
+				}
+			: undefined;
+	return {
+		...example,
+		server: { host: '127.0.0.1', fs: { allow: [root] }, headers },
+		preview: { host: '127.0.0.1', headers }
+	};
 });

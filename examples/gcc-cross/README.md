@@ -1,6 +1,7 @@
 # Run a cross-compiled x86 executable in the browser
 
-Use Node 24 or newer, `tar`, and a GCC producer bundle with its trusted manifest SHA-256.
+Use Node 24 or newer, `ar`, `tar` with xz support, and a GCC producer bundle with its
+trusted manifest SHA-256.
 From the repository root, prepare the guest assets and start the example server.
 
 ```sh
@@ -23,14 +24,15 @@ optimization level. This can take several seconds and uses additional memory. GC
 reuses the header when the compilation settings and source allow it. Selecting a new
 bundle or cancelling a compilation disposes the Worker and its prepared header.
 
-Each run boots a fresh [unkernel](https://github.com/pithings/unkernel) guest with one CPU
-and 384 MiB of memory. Alpine 3.24.4 runs the x86-64 ELF using QEMU 11.0.5. The guest has
-no external network, persistent disk, or host directory mounts. Files created by the
-program disappear when its Worker terminates. The runner accepts 64 KiB of UTF-8 stdin,
-captures up to 1 MiB on each output stream, and terminates runs after 60 seconds including
-guest startup.
+Each run boots a fresh [unkernel](https://github.com/pithings/unkernel) guest with
+384 MiB of memory and one CPU by default. Alpine 3.24.4 runs the x86-64 ELF using
+QEMU 11.0.5. The guest has no external network, persistent disk, or host directory
+mounts. Files created by the program disappear when its Worker terminates.
+Runs time out after 60 seconds including
+guest startup. The default runner accepts 64 KiB of stdin and captures up to 1 MiB
+on each output stream. The Aonohako profile below has separate limits.
 
-The example's `runElf(bytes, stdin, options)` accepts preloaded text or a
+The example's `runElf(bytes, stdin, options)` accepts preloaded text, a `Uint8Array` or a
 `ReadableStream<string | Uint8Array>`. Closing the stream sends EOF.
 The optional `onStdout(text)` and `onStderr(text)` callbacks receive UTF-8
 text incrementally. The completed result includes `stdout`, `stderr`,
@@ -50,32 +52,58 @@ Blank fields use a fresh random ID and the current time, with the file time defa
 to the build time.
 
 After compiling, set **Run directory ID** to repeat a guest path or leave it blank
-for a random ID. Each run gets a fresh Unkernel guest, even when reusing the same ID.
-Changing the run ID reuses the compiled ELF. Changes to the work root and other
-compiler settings apply on the next build.
+for a random ID. Change **Guest CPUs** and **Address space (MiB)** to run the same ELF
+under different limits. Each run gets a fresh guest. Changes to the work root and
+other compiler settings apply on the next build.
 
-Start with an Aonohako GCC 16.2.0 reference bundle and its trusted manifest digest.
-The following commands prepare the additional headers from pinned upstream inputs.
-You can also use a local root with the same files and the Debian copyright notice.
+Set `MANIFEST` and `TRUSTED_SHA256` to the original Aonohako GCC 16.2.0 manifest and
+its trusted digest. Set `TYPE_I_IMAGE` to the local Linux amd64 judge image with
+digest `sha256:fc294e0e3a9399a404d5a6651bfe6b2b4b6fa71c75e628932ba37553d75cc06a`.
+Use a case-sensitive filesystem. These commands copy only the selected directories,
+link inputs and notices from the image. If you already have a readable image root,
+set `headers` to it and skip the extraction.
 
 ```sh
-inputs=$(mktemp -d)
-headers="$inputs/headers"
-mkdir -p "$headers/usr/local/include"
-curl -fL https://deb.debian.org/debian/pool/main/z/zlib/zlib1g-dev_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb \
-  -o "$inputs/zlib-dev.deb"
-echo "88ebb839a7a54c97dceb647e2a2bfa2451d6f440801ceef3d56f654022637eb9  $inputs/zlib-dev.deb" | sha256sum --check - &&
-  dpkg-deb -x "$inputs/zlib-dev.deb" "$headers"
-curl -fL https://raw.githubusercontent.com/MikeMirzayanov/testlib/1e4e8a24c79c6bad3becbdb5a332ffc352b7d5dd/testlib.h \
-  -o "$headers/usr/local/include/testlib.h"
+headers=$(mktemp -d)
+python3 scripts/gcc_aonohako_headers.py |
+  docker run --rm -i --pull=never --network=none --read-only --platform=linux/amd64 \
+    --user 0:0 --workdir / --entrypoint /usr/bin/tar "$TYPE_I_IMAGE" \
+    --hard-dereference --dereference --verbatim-files-from -cf - -T - |
+  tar --no-same-owner -C "$headers" -xf -
 python3 scripts/prepare-gcc-aonohako.py "$MANIFEST" "$TRUSTED_SHA256" "$headers" .cache/gcc-aonohako
 ```
 
-The offline packer verifies the input manifest, tool files, inventory, archive and
-header hashes. It creates a new directory with the same manifest filename and delivery
-format. Use the **printed SHA-256** and new URL in the form. The generated manifest
-records the added headers and notices and starts as unverified. The extra headers
-enable feature checks and inclusion without adding `-lz` to the captured linker command.
+The offline packer verifies the original manifest, tools, inventory and archive.
+It checks the sorted SHA-256 inventory of all 6,012 image files, including aliases
+and notices, then writes a new directory in the original delivery format. Use the
+**printed SHA-256** and new URL in the form. Older zlib/testlib overlays need to be
+rebuilt. The generated manifest records the image and starts as unverified.
+
+Serve the whole output directory with a GCC host that supports `sysrootPacks`.
+The base archive contains an internal index of names, sizes and aliases.
+`sysroot-files.json` describes the complete filesystem across the four archives.
+For the pinned type-i image, the gzip files have the following sizes.
+
+| Archive                    | Downloaded when                                             |     Size |
+| -------------------------- | ----------------------------------------------------------- | -------: |
+| `sysroot.tar.gz`           | The compiler starts                                         | 14.21 MB |
+| `sysroot-gcc14.tar.gz`     | A tool reads a C++ header unique to the GCC 14 installation |  1.94 MB |
+| `sysroot-libraries.tar.gz` | A tool reads an additional static library or startup object |  0.28 MB |
+| `sysroot-stdcxxexp.tar.gz` | A tool reads `libstdc++exp.a`                               |  3.21 MB |
+
+The ordinary Aonohako C and C++ link commands use only the base archive.
+Selecting the C++14 language standard still uses GCC 16 and its headers.
+Checking for a header with `__has_include` also uses the base index. The first
+read of deferred bytes downloads the corresponding archive once per compiler
+and restarts the interrupted tool. To serve offline, cache all four archives
+and the other manifest assets. Existing single-archive bundles still work.
+
+The compiler sees the image's include trees, including Linux UAPI and multiarch
+headers, plus the static inputs selected by the producer. Search probes can see
+paths such as `<zstd.h>`, `.tmp/../Main.c` and `/lib/x86_64-linux-gnu/libm.a`.
+The driver still uses its original static link command. Distributing a header
+does not add a corresponding library flag. The image's private documentation and
+common licenses remain in the archive for distribution.
 
 After preparing the guest assets, run
 `node scripts/verify-gcc-cross-unkernel.mjs ".cache/gcc-aonohako/$(basename "$MANIFEST")"`
@@ -87,16 +115,49 @@ for compiler defaults. Pass `{ aonohako: { workRoot: '/work', runId: 42 } }` as
 the third argument of `runElf` to run in `/work/aonohako-run-42/box`.
 `workRoot` may also be `/tmp`. Without a `runId`, the guest picks a random unsigned
 32-bit integer. The guest creates its own home, cache and temporary directories,
-sets the judge's locale, `ONLINE_JUDGE=1` and `OMP_NUM_THREADS=1`, and launches
-`Main` by its absolute path in the box. The root-owned `Main` link points to the
-read-only ELF. Programs run as an unprivileged user with the example's resource
-limits. The example does not measure judge performance.
+sets the judge's thread limits and `ONLINE_JUDGE=1`, and mounts the glibc `C.utf8`
+locale read-only. The unprivileged user (UID/GID 65532) runs the root-owned regular
+file `Main` with mode `0555`. The guest allows 64 file descriptors and 128 MiB per
+file.
+
+This example requests two guest CPUs and a 512 MiB virtual address space for one run.
+
+```js
+await runElf(bytes, stdin, { aonohako: { cpus: 2, addressSpaceMiB: 512 } });
+```
+
+- `cpus` accepts integers from 1 to 16 and defaults to 1. Multiple CPUs require
+  cross-origin isolation. For local development, run
+  `pnpm exec vite --config examples/gcc-cross/vite.config.mjs --mode isolated`.
+  This sets `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`. The API rejects an unavailable CPU
+  count. This setting selects virtual CPUs and does not reproduce the judge's CPU quota.
+- `addressSpaceMiB` sets both soft and hard `RLIMIT_AS` in MiB. Omit it or clear the
+  input for unlimited address space. The range of 512 to 4,160 MiB follows the
+  Aonohako batch C/C++ rule `max(512, memoryMB + 64)`. The limit includes QEMU's
+  mappings and its 128 MiB stack, so a large allocation can fail earlier in the
+  browser. Guest RAM remains 384 MiB. Use the judge for resource measurements and verdicts.
+
+Preloaded input is a seekable read-only file, including for empty input. Programs
+can use `mmap`, `pread` and `fseek`. Interactive input uses a 64 KiB pipe. The
+`aonohako` object accepts these optional integer byte limits from 1 to 67,108,864.
+
+| Option        | Default | When exceeded                                    |
+| ------------- | ------- | ------------------------------------------------ |
+| `stdinBytes`  | 8 MiB   | Reject preloaded input before starting the guest |
+| `stdoutBytes` | 8 MiB   | Stop execution with an output limit error        |
+| `stderrBytes` | 1 MiB   | Keep draining stderr and report truncation       |
+
+The text preview preserves a leading UTF-8 BOM and stops at the first invalid
+or incomplete character. Check `stdoutTruncated` and `stderrTruncated` on the result.
 
 ## Hosting and verification
 
 The preparation script checks the size and SHA-256 of each pinned download. To prepare
-offline, pass `--from DIRECTORY` with files named `sdk.tgz`, `alpine.erofs`, and
-`qemu-x86_64.apk`. For a static build, run the preparation step before building and
+offline, pass `--from DIRECTORY` with files named `sdk.tgz`, `alpine.erofs`,
+`qemu-x86_64.apk` and `libc-bin.deb` (Debian trixie `libc-bin_2.41-12+deb13u6_amd64.deb`).
+Preparation installs the 12 locale files with the Debian notice at
+`unkernel/C.utf8/copyright`. For a static build, run the preparation step before building and
 serve the resulting `unkernel/` directory from the example's origin. Preparation extracts
 the QEMU executable from the verified APK. Each guest runs the executable from a
 read-only mount. Enable HTTP compression for the `unkernel/qemu-x86_64-11.0.5`
@@ -111,7 +172,7 @@ node scripts/prepare-gcc-cross-compressed.mjs /path/to/gcc-toolchain.v1.json "$T
 ```
 
 The command verifies the original runtime files, writes smaller `.wasm.gz` and
-`sysroot.tar.gz` files alongside them, then prints the SHA-256 and path of
+`.tar.gz` files (including optional sysroot packs) alongside them, then prints the SHA-256 and path of
 `gcc-toolchain.gzip.v1.json`.
 Use that manifest URL and its printed digest in the example. The Worker checks
 the decoded bytes against the original size and SHA-256 for each asset, including
@@ -230,6 +291,22 @@ the frontend and headers for `-std=gnu++20 -O2 -S`. The snapshot stays in memory
 handle, and the regular example downloads none of these optional compiler assets.
 
 To try the Aonohako settings with the snapshot, use the header root prepared above.
+The GCC 12 assembly snapshot uses only the pinned zlib and testlib headers. You can
+also prepare those inputs separately.
+
+```sh
+inputs=$(mktemp -d)
+headers="$inputs/headers"
+mkdir -p "$headers/usr/local/include"
+curl -fL https://deb.debian.org/debian/pool/main/z/zlib/zlib1g-dev_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb \
+  -o "$inputs/zlib-dev.deb"
+echo "88ebb839a7a54c97dceb647e2a2bfa2451d6f440801ceef3d56f654022637eb9  $inputs/zlib-dev.deb" | sha256sum --check - &&
+  dpkg-deb -x "$inputs/zlib-dev.deb" "$headers"
+curl -fL https://raw.githubusercontent.com/MikeMirzayanov/testlib/1e4e8a24c79c6bad3becbdb5a332ffc352b7d5dd/testlib.h \
+  -o "$headers/usr/local/include/testlib.h"
+```
+
+Prepare and verify the snapshot from the repository root.
 
 ```sh
 pnpm --dir packages/core build
