@@ -198,8 +198,8 @@ describe('package install budgets', () => {
 				maxPackages: 6
 			},
 			'@wasm-idle/gcc install': {
-				maxBytes: 3027968,
-				maxFiles: 214,
+				maxBytes: 3037184,
+				maxFiles: 216,
 				maxPackages: 4
 			},
 			'wasm-idle/container install': {
@@ -223,8 +223,8 @@ describe('package install budgets', () => {
 				maxPackages: 10
 			},
 			'all public packages/adapters aggregate': {
-				maxBytes: 44204032,
-				maxFiles: 3653,
+				maxBytes: 44212224,
+				maxFiles: 3655,
 				maxPackages: 70
 			}
 		});
@@ -244,6 +244,9 @@ describe('package install budgets', () => {
 		).not.toThrow();
 		expect(() =>
 			assertInstallBudget(scenario, { bytes: 3_027_913, files: 214, packages: 4 })
+		).not.toThrow();
+		expect(() =>
+			assertInstallBudget(scenario, { bytes: 3_036_887, files: 216, packages: 4 })
 		).not.toThrow();
 		const atLimit = {
 			bytes: scenario.budget.maxBytes,
@@ -316,7 +319,8 @@ describe('package install budgets', () => {
 			{ bytes: 43_432_728, files: 3_502, packages: 66 },
 			{ bytes: 43_441_502, files: 3_502, packages: 66 },
 			{ bytes: 44_191_598, files: 3_653, packages: 66 },
-			{ bytes: 44_203_219, files: 3_653, packages: 66 }
+			{ bytes: 44_203_219, files: 3_653, packages: 66 },
+			{ bytes: 44_212_193, files: 3_655, packages: 66 }
 		])
 			expect(() => assertInstallBudget(scenario, measurement)).not.toThrow();
 		for (const entry of [root, scenario]) {

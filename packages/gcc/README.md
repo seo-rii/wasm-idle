@@ -856,6 +856,19 @@ The profile includes the image's system headers, aliases, job subdirectories and
 static link inputs. It preserves the captured linker arguments. Intermediate names
 in the job's `.tmp` directory vary even when the compile ID is fixed.
 
+Serve the complete output directory, including every archive in `sysrootPacks`.
+The base sysroot indexes all paths and sizes. Equal files share storage but keep
+separate filesystem nodes. Directory listings, `stat` and `__has_include` can use
+the index without fetching optional bytes.
+
+On the first read of a deferred file, the host downloads and verifies its pack,
+then restarts only the interrupted tool with a fresh filesystem. Diagnostics from
+the interrupted attempt are discarded. Subsequent reads on the same compiler
+reuse the verified bytes. A missing or damaged pack fails the request and can
+be retried. This behavior is independent of `lazyTools`. The reference linker
+uses the base files. The generic x86 linker can request additional archives
+such as `libstdc++exp.a` when building an executable.
+
 The pinned front ends emit C.UTF-8 diagnostics with the judge's file and path limits.
 Each diagnostic stream retains up to one MiB. Check `stdoutTruncated` and
 `stderrTruncated` on compile or header results. Further warnings can be discarded
@@ -904,8 +917,8 @@ initialization, even with shared `fetchImpl`: integrity-failure retries and new
 digests at the same URL fetch and verify assets again.
 
 Pass `lazyTools: true` to `createGccCompiler()` or `createGccWorker()` for either target
-to load the verified sysroot at startup and fetch the tools required by each request on first use.
-The default verifies and initializes the entire bundle at startup. The WASI linker loads its
+to load the verified base sysroot at startup and fetch the tools required by each request on first use.
+The default verifies and initializes all tools at startup. The WASI linker loads its
 standalone Wasm command only for executable builds in lazy mode.
 
 Pass `streamingTools: true` as well to compile each Emscripten-hosted tool with

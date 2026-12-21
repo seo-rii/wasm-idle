@@ -284,7 +284,7 @@ export function gccCompileInputs(
 export function gccCompilePlan(
 	request: CrossGccCompileRequest,
 	manifest: CrossGccManifest,
-	sysroot?: ReadonlyMap<string, Uint8Array>
+	sysroot?: ReadonlyMap<string, unknown>
 ) {
 	const gcc16 = manifest.compiler?.version === '16.2.0';
 	const dialects = { c23: gcc16, cpp26: gcc16, linux: true };

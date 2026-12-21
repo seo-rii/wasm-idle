@@ -72,6 +72,21 @@ function text(value: unknown): string {
 	return value;
 }
 
+function parseAsset(value: unknown, key: string, path: string, compressed: boolean): CrossGccAsset {
+	const asset = record(value, `${key} asset`);
+	if (
+		(asset.path !== path && !(compressed && asset.path === path + '.gz')) ||
+		!Number.isSafeInteger(asset.bytes) ||
+		(asset.bytes as number) < 8
+	)
+		throw new Error(`Invalid GCC ${key} asset`);
+	return Object.freeze({
+		path: asset.path,
+		bytes: asset.bytes as number,
+		sha256: gccDigest(asset.sha256)
+	});
+}
+
 function parseAssets(value: unknown, wasi = false) {
 	const inputAssets = record(value, 'assets');
 	return Object.freeze(
@@ -79,24 +94,24 @@ function parseAssets(value: unknown, wasi = false) {
 			Object.entries(gccAssetPaths)
 				.filter(([key]) => !wasi || key !== 'ldJs')
 				.map(([key, path]) => {
-					const asset = record(inputAssets[key], `${key} asset`);
 					const compressed = !wasi && (key.endsWith('Wasm') || key === 'sysroot');
-					if (
-						(asset.path !== path && !(compressed && asset.path === path + '.gz')) ||
-						!Number.isSafeInteger(asset.bytes) ||
-						(asset.bytes as number) < 8
-					)
-						throw new Error(`Invalid GCC ${key} asset`);
-					return [
-						key,
-						Object.freeze({
-							path: asset.path,
-							bytes: asset.bytes as number,
-							sha256: gccDigest(asset.sha256)
-						})
-					];
+					return [key, parseAsset(inputAssets[key], key, path, compressed)];
 				})
 		) as Record<CrossGccAssetName, CrossGccAsset>
+	);
+}
+
+function parseSysrootPacks(value: unknown): NonNullable<CrossGccManifest['sysrootPacks']> {
+	const entries = Object.entries(record(value, 'sysroot packs'));
+	if (!entries.length) throw new Error('Empty GCC sysroot pack list');
+	return Object.freeze(
+		Object.fromEntries(
+			entries.map(([key, asset]) => {
+				if (!['gcc14', 'libraries', 'stdcxxexp'].includes(key))
+					throw new Error('Unsupported GCC sysroot pack');
+				return [key, parseAsset(asset, key, `sysroot-${key}.tar`, true)];
+			})
+		)
 	);
 }
 
@@ -238,6 +253,15 @@ export function parseCrossGccManifest(value: unknown): CrossGccManifest {
 	)
 		throw new Error('Invalid GCC precompiled header capability');
 	const qualification = parseQualification(input.qualification);
+	const referenceDriver =
+		input.referenceDriver === undefined
+			? undefined
+			: parseReferenceDriver(input.referenceDriver);
+	if (
+		input.sysrootPacks !== undefined &&
+		(compiler.version !== '16.2.0' || referenceDriver?.profile !== 'aonohako')
+	)
+		throw new Error('GCC sysroot packs require the Aonohako reference profile');
 	return Object.freeze({
 		...fixed,
 		compiler: Object.freeze({ family: 'gcc', version: compiler.version }),
@@ -253,9 +277,10 @@ export function parseCrossGccManifest(value: unknown): CrossGccManifest {
 		capabilities: Object.freeze({
 			precompiledHeaders: capabilities.precompiledHeaders === true
 		}),
-		...(input.referenceDriver === undefined
+		...(referenceDriver && { referenceDriver }),
+		...(input.sysrootPacks === undefined
 			? {}
-			: { referenceDriver: parseReferenceDriver(input.referenceDriver) }),
+			: { sysrootPacks: parseSysrootPacks(input.sysrootPacks) }),
 		qualification
 	});
 }
@@ -465,6 +490,7 @@ function parseStdModules(
 /** The Wasm output backend has its own schema and retains the x86 contract. */
 export function parseWasiGccManifest(value: unknown): WasiGccManifest {
 	const input = record(value, 'WASI manifest');
+	if (input.sysrootPacks !== undefined) throw new Error('Unsupported GCC WASI sysroot packs');
 	const wasmFixed = {
 		schemaVersion: 2,
 		kind: 'gcc-wasm32-wasi',

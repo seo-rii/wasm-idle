@@ -31,6 +31,10 @@ export interface CrossGccManifest {
 	readonly gccInstallation: `/sysroot/usr/lib/gcc/x86_64-linux-gnu/${'13' | '16'}`;
 	readonly resourceDir: `${CrossGccManifest['gccInstallation']}/include`;
 	readonly assets: Readonly<Record<CrossGccAssetName, CrossGccAsset>>;
+	/** Optional Aonohako archives. The verified base sysroot indexes their files. */
+	readonly sysrootPacks?: Readonly<
+		Partial<Record<'gcc14' | 'libraries' | 'stdcxxexp', CrossGccAsset>>
+	>;
 	readonly gnu: Readonly<{ gccVersion: string; glibcVersion: string; distribution: string }>;
 	/** Optional producer capabilities; absent fields are false for older bundles. */
 	readonly capabilities: Readonly<{ precompiledHeaders: boolean }>;
@@ -85,7 +89,7 @@ export interface CreateCrossGccCompilerOptions {
 	readonly signal?: AbortSignal;
 	/** Limit per asset and for the expanded GNU sysroot. Default: 512 MiB. */
 	readonly maxAssetBytes?: number;
-	/** Load and verify x86 or WASI tools when first needed. The default verifies the whole bundle during initialization. */
+	/** Load and verify tools on first use. Optional sysroot packs always load on first read. */
 	readonly lazyTools?: boolean;
 	/**
 	 * Compile each Emscripten-hosted tool with `WebAssembly.compileStreaming` from the

@@ -1,11 +1,12 @@
 import type { GccFileSystem, GccFileSystemNode } from './module-loader.js';
 import { gccLinuxPathTooLong } from './plan.js';
 
-/** Verified sysroot entries. Files are views of the extracted archive bytes. */
-export type GccSysrootDirectory = Map<string, GccSysrootDirectory | Uint8Array>;
+/** Stat and seek need only the pinned size. Only a nonempty read needs the bytes. */
+export type GccSysrootFile = Uint8Array | { readonly byteLength: number; read(): Uint8Array };
+export type GccSysrootDirectory = Map<string, GccSysrootDirectory | GccSysrootFile>;
 
 interface SysrootNode extends GccFileSystemNode {
-	contents: GccSysrootDirectory | Uint8Array;
+	contents: GccSysrootDirectory | GccSysrootFile;
 }
 
 interface SysrootStream {
@@ -152,7 +153,7 @@ export function mountGccPch(fs: GccFileSystem, directory: string, bytes: Uint8Ar
 
 /** Build once per compiler; `files` and `directories` are already validated absolute paths. */
 export function gccSysrootTree(
-	files: ReadonlyMap<string, Uint8Array>,
+	files: ReadonlyMap<string, GccSysrootFile>,
 	directories: Iterable<string>,
 	root: string
 ): GccSysrootDirectory {
@@ -241,10 +242,11 @@ export function mountGccSysroot(
 			length: number,
 			position: number
 		) {
-			const chunk = (stream.node.contents as Uint8Array).subarray(
-				position,
-				position + length
-			);
+			const file = stream.node.contents;
+			if (file instanceof Map) throw new FS.ErrnoError(31); // EISDIR
+			if (!length || position >= file.byteLength) return 0;
+			const bytes = file instanceof Uint8Array ? file : file.read();
+			const chunk = bytes.subarray(position, position + length);
 			buffer.set(chunk, offset);
 			return chunk.byteLength;
 		},
@@ -259,7 +261,7 @@ export function mountGccSysroot(
 	function create(
 		parent: SysrootNode | null,
 		name: string,
-		contents: GccSysrootDirectory | Uint8Array
+		contents: GccSysrootDirectory | GccSysrootFile
 	) {
 		const node = FS.createNode(
 			parent,
