@@ -87,6 +87,9 @@ int main(int argc, char **argv) {
             access(getenv("GOMODCACHE"), W_OK) || access(getenv("IMG_OUT_DIR"), W_OK)) return 19;
         puts(cwd);
         puts(argv[0]);
+        if (getrlimit(RLIMIT_AS, &limit)) return 21;
+        printf("cpus=%ld as=%lld/%lld\\n", sysconf(_SC_NPROCESSORS_ONLN),
+               (long long)limit.rlim_cur, (long long)limit.rlim_max);
         if (stat("..", &dir) || dir.st_uid != 0 || dir.st_gid != getgid() ||
             (dir.st_mode & 07777) != 0710 || access("..", X_OK) || !access("..", W_OK)) return 11;
         if (stat(".", &dir) || dir.st_uid != 0 || (dir.st_mode & 07777) != 01777) return 12;
@@ -123,6 +126,12 @@ int main(int argc, char **argv) {
     return 7;
 }`;
 
+function previewOrigin(server) {
+	const address = server.httpServer.address();
+	assert(address && typeof address === 'object');
+	return `http://127.0.0.1:${address.port}`;
+}
+
 let server, browser;
 try {
 	await build({
@@ -158,15 +167,14 @@ try {
 		await fs.symlink(file, path.join(fixture, asset.path));
 	}
 
-	server = await preview({
+	const previewOptions = {
 		configFile,
 		base,
 		build: { outDir },
 		preview: { host: '127.0.0.1', port: 0 }
-	});
-	const address = server.httpServer.address();
-	assert(address && typeof address === 'object');
-	const origin = `http://127.0.0.1:${address.port}`;
+	};
+	server = await preview(previewOptions);
+	const origin = previewOrigin(server);
 	browser = await chromium.launch({
 		executablePath: await resolveChromiumExecutable(process.env.WASM_IDLE_CHROMIUM_EXECUTABLE)
 	});
@@ -238,6 +246,14 @@ try {
 			{ runId: 1.5 },
 			{ runId: -1 },
 			{ runId: 2 ** 32 },
+			{ cpus: '2' },
+			{ cpus: 0 },
+			{ cpus: 1.5 },
+			{ cpus: 17 },
+			{ addressSpaceMiB: '512' },
+			{ addressSpaceMiB: 511 },
+			{ addressSpaceMiB: 512.5 },
+			{ addressSpaceMiB: 4161 },
 			{ stdinBytes: 0 },
 			{ stdoutBytes: 1.5 },
 			{ stderrBytes: 64 * 1024 * 1024 + 1 }
@@ -247,19 +263,56 @@ try {
 				throw new Error('Invalid workspace accepted');
 			} catch (error) {
 				if (
-					!/^(Expected Aonohako options|Aonohako (runId|workRoot|std\w+Bytes))/.test(
+					!/^(Expected Aonohako options|Aonohako (runId|workRoot|cpus|addressSpaceMiB|std\w+Bytes))/.test(
 						error.message
 					)
 				)
 					throw error;
 			}
 		}
+		try {
+			await probe({ cpus: 2 });
+			throw new Error('Silently accepted an unavailable CPU count');
+		} catch (error) {
+			if (!/cross-origin isolation/i.test(error.message)) throw error;
+		}
 		const fixed = { workRoot: '/tmp', runId: 0 };
-		return [await probe({}), await probe(fixed), await probe(fixed)];
+		return [
+			await probe({}),
+			await probe({ ...fixed, cpus: 1, addressSpaceMiB: 4160 }),
+			await probe(fixed)
+		];
 	});
+	// Run the same ELF with real SMP workers and the minimum supported address-space limit.
+	const isolatedServer = await preview({ ...previewOptions, mode: 'isolated' });
+	try {
+		const isolatedBase = previewOrigin(isolatedServer) + base;
+		await addBrowserTestCookies(context, isolatedBase);
+		const isolated = await context.newPage();
+		await isolated.goto(isolatedBase + 'examples/gcc-cross/');
+		assert(await isolated.evaluate(() => crossOriginIsolated));
+		const result = await isolated.evaluate(async (encoded) => {
+			const { runElf } = await import('../../run-elf.js');
+			const program = Uint8Array.fromBase64(encoded);
+			return runElf(program, '-5\n', {
+				aonohako: { workRoot: '/tmp', runId: 0, cpus: 2, addressSpaceMiB: 512 }
+			});
+		}, elf.toString('base64'));
+		profiles.push(result);
+		await isolated.close();
+	} finally {
+		await isolatedServer.close();
+	}
+	const resources = [
+		'cpus=1 as=-1/-1',
+		'cpus=1 as=4362076160/4362076160',
+		'cpus=1 as=-1/-1',
+		'cpus=2 as=536870912/536870912'
+	];
 	for (const [i, result] of profiles.entries()) {
 		assert.equal(result.exitCode, 0, result.stderr);
-		const [cwd, executable, ...env] = result.stdout.trimEnd().split('\n');
+		const [cwd, executable, limits, ...env] = result.stdout.trimEnd().split('\n');
+		assert.equal(limits, resources[i]);
 		assert.match(
 			cwd,
 			i === 0
@@ -453,6 +506,7 @@ try {
 #include <zlib.h>
 #include <zstd.h>
 #include <zstd_errors.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #if !__has_include(<testlib.h>) || !__has_include(<c++/14/vector>) || !ONLINE_JUDGE || __cplusplus != 202002L
 #error missing Aonohako settings
@@ -474,6 +528,9 @@ int main() {
     puts(ZLIB_VERSION);
     puts(ZSTD_VERSION_STRING);
     puts(getcwd(dir, sizeof(dir)));
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_AS, &limit)) return 1;
+    printf("%lld\\n", (long long)limit.rlim_cur);
 }`);
 		await compile();
 		const cold = digest(await captureDownload());
@@ -503,15 +560,23 @@ int main() {
 		await page.locator('#run').click();
 		assert(await runId.evaluate((input) => input.validity.rangeOverflow));
 		assert(await page.locator('#cancel').isDisabled());
-		for (const id of ['0', '4294967295']) {
+		const addressSpace = page.locator('#run-address-space');
+		assert(await page.locator('#run-cpus').isDisabled());
+		assert(await page.locator('#cpu-hint').isVisible());
+		for (const [id, mib] of [
+			['0', '512'],
+			['4294967295', '']
+		]) {
 			await runId.fill(id);
+			await addressSpace.fill(mib);
 			assert.deepEqual(await output(), [
 				'/work/aonohako-compile-42/Main.cpp',
 				'Dec 20 2026 08:28:24',
 				'Thu Jan  1 00:00:00 1970',
 				'1.3.1',
 				'1.5.7',
-				`/work/aonohako-run-${id}/box`
+				`/work/aonohako-run-${id}/box`,
+				mib ? '536870912' : '-1'
 			]);
 			assert.equal(await page.locator('#download').getAttribute('href'), href);
 		}

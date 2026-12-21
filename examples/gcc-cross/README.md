@@ -24,10 +24,11 @@ optimization level. This can take several seconds and uses additional memory. GC
 reuses the header when the compilation settings and source allow it. Selecting a new
 bundle or cancelling a compilation disposes the Worker and its prepared header.
 
-Each run boots a fresh [unkernel](https://github.com/pithings/unkernel) guest with one CPU
-and 384 MiB of memory. Alpine 3.24.4 runs the x86-64 ELF using QEMU 11.0.5. The guest has
-no external network, persistent disk, or host directory mounts. Files created by the
-program disappear when its Worker terminates. Runs time out after 60 seconds including
+Each run boots a fresh [unkernel](https://github.com/pithings/unkernel) guest with
+384 MiB of memory and one CPU by default. Alpine 3.24.4 runs the x86-64 ELF using
+QEMU 11.0.5. The guest has no external network, persistent disk, or host directory
+mounts. Files created by the program disappear when its Worker terminates.
+Runs time out after 60 seconds including
 guest startup. The default runner accepts 64 KiB of stdin and captures up to 1 MiB
 on each output stream. The Aonohako profile below has separate limits.
 
@@ -51,9 +52,9 @@ Blank fields use a fresh random ID and the current time, with the file time defa
 to the build time.
 
 After compiling, set **Run directory ID** to repeat a guest path or leave it blank
-for a random ID. Each run gets a fresh Unkernel guest, even when reusing the same ID.
-Changing the run ID reuses the compiled ELF. Changes to the work root and other
-compiler settings apply on the next build.
+for a random ID. Change **Guest CPUs** and **Address space (MiB)** to run the same ELF
+under different limits. Each run gets a fresh guest. Changes to the work root and
+other compiler settings apply on the next build.
 
 Set `MANIFEST` and `TRUSTED_SHA256` to the original Aonohako GCC 16.2.0 manifest and
 its trusted digest. Set `TYPE_I_IMAGE` to the local Linux amd64 judge image with
@@ -117,8 +118,25 @@ the third argument of `runElf` to run in `/work/aonohako-run-42/box`.
 sets the judge's thread limits and `ONLINE_JUDGE=1`, and mounts the glibc `C.utf8`
 locale read-only. The unprivileged user (UID/GID 65532) runs the root-owned regular
 file `Main` with mode `0555`. The guest allows 64 file descriptors and 128 MiB per
-file. QEMU reserves 128 MiB for the stack. CPU count, memory accounting and timing
-depend on the guest. Use the judge for resource measurements and verdicts.
+file.
+
+This example requests two guest CPUs and a 512 MiB virtual address space for one run.
+
+```js
+await runElf(bytes, stdin, { aonohako: { cpus: 2, addressSpaceMiB: 512 } });
+```
+
+- `cpus` accepts integers from 1 to 16 and defaults to 1. Multiple CPUs require
+  cross-origin isolation. For local development, run
+  `pnpm exec vite --config examples/gcc-cross/vite.config.mjs --mode isolated`.
+  This sets `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`. The API rejects an unavailable CPU
+  count. This setting selects virtual CPUs and does not reproduce the judge's CPU quota.
+- `addressSpaceMiB` sets both soft and hard `RLIMIT_AS` in MiB. Omit it or clear the
+  input for unlimited address space. The range of 512 to 4,160 MiB follows the
+  Aonohako batch C/C++ rule `max(512, memoryMB + 64)`. The limit includes QEMU's
+  mappings and its 128 MiB stack, so a large allocation can fail earlier in the
+  browser. Guest RAM remains 384 MiB. Use the judge for resource measurements and verdicts.
 
 Preloaded input is a seekable read-only file, including for empty input. Programs
 can use `mmap`, `pread` and `fseek`. Interactive input uses a 64 KiB pipe. The

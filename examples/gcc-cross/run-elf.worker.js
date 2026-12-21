@@ -139,7 +139,7 @@ function runDirectory(options) {
 	return `${workRoot}/aonohako-run-${runId}`;
 }
 
-async function spawnInWorkspace(vm, root, files) {
+async function spawnInWorkspace(vm, root, files, addressSpaceMiB) {
 	// All writable paths live on the guest's disposable overlay, inside its memory limit.
 	// Only fixed setup commands run as root. Never run the ELF as root.
 	async function setup(file, args, user = 'root') {
@@ -192,15 +192,18 @@ async function spawnInWorkspace(vm, root, files) {
 	}
 	// Keep paths in positional arguments. QEMU maps a fixed stack, even with an unlimited
 	// stack rlimit. Reserve 128 MiB within the guest. ash counts file size in 512-byte blocks.
+	// Its -v limit uses KiB and includes QEMU's own mappings.
+	const addressSpaceKiB = addressSpaceMiB === undefined ? '' : String(addressSpaceMiB * 1024);
 	const script = `
 		unset USER LOGNAME PWD SHELL OLDPWD SHLVL TERM _
 		ulimit -S -s unlimited
 		ulimit -n 64
 		ulimit -f 262144
-		if [ "$#" = 2 ]; then exec < "$2"; fi
+		if [ -n "$2" ]; then ulimit -v "$2"; fi
+		if [ "$#" = 3 ]; then exec < "$3"; fi
 		exec /input/qemu-x86_64 -s 134217728 "$1"
 	`;
-	const args = ['-ec', script, 'aonohako', executable];
+	const args = ['-ec', script, 'aonohako', executable, addressSpaceKiB];
 	if (inputFile) args.push(inputFile);
 	return vm.spawn('/bin/sh', args, {
 		pty: false,
@@ -289,16 +292,20 @@ async function run({ program, input, assetsUrl, aonohako }) {
 	const mounts = { '/input': { fs: files, readOnly: true } };
 	if (locale) mounts['/usr/lib/locale'] = locale;
 	// Run the kernel in this dedicated Worker. The page owns its lifetime.
+	const cpus = aonohako?.cpus ?? 1;
 	const vm = await createKernel({
 		worker: false,
-		cpus: 1,
+		cpus,
 		memoryMiB: 384,
 		distro,
 		mounts
 	});
 	try {
+		// The SDK can fall back to one CPU when shared memory or nested Workers are unavailable.
+		if (cpus > 1 && vm.stats().cpus !== cpus)
+			throw new Error(`Unkernel could not start the requested ${cpus} guest CPUs.`);
 		const child = root
-			? await spawnInWorkspace(vm, root, files)
+			? await spawnInWorkspace(vm, root, files, aonohako.addressSpaceMiB)
 			: await vm.spawn('/input/qemu-x86_64', ['/input/program.elf'], {
 					pty: false,
 					user: 'user'

@@ -29,7 +29,9 @@ function updateProfile() {
 	c.textContent = judge ? 'C' : 'GNU C17';
 	const standard = element('standard');
 	standard.closest('label').hidden = standard.disabled = !judge;
-	element('run-id').closest('label').hidden = !judge;
+	element('run-options').hidden = !judge;
+	element('run-cpus').disabled = !globalThis.crossOriginIsolated;
+	element('cpu-hint').hidden = globalThis.crossOriginIsolated;
 	if (judge) updateStandard();
 }
 
@@ -73,7 +75,7 @@ async function prepareHeader({ cpu, optimization, reference, standard }, signal)
 
 function updateControls() {
 	element('compiler').disabled = Boolean(activeController);
-	element('run-id').disabled = Boolean(activeController);
+	element('run-options').disabled = Boolean(activeController);
 	const button = element('prepare-header');
 	button.hidden = element('language').value !== 'cpp';
 	button.disabled = Boolean(activeController);
@@ -124,8 +126,17 @@ function showOutput(id, text) {
 element('run').addEventListener('click', async () => {
 	if (activeController || !executable) return;
 	const program = executable;
-	if (program.aonohako && !element('run-id').reportValidity()) return;
-	const aonohako = program.aonohako && { ...program.aonohako, runId: optionalNumber('run-id') };
+	if (program.aonohako) {
+		for (const field of element('run-options').elements) {
+			if (!field.reportValidity()) return;
+		}
+	}
+	const aonohako = program.aonohako && {
+		...program.aonohako,
+		runId: optionalNumber('run-id'),
+		cpus: optionalNumber('run-cpus'),
+		addressSpaceMiB: optionalNumber('run-address-space')
+	};
 	const controller = new AbortController();
 	const interactive = element('interactive').checked;
 	const input = interactive

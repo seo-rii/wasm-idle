@@ -5,7 +5,15 @@ const timeoutMs = 60_000;
 
 function judgeOptions(options) {
 	if (options === undefined) return;
-	const allowed = ['workRoot', 'runId', 'stdinBytes', 'stdoutBytes', 'stderrBytes'];
+	const allowed = [
+		'workRoot',
+		'runId',
+		'cpus',
+		'addressSpaceMiB',
+		'stdinBytes',
+		'stdoutBytes',
+		'stderrBytes'
+	];
 	if (
 		!options ||
 		Object.getPrototypeOf(options) !== Object.prototype ||
@@ -15,16 +23,28 @@ function judgeOptions(options) {
 	const {
 		workRoot,
 		runId,
+		cpus = 1,
+		addressSpaceMiB,
 		stdinBytes = 8 * MiB,
 		stdoutBytes = 8 * MiB,
 		stderrBytes = MiB
 	} = options;
+	if (!Number.isInteger(cpus) || cpus < 1 || cpus > 16)
+		throw new TypeError('Aonohako cpus must be an integer from 1 to 16.');
+	// Aonohako's batch C/C++ limit is max(512, memoryMB + 64) with memoryMB up to 4096.
+	if (
+		addressSpaceMiB !== undefined &&
+		(!Number.isInteger(addressSpaceMiB) || addressSpaceMiB < 512 || addressSpaceMiB > 4160)
+	)
+		throw new TypeError('Aonohako addressSpaceMiB must be an integer from 512 to 4160.');
+	if (cpus > 1 && !globalThis.crossOriginIsolated)
+		throw new Error('Multiple guest CPUs require cross-origin isolation (COOP and COEP).');
 	const limits = { stdinBytes, stdoutBytes, stderrBytes };
 	for (const [name, value] of Object.entries(limits)) {
 		if (!Number.isInteger(value) || value < 1 || value > 64 * MiB)
 			throw new TypeError(`Aonohako ${name} must be an integer from 1 to 67108864.`);
 	}
-	return { workRoot, runId, ...limits };
+	return { workRoot, runId, cpus, addressSpaceMiB, ...limits };
 }
 
 function inputBytes(value, limit, remaining = limit) {
@@ -42,6 +62,7 @@ function inputBytes(value, limit, remaining = limit) {
 /**
  * Run a static x86-64 ELF with preloaded text or a ReadableStream of text or bytes.
  * Pass aonohako: {} for a fresh judge workspace or specify workRoot and runId to replay one.
+ * cpus defaults to 1. Optional addressSpaceMiB limits the whole QEMU process, including its stack.
  * Its stdinBytes (preloaded only), stdoutBytes and stderrBytes default to 8, 8 and 1 MiB.
  */
 export async function runElf(
