@@ -80,6 +80,18 @@ export interface ObjectiveCWorkerDependencies {
 	verifyRuntimeAssetIntegrity(
 		request: ObjectiveCAssetIntegrityVerificationRequest
 	): Promise<unknown>;
+	/**
+	 * Optionally supply one decompressed file from the host's cache. The worker still verifies
+	 * it, and downloads the file itself when the result is `undefined`.
+	 */
+	loadCachedAsset?(request: ObjectiveCCachedAssetRequest): Promise<Uint8Array | undefined>;
+}
+
+export interface ObjectiveCCachedAssetRequest {
+	url: string;
+	maxAssetBytes: number;
+	/** Cache policy that the host passed in the load message. */
+	persistentCache?: unknown;
 }
 
 let workerScope: ObjectiveCWorkerScope | null = null;
@@ -104,6 +116,8 @@ export interface ObjectiveCWorkerAssetConfig {
 	libffiUrl: string;
 	integrity: ObjectiveCAssetIntegrityMap;
 	maxAssetBytes?: number;
+	/** Opaque host cache policy, passed to `loadCachedAsset`. */
+	persistentCache?: unknown;
 }
 
 type ObjectiveCSourceLanguage = 'c' | 'objective-c' | 'objective-c++';
@@ -280,7 +294,8 @@ function resolveObjectiveCAssetConfig(assets: ObjectiveCWorkerAssetConfig) {
 		),
 		libffiUrl: resolveHostedAssetUrl(assets.libffiUrl, 'Objective-C libffi URL'),
 		integrity: verifiedIntegrity,
-		maxAssetBytes
+		maxAssetBytes,
+		persistentCache: assets.persistentCache
 	} satisfies ObjectiveCWorkerAssetConfig;
 }
 
@@ -303,9 +318,14 @@ async function fetchBytes(
 	// readBuffer caches successful reads before this worker can verify them. A per-load
 	// signal keeps unverified bytes out of that shared URL cache so a repaired asset can retry.
 	const requestSignal = new AbortController().signal;
+	const cached = await workerDependencies?.loadCachedAsset?.({
+		url: resolvedUrl,
+		maxAssetBytes: byteLimit,
+		persistentCache: objectiveCAssetsObjectiveC?.persistentCache
+	});
 	let bytes: Uint8Array;
 	try {
-		bytes = await readBuffer(resolvedUrl, undefined, byteLimit, requestSignal);
+		bytes = cached ?? (await readBuffer(resolvedUrl, undefined, byteLimit, requestSignal));
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		const failedResponsePrefix = `Failed to load runtime asset ${resolvedUrl}: `;

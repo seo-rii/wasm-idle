@@ -173,11 +173,16 @@ export async function compileVerifiedWasmAsset(
 				? JSON.stringify(['verified-wasm-v1', options.validationKey])
 				: 'verified-wasm-v1'
 		};
-		const cached = await readPersistentRuntimeAsset({
-			identity,
-			cache: options.persistentCache,
-			signal
-		});
+		// A host that sends Content-Encoding delivers the logical file, stored under its own hash.
+		const logicalIdentity = {
+			...identity,
+			sha256: receipt.uncompressedSha256,
+			bytes: receipt.uncompressedBytes
+		};
+		const storage = { cache: options.persistentCache, signal };
+		const cached =
+			(await readPersistentRuntimeAsset({ identity, ...storage })) ??
+			(await readPersistentRuntimeAsset({ identity: logicalIdentity, ...storage }));
 		const fetching = cached
 			? Promise.resolve(new Response(Uint8Array.from(cached)))
 			: Promise.resolve().then(() =>
@@ -256,10 +261,10 @@ export async function compileVerifiedWasmAsset(
 		if (gzip) {
 			if (typeof DecompressionStream !== 'function')
 				throw new Error('Runtime gzip needs native decompression');
-			const storage = verifiedStream(source, receipt.bytes, receipt.sha256, signal);
-			storageSnapshot = storage.snapshot;
-			gates.push(storage.verified);
-			logical = storage.body.pipeThrough(new DecompressionStream('gzip'));
+			const delivery = verifiedStream(source, receipt.bytes, receipt.sha256, signal);
+			storageSnapshot = delivery.snapshot;
+			gates.push(delivery.verified);
+			logical = delivery.body.pipeThrough(new DecompressionStream('gzip'));
 		}
 		// Transparently HTTP-decoded responses are checked against the logical receipt.
 		const verified = verifiedStream(
@@ -279,12 +284,11 @@ export async function compileVerifiedWasmAsset(
 				: wasmResponse.arrayBuffer().then((bytes) => WebAssembly.compile(bytes));
 		const [module] = await abortable(Promise.all([compiling, ...gates]), signal);
 		signal.throwIfAborted();
-		if (!cached && storageSnapshot) {
+		if (!cached) {
 			await writePersistentRuntimeAsset({
-				identity,
-				cache: options.persistentCache,
-				signal,
-				bytes: storageSnapshot
+				identity: storageSnapshot ? identity : logicalIdentity,
+				bytes: storageSnapshot ?? verified.snapshot,
+				...storage
 			});
 		}
 		return module;
