@@ -1,8 +1,10 @@
 import { createCrossGccWorker } from '@wasm-idle/gcc';
+import { createUnkernelRunner } from '@wasm-idle/unkernel';
 
 const element = (id) => document.getElementById(id);
 let executable, activeController, downloadUrl, compiler, loadedKey;
 let preparedHeader, inputController;
+let runner, loaded;
 
 function optionalNumber(id) {
 	const field = element(id);
@@ -123,6 +125,21 @@ function showOutput(id, text) {
 	element('output').hidden = false;
 }
 
+/** The runner keeps a booted guest. A loaded program makes further runs start at once. */
+async function loadProgram({ bytes }, aonohako, signal) {
+	const key = JSON.stringify(aonohako);
+	if (loaded?.bytes === bytes && loaded.key === key) return loaded.program;
+	loaded?.program.dispose();
+	loaded = undefined;
+	runner ??= await createUnkernelRunner({
+		assetBaseUrl: new URL(`${import.meta.env.BASE_URL}unkernel/`, location.href),
+		signal
+	});
+	const program = await runner.load(bytes, { aonohako, signal });
+	loaded = { bytes, key, program };
+	return program;
+}
+
 element('run').addEventListener('click', async () => {
 	if (activeController || !executable) return;
 	const program = executable;
@@ -163,11 +180,11 @@ element('run').addEventListener('click', async () => {
 	element('compile').disabled = true;
 	element('cancel').disabled = false;
 	clearRunOutput();
-	element('run-status').textContent = 'Starting a fresh Linux guest…';
+	element('run-status').textContent = 'Starting the executable in a Linux guest…';
 	try {
-		const { runElf } = await import('./run-elf.js');
-		const result = await runElf(program.bytes, input, {
-			aonohako,
+		const guestProgram = await loadProgram(program, aonohako, controller.signal);
+		const result = await guestProgram.run({
+			stdin: input,
 			signal: controller.signal,
 			onStdout: (text) => showOutput('stdout', text),
 			onStderr: (text) => showOutput('stderr', text),

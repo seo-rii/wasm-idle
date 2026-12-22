@@ -5,7 +5,7 @@ trusted manifest SHA-256.
 From the repository root, prepare the guest assets and start the example server.
 
 ```sh
-node scripts/prepare-gcc-cross-unkernel.mjs
+node scripts/prepare-unkernel-assets.mjs
 pnpm exec vite --config examples/gcc-cross/vite.config.mjs
 ```
 
@@ -24,19 +24,18 @@ optimization level. This can take several seconds and uses additional memory. GC
 reuses the header when the compilation settings and source allow it. Selecting a new
 bundle or cancelling a compilation disposes the Worker and its prepared header.
 
-Each run boots a fresh [unkernel](https://github.com/pithings/unkernel) guest with
-384 MiB of memory and one CPU by default. Alpine 3.24.4 runs the x86-64 ELF using
-QEMU 11.0.5. The guest has no external network, persistent disk, or host directory
-mounts. Files created by the program disappear when its Worker terminates.
+[`@wasm-idle/unkernel`](../../packages/unkernel/README.md) runs the ELF in an
+[unkernel](https://github.com/pithings/unkernel) guest with 384 MiB of memory and one CPU
+by default. The first run boots Alpine 3.24.4 and starts the program under QEMU 11.0.5.
+Further runs restore a snapshot, so each starts from the same clean guest without booting
+again. The guest has no external network, persistent disk, or host directory mounts. Files
+created by the program disappear after its run.
 Runs time out after 60 seconds including
 guest startup. The default runner accepts 64 KiB of stdin and captures up to 1 MiB
 on each output stream. The Aonohako profile below has separate limits.
 
-The example's `runElf(bytes, stdin, options)` accepts preloaded text, a `Uint8Array` or a
-`ReadableStream<string | Uint8Array>`. Closing the stream sends EOF.
-The optional `onStdout(text)` and `onStderr(text)` callbacks receive UTF-8
-text incrementally. The completed result includes `stdout`, `stderr`,
-`exitCode`, and `signal`.
+The page keeps one runner and one loaded program. See the package for the API, its limits
+and how the snapshots work.
 
 ## The Aonohako profile
 
@@ -111,19 +110,20 @@ to exercise both the default and Aonohako configurations in Chromium.
 
 The JavaScript APIs also work separately. Pass `aonohako: {}` to
 [`createCrossGccWorker`](../../packages/gcc/README.md#aonohako-reference-jobs)
-for compiler defaults. Pass `{ aonohako: { workRoot: '/work', runId: 42 } }` as
-the third argument of `runElf` to run in `/work/aonohako-run-42/box`.
-`workRoot` may also be `/tmp`. Without a `runId`, the guest picks a random unsigned
-32-bit integer. The guest creates its own home, cache and temporary directories,
-sets the judge's thread limits and `ONLINE_JUDGE=1`, and mounts the glibc `C.utf8`
-locale read-only. The unprivileged user (UID/GID 65532) runs the root-owned regular
-file `Main` with mode `0555`. The guest allows 64 file descriptors and 128 MiB per
-file.
+for compiler defaults. Pass `aonohako: { workRoot: '/work', runId: 42 }` to
+[`runner.load`](../../packages/unkernel/README.md#judge-jobs) to run in
+`/work/aonohako-run-42/box`. `workRoot` may also be `/tmp`. Without a `runId`, the package
+picks a random unsigned 32-bit integer for the loaded program. The guest creates its own
+home, cache and temporary directories, sets the judge's thread limits and
+`ONLINE_JUDGE=1`, and mounts the glibc `C.utf8` locale read-only. The unprivileged user
+(UID/GID 65532) runs the root-owned regular file `Main` with mode `0555`. The guest allows
+64 file descriptors and 128 MiB per file.
 
-This example requests two guest CPUs and a 512 MiB virtual address space for one run.
+This example requests two guest CPUs and a 512 MiB virtual address space.
 
 ```js
-await runElf(bytes, stdin, { aonohako: { cpus: 2, addressSpaceMiB: 512 } });
+const program = await runner.load(elf, { aonohako: { cpus: 2, addressSpaceMiB: 512 } });
+const result = await program.run({ stdin });
 ```
 
 - `cpus` accepts integers from 1 to 16 and defaults to 1. Multiple CPUs require
@@ -139,29 +139,21 @@ await runElf(bytes, stdin, { aonohako: { cpus: 2, addressSpaceMiB: 512 } });
   browser. Guest RAM remains 384 MiB. Use the judge for resource measurements and verdicts.
 
 Preloaded input is a seekable read-only file, including for empty input. Programs
-can use `mmap`, `pread` and `fseek`. Interactive input uses a 64 KiB pipe. The
-`aonohako` object accepts these optional integer byte limits from 1 to 67,108,864.
-
-| Option        | Default | When exceeded                                    |
-| ------------- | ------- | ------------------------------------------------ |
-| `stdinBytes`  | 8 MiB   | Reject preloaded input before starting the guest |
-| `stdoutBytes` | 8 MiB   | Stop execution with an output limit error        |
-| `stderrBytes` | 1 MiB   | Keep draining stderr and report truncation       |
-
-The text preview preserves a leading UTF-8 BOM and stops at the first invalid
-or incomplete character. Check `stdoutTruncated` and `stderrTruncated` on the result.
+can use `mmap`, `pread` and `fseek`. Interactive input uses a pipe with a total limit of
+64 KiB. The text preview preserves a leading UTF-8 BOM and stops at the first invalid
+or incomplete character.
 
 ## Hosting and verification
 
 The preparation script checks the size and SHA-256 of each pinned download. To prepare
-offline, pass `--from DIRECTORY` with files named `sdk.tgz`, `alpine.erofs`,
-`qemu-x86_64.apk` and `libc-bin.deb` (Debian trixie `libc-bin_2.41-12+deb13u6_amd64.deb`).
+offline, pass `--from DIRECTORY` with files named `sdk.tgz`, `alpine.erofs`
+and `libc-bin.deb` (Debian trixie `libc-bin_2.41-12+deb13u6_amd64.deb`).
 Preparation installs the 12 locale files with the Debian notice at
 `unkernel/C.utf8/copyright`. For a static build, run the preparation step before building and
-serve the resulting `unkernel/` directory from the example's origin. Preparation extracts
-the QEMU executable from the verified APK. Each guest runs the executable from a
-read-only mount. Enable HTTP compression for the `unkernel/qemu-x86_64-11.0.5`
-file as well as JavaScript and Wasm for smaller transfers. Serve the example over HTTPS or localhost. The single-CPU kernel runs on an ordinary
+serve the resulting `unkernel/` directory from the example's origin. The guest programs come
+from [`producers/unkernel-guest`](../../producers/unkernel-guest/README.md). Enable HTTP
+compression for the `unkernel/qemu-x86_64.*` file as well as JavaScript and Wasm for
+smaller transfers. Serve the example over HTTPS or localhost. The single-CPU kernel runs on an ordinary
 page with JSPI. Cross-origin compiler bundles must allow CORS.
 
 For static hosts that serve the compiler Wasm or sysroot uncompressed, prepare
@@ -259,7 +251,7 @@ mkdir -p "$work/host-debs" "$work/target-debs" "$work/host" "$work/target"
 (cd "$work/target-debs" && apt download libc6-dev:amd64 libstdc++-12-dev:amd64 linux-libc-dev:amd64)
 for deb in "$work"/host-debs/*.deb; do dpkg-deb -x "$deb" "$work/host"; done
 for deb in "$work"/target-debs/*.deb; do dpkg-deb -x "$deb" "$work/target"; done
-node scripts/prepare-gcc-cross-unkernel.mjs
+node scripts/prepare-unkernel-assets.mjs
 python3 scripts/prepare-gcc-snapshot-fixture.py "$work/host/usr" "$work/target" "$work/fixture" \
   --kernel examples/gcc-cross/public/unkernel/sdk/dist/unkernel.wasm
 curl -fL https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/debian.erofs \
