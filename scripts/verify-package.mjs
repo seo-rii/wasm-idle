@@ -18,6 +18,7 @@ const packages = [
 	['react', 'packages/react'],
 	['svelte', 'packages/svelte'],
 	['terminal', 'packages/terminal'],
+	['unkernel', 'packages/unkernel'],
 	['vue', 'packages/vue'],
 	['wasm-idle', '.']
 ];
@@ -351,6 +352,33 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 `
 	},
 	{
+		name: '@wasm-idle/unkernel install',
+		packageNames: ['@wasm-idle/unkernel', '@wasm-idle/core'],
+		// The first pinned install measures 2,569,408 bytes in 172 files and three packages. Core and
+		// its fflate dependency hold most of it. The guest assets are deployed separately.
+		budget: { maxBytes: 2571264, maxFiles: 172, maxPackages: 3 },
+		absentPackageNames: ['wasm-idle', '@wasm-idle/gcc', '@wasm-idle/llvm-core', 'svelte'],
+		imports: [
+			'let workers = 0, requests = 0;',
+			"globalThis.Worker = class { constructor() { workers++; throw new Error('Unexpected Worker'); } };",
+			"globalThis.fetch = () => { requests++; throw new Error('Unexpected runtime fetch'); };",
+			"const unkernel = await import('@wasm-idle/unkernel');",
+			"if (Object.keys(unkernel).join() !== 'createUnkernelRunner') throw new Error('Unexpected unkernel exports');",
+			"await (await import('node:fs/promises')).access(new URL('./guest-worker.js', import.meta.resolve('@wasm-idle/unkernel')));",
+			"if (workers || requests) throw new Error('unkernel import started a Worker or fetched assets');"
+		],
+		typeCheck: `import { createUnkernelRunner, type AonohakoOptions, type UnkernelProgram, type UnkernelRunResult } from '@wasm-idle/unkernel';
+const aonohako: AonohakoOptions = { workRoot: '/work', runId: 1, cpus: 2, addressSpaceMiB: 512 };
+const load = async (elf: Uint8Array): Promise<UnkernelProgram> =>
+  (await createUnkernelRunner({ assetBaseUrl: 'https://example.invalid/unkernel/' })).load(elf, { aonohako });
+const run = (program: UnkernelProgram, stdin: ReadableStream<string>): Promise<UnkernelRunResult> =>
+  program.run({ stdin, timeoutMs: 1000, onStdout: (text: string) => console.log(text) });
+// @ts-expect-error The judge profile is an object, not a flag.
+const invalid = () => createUnkernelRunner({ assetBaseUrl: '' }).then((runner) => runner.load(new Uint8Array(), { aonohako: true }));
+void [load, run, invalid];
+`
+	},
+	{
 		name: 'wasm-idle/container install',
 		packageNames: [
 			'wasm-idle',
@@ -584,7 +612,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The same 7,343-byte GCC increase brings the pinned aggregate to 44,191,598 bytes.
 		// The 11,621-byte GCC increase brings the total to 44,203,219 bytes with the same files.
 		// The GCC sysroot reader brings the pinned aggregate to 44,212,193 bytes in 3,655 files.
-		budget: { maxBytes: 44212224, maxFiles: 3655, maxPackages: 70 },
+		// The unkernel package brings the pinned aggregate to 44,275,382 bytes in 3,684 files.
+		budget: { maxBytes: 44275712, maxFiles: 3684, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
@@ -595,6 +624,7 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 			"await import('@wasm-idle/node');",
 			"await import('@wasm-idle/react');",
 			"await import('@wasm-idle/svelte');",
+			"await import('@wasm-idle/unkernel');",
 			"if (!import.meta.resolve('@wasm-idle/terminal').includes('/@wasm-idle/terminal/dist/index.js')) throw new Error('@wasm-idle/terminal export did not resolve');",
 			"await import('@wasm-idle/vue');",
 			"if (!import.meta.resolve('wasm-idle').endsWith('/wasm-idle/dist/index.js')) throw new Error('wasm-idle import export did not resolve');"

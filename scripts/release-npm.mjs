@@ -27,6 +27,7 @@ const RELEASE_PACKAGE_LOCATIONS = [
 	['@wasm-idle/react', 'packages/react'],
 	['@wasm-idle/svelte', 'packages/svelte'],
 	['@wasm-idle/terminal', 'packages/terminal'],
+	['@wasm-idle/unkernel', 'packages/unkernel'],
 	['@wasm-idle/vue', 'packages/vue']
 ];
 const DEPENDENCY_SECTIONS = [

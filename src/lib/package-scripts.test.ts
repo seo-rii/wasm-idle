@@ -151,6 +151,7 @@ describe('LLVM runtime package scripts', () => {
 			'packages/react',
 			'packages/svelte',
 			'packages/terminal',
+			'packages/unkernel',
 			'packages/vue'
 		];
 		const packages = await Promise.all(packagePaths.map(readPackageManifest));
@@ -290,6 +291,7 @@ describe('LLVM runtime package scripts', () => {
 			'packages/react',
 			'packages/svelte',
 			'packages/terminal',
+			'packages/unkernel',
 			'packages/vue'
 		]) {
 			expect(verifier).toContain(`'${packagePath}'`);
