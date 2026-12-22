@@ -78,7 +78,8 @@ describe('Fennel sandbox', () => {
 					/\/absproxy\/5173\/wasm-fennel\/fennel-1\.6\.1\.lua\.gz$/
 				),
 				receipt: { ...WASM_FENNEL_COMPILER_RECEIPT }
-			}
+			},
+			persistentCache: expect.objectContaining({ enabled: true })
 		});
 		expect(workerInstances[0].postMessage).toHaveBeenNthCalledWith(
 			2,

@@ -1,10 +1,13 @@
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
 import {
 	configureRuntimeAssetCache,
+	createLockedRuntimeModuleUrl,
 	createRuntimeAssetCacheBackend,
 	getRuntimeAssetCacheOptions,
 	resolveRuntimeAssetCacheOptions,
+	runtimeModuleSiblingUrl,
 	verifyRuntimeAssetIntegrity,
+	withLockedRuntimeWorker,
 	type RuntimeAssetCacheBackend,
 	type RuntimeAssetIntegrityEntry,
 	type RuntimeAssetCacheOptions
@@ -284,6 +287,11 @@ function rewriteManifest(
 	};
 }
 
+const moduleCacheOptions = () => ({
+	assetPrefix: 'wasm-of-js-of-ocaml',
+	persistentCache: getRuntimeAssetCacheOptions()
+});
+
 function prepareVerifiedModuleSource(bytes: Uint8Array, nextModuleUrl: string) {
 	const source = textDecoder.decode(bytes);
 	const withAbsoluteImports = source.replace(
@@ -342,9 +350,17 @@ async function loadCompiler(
 		);
 		let module: Partial<CompilerModule>;
 		try {
-			module = (await import(
-				/* @vite-ignore */ verifiedModuleUrl
-			)) as Partial<CompilerModule>;
+			const pinnedModuleUrl = await createLockedRuntimeModuleUrl(nextModuleUrl, {
+				...moduleCacheOptions(),
+				sha256: nextReceipt.sha256
+			});
+			const cachedModule =
+				pinnedModuleUrl &&
+				((await import(/* @vite-ignore */ pinnedModuleUrl).catch(() => undefined)) as
+					Partial<CompilerModule> | undefined);
+			module =
+				cachedModule ||
+				((await import(/* @vite-ignore */ verifiedModuleUrl)) as Partial<CompilerModule>);
 		} finally {
 			try {
 				URL.revokeObjectURL(verifiedModuleUrl);
@@ -817,31 +833,48 @@ self.onmessage = async (event: { data: LoadRequest | RunRequest }) => {
 		});
 		let compiledFresh = false;
 		if (!compiledResult || compiledCacheKey !== compileKey) {
-			const result = await compilerModule.compile(
-				{
-					files,
-					entry: activePath,
-					target,
-					effectsMode: 'cps',
-					wasmBinaryenMode
-				},
-				{
-					system: compilerModule.createBrowserWorkerSystemDispatcher({
-						manifest,
-						runtimeAssets: {
-							...(persistentCache ? { persistentCache } : {}),
-							limits: {
-								maxAssetBytes,
-								maxMetadataBytes: Math.min(MAX_OCAML_MANIFEST_BYTES, maxAssetBytes),
-								maxEntryBytes: Math.min(
-									MAX_OCAML_RUNTIME_ENTRY_BYTES,
-									maxAssetBytes
-								)
+			// Each compiler tool runs in its own nested Worker.
+			const toolWorkerUrl = runtimeModuleSiblingUrl(
+				'../browser-harness/native-tool-worker.js',
+				moduleUrl
+			);
+			const toolWorker =
+				toolWorkerUrl &&
+				(await createLockedRuntimeModuleUrl(toolWorkerUrl, moduleCacheOptions()));
+			const compile = () =>
+				compilerModule.compile(
+					{
+						files,
+						entry: activePath,
+						target,
+						effectsMode: 'cps',
+						wasmBinaryenMode
+					},
+					{
+						system: compilerModule.createBrowserWorkerSystemDispatcher({
+							manifest,
+							runtimeAssets: {
+								...(persistentCache ? { persistentCache } : {}),
+								limits: {
+									maxAssetBytes,
+									maxMetadataBytes: Math.min(
+										MAX_OCAML_MANIFEST_BYTES,
+										maxAssetBytes
+									),
+									maxEntryBytes: Math.min(
+										MAX_OCAML_RUNTIME_ENTRY_BYTES,
+										maxAssetBytes
+									)
+								}
 							}
-						}
-					}),
-					toolchainRoot: '/static/toolchain'
-				}
+						}),
+						toolchainRoot: '/static/toolchain'
+					}
+				);
+			const result = await withLockedRuntimeWorker(
+				toolWorkerUrl,
+				toolWorker ? { url: toolWorker } : undefined,
+				compile
 			);
 			compiledResult = result;
 			compiledCacheKey = compileKey;

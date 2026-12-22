@@ -85,7 +85,8 @@ describe('Teal sandbox', () => {
 					/\/absproxy\/5173\/wasm-teal\/tl-0\.24\.8\.lua\.gz\.bin$/
 				),
 				receipt: { ...WASM_TEAL_COMPILER_RECEIPT }
-			}
+			},
+			persistentCache: expect.objectContaining({ enabled: true })
 		});
 		expect(workerInstances[0].postMessage).toHaveBeenNthCalledWith(
 			2,

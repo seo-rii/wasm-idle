@@ -7,6 +7,7 @@ import {
 	RuntimeConfigurationError,
 	TimeoutError,
 	resolveExecutionLimits,
+	resolveRuntimeAssetCacheOptions,
 	validateExecutionWorkspace
 } from '@wasm-idle/core';
 import { resolveWatModuleUrl, type PlaygroundRuntimeAssets } from '$lib/playground/assets';
@@ -58,6 +59,7 @@ class Wat implements Sandbox {
 	uid = 0;
 	exit = true;
 	moduleUrl = '';
+	private persistentCacheKey = '';
 	oncompilerdiagnostic?: (diagnostic: CompilerDiagnostic) => void;
 	waitingForInput = false;
 	pendingEof = false;
@@ -306,8 +308,17 @@ class Wat implements Sandbox {
 						'WAT runtime is not configured. Set runtimeAssets.wat.moduleUrl.'
 					);
 				}
-				const needsWorkerReset = !this.worker || this.moduleUrl !== nextModuleUrl;
+				const persistentCache = resolveRuntimeAssetCacheOptions(
+					typeof runtimeAssets === 'object' ? runtimeAssets.persistentCache : undefined,
+					options.persistentCache
+				);
+				const nextPersistentCacheKey = JSON.stringify(persistentCache);
+				const needsWorkerReset =
+					!this.worker ||
+					this.moduleUrl !== nextModuleUrl ||
+					this.persistentCacheKey !== nextPersistentCacheKey;
 				this.moduleUrl = nextModuleUrl;
+				this.persistentCacheKey = nextPersistentCacheKey;
 				if (needsWorkerReset && this.worker) {
 					this.workerSession.reset();
 				}
@@ -354,7 +365,8 @@ class Wat implements Sandbox {
 					worker.onmessage = handler;
 					worker.postMessage({
 						load: true,
-						moduleUrl: this.moduleUrl
+						moduleUrl: this.moduleUrl,
+						persistentCache
 					});
 				} else {
 					const worker = this.worker;

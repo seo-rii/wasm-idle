@@ -3,6 +3,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const runtime = vi.hoisted(() => ({ source: '', manifest: {} as Record<string, unknown> }));
+const createLockVerifiedFetch = vi.hoisted(() => vi.fn());
+
+vi.mock('./lockVerifiedFetch', () => ({ createLockVerifiedFetch }));
 
 vi.mock('$lib/playground/dOuterAssets', () => ({
 	snapshotDOuterAssetConfig: (config: unknown) => config,
@@ -66,8 +69,15 @@ describe('D worker', () => {
 				load: true,
 				moduleUrl: 'https://runtime.example/d/index.js',
 				manifestUrl: 'https://runtime.example/d/runtime-manifest.v1.json',
-				outerIntegrity: {}
+				outerIntegrity: {},
+				persistentCache: { enabled: true }
 			}
+		});
+		expect(createLockVerifiedFetch).toHaveBeenCalledWith({
+			assetRoot: 'https://runtime.example/',
+			assetPrefix: '',
+			validationKey: 'wasm-d-worker-v1',
+			persistentCache: { enabled: true }
 		});
 		await (globalThis as any).self.onmessage({
 			data: {

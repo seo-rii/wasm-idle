@@ -4,14 +4,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // A data: module URL never reaches the persistent cache, so stand in for the cached fetch
 // that an http(s) deployment installs.
-vi.mock('./moduleAssetCache', () => ({
-	createModuleAssetFetch: (
-		_moduleUrl: string,
-		_prefix: string,
-		cache: { enabled?: boolean } | undefined,
-		network: typeof fetch
-	) => (cache?.enabled ? (...args: Parameters<typeof fetch>) => network(...args) : network)
-}));
+vi.mock('./moduleAssetCache', () => {
+	const network = globalThis.fetch;
+	return {
+		installModuleAssetCache: (
+			_moduleUrl: string,
+			assetPrefix: string,
+			persistentCache: { enabled?: boolean } | undefined
+		) => {
+			globalThis.fetch = persistentCache?.enabled
+				? (...args: Parameters<typeof fetch>) => network(...args)
+				: network;
+			return { assetPrefix, persistentCache, fetch: network };
+		}
+	};
+});
 
 const moduleUrl = (source: string) =>
 	`data:text/javascript;base64,${Buffer.from(source, 'utf8').toString('base64')}`;

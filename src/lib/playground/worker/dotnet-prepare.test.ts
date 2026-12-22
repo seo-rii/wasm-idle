@@ -18,7 +18,12 @@ function harness(prepare?: (request?: { language?: string }) => Promise<void>) {
 		prepare,
 		compile
 	}));
-	const assetFetch = vi.fn((..._args: unknown[]) => vi.fn());
+	const moduleCache = { assetPrefix: 'wasm-dotnet' };
+	const installCache = vi.fn((..._args: unknown[]) => moduleCache);
+	const importModule = vi.fn(async (..._args: unknown[]) => ({
+		createDotnetCompiler: create,
+		executeBrowserDotnetArtifact: execute
+	}));
 	const context: any = {
 		exports: {},
 		postMessage: (message: unknown) => messages.push(message),
@@ -31,8 +36,10 @@ function harness(prepare?: (request?: { language?: string }) => Promise<void>) {
 						createWorkerOutput(emit, { now: () => 0 })
 				};
 			if (id === '../syncWorkerChannel') return { readSyncChannel: () => '입력' };
-			if (id === './moduleAssetCache') return { createModuleAssetFetch: assetFetch };
-			return { createDotnetCompiler: create, executeBrowserDotnetArtifact: execute };
+			if (id === './moduleAssetCache') return { installModuleAssetCache: installCache };
+			if (id === '$lib/playground/runtimeModule')
+				return { importRuntimeModule: importModule };
+			throw new Error(`Unexpected worker import: ${id}`);
 		}
 	};
 	vm.runInNewContext(code, context);
@@ -45,7 +52,17 @@ function harness(prepare?: (request?: { language?: string }) => Promise<void>) {
 				persistentCache
 			}
 		});
-	return { load, messages, compile, execute, create, assetFetch, context };
+	return {
+		load,
+		messages,
+		compile,
+		execute,
+		create,
+		installCache,
+		importModule,
+		moduleCache,
+		context
+	};
 }
 describe('.NET worker load readiness', () => {
 	it.each(['csharp', 'fsharp', 'vbnet'])(
@@ -91,22 +108,15 @@ describe('.NET worker load readiness', () => {
 
 	it('serves pinned wasm-dotnet files through the persistent cache before importing the runtime', async () => {
 		const h = harness(async () => {});
-		const nativeFetch = h.context.fetch;
 		const policy = { enabled: true, maxEntryBytes: 1024 };
 		await h.load('csharp', policy);
-		expect(h.assetFetch).toHaveBeenCalledWith(
-			'https://test.invalid/index.js',
-			'wasm-dotnet',
-			policy,
-			expect.any(Function)
+		const moduleUrl = 'https://test.invalid/index.js';
+		expect(h.installCache).toHaveBeenCalledWith(moduleUrl, 'wasm-dotnet', policy);
+		expect(h.importModule).toHaveBeenCalledWith(moduleUrl, h.moduleCache);
+		expect(h.installCache.mock.invocationCallOrder[0]).toBeLessThan(
+			h.importModule.mock.invocationCallOrder[0]!
 		);
 		expect(h.create).toHaveBeenCalled();
-		await h.load('csharp', policy);
-		// A later load wraps the fetch the Worker started with, never its own wrapper.
-		expect(h.context.fetch).toBe(h.assetFetch.mock.results[1]!.value);
-		expect(h.assetFetch.mock.calls[1]![3]).toBe(h.assetFetch.mock.calls[0]![3]);
-		expect(h.assetFetch.mock.calls[1]![3]).not.toBe(h.assetFetch.mock.results[0]!.value);
-		expect(typeof nativeFetch).toBe('function');
 	});
 });
 

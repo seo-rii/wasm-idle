@@ -1,4 +1,10 @@
+import {
+	createLockedRuntimeWorker,
+	withLockedRuntimeWorker,
+	type RuntimeAssetCacheOptions
+} from '@wasm-idle/core';
 import type { WebR } from 'webr';
+import { importRuntimeModule } from '$lib/playground/runtimeModule';
 import { WorkerProgramInput } from './programInput';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
 
@@ -9,6 +15,7 @@ const stdinPath = '/tmp/wasm-idle-stdin';
 
 const programInput = new WorkerProgramInput();
 let baseUrl = '';
+let persistentCache: RuntimeAssetCacheOptions | undefined;
 let loadedBaseUrl = '';
 let loadedArgs = '[]';
 let webRPromise: Promise<WebR> | null = null;
@@ -72,22 +79,39 @@ async function loadWebR(url: string, log = true, args?: string[]) {
 	webRPromise?.then((runtime) => runtime.close()).catch(() => {});
 	webRPromise = (async () => {
 		postProgress(5);
-		const moduleUrl = `${url.endsWith('/') ? url : `${url}/`}webr.js`;
-		const { ChannelType, WebR: WebRConstructor } = (await import(
-			/* @vite-ignore */ moduleUrl
-		)) as typeof import('webr');
-		const webR = new WebRConstructor({
-			baseUrl: url,
-			serviceWorkerUrl: url,
-			channelType: ChannelType.PostMessage,
-			interactive: false,
-			RArgs: args?.length ? ['--args', ...args] : [],
-			REnv: {
-				R_HOME: '/usr/lib/R',
-				R_ENABLE_JIT: '0'
-			}
-		});
-		await webR.init();
+		const directory = url.endsWith('/') ? url : `${url}/`;
+		// webR downloads its interpreter in a nested Worker, which cannot reach the cache.
+		const workerUrl = `${directory}webr-worker.js`;
+		const [{ ChannelType, WebR: WebRConstructor }, worker] = await Promise.all([
+			importRuntimeModule<typeof import('webr')>(`${directory}webr.js`, {
+				assetPrefix: 'webr',
+				persistentCache
+			}),
+			createLockedRuntimeWorker(
+				workerUrl,
+				['R.js', 'R.wasm', 'libRblas.so', 'libRlapack.so'].map((name) => directory + name),
+				{
+					assetRoot: `${directory}../`,
+					assetPrefix: 'webr',
+					persistentCache
+				}
+			).catch(() => undefined)
+		]);
+		const webR = await withLockedRuntimeWorker(workerUrl, worker, async () => {
+			const webR = new WebRConstructor({
+				baseUrl: url,
+				serviceWorkerUrl: url,
+				channelType: ChannelType.PostMessage,
+				interactive: false,
+				RArgs: args?.length ? ['--args', ...args] : [],
+				REnv: {
+					R_HOME: '/usr/lib/R',
+					R_ENABLE_JIT: '0'
+				}
+			});
+			await webR.init();
+			return webR;
+		}).finally(() => worker?.dispose());
 		postProgress(90);
 		await mkdirp(webR, 'workspace');
 		await webR.evalRVoid('options(device = webr::canvas)');
@@ -227,11 +251,13 @@ self.onmessage = async (event: { data: any }) => {
 		stdin,
 		activePath = 'main.R',
 		workspaceFiles = [],
-		log
+		log,
+		persistentCache: nextPersistentCache
 	} = event.data;
 	try {
 		if (load) {
 			baseUrl = nextBaseUrl || '';
+			persistentCache = nextPersistentCache;
 			if (log) {
 				console.log(`[wasm-idle:r-worker] load baseUrl=${baseUrl}`);
 			}

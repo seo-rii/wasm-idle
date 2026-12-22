@@ -1,3 +1,11 @@
+import {
+	readPersistentRuntimeAsset,
+	writePersistentRuntimeAsset,
+	type ImportLockedRuntimeModuleOptions,
+	type RuntimeAssetCacheOptions
+} from '@wasm-idle/core';
+import { importRuntimeModule } from './runtimeModule';
+
 /**
  * Loads a pinned single-file Lua compiler (such as the official `fennel.lua` or Teal `tl.lua`)
  * that runs on the wasm-lua (wasmoon) VM. The fetched bytes are verified against the receipt in
@@ -82,9 +90,24 @@ export async function verifyLuaDialectSourceBytes(
 
 export async function loadLuaDialectSource(
 	asset: LuaDialectSourceAsset,
-	label: string
+	label: string,
+	persistentCache?: RuntimeAssetCacheOptions
 ): Promise<string> {
 	if (!asset?.url) throw new Error(`${label} URL is not configured`);
+	assertReceipt(asset.receipt, label);
+	// A host that decodes the gzip file through Content-Encoding stores the source instead.
+	const { url, receipt } = asset;
+	const entries = [
+		{ sha256: receipt.sha256, bytes: receipt.bytes },
+		{ sha256: receipt.uncompressedSha256, bytes: receipt.uncompressedBytes }
+	].map((stored) => ({
+		identity: { url, ...stored, validationKey: 'lua-dialect-source-v1' },
+		cache: persistentCache
+	}));
+	for (const entry of entries) {
+		const cached = await readPersistentRuntimeAsset(entry);
+		if (cached) return await verifyLuaDialectSourceBytes(cached, receipt, label);
+	}
 	const response = await fetch(asset.url);
 	if (!response.ok) {
 		throw new Error(`Failed to fetch ${label} (${response.status})`);
@@ -98,9 +121,12 @@ export async function loadLuaDialectSource(
 	if (bytes.byteLength > maxBytes) {
 		throw new Error(`${label} asset exceeds its ${maxBytes} byte receipt`);
 	}
-	return await verifyLuaDialectSourceBytes(bytes, asset.receipt, label);
+	const source = await verifyLuaDialectSourceBytes(bytes, receipt, label);
+	const entry = entries[bytes.byteLength === receipt.bytes ? 0 : 1]!;
+	await writePersistentRuntimeAsset({ ...entry, bytes });
+	return source;
 }
 
-export function loadLuaModule(url: string) {
-	return import(/* @vite-ignore */ url);
+export function loadLuaModule(url: string, cache?: ImportLockedRuntimeModuleOptions) {
+	return importRuntimeModule<any>(url, cache);
 }

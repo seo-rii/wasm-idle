@@ -1,3 +1,4 @@
+import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
 import { loadLuaDialectSource, verifyLuaDialectSourceBytes } from '$lib/playground/luaDialectAsset';
 import type { WasmFennelCompilerReceipt } from '$lib/playground/wasmFennelVersion';
 
@@ -96,6 +97,9 @@ export async function verifyFennelCompilerBytes(
 	return await verifyLuaDialectSourceBytes(bytes, receipt, FENNEL_COMPILER_LABEL);
 }
 
-export async function loadFennelCompilerSource(asset: FennelCompilerAsset): Promise<string> {
-	return await loadLuaDialectSource(asset, FENNEL_COMPILER_LABEL);
+export async function loadFennelCompilerSource(
+	asset: FennelCompilerAsset,
+	persistentCache?: RuntimeAssetCacheOptions
+): Promise<string> {
+	return await loadLuaDialectSource(asset, FENNEL_COMPILER_LABEL, persistentCache);
 }

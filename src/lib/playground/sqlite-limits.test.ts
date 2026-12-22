@@ -150,6 +150,7 @@ describe('SQLite execution message limits', () => {
 			load: true,
 			moduleUrl: 'http://localhost:3000/replacement/sqlite.js',
 			wasmUrl: 'http://localhost:3000/replacement/sql-wasm.wasm',
+			persistentCache: expect.objectContaining({ enabled: true }),
 			log: true
 		});
 

@@ -17,6 +17,11 @@ export default class Dart extends StaticWorkerRuntimeSandbox {
 			enforcePhaseTimeouts: true,
 			workerLifetime: { mode: 'per-run' },
 			stdin: { mode: 'streaming', sourceHintPattern: /\bstdin\b/ },
+			workerAssets: {
+				assetPrefix: 'wasm-dart',
+				list: ({ baseUrl }) =>
+					WASM_DART_RUNTIME.assets.map((name) => new URL(name, baseUrl).href)
+			},
 			resolveRuntimeAssets(runtimeAssets, currentUrl) {
 				const root =
 					typeof runtimeAssets === 'string' ? runtimeAssets : runtimeAssets.rootUrl || '';

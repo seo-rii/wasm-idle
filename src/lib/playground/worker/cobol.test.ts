@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({
 	executeBrowserCobolArtifact: vi.fn(),
 	configureWorkerRuntimeAssets: vi.fn(),
 	handleWorkerAssetMessage: vi.fn(() => false),
-	waitForBufferedStdin: vi.fn()
+	waitForBufferedStdin: vi.fn(),
+	createLockVerifiedFetch: vi.fn()
 }));
 
 vi.mock('@wasm-idle/llvm-core/cobol', () => ({
@@ -19,6 +20,10 @@ vi.mock('@wasm-idle/llvm-core/cobol', () => ({
 vi.mock('$lib/playground/worker/assets', () => ({
 	configureWorkerRuntimeAssets: mocks.configureWorkerRuntimeAssets,
 	handleWorkerAssetMessage: mocks.handleWorkerAssetMessage
+}));
+
+vi.mock('./lockVerifiedFetch', () => ({
+	createLockVerifiedFetch: mocks.createLockVerifiedFetch
 }));
 
 vi.mock('$lib/playground/stdinBuffer', () => ({
@@ -62,6 +67,8 @@ describe('COBOL worker', () => {
 	);
 
 	it('loads GnuCOBOL through llvm-core, compiles workspace source, and executes stdin', async () => {
+		const cachedFetch = vi.fn();
+		mocks.createLockVerifiedFetch.mockReturnValue(cachedFetch);
 		await import('./cobol');
 		await (globalThis as any).self.onmessage({
 			data: {
@@ -73,6 +80,7 @@ describe('COBOL worker', () => {
 					useAssetBridge: true
 				},
 				cobolBaseUrl: '/wasm-cobol/',
+				persistentCache: { enabled: true },
 				maxAssetBytes: 4096
 			}
 		});
@@ -101,7 +109,14 @@ describe('COBOL worker', () => {
 			runtimeBaseUrl: '/wasm-cobol/',
 			clangRuntimeBaseUrl: '/wasm-clang/',
 			maxAssetBytes: 4096,
+			fetchImpl: cachedFetch,
 			log: false
+		});
+		expect(mocks.createLockVerifiedFetch).toHaveBeenCalledWith({
+			assetRoot: '/wasm-cobol/',
+			assetPrefix: 'wasm-cobol',
+			validationKey: 'wasm-cobol-worker-v1',
+			persistentCache: { enabled: true }
 		});
 		expect(mocks.compile).toHaveBeenCalledWith(
 			expect.objectContaining({

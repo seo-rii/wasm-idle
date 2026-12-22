@@ -1,4 +1,4 @@
-import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
+import type { ImportLockedRuntimeModuleOptions, RuntimeAssetCacheOptions } from '@wasm-idle/core';
 import { createLockVerifiedFetch } from './lockVerifiedFetch';
 
 /**
@@ -28,4 +28,25 @@ export function createModuleAssetFetch(
 		persistentCache,
 		fetch: network
 	});
+}
+
+let networkFetch: typeof fetch | undefined;
+
+/**
+ * Prepare a dedicated runtime Worker to load a hosted module: the global fetch serves the files
+ * that the module requests, and the result lets `importRuntimeModule` serve the module itself.
+ */
+export function installModuleAssetCache(
+	moduleUrl: string,
+	assetPrefix: string,
+	persistentCache: RuntimeAssetCacheOptions | undefined
+): ImportLockedRuntimeModuleOptions {
+	networkFetch ??= globalThis.fetch.bind(globalThis);
+	globalThis.fetch = createModuleAssetFetch(
+		moduleUrl,
+		assetPrefix,
+		persistentCache,
+		networkFetch
+	);
+	return { assetPrefix, persistentCache, fetch: networkFetch };
 }

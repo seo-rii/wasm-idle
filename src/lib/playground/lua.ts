@@ -9,6 +9,7 @@ import {
 	RuntimeConfigurationError,
 	TimeoutError,
 	resolveExecutionLimits,
+	resolveRuntimeAssetCacheOptions,
 	validateExecutionWorkspace
 } from '@wasm-idle/core';
 import {
@@ -563,7 +564,15 @@ class Lua implements Sandbox {
 				const loadExtras =
 					this.dialect.resolveWorkerLoadExtras?.(runtimeAssets, currentUrl) ?? {};
 				if (!this.isOperationActive(activeOperation)) return;
-				const nextWorkerIdentity = JSON.stringify([nextModuleUrl, loadExtras]);
+				const persistentCache = resolveRuntimeAssetCacheOptions(
+					typeof runtimeAssets === 'object' ? runtimeAssets.persistentCache : undefined,
+					options.persistentCache
+				);
+				const nextWorkerIdentity = JSON.stringify([
+					nextModuleUrl,
+					loadExtras,
+					persistentCache
+				]);
 				const needsWorkerReset = !this.worker || this.workerIdentity !== nextWorkerIdentity;
 				this.moduleUrl = nextModuleUrl;
 				this.workerIdentity = nextWorkerIdentity;
@@ -610,7 +619,8 @@ class Lua implements Sandbox {
 					worker.postMessage({
 						...loadExtras,
 						load: true,
-						moduleUrl: this.moduleUrl
+						moduleUrl: this.moduleUrl,
+						persistentCache
 					});
 				} else {
 					const worker = this.worker;

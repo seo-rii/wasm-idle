@@ -1,7 +1,9 @@
 import { WorkerProgramInput } from './programInput';
 import { BufferedExecutionInput, getJspi, supportsJspi } from '@wasm-idle/core/jspi';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
+import type { ImportLockedRuntimeModuleOptions, RuntimeAssetCacheOptions } from '@wasm-idle/core';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
+import { installModuleAssetCache } from './moduleAssetCache';
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
 
 declare var self: any;
@@ -42,6 +44,7 @@ let loaded = false;
 let compilerPromise: Promise<AssemblyScriptCompilerModule> | null = null;
 let runtimePromise: Promise<AssemblyScriptRuntimeModule> | null = null;
 let runtimeModuleUrl = '';
+let moduleCache: ImportLockedRuntimeModuleOptions | undefined;
 let compiledWasm: Uint8Array | null = null;
 let compiledCacheKey = '';
 let compiledReturnTypes: Record<string, string> = {};
@@ -50,7 +53,7 @@ async function loadRuntime(url: string) {
 	if (!url) throw new Error('AssemblyScript runtime module URL is not configured.');
 	if (!runtimePromise || runtimeModuleUrl !== url) {
 		runtimeModuleUrl = url;
-		runtimePromise = importRuntimeModule<AssemblyScriptRuntimeModule>(url);
+		runtimePromise = importRuntimeModule<AssemblyScriptRuntimeModule>(url, moduleCache);
 		compilerPromise = null;
 	}
 	return await runtimePromise;
@@ -136,7 +139,8 @@ self.onmessage = async (event: { data: any }) => {
 		stdin,
 		activePath = 'main.as.ts',
 		workspaceFiles = [],
-		log
+		log,
+		persistentCache
 	}: {
 		load?: boolean;
 		moduleUrl?: string;
@@ -147,11 +151,17 @@ self.onmessage = async (event: { data: any }) => {
 		activePath?: string;
 		workspaceFiles?: SandboxWorkspaceFile[];
 		log?: boolean;
+		persistentCache?: RuntimeAssetCacheOptions;
 	} = event.data;
 	try {
 		if (load) {
 			loaded = true;
 			postMessage({ progress: { percent: 5, stage: 'Loading AssemblyScript runtime' } });
+			moduleCache = installModuleAssetCache(
+				nextModuleUrl || runtimeModuleUrl,
+				'wasm-assemblyscript',
+				persistentCache
+			);
 			await loadRuntime(nextModuleUrl || runtimeModuleUrl);
 			if (log) {
 				console.log(

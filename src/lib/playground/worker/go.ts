@@ -5,8 +5,9 @@ import { syncChannelUrl } from '../syncWorkerChannel';
 import { isSharedBufferBackedView } from '$lib/playground/sharedBuffer';
 import { instrumentGoDebugSource } from '$lib/playground/goDebugInstrumentation';
 import type { DebugFrame, DebugPauseReason } from '$lib/playground/options';
-import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
-import { createModuleAssetFetch } from './moduleAssetCache';
+import type { ImportLockedRuntimeModuleOptions, RuntimeAssetCacheOptions } from '@wasm-idle/core';
+import { importRuntimeModule } from '$lib/playground/runtimeModule';
+import { installModuleAssetCache } from './moduleAssetCache';
 
 declare var self: any;
 
@@ -59,7 +60,7 @@ let compiledArtifact: any = null;
 let compiledCacheKey = '';
 // The runtime loader reads the global fetch at call time; each load installs the cached
 // variant over the fetch this Worker started with.
-let networkFetch: typeof fetch | undefined;
+let moduleCache: ImportLockedRuntimeModuleOptions | undefined;
 
 interface GoDebugState {
 	breakpointVersion: number;
@@ -165,7 +166,7 @@ async function loadCompiler(
 	compiledArtifact = null;
 	compiledCacheKey = '';
 	compilerPromise = (async () => {
-		const module = await import(/* @vite-ignore */ url);
+		const module = await importRuntimeModule<any>(url, moduleCache);
 		const factory =
 			typeof module.createGoCompiler === 'function'
 				? module.createGoCompiler
@@ -437,13 +438,7 @@ self.onmessage = async (event: { data: any }) => {
 			compilerUrl = nextCompilerUrl;
 			manifestUrl = nextManifestUrl;
 			compilerLimits = runtimeLimits;
-			networkFetch ??= globalThis.fetch.bind(globalThis);
-			globalThis.fetch = createModuleAssetFetch(
-				compilerUrl,
-				'wasm-go',
-				persistentCache,
-				networkFetch
-			);
+			moduleCache = installModuleAssetCache(compilerUrl, 'wasm-go', persistentCache);
 			if (log) {
 				console.log(`[wasm-idle:go-worker] load compilerUrl=${compilerUrl}`);
 			}
@@ -452,7 +447,7 @@ self.onmessage = async (event: { data: any }) => {
 				compilerUrl,
 				manifestUrl,
 				compilerLimits,
-				globalThis.fetch !== networkFetch
+				globalThis.fetch !== moduleCache.fetch
 			);
 			postMessage({
 				load: true,

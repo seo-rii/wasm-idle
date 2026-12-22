@@ -1,6 +1,8 @@
 import { sqlField } from './sqlField';
 import { workspaceFileError } from '$lib/playground/options';
+import type { ImportLockedRuntimeModuleOptions } from '@wasm-idle/core';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
+import { installModuleAssetCache } from './moduleAssetCache';
 
 declare var self: any;
 
@@ -8,6 +10,7 @@ let wasmUrl = '';
 let loadedWasmUrl = '';
 let runtimeModuleUrl = '';
 let sqlPromise: Promise<SqlJsStatic> | null = null;
+let moduleCache: ImportLockedRuntimeModuleOptions | undefined;
 
 interface QueryExecResult {
 	columns: string[];
@@ -45,7 +48,7 @@ function locateSqliteWasm(url: string) {
 
 async function loadSqlite(moduleUrl: string, url: string) {
 	if (!moduleUrl) throw new Error('SQLite runtime module URL is not configured.');
-	const runtime = await importRuntimeModule<SqliteRuntimeModule>(moduleUrl);
+	const runtime = await importRuntimeModule<SqliteRuntimeModule>(moduleUrl, moduleCache);
 	const nextUrl = url || runtime.sqliteWasmUrl;
 	if (runtimeModuleUrl === moduleUrl && loadedWasmUrl === nextUrl && sqlPromise) {
 		return await sqlPromise;
@@ -114,7 +117,8 @@ self.onmessage = async (event: { data: any }) => {
 		prepare,
 		activePath = 'main.sql',
 		workspaceFiles = [],
-		log
+		log,
+		persistentCache
 	} = event.data;
 	try {
 		if (load) {
@@ -125,6 +129,7 @@ self.onmessage = async (event: { data: any }) => {
 					`[wasm-idle:sqlite-worker] load moduleUrl=${moduleUrl} wasmUrl=${wasmUrl || 'default'}`
 				);
 			}
+			moduleCache = installModuleAssetCache(moduleUrl, 'wasm-sqlite', persistentCache);
 			await loadSqlite(moduleUrl, wasmUrl);
 			postMessage({ load: true });
 			return;

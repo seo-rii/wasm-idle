@@ -1213,9 +1213,23 @@ export class WorkerAssetBridge {
 					])
 				}
 			: undefined;
-		if (identity && (identity.bytes === undefined || identity.bytes <= maxAssetBytes)) {
+		// A host that sends Content-Encoding delivers the logical file, stored under its own hash.
+		const decodedIdentity =
+			identity &&
+			asset.endsWith('.gz') &&
+			receipt?.uncompressedSha256 !== undefined &&
+			receipt.uncompressedBytes !== undefined
+				? {
+						...identity,
+						sha256: receipt.uncompressedSha256,
+						bytes: receipt.uncompressedBytes
+					}
+				: undefined;
+		for (const candidate of [identity, decodedIdentity]) {
+			if (!candidate || (candidate.bytes !== undefined && candidate.bytes > maxAssetBytes))
+				continue;
 			const bytes = await readPersistentRuntimeAsset({
-				identity,
+				identity: candidate,
 				cache: persistentCache,
 				signal
 			});
@@ -1226,11 +1240,13 @@ export class WorkerAssetBridge {
 				return {
 					bytes,
 					mimeType: expected?.mediaType ?? receipt?.mediaType,
+					...(candidate === decodedIdentity ? { contentEncoding: 'gzip' } : {}),
 					transferOwnership: true
 				};
 			}
 		}
 		const loaded = await this.fetchAssetFromNetwork(context, url, asset, signal, maxAssetBytes);
+		let storedIdentity = loaded.contentEncoding ? undefined : identity;
 		if (receipt) {
 			// Verify even when storage is disabled, unavailable or skipped. A body that the browser
 			// HTTP-decoded and that lost its gzip header is checked against the logical receipt.
@@ -1247,6 +1263,7 @@ export class WorkerAssetBridge {
 					},
 					stage: 'uncompressed'
 				});
+				storedIdentity = decodedIdentity;
 			} else if (!decoded || !asset.endsWith('.gz')) {
 				// Unpaired receipts for other assets already describe their logical bytes.
 				await verifyRuntimeAssetIntegrity({
@@ -1257,7 +1274,8 @@ export class WorkerAssetBridge {
 			}
 			// A decoded .gz body with an unpaired receipt is left to runtime validation.
 		}
-		if (identity && !loaded.contentEncoding) {
+		if (storedIdentity) {
+			const identity = storedIdentity;
 			// A hit skips the response MIME check, so publish only bytes that passed it.
 			loaded.persist = () =>
 				writePersistentRuntimeAsset({

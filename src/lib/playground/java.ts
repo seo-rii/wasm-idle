@@ -25,6 +25,7 @@ import {
 	TEAVM_RUNTIME_ASSET_RECEIPTS,
 	TimeoutError,
 	resolveExecutionLimits,
+	resolveRuntimeAssetCacheOptions,
 	validateExecutionWorkspace
 } from '@wasm-idle/core';
 import { resolveJavaSourceIdentity } from '$lib/playground/javaSource';
@@ -515,6 +516,9 @@ class Java implements Sandbox {
 							baseUrl: assetConfig.baseUrl,
 							useAssetBridge: assetConfig.useAssetBridge,
 							maxAssetBytes: limits.maxAssetBytes,
+							persistentCache: resolveRuntimeAssetCacheOptions(
+								assetConfig.persistentCache
+							),
 							streamCompiler:
 								!assetConfig.loader &&
 								TEAVM_RUNTIME_ASSET_NAMES.every((asset) => {

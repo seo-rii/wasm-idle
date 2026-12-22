@@ -1,6 +1,7 @@
 import {
 	RuntimeAssetCache,
 	loadRuntimeAssetLockEntry,
+	lockedRuntimeAssetUrl,
 	readPersistentRuntimeAsset,
 	resolveRuntimeAssetCacheOptions,
 	waitForRuntimeAssetOperation,
@@ -18,15 +19,6 @@ export interface LockVerifiedFetchOptions {
 	persistentCache?: RuntimeAssetCacheOptions;
 	fetch?: typeof fetch;
 	lookup?: typeof loadRuntimeAssetLockEntry;
-}
-
-/** A sole `v` fingerprint names the same release file; any other query is not a pinned asset. */
-function lockUrl(url: URL) {
-	const keys = [...url.searchParams.keys()];
-	if (keys.length > 1 || (keys.length === 1 && keys[0] !== 'v') || url.hash) return undefined;
-	const canonical = new URL(url.href);
-	canonical.search = '';
-	return canonical;
 }
 
 async function collect(body: ReadableStream<Uint8Array>, limit: number) {
@@ -135,7 +127,7 @@ export function createLockVerifiedFetch(options: LockVerifiedFetchOptions): type
 		} catch {
 			return network(input, init);
 		}
-		const pinned = lockUrl(url);
+		const pinned = lockedRuntimeAssetUrl(url);
 		const receipt = pinned
 			? await lookup(pinned, { ...location, signal }).catch(() => undefined)
 			: undefined;
@@ -175,7 +167,8 @@ export function createLockVerifiedFetch(options: LockVerifiedFetchOptions): type
 					readPersistentRuntimeAsset({ identity: candidate, cache, signal }).catch(
 						() => undefined
 					);
-				const hit = (await read(stored)) ?? (decoded ? await read(decoded) : undefined);
+				const encoded = await read(stored);
+				const hit = encoded ?? (decoded ? await read(decoded) : undefined);
 				signal?.throwIfAborted();
 				if (hit)
 					return () =>
@@ -183,7 +176,10 @@ export function createLockVerifiedFetch(options: LockVerifiedFetchOptions): type
 							status: 200,
 							headers: {
 								'content-type': receipt.mediaType ?? 'application/octet-stream',
-								'content-length': String(hit.byteLength)
+								'content-length': String(receipt.bytes),
+								// Like the network response that stored it, a decoded body keeps
+								// its encoding, so loaders do not measure or gunzip it again.
+								...(encoded ? {} : { 'content-encoding': 'gzip' })
 							}
 						});
 				// Register before the request starts so that a request made meanwhile waits too.

@@ -2,6 +2,15 @@
 export const WASM_DART_RUNTIME = Object.freeze({
 	version: '3.14.0',
 	folder: 'wasm-dart',
+	assets: [
+		'worker.js',
+		'worker.wasm',
+		'sdk.tar',
+		'dart_sdk.js',
+		'sandbox_runtime.js',
+		'sandbox.js',
+		'version.json'
+	],
 	worker: {
 		bytes: 19970,
 		sha256: 'c66b052540ea825d52fa3e5720d3d97535376ed48e5cb101b52c4d1bbabf33f2'

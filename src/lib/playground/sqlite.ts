@@ -16,6 +16,7 @@ import {
 	RuntimeConfigurationError,
 	TimeoutError,
 	resolveExecutionLimits,
+	resolveRuntimeAssetCacheOptions,
 	validateExecutionWorkspace
 } from '@wasm-idle/core';
 
@@ -47,6 +48,7 @@ class Sqlite implements Sandbox {
 	exit = true;
 	wasmUrl = '';
 	moduleUrl = '';
+	private persistentCacheKey = '';
 	oncompilerdiagnostic?: (diagnostic: CompilerDiagnostic) => void;
 	private activeOperation: SqliteOperation | null = null;
 	private disposed = false;
@@ -278,10 +280,17 @@ class Sqlite implements Sandbox {
 				const nextWasmUrl = resolveSqliteWasmUrl(runtimeAssets, currentUrl);
 				const nextModuleUrl = resolveSqliteRuntimeModuleUrl(runtimeAssets, currentUrl);
 				if (!this.isOperationActive(activeOperation)) return;
+				const persistentCache = resolveRuntimeAssetCacheOptions(
+					typeof runtimeAssets === 'object' ? runtimeAssets.persistentCache : undefined,
+					options.persistentCache
+				);
+				const nextPersistentCacheKey = JSON.stringify(persistentCache);
 				const needsWorkerReset =
 					!this.worker ||
 					this.wasmUrl !== nextWasmUrl ||
-					this.moduleUrl !== nextModuleUrl;
+					this.moduleUrl !== nextModuleUrl ||
+					this.persistentCacheKey !== nextPersistentCacheKey;
+				this.persistentCacheKey = nextPersistentCacheKey;
 				this.wasmUrl = nextWasmUrl;
 				this.moduleUrl = nextModuleUrl;
 				if (needsWorkerReset && this.worker) this.workerSession.reset();
@@ -335,7 +344,8 @@ class Sqlite implements Sandbox {
 						load: true,
 						moduleUrl: this.moduleUrl,
 						wasmUrl: this.wasmUrl,
-						log: _log
+						log: _log,
+						persistentCache
 					});
 				} else {
 					const worker = this.worker;

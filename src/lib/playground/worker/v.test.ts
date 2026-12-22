@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({
 	executeBrowserVArtifact: vi.fn(),
 	configureWorkerRuntimeAssets: vi.fn(),
 	handleWorkerAssetMessage: vi.fn(() => false),
-	waitForBufferedStdin: vi.fn()
+	waitForBufferedStdin: vi.fn(),
+	createLockVerifiedFetch: vi.fn()
 }));
 
 vi.mock('@wasm-idle/llvm-core/v', () => ({
@@ -19,6 +20,10 @@ vi.mock('@wasm-idle/llvm-core/v', () => ({
 vi.mock('$lib/playground/worker/assets', () => ({
 	configureWorkerRuntimeAssets: mocks.configureWorkerRuntimeAssets,
 	handleWorkerAssetMessage: mocks.handleWorkerAssetMessage
+}));
+
+vi.mock('./lockVerifiedFetch', () => ({
+	createLockVerifiedFetch: mocks.createLockVerifiedFetch
 }));
 
 vi.mock('$lib/playground/stdinBuffer', () => ({
@@ -62,6 +67,8 @@ describe('V worker', () => {
 	);
 
 	it('loads the V compiler through llvm-core, compiles workspace source, and executes stdin', async () => {
+		const cachedFetch = vi.fn();
+		mocks.createLockVerifiedFetch.mockReturnValue(cachedFetch);
 		await import('./v');
 		await (globalThis as any).self.onmessage({
 			data: {
@@ -73,6 +80,7 @@ describe('V worker', () => {
 					useAssetBridge: true
 				},
 				vBaseUrl: '/wasm-v/',
+				persistentCache: { enabled: true },
 				maxAssetBytes: 4096
 			}
 		});
@@ -101,7 +109,14 @@ describe('V worker', () => {
 			runtimeBaseUrl: '/wasm-v/',
 			clangRuntimeBaseUrl: '/wasm-clang/',
 			maxAssetBytes: 4096,
+			fetchImpl: cachedFetch,
 			log: false
+		});
+		expect(mocks.createLockVerifiedFetch).toHaveBeenCalledWith({
+			assetRoot: '/wasm-v/',
+			assetPrefix: 'wasm-v',
+			validationKey: 'wasm-v-worker-v1',
+			persistentCache: { enabled: true }
 		});
 		expect(mocks.compile).toHaveBeenCalledWith(
 			expect.objectContaining({

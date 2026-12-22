@@ -146,7 +146,11 @@ describe('lock-verified runtime fetch', () => {
 		storage.read.mockReset();
 		storage.read.mockResolvedValue(undefined);
 		storage.read.mockResolvedValueOnce(undefined).mockResolvedValueOnce(logical.slice());
-		expect(new Uint8Array(await (await f.fetch(url)).arrayBuffer())).toEqual(logical);
+		const cached = await f.fetch(url);
+		// The headers describe the delivery, as those of the decoded network response do.
+		expect(cached.headers.get('content-encoding')).toBe('gzip');
+		expect(cached.headers.get('content-length')).toBe(String(gz.bytes));
+		expect(new Uint8Array(await cached.arrayBuffer())).toEqual(logical);
 		expect(storage.read.mock.calls.map(([request]) => request.identity.sha256)).toEqual([
 			gz.sha256,
 			gz.uncompressedSha256
