@@ -251,6 +251,20 @@ describe('lsp runtime asset resolution', () => {
 		expect(config.persistentCache).toMatchObject({ enabled: false, maxBytes: 1024 });
 	});
 
+	it('caches a separate clangd location below the declared distribution root', () => {
+		const cpp = { baseUrl: '/wasm-idle/clangd/' };
+		const currentUrl = 'https://app.example.com/editor';
+		expect(
+			resolveCppLanguageServerRuntimeAssetConfig({ rootUrl: '/wasm-idle', cpp }, currentUrl)
+		).toMatchObject({
+			baseUrl: 'https://app.example.com/wasm-idle/clangd/',
+			assetRoot: 'https://app.example.com/wasm-idle/'
+		});
+		expect(resolveCppLanguageServerRuntimeAssetConfig({ cpp }, currentUrl)).not.toHaveProperty(
+			'assetRoot'
+		);
+	});
+
 	it('requires the host to declare clangd and Python asset roots', () => {
 		const applicationUrl = 'https://app.example.com/wasm-idle/';
 

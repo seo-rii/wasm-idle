@@ -255,22 +255,45 @@ async function fetchAsset(
 			receipt
 		])
 	};
-	const cached = await readPersistentRuntimeAsset({ identity, cache, signal });
+	// A host that sends Content-Encoding delivers the logical file, stored under its own hash.
+	const logicalIdentity =
+		requestUrl.pathname.endsWith('.gz') &&
+		receipt.uncompressedSha256 !== undefined &&
+		receipt.uncompressedBytes !== undefined &&
+		receipt.uncompressedBytes <= byteLimit
+			? {
+					...identity,
+					sha256: receipt.uncompressedSha256,
+					bytes: receipt.uncompressedBytes
+				}
+			: undefined;
+	const cached =
+		(await readPersistentRuntimeAsset({ identity, cache, signal })) ??
+		(logicalIdentity &&
+			(await readPersistentRuntimeAsset({ identity: logicalIdentity, cache, signal })));
 	if (cached) {
 		enforceAssetSize(asset, cached, byteLimit);
 		reportProgress(cached.byteLength, cached.byteLength);
 		return { bytes: cached, mimeType: receipt.mediaType };
 	}
 	const loaded = await download();
+	const decoded =
+		logicalIdentity !== undefined && !(loaded.bytes[0] === 0x1f && loaded.bytes[1] === 0x8b);
 	await verifyRuntimeAssetIntegrity({
 		asset,
 		bytes: loaded.bytes,
-		expected: receipt,
+		// Like the delivery itself, a decoded one may have any media type.
+		expected: decoded ? { ...receipt, mediaType: undefined } : receipt,
 		mimeType: loaded.mimeType,
-		stage: 'compressed',
+		stage: decoded ? 'uncompressed' : 'compressed',
 		runtimeId: runtime
 	});
-	await writePersistentRuntimeAsset({ identity, cache, signal, bytes: loaded.bytes });
+	await writePersistentRuntimeAsset({
+		identity: decoded ? logicalIdentity : identity,
+		cache,
+		signal,
+		bytes: loaded.bytes
+	});
 	return loaded;
 }
 

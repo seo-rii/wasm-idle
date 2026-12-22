@@ -5,6 +5,8 @@ import {
 	type LspPosition,
 	type WorkerLanguageService
 } from '../lsp.js';
+import { runtimeModuleSiblingUrl, withLockedRuntimeWorker } from '@wasm-idle/core';
+import { createLanguageToolWorker, importLanguageToolModule } from '../runtime-module.js';
 
 export interface FortranWorkerOptions {
 	analyzerUrl?: string;
@@ -68,7 +70,7 @@ async function loadExternalAnalyzer(options: FortranWorkerOptions): Promise<Fort
 	if (!options.analyzerUrl) {
 		throw new Error('Fortran language server requires analyzerUrl');
 	}
-	const module = await import(/* @vite-ignore */ options.analyzerUrl);
+	const module = await importLanguageToolModule<Record<string, any>>(options.analyzerUrl);
 	const factory =
 		typeof module.createFortranAnalyzer === 'function'
 			? module.createFortranAnalyzer
@@ -80,7 +82,34 @@ async function loadExternalAnalyzer(options: FortranWorkerOptions): Promise<Fort
 			'Fortran analyzer module must export createFortranAnalyzer or a default factory'
 		);
 	}
-	return await factory();
+	// The analyzer runs LFortran in a nested Worker, which cannot reach the cache.
+	const analyzerUrl = options.analyzerUrl;
+	const [workerUrl, ...assetUrls] = [
+		'analyzer-worker.js',
+		'lfortran.js',
+		'lfortran.wasm',
+		'lfortran.data'
+	].flatMap((name) => {
+		const url = runtimeModuleSiblingUrl(name, analyzerUrl);
+		return url ? [url + (/\?[^#]*/u.exec(analyzerUrl)?.[0] ?? '')] : [];
+	});
+	const worker = workerUrl ? await createLanguageToolWorker(workerUrl, assetUrls) : undefined;
+	const analyzer = await withLockedRuntimeWorker<FortranAnalyzer>(
+		workerUrl,
+		worker,
+		async () => await factory()
+	);
+	if (!worker) return analyzer;
+	return {
+		analyze: (code, fileName) => analyzer.analyze(code, fileName),
+		async dispose() {
+			try {
+				await analyzer.dispose?.();
+			} finally {
+				worker.dispose();
+			}
+		}
+	};
 }
 
 const wordAt = (text: string, position: LspPosition) => {

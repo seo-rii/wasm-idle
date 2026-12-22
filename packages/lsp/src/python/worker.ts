@@ -1,4 +1,4 @@
-import type { PyodideInterface } from 'pyodide';
+import type { PyodideConfig, PyodideInterface } from 'pyodide';
 import packageInitSource from './package/wasm_idle_python_lsp/__init__.py?raw';
 import packageServerSource from './package/wasm_idle_python_lsp/server.py?raw';
 import type { PythonLspWorkerInboundMessage } from './protocol.js';
@@ -6,6 +6,7 @@ import {
 	configureWorkerLanguageToolPersistentAssets,
 	type LanguageToolPersistentOptions
 } from '../persistent-assets.js';
+import { createLanguageToolModuleUrl } from '../runtime-module.js';
 import { withPersistentPythonLspAssets } from './persistent-fetch.js';
 import { createPythonRequestQueue } from './request-queue.js';
 import { withPythonRuntimeModule } from './runtime-module.js';
@@ -72,6 +73,14 @@ function emitTransportMessage(payload: string) {
 	}
 }
 
+/** Import a Pyodide module of the bundled release, or `undefined` for any other distribution. */
+async function importBundledModule<T>(moduleUrl: string): Promise<T | undefined> {
+	const url = await createLanguageToolModuleUrl(moduleUrl);
+	return url
+		? await (import(/* @vite-ignore */ url) as Promise<T>).catch(() => undefined)
+		: undefined;
+}
+
 function installPythonServerPackage(currentPyodide: PyodideInterface) {
 	currentPyodide.FS.mkdirTree('/wasm_idle_lsp/wasm_idle_python_lsp');
 	currentPyodide.FS.writeFile(
@@ -90,13 +99,22 @@ async function bootstrapPythonBridge(pyodideBaseUrl: string) {
 
 	initPromise = withPersistentPythonLspAssets(persistentAssets, async () => {
 		self.postMessage({ type: 'progress', stage: 'load-pyodide' });
-		const { loadPyodide } = (await import(
-			/* @vite-ignore */ `${normalizeBaseUrl(pyodideBaseUrl)}pyodide.mjs`
-		)) as typeof import('pyodide');
-		pyodide = await withPythonRuntimeModule(
-			normalizeBaseUrl(pyodideBaseUrl),
-			await runtimeModule,
-			() => loadPyodide({ indexURL: normalizeBaseUrl(pyodideBaseUrl) })
+		const indexURL = normalizeBaseUrl(pyodideBaseUrl);
+		const [{ loadPyodide }, createPyodideModule] = await Promise.all([
+			importBundledModule<typeof import('pyodide')>(`${indexURL}pyodide.mjs`).then(
+				(module) =>
+					module ??
+					(import(/* @vite-ignore */ `${indexURL}pyodide.mjs`) as Promise<
+						typeof import('pyodide')
+					>)
+			),
+			// Pyodide imports this module itself unless the bundled release supplies it.
+			importBundledModule<{ default: PyodideConfig['createPyodideModule'] }>(
+				`${indexURL}pyodide.asm.mjs`
+			).then((module) => module?.default)
+		]);
+		pyodide = await withPythonRuntimeModule(indexURL, await runtimeModule, () =>
+			loadPyodide({ indexURL, ...(createPyodideModule ? { createPyodideModule } : {}) })
 		);
 		pyodide.registerJsModule('wasm_idle_lsp_bridge', {
 			emit: emitTransportMessage,

@@ -253,69 +253,75 @@ describe('createZigWorkerService', () => {
 		expect(context.reportProgress).toHaveBeenCalledWith('zig-diagnostics');
 	});
 
-	it('diagnoses real Zig 0.17 source with the checked-in compiler and matching library', async () => {
-		const compilerBytes = gunzipSync(
-			await readFile(new URL('../../../static/wasm-zig/zig_small.wasm.gz', import.meta.url))
-		);
-		const libraryBytes = await readFile(
-			new URL('../../../static/wasm-zig/std.tar.gz', import.meta.url)
-		);
-		const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-			const url = String(input);
-			const bytes = url.endsWith('/compiler.wasm')
-				? compilerBytes
-				: url.endsWith('/lib.tar.gz')
-					? libraryBytes
-					: null;
-			if (!bytes) throw new Error(`Unexpected test request: ${url}`);
-			return new Response(Uint8Array.from(bytes), {
-				headers: { 'content-length': String(bytes.byteLength) }
+	// A static host serves the bundled compiler as the `.gz` file itself.
+	it.each(['decompressed', 'gzip'])(
+		'diagnoses real Zig 0.17 source with the checked-in %s compiler and matching library',
+		async (delivery) => {
+			const compressed = await readFile(
+				new URL('../../../static/wasm-zig/zig_small.wasm.gz', import.meta.url)
+			);
+			const compilerBytes = delivery === 'gzip' ? compressed : gunzipSync(compressed);
+			const libraryBytes = await readFile(
+				new URL('../../../static/wasm-zig/std.tar.gz', import.meta.url)
+			);
+			const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+				const url = String(input);
+				const bytes = url.endsWith('/compiler.wasm')
+					? compilerBytes
+					: url.endsWith('/lib.tar.gz')
+						? libraryBytes
+						: null;
+				if (!bytes) throw new Error(`Unexpected test request: ${url}`);
+				return new Response(Uint8Array.from(bytes), {
+					headers: { 'content-length': String(bytes.byteLength) }
+				});
 			});
-		});
-		try {
-			const document: LspDocument = {
-				uri: 'file:///workspace/main.zig',
-				languageId: 'zig',
-				version: 1,
-				text: 'const helper = @import("src/helper.zig"); pub fn main() void { _ = helper.value; }\n'
-			};
-			const helper: LspDocument = {
-				uri: 'file:///workspace/src/helper.zig',
-				languageId: 'zig',
-				version: 1,
-				text: 'pub const value = 42;\n'
-			};
-			const context: LspDocumentContext = {
-				documents: new Map([
-					[document.uri, document],
-					[helper.uri, helper]
-				]),
-				publishDiagnostics: vi.fn(),
-				reportProgress: vi.fn()
-			};
-			const service = createZigWorkerService();
-			await service.initialize?.(
-				{
-					compilerUrl: 'https://zig.test/compiler.wasm',
-					stdlibUrl: 'https://zig.test/lib.tar.gz'
-				},
-				context
-			);
-			expect(await service.diagnostics?.(document, context)).toEqual([]);
-			document.text = 'pub fn main() void { missing(); }\n';
-			document.version += 1;
-			const diagnostics = await service.diagnostics?.(document, context);
-			expect(diagnostics).toEqual(
-				expect.arrayContaining([
-					expect.objectContaining({
-						severity: 1,
-						source: 'zig',
-						message: expect.stringContaining('undeclared identifier')
-					})
-				])
-			);
-		} finally {
-			fetch.mockRestore();
-		}
-	}, 120_000);
+			try {
+				const document: LspDocument = {
+					uri: 'file:///workspace/main.zig',
+					languageId: 'zig',
+					version: 1,
+					text: 'const helper = @import("src/helper.zig"); pub fn main() void { _ = helper.value; }\n'
+				};
+				const helper: LspDocument = {
+					uri: 'file:///workspace/src/helper.zig',
+					languageId: 'zig',
+					version: 1,
+					text: 'pub const value = 42;\n'
+				};
+				const context: LspDocumentContext = {
+					documents: new Map([
+						[document.uri, document],
+						[helper.uri, helper]
+					]),
+					publishDiagnostics: vi.fn(),
+					reportProgress: vi.fn()
+				};
+				const service = createZigWorkerService();
+				await service.initialize?.(
+					{
+						compilerUrl: 'https://zig.test/compiler.wasm',
+						stdlibUrl: 'https://zig.test/lib.tar.gz'
+					},
+					context
+				);
+				expect(await service.diagnostics?.(document, context)).toEqual([]);
+				document.text = 'pub fn main() void { missing(); }\n';
+				document.version += 1;
+				const diagnostics = await service.diagnostics?.(document, context);
+				expect(diagnostics).toEqual(
+					expect.arrayContaining([
+						expect.objectContaining({
+							severity: 1,
+							source: 'zig',
+							message: expect.stringContaining('undeclared identifier')
+						})
+					])
+				);
+			} finally {
+				fetch.mockRestore();
+			}
+		},
+		120_000
+	);
 });

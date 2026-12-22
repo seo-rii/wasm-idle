@@ -4,6 +4,8 @@ import {
 	type LspPosition,
 	type WorkerLanguageService
 } from '../lsp.js';
+import { createLockedOctaveWorker } from '@wasm-idle/core';
+import { bundledRelease } from '../runtime-module.js';
 import {
 	createStaticWorkerDiagnostics,
 	type StaticWorkerDiagnosticRequest,
@@ -151,6 +153,17 @@ export function createOctaveWorkerService(
 				? 'Octave language server requires baseUrl, workerUrl, and manifestUrl'
 				: null,
 		cacheKeyParts: (config) => [config.baseUrl, config.workerUrl, config.manifestUrl],
+		prepareWorker: async ({ workerUrl, baseUrl, manifestUrl }) => {
+			const release = bundledRelease();
+			if (!release || !workerUrl.startsWith(release.assetRoot)) return undefined;
+			const { persistentCache } = release;
+			return await createLockedOctaveWorker({
+				workerUrl,
+				baseUrl,
+				manifestUrl,
+				persistentCache
+			});
+		},
 		createMessage: (request) => ({
 			run: true,
 			baseUrl: request.baseUrl,

@@ -69,6 +69,24 @@ describe('Python LSP persistent fetch routing', () => {
 		expect(native).toHaveBeenCalledTimes(2);
 		expect(state.load).not.toHaveBeenCalled();
 	});
+	it('caches a package only when the package lock names the release file', async () => {
+		const native = vi.fn(async () => new Response('custom deployment package content'));
+		vi.stubGlobal('fetch', native);
+		const url = 'https://assets.example/repl/pyodide/jedi.whl';
+		const digest = (hex: string) => `sha256-${Buffer.from(hex, 'hex').toString('base64')}`;
+		await withPersistentPythonLspAssets(
+			{ assetRoot: 'https://assets.example/repl' },
+			async () => {
+				await fetch(url, { integrity: digest('b'.repeat(64)) });
+				expect(state.load).not.toHaveBeenCalled();
+				expect(native).toHaveBeenCalledOnce();
+				const response = await fetch(url, { integrity: digest('a'.repeat(64)) });
+				expect((await response.arrayBuffer()).byteLength).toBe(4);
+			}
+		);
+		expect(state.load).toHaveBeenCalledOnce();
+		expect(native).toHaveBeenCalledOnce();
+	});
 	it('leaves disabled calls on their original loader and restores after initialization failure', async () => {
 		const native = vi.fn();
 		vi.stubGlobal('fetch', native);
