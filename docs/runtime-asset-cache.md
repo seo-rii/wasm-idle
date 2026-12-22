@@ -173,12 +173,13 @@ custom loaders are not treated as a stock release merely because filenames match
 The cache guarantees only that the bytes it stores and returns match their receipts. Checking an
 uncached network download is the loader's job: the load and pinned-fetch helpers always verify,
 while a loader that relies on `writePersistentRuntimeAsset` alone gets no check when storage is
-disabled, unavailable or skipped. The asset bridge does not store responses that arrive with
-`Content-Encoding`.
+disabled, unavailable or skipped. A `.gz` file that a host sends with `Content-Encoding: gzip`
+reaches the loader decompressed; it is checked and stored under the receipt's logical hash. The
+asset bridge does not store other responses that arrive with `Content-Encoding`.
 
 TinyGo's exact profile-pinned gzip toolchain payloads, JSON manifests and root archive also use
-the cache. Its raw logical-URL probes and query variants retain their native fetch/fallback
-behavior. Lisp caches its raw manifest only with a byte-level `manifestReceipt`; a canonical
+the cache. Its probes for a logical file URL are answered from the pinned gzip delivery; other
+query variants retain their native fetch/fallback behavior. Lisp caches its raw manifest only with a byte-level `manifestReceipt`; a canonical
 manifest fingerprint alone is not a raw-byte SHA. The stock Lisp configuration supplies the
 receipt from the release lock, while custom distributions must provide their own.
 
@@ -188,10 +189,34 @@ byte loaders retain their existing integrity and download-limit checks on both n
 cached paths. Host `load`/`run` policies are captured per operation; an opt-out does not become
 sticky for later executions. Custom distributions need their own trusted receipts.
 
-This is **not an all-language offline mode**. Native browser `import()`/`importScripts()`
-and URL-based Worker startup are not globally intercepted. Application bootstrap and native
-module loading can still require network access. Python LSP does not persist arbitrary custom
-lock files or wheels. Unpinned custom assets are not persisted. No service worker is registered
+### Files that a runtime downloads itself
+
+Some producers load files with native `import()`, `importScripts()`, `XMLHttpRequest` or a nested
+Worker, which do not pass through a loader. Their host prepares these files instead:
+
+- `loadLockedRuntimeAsset` reads one release file through the cache.
+- `importLockedRuntimeModule` imports a release module and its dependencies from Blob URLs.
+  `runtime-module-graph.generated.ts` lists each module's imports and hash, so no JavaScript is
+  parsed in the browser. `import.meta.url` keeps the release URL.
+- `createLockedRuntimeWorker` starts a release Worker whose listed files come from the cache.
+
+A file takes this path only when the release lock describes it below the asset root and its bytes
+match. Otherwise, as for a rebuilt or custom distribution, a content security policy without
+`blob:`, or a disabled cache, the runtime loads its original URL.
+
+A language server uses the release lock only when the host passes `rootUrl`. A runtime-specific
+`baseUrl` or `moduleUrl` below that root is then cached as well.
+
+This is **not an all-language offline mode**. `import()`, `importScripts()` and Worker startup are
+not globally intercepted, and application bootstrap still requires network access. These files are
+not stored:
+
+- Octave's library files (about 1,100 small `.m` files), which the interpreter requests one at a
+  time when a program first uses them. Its script and Wasm are stored.
+- Python LSP's `pyodide-lock.json`, because a distribution may customize it. A wheel is stored
+  only when that lock names the release file's digest.
+
+Unpinned custom assets are not persisted. No service worker is registered
 or installed by this feature. The playground app registers its own service worker for
 cross-origin isolation and compressed runtime files; see
 [Deploying the playground](deployment.md#service-worker-fallback).
@@ -210,8 +235,9 @@ not part of the persistent asset cache: it has no receipts, budget or namespace,
 
 ## Updating the release lock
 
-After changing verified static assets, run `pnpm run assets:lock` and review the generated lock
-along with the asset changes. `pnpm run check:assets-lock` detects version or content drift.
+After changing verified static assets, run `pnpm run assets:lock` and review the generated lock and
+module graph along with the asset changes. A module that a host imports with
+`importLockedRuntimeModule` must be listed in `scripts/generate-runtime-module-graph.mjs`. `pnpm run check:assets-lock` detects version or content drift.
 `pnpm run page:build` regenerates and checks it after preparing static assets, and npm release
 preparation (`scripts/release-npm.mjs`) regenerates it after version synchronization.
 The generated source is shipped in `@wasm-idle/core`, not fetched from an
