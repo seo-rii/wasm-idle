@@ -5,6 +5,12 @@ import {
 	TimeoutError
 } from './errors.js';
 import { resolveExecutionLimits, type ExecutionLimits } from './execution.js';
+import {
+	readPersistentRuntimeAsset,
+	resolveRuntimeAssetCacheOptions,
+	writePersistentRuntimeAsset,
+	type RuntimeAssetCacheOptions
+} from './persistent-asset-cache.js';
 import type { RuntimeAssetPreflightProgress } from './runtime-preflight.js';
 import { RUBY_SPLIT_BUNDLE } from './ruby-split.generated.js';
 import {
@@ -231,6 +237,7 @@ export async function preflightRubySplitRuntimeAssets(options: {
 	limits?: Partial<ExecutionLimits>;
 	signal?: AbortSignal;
 	fetch?: typeof fetch;
+	persistentCache?: RuntimeAssetCacheOptions;
 	reportProgress?: (progress: RuntimeAssetPreflightProgress) => void;
 }): Promise<RubySplitPayload> {
 	const limits = resolveExecutionLimits(options.limits);
@@ -266,6 +273,7 @@ export async function preflightRubySplitRuntimeAssets(options: {
 		limits.assetTimeoutMs
 	);
 	const fetchImpl = options.fetch ?? globalThis.fetch;
+	const cache = resolveRuntimeAssetCacheOptions(options.persistentCache);
 	const receipts = [RUBY_SPLIT_BUNDLE.manifest, ...Object.values(RUBY_SPLIT_BUNDLE.assets)];
 	const loaded = new Map<string, number>();
 	const total = receipts.reduce((n, r) => n + r.bytes, 0);
@@ -275,25 +283,7 @@ export async function preflightRubySplitRuntimeAssets(options: {
 				const url = new URL('split/' + receipt.path, base);
 				url.searchParams.set('v', receipt.sha256);
 				abort(signal);
-				const response = await waitForResponse(
-					Promise.resolve().then(() =>
-						fetchImpl(url.href, {
-							signal,
-							credentials: 'omit',
-							redirect: 'error',
-							referrerPolicy: 'no-referrer'
-						})
-					),
-					signal
-				);
-				if (
-					!response.ok ||
-					response.redirected ||
-					(response.url && response.url !== url.href) ||
-					!response.body
-				)
-					throw failure('Ruby split response status, URL or body is invalid');
-				const storage = await readExact(response.body, receipt.bytes, signal, (count) => {
+				const report = (count: number) => {
 					loaded.set(receipt.path, count);
 					options.reportProgress?.({
 						runtimeId: 'RUBY',
@@ -301,12 +291,46 @@ export async function preflightRubySplitRuntimeAssets(options: {
 						loadedBytes: [...loaded.values()].reduce((a, b) => a + b, 0),
 						totalBytes: total
 					});
-				});
-				await verify(storage, receipt, receipt.path, signal);
-				if ('encoding' in receipt && receipt.encoding === 'gzip') {
-					const stream = new Response(storage).body!.pipeThrough(
-						new DecompressionStream('gzip')
+				};
+				const request = {
+					identity: {
+						url: url.href,
+						sha256: receipt.sha256,
+						bytes: receipt.bytes,
+						validationKey: RUBY_SPLIT_PROTOCOL
+					},
+					cache,
+					signal
+				};
+				let storage = await readPersistentRuntimeAsset(request);
+				if (storage) report(storage.byteLength);
+				else {
+					const response = await waitForResponse(
+						Promise.resolve().then(() =>
+							fetchImpl(url.href, {
+								signal,
+								credentials: 'omit',
+								redirect: 'error',
+								referrerPolicy: 'no-referrer'
+							})
+						),
+						signal
 					);
+					if (
+						!response.ok ||
+						response.redirected ||
+						(response.url && response.url !== url.href) ||
+						!response.body
+					)
+						throw failure('Ruby split response status, URL or body is invalid');
+					storage = await readExact(response.body, receipt.bytes, signal, report);
+					await verify(storage, receipt, receipt.path, signal);
+					await writePersistentRuntimeAsset({ ...request, bytes: storage });
+				}
+				if ('encoding' in receipt && receipt.encoding === 'gzip') {
+					const stream = new Response(
+						storage as Uint8Array<ArrayBuffer>
+					).body!.pipeThrough(new DecompressionStream('gzip'));
 					const bytes = await readExact(stream, receipt.logicalBytes, signal);
 					await verify(
 						bytes,
