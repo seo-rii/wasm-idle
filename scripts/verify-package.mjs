@@ -103,7 +103,8 @@ export const scenarios = [
 		// Teal, Coconut, jq and MiniZinc root installs measure 18,717 + 14,755 + 4,062 + 23,459 bytes over main in CI
 		// (24 files); the three jq runtime lock entries add about 600 more. Round the 8,168,672-byte projection up with 2 KiB of headroom.
 		// PureScript and Rattle each add three JS/declaration pairs and asset receipts.
-		budget: { maxBytes: 8214528, maxFiles: 988, maxPackages: 6 },
+		// Tab indentation reduces the pinned install to 7,285,430 bytes. Keep 2 KiB of headroom.
+		budget: { maxBytes: 7287808, maxFiles: 988, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',
 			'java-parser',
@@ -199,7 +200,8 @@ export const scenarios = [
 		// totaling 3,027,913 bytes. Headers and guest images stay external.
 		// The optional sysroot reader adds 8,974 installed bytes and two files.
 		// The pinned install now totals 3,036,887 bytes with no new dependencies.
-		budget: { maxBytes: 3037184, maxFiles: 216, maxPackages: 4 },
+		// Tab indentation reduces the pinned install to 2,831,889 bytes. Keep 2 KiB of headroom.
+		budget: { maxBytes: 2834432, maxFiles: 216, maxPackages: 4 },
 		absentPackageNames: [
 			'wasm-idle',
 			'@wasm-idle/llvm-core',
@@ -356,7 +358,8 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 		packageNames: ['@wasm-idle/unkernel', '@wasm-idle/core'],
 		// The first pinned install measures 2,569,408 bytes in 172 files and three packages. Core and
 		// its fflate dependency hold most of it. The guest assets are deployed separately.
-		budget: { maxBytes: 2571264, maxFiles: 172, maxPackages: 3 },
+		// Tab indentation reduces the pinned install to 2,415,801 bytes. Keep 2 KiB of headroom.
+		budget: { maxBytes: 2418688, maxFiles: 172, maxPackages: 3 },
 		absentPackageNames: ['wasm-idle', '@wasm-idle/gcc', '@wasm-idle/llvm-core', 'svelte'],
 		imports: [
 			'let workers = 0, requests = 0;',
@@ -392,7 +395,8 @@ void [load, run, invalid];
 		// With live WASI and Clang, the pinned install measures 8,689,417 bytes in 1,069 files.
 		// Teal, Coconut, jq and MiniZinc add the same 61,593 projected bytes and 24 files as the root install; keep 2 KiB of headroom.
 		// PureScript and Rattle each add three JS/declaration pairs and asset receipts.
-		budget: { maxBytes: 8797184, maxFiles: 1106, maxPackages: 7 },
+		// Tab indentation reduces the pinned install to 7,802,229 bytes. Keep 2 KiB of headroom.
+		budget: { maxBytes: 7804928, maxFiles: 1106, maxPackages: 7 },
 		absentPackageNames: [
 			'@wasm-idle/terminal',
 			'@wasm-idle/debug',
@@ -453,7 +457,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The pinned JSPI install measures 17,775,054 bytes in 1,352 files.
 		// Teal, Coconut, jq and MiniZinc grow the shared core by at most about 6 KiB (language metadata and lock entries); no files.
 		// Allow 3 KiB for the PureScript and Rattle registry entries and shared delivery receipts.
-		budget: { maxBytes: 17784832, maxFiles: 1370, maxPackages: 32 },
+		// Tab indentation reduces the pinned install to 17,633,448 bytes. Keep 2 KiB of headroom.
+		budget: { maxBytes: 17636352, maxFiles: 1370, maxPackages: 32 },
 		absentPackageNames: [
 			'@wasm-idle/debug',
 			'@wasm-idle/lsp',
@@ -474,7 +479,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The pinned JSPI install measures 8,302,773 bytes in 1,207 files.
 		// Teal, Coconut, jq and MiniZinc grow the shared core by at most about 6 KiB (language metadata and lock entries); no files.
 		// Allow 3 KiB for the PureScript and Rattle registry entries and shared delivery receipts.
-		budget: { maxBytes: 8312832, maxFiles: 1207, maxPackages: 25 },
+		// Tab indentation and packages without source maps reduce the pinned install to 7,871,749 bytes in 1,153 files. Keep 2 KiB of headroom.
+		budget: { maxBytes: 7874560, maxFiles: 1153, maxPackages: 25 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/lsp',
@@ -502,7 +508,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// With streaming JS language servers, the pinned install measures 6,123,371 bytes in 896 files.
 		// Teal, Coconut, jq and MiniZinc grow the shared core by at most about 6 KiB (language metadata and lock entries); no files.
 		// Allow 3 KiB for the PureScript and Rattle registry entries and shared delivery receipts.
-		budget: { maxBytes: 6132736, maxFiles: 1050, maxPackages: 10 },
+		// Tab indentation reduces the pinned install to 5,699,031 bytes. Keep 2 KiB of headroom.
+		budget: { maxBytes: 5701632, maxFiles: 1050, maxPackages: 10 },
 		absentPackageNames: [
 			'@lezer/rust',
 			'@wasm-idle/debug',
@@ -614,7 +621,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The GCC sysroot reader brings the pinned aggregate to 44,212,193 bytes in 3,655 files.
 		// The unkernel package brings the pinned aggregate to 44,275,382 bytes in 3,684 files.
 		// The container's late-input fix adds 392 bytes to wasm-idle, for 44,275,774 bytes in total.
-		budget: { maxBytes: 44276224, maxFiles: 3684, maxPackages: 70 },
+		// Tab indentation and packages without source maps reduce the pinned install to 42,741,884 bytes in 3,620 files. Keep 2 KiB of headroom.
+		budget: { maxBytes: 42744832, maxFiles: 3620, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
