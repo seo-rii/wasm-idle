@@ -1,14 +1,4 @@
-import {
-	buildASTSchema,
-	buildSchema,
-	GraphQLError,
-	isExecutableDefinitionNode,
-	parse,
-	Source,
-	validate,
-	validateSchema,
-	type GraphQLSchema
-} from 'graphql';
+import * as graphql from 'graphql';
 import {
 	positionAt,
 	uriToPath,
@@ -17,6 +7,19 @@ import {
 	type LspPosition,
 	type WorkerLanguageService
 } from '../lsp.js';
+
+// Vite replaces an optional package that is not installed with a module that throws. It has no named
+// exports, so importing one of them would stop the build of applications without GraphQL.
+const {
+	buildASTSchema,
+	buildSchema,
+	GraphQLError,
+	isExecutableDefinitionNode,
+	parse,
+	Source,
+	validate,
+	validateSchema
+} = graphql;
 
 export interface GraphqlWorkerOptions {
 	schema?: string;
@@ -64,7 +67,7 @@ const wordAt = (text: string, position: LspPosition) => {
 	);
 };
 
-const diagnosticFor = (error: GraphQLError): LspDiagnostic => {
+const diagnosticFor = (error: graphql.GraphQLError): LspDiagnostic => {
 	const location = error.locations?.[0];
 	const line = Math.max(0, (location?.line || 1) - 1);
 	const character = Math.max(0, (location?.column || 1) - 1);
@@ -80,7 +83,7 @@ const diagnosticFor = (error: GraphQLError): LspDiagnostic => {
 };
 
 export function createGraphqlWorkerService(): WorkerLanguageService {
-	let schema: GraphQLSchema | null = null;
+	let schema: graphql.GraphQLSchema | null = null;
 	let workspace: GraphqlWorkerOptions['workspaceFiles'];
 	let workspaceRootUri: string | undefined;
 

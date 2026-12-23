@@ -59,24 +59,6 @@ const INSTALL_BUDGET_REGISTRY_DATE = '2026-11-19T00:30:25Z';
  * @typedef {{ files: NpmPackFile[]; unpackedSize: number }} NpmPackDryRun
  */
 
-// These LSP entry points need peer packages that the application chooses to install.
-const LSP_ENTRY_POINTS_WITH_PEERS = [
-	'.',
-	'./css',
-	'./document',
-	'./document/client',
-	'./graphql',
-	'./html',
-	'./javascript',
-	'./javascript/client',
-	'./json',
-	'./markdown',
-	'./toml',
-	'./typescript',
-	'./typescript/client',
-	'./yaml'
-];
-
 /** @type {InstallScenario[]} */
 export const scenarios = [
 	{
@@ -541,7 +523,7 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// With streaming JS language servers, the pinned install measures 6,123,371 bytes in 896 files.
 		// Teal, Coconut, jq and MiniZinc grow the shared core by at most about 6 KiB (language metadata and lock entries); no files.
 		// Allow 3 KiB for the PureScript and Rattle registry entries and shared delivery receipts.
-		// Minified modules reduce the pinned install to 4,946,189 bytes. Keep 2 KiB of headroom.
+		// Minified modules reduce the pinned install to 4,946,602 bytes. Keep 2 KiB of headroom.
 		budget: { maxBytes: 4948992, maxFiles: 1050, maxPackages: 10 },
 		absentPackageNames: [
 			'@lezer/rust',
@@ -551,9 +533,10 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 			'monaco-editor',
 			'svelte'
 		],
-		browserImports: Object.keys(lspManifest.exports)
-			.filter((entry) => !LSP_ENTRY_POINTS_WITH_PEERS.includes(entry))
-			.map((entry) => `@wasm-idle/lsp${entry.slice(1)}`),
+		// None of the optional peer packages is installed here.
+		browserImports: Object.keys(lspManifest.exports).map(
+			(entry) => `@wasm-idle/lsp${entry.slice(1)}`
+		),
 		imports: [
 			'const savedFetch = globalThis.fetch;',
 			"globalThis.fetch = () => { throw new Error('Java LSP fetched assets during SSR import'); };",
@@ -657,8 +640,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The GCC sysroot reader brings the pinned aggregate to 44,212,193 bytes in 3,655 files.
 		// The unkernel package brings the pinned aggregate to 44,275,382 bytes in 3,684 files.
 		// The container's late-input fix adds 392 bytes to wasm-idle, for 44,275,774 bytes in total.
-		// Minified modules and packages without source maps reduce the pinned install to 40,721,385 bytes in 3,624 files. Keep 2 KiB of headroom.
-		budget: { maxBytes: 40723456, maxFiles: 3624, maxPackages: 70 },
+		// Minified modules and packages without source maps reduce the pinned install to 40,721,798 bytes in 3,624 files. Keep 2 KiB of headroom.
+		budget: { maxBytes: 40724480, maxFiles: 3624, maxPackages: 70 },
 		browserImports: ['wasm-idle', '@wasm-idle/react', '@wasm-idle/svelte', '@wasm-idle/vue'],
 		imports: [
 			"await import('@wasm-idle/core');",

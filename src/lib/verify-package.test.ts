@@ -229,7 +229,7 @@ describe('package install budgets', () => {
 				maxPackages: 10
 			},
 			'all public packages/adapters aggregate': {
-				maxBytes: 40723456,
+				maxBytes: 40724480,
 				maxFiles: 3624,
 				maxPackages: 70
 			}
@@ -262,7 +262,7 @@ describe('package install budgets', () => {
 			(entry) => entry.name === 'all public packages/adapters aggregate'
 		)!;
 		expect(() =>
-			assertInstallBudget(scenario, { bytes: 40_721_385, files: 3_624, packages: 67 })
+			assertInstallBudget(scenario, { bytes: 40_721_798, files: 3_624, packages: 67 })
 		).not.toThrow();
 		for (const entry of [root, scenario]) {
 			const atLimit = {
