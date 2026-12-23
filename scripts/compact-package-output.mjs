@@ -2,29 +2,53 @@
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { minify } from 'terser';
 import ts from 'typescript';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+/** Comments that bundlers act on, and notices that must stay with the code. */
+const KEPT_COMMENT =
+	/@vite-ignore|webpackIgnore|turbopackIgnore|licen[cs]e|copyright|SPDX|adapted from|Apache-2\.0|@preserve|^!/i;
+
 /**
- * Indent emitted code with tabs, as in the sources. TypeScript always emits four spaces, which
- * take about a sixth of the published code. Line numbers, comments and names stay the same.
+ * Minify a published module.
  *
- * The packages ship without source maps, because the maps need sources that are not shipped.
- * Drop the references to them as well.
+ * Only white space, comments and the names of local variables go. Function and class names stay,
+ * and a new line separates statements instead of a semicolon, so that a stack trace still tells
+ * where an error is. Expressions are not rewritten: inlining a constant could turn an import that
+ * is hidden from bundlers into one that they resolve.
  *
  * @param {string} source
- * @param {string} [fileName]
  */
-export function compactModule(source, fileName = 'module.js') {
-	const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest);
-	// White space that starts a line inside one of these belongs to its value.
+export async function minifyModule(source) {
+	const { code = '' } = await minify(source, {
+		module: true,
+		compress: false,
+		mangle: { keep_classnames: true, keep_fnames: true },
+		format: {
+			comments: (_node, comment) => KEPT_COMMENT.test(comment.value),
+			preserve_annotations: true,
+			semicolons: false
+		}
+	});
+	return `${code}\n`;
+}
+
+/**
+ * Indent a declaration file with tabs, as in the sources. TypeScript always emits four spaces.
+ * Documentation comments stay for editors. Drop the reference to the unpublished source map.
+ *
+ * @param {string} source
+ */
+export function compactDeclarations(source) {
+	const file = ts.createSourceFile('module.d.ts', source, ts.ScriptTarget.Latest);
+	// White space that starts a line inside a template literal type belongs to its value.
 	/** @type {[number, number][]} */
 	const literals = [];
 	/** @param {ts.Node} node */
 	const visit = (node) => {
 		if (
-			ts.isStringLiteral(node) ||
 			ts.isNoSubstitutionTemplateLiteral(node) ||
 			ts.isTemplateHead(node) ||
 			ts.isTemplateMiddleOrTemplateTail(node)
@@ -33,14 +57,12 @@ export function compactModule(source, fileName = 'module.js') {
 		ts.forEachChild(node, visit);
 	};
 	visit(file);
-
-	let index = 0;
 	return source
-		.replace(/^(?: {4})+/gm, (indent, /** @type {number} */ offset) => {
-			while (index < literals.length && literals[index][1] <= offset) index++;
-			const literal = literals[index];
-			return literal && literal[0] < offset ? indent : '\t'.repeat(indent.length / 4);
-		})
+		.replace(/^(?: {4})+/gm, (indent, /** @type {number} */ offset) =>
+			literals.some(([start, end]) => start < offset && offset < end)
+				? indent
+				: '\t'.repeat(indent.length / 4)
+		)
 		.replace(/\n\/\/# sourceMappingURL=\S+\s*$/, '\n');
 }
 
@@ -52,8 +74,9 @@ export async function compactPackage(packageDirectory) {
 		if (!/\.(?:js|d\.ts)$/.test(file)) continue;
 		const target = path.join(dist, file);
 		const source = await readFile(target, 'utf8');
-		const compact = compactModule(source, file);
-		if (compact === source) continue;
+		const compact = file.endsWith('.js')
+			? await minifyModule(source)
+			: compactDeclarations(source);
 		await writeFile(target, compact);
 		saved += Buffer.byteLength(source) - Buffer.byteLength(compact);
 	}
