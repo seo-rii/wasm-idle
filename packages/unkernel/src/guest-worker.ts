@@ -33,8 +33,19 @@ const control = '/run/wasm-idle';
 const emulator = '/input/qemu-x86_64';
 const launcher = '/input/guest-run';
 const program = '/input/program.elf';
+/** What the SDK gives a session of `user`. The launcher starts as root and changes the user. */
+const ordinaryUser = {
+	user: 'root',
+	cwd: '/home/user',
+	env: {
+		HOME: '/home/user',
+		LOGNAME: 'user',
+		PATH: '/run/kw/bin:/home/user/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/kw/bin',
+		USER: 'user'
+	}
+};
 
-let prepared: Promise<{ distro: Uint8Array; mounts: Record<string, GuestMount> }>;
+let prepared: { distro: Uint8Array; mounts: Record<string, GuestMount> };
 let sdk: UnkernelSdk;
 let vm: GuestMachine;
 /** The host side of /input. */
@@ -80,7 +91,7 @@ async function prepare(files: GuestFiles) {
 }
 
 async function open({ kernelUrl, cpus, module, snapshot, elf }: GuestSource): Promise<OpenedGuest> {
-	const { distro, mounts } = await prepared;
+	const { distro, mounts } = prepared;
 	// This copies the snapshot.
 	const restore = snapshot && sdk.decodeSnapshot(snapshot);
 	if (snapshot) scope.postMessage({ type: 'returned', snapshot }, [snapshot.buffer]);
@@ -134,7 +145,7 @@ async function capture() {
 	}
 }
 
-/** Only fixed commands run as root. Never the program. */
+/** Only fixed commands and the launcher run as root. Never the program. */
 async function setup(script: string, args: string[] = []) {
 	const { exitCode, stderr } = await vm.exec('/bin/sh', ['-ec', script, 'setup', ...args], {
 		user: 'root'
@@ -146,9 +157,11 @@ async function load(elf: Bytes, job: JudgeJob | undefined, once: boolean) {
 	input.writeFile('/program.elf', elf, { mode: 0o555 });
 	const { exitCode, stdout, stderr } = job
 		? await startJob(job)
-		: await vm.exec(launcher, ['start', control, emulator, '-checkpoint', control, program], {
-				user: 'user'
-			});
+		: await vm.exec(
+				launcher,
+				['start', control, 'user', emulator, '-checkpoint', control, program],
+				ordinaryUser
+			);
 	if (exitCode !== 0)
 		throw new Error(`Could not start the program: ${(stderr || stdout).trim()}`);
 	return once ? undefined : capture();
@@ -181,14 +194,14 @@ async function startJob(job: JudgeJob) {
 		ulimit -n 64
 		ulimit -f 262144
 		if [ -n "$2" ]; then ulimit -v "$2"; fi
-		exec ${launcher} start ${control} ${emulator} -checkpoint ${control} -s 134217728 "$1"
+		exec ${launcher} start ${control} judge ${emulator} -checkpoint ${control} -s 134217728 "$1"
 	`;
 	const addressSpaceKiB =
 		job.addressSpaceMiB === undefined ? '' : String(job.addressSpaceMiB * 1024);
 	return vm.exec(
 		'/bin/sh',
 		['-ec', script, 'aonohako', `${job.root}/box/Main`, addressSpaceKiB],
-		{ user: 'judge', cwd: `${job.root}/box`, env: environment }
+		{ user: 'root', cwd: `${job.root}/box`, env: environment }
 	);
 }
 
@@ -278,17 +291,16 @@ function perform(request: Exclude<GuestRequest, { type: 'prepare' | 'input' }>) 
 }
 
 scope.onmessage = async ({ data }) => {
-	if (data.type === 'prepare') {
-		prepared = prepare(data.files);
-		prepared.catch(() => {});
-		return;
-	}
 	if (data.type === 'input') {
 		pendingRead?.(data.bytes);
 		pendingRead = undefined;
 		return;
 	}
 	try {
+		if (data.type === 'prepare') {
+			prepared = await prepare(data.files);
+			return scope.postMessage({ type: 'prepared' });
+		}
 		const result = await perform(data);
 		const bytes = result && 'module' in result ? result.snapshot : result;
 		scope.postMessage(

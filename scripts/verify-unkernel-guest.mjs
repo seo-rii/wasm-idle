@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Runs the programs in producers/unkernel-guest/check on this processor and in the guest, and
-// compares what they print. Run it after a change to the emulator.
+// compares what they print. One program runs only in the guest and has a known answer. Run it
+// after a change to the emulator or to guest-run.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -32,6 +33,7 @@ let server, browser;
 try {
 	const instructions = compile('instructions');
 	const system = compile('system');
+	const isolation = compile('isolation');
 	server = await createServer({
 		configFile: path.join(root, 'examples/gcc-cross/vite.config.mjs'),
 		mode: 'isolated', // Allows more than one guest CPU
@@ -63,7 +65,58 @@ try {
 		const lines = expected.split('\n').length - 1;
 		console.log(`${path.basename(program)}, ${cpus} CPU: ${lines} lines are the same`);
 	}
+	/** Every run gets its own random numbers and ends on its own, whatever the program kills. */
+	async function checkIsolation(aonohako, ...expected) {
+		const page = await browser.newPage();
+		await page.goto(`http://127.0.0.1:${port}/examples/gcc-cross/`);
+		const results = await page.evaluate(
+			async ({ elf, aonohako }) => {
+				const { createUnkernelRunner } = await import('/packages/unkernel/src/index.ts');
+				const runner = await createUnkernelRunner({ assetBaseUrl: '/unkernel/' });
+				const program = await runner.load(Uint8Array.fromBase64(elf), { aonohako });
+				const results = [];
+				for (let i = 0; i < 3; i++) results.push(await program.run());
+				return results;
+			},
+			{ elf: await readFile(isolation, 'base64'), aonohako }
+		);
+		const seeds = new Set();
+		for (const { stdout, exitCode, stderr } of results) {
+			const [seed, ...lines] = stdout.trimEnd().split('\n');
+			seeds.add(seed);
+			assert.deepEqual(lines, [
+				'parent: Operation not permitted',
+				...expected,
+				'everyone: 0',
+				'child: signal 9'
+			]);
+			assert.equal(exitCode, 7, stderr);
+		}
+		assert.equal(seeds.size, results.length, 'The runs share random numbers.');
+		console.log(
+			`isolation${aonohako ? ' in a job' : ''}: ${results.length} runs are independent`
+		);
+	}
 	await Promise.all([
+		checkIsolation(
+			undefined,
+			'user: 1000 1000 1000 1000, 6 groups',
+			'root: -1',
+			'directory: /home/user',
+			'HOME=/home/user',
+			'USER=user',
+			'LOGNAME=user',
+			'SHELL=/bin/sh',
+			'PATH=/run/kw/bin:/home/user/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/kw/bin'
+		),
+		checkIsolation(
+			{ runId: 7 },
+			'user: 65532 65532 65532 65532, 2 groups',
+			'root: -1',
+			'directory: /work/aonohako-run-7/box',
+			'HOME=/work/aonohako-run-7/.home',
+			'PATH=/usr/local/go/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin'
+		),
 		check(instructions, `${firstSeed} ${seeds}\n`, 1),
 		check(system, '', 1),
 		check(system, '', 2)

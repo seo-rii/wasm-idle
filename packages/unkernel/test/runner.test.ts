@@ -31,13 +31,17 @@ class FixtureWorker {
 	}
 	async postMessage(request: GuestRequest, transfer: ArrayBuffer[] = []) {
 		request = structuredClone(request, { transfer });
-		if (request.type === 'prepare') return;
+		const reply: Reply = (data) => this.alive && this.onmessage?.({ data });
+		if (request.type === 'prepare') {
+			await undefined;
+			if (!FixtureWorker.intercept?.(request, reply, this)) reply({ type: 'prepared' });
+			return;
+		}
 		this.requests.push(request);
 		const snapshot = request.type === 'open' && request.source.snapshot;
 		if (request.type === 'open')
 			this.from = snapshot ? new TextDecoder().decode(snapshot) : 'boot';
 		await undefined;
-		const reply: Reply = (data) => this.alive && this.onmessage?.({ data });
 		if (FixtureWorker.intercept?.(request, reply, this)) return;
 		if (snapshot) reply({ type: 'returned', snapshot });
 		const answers = {
@@ -180,6 +184,41 @@ describe('guest reuse', () => {
 		expect(reader.alive).toBe(false);
 		await expect(next).resolves.toEqual(result);
 		expect(histories()).toContain('warm: run');
+	});
+
+	it('keeps the snapshot when the thread that needs it never gets ready', async () => {
+		const runner = await start();
+		// The threads that load the SDK from now on hang.
+		intercept((request) => request.type === 'prepare');
+		const program = await runner.load(elf);
+		await program.run();
+		await expect(runner.load(elf, { timeoutMs: 20 })).rejects.toThrow('timed out');
+		intercept();
+		// One more was started before the network came back.
+		await expect(runner.load(elf, { timeoutMs: 20 })).rejects.toThrow('timed out');
+		await expect(runner.load(elf)).resolves.toBeDefined();
+		await expect(program.run()).resolves.toEqual(result);
+		expect(histories().filter((history) => history.startsWith('boot'))).toHaveLength(1);
+	});
+
+	it('replaces threads that failed while nobody used them', async () => {
+		let online = false;
+		intercept((request, reply, guest) => {
+			if (request.type !== 'prepare' || online || guest === FixtureWorker.guests[0]) return;
+			reply({ type: 'error', message: 'Could not load the unkernel SDK' });
+			return true;
+		});
+		const runner = await start();
+		const first = await runner.load(elf);
+		online = true;
+		await expect(runner.load(elf)).resolves.toBeDefined();
+		expect(histories()).toEqual(['boot: load', 'base: load']);
+		// The guest that waits with the second program crashes.
+		guests()[1].onerror?.({ message: 'out of memory' });
+		const third = await runner.load(elf);
+		guests()[2].onerror?.({ message: 'out of memory' });
+		await expect(third.run()).resolves.toEqual(result);
+		await expect(first.run()).resolves.toEqual(result);
 	});
 
 	it('starts a program again when a crash loses its snapshot', async () => {
@@ -373,6 +412,36 @@ describe('operations', () => {
 		await vi.waitFor(() =>
 			expect(FixtureWorker.guests.filter(({ alive }) => alive)).toEqual([])
 		);
+	});
+
+	it('gives up and ends every guest while a snapshot is out', async () => {
+		const runner = await start();
+		const program = await runner.load(elf);
+		await program.run();
+		await vi.waitFor(() => expect(histories()[1]).toBe('program: warm'));
+		await runner.load(elf);
+		const giveBack: (() => void)[] = [];
+		intercept((request, reply) => {
+			if (request.type !== 'open') return;
+			const snapshot = request.source.snapshot!;
+			giveBack.push(() => reply({ type: 'returned', snapshot }));
+			return true;
+		});
+		const controller = new AbortController();
+		const reading = program.run({ signal: controller.signal });
+		await vi.waitFor(() => expect(giveBack).toHaveLength(1));
+		controller.abort(new Error('cancelled'));
+		await expect(reading).rejects.toThrow('cancelled');
+		// The next run waits for the snapshot. It must not hold up the queue once it ends.
+		await expect(program.run({ timeoutMs: 20 })).rejects.toThrow('timed out');
+		await expect(runner.run(elf, { timeoutMs: 20 })).rejects.toThrow('timed out');
+		const last = expect(program.run()).rejects.toThrow('disposed');
+		await new Promise((resolve) => setTimeout(resolve));
+		runner.dispose();
+		await last;
+		for (const give of giveBack) give();
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(FixtureWorker.guests.filter(({ alive }) => alive)).toEqual([]);
 	});
 
 	it('leaves nothing behind when it cannot start', async () => {

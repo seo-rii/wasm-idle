@@ -4,8 +4,9 @@ Two static aarch64 Linux programs that `@wasm-idle/unkernel` runs inside its gue
 
 - `qemu-x86_64` is QEMU 11.0.5's user-mode emulator with `qemu-checkpoint.patch` and
   `qemu-fast-user.patch`.
-- `guest-run` (`guest-run.c`) starts the emulator, connects a run's streams to it and
-  passes on its exit status.
+- `guest-run` (`guest-run.c`) starts the emulator as the program's user, connects a run's
+  streams to it and passes on its exit status. It stays root itself, so the program cannot
+  stop it.
 
 `prebuilt/` holds the results with their license notice. To rebuild them on x86-64 Linux:
 
@@ -21,7 +22,8 @@ digests in `packages/unkernel/src/asset-lock.ts`.
 
 Then compare the emulator with a real processor. The programs in `check/` print what
 random instruction sequences, floating-point operations, faults, signals, changing code
-and threads do, and the script runs them on both.
+and threads do, and the script runs them on both. `isolation.cpp` runs only in the guest,
+because it kills every process of its user.
 
 ```sh
 node scripts/prepare-unkernel-assets.mjs
@@ -32,7 +34,10 @@ node scripts/verify-unkernel-guest.mjs # needs an x86-64 computer with g++
 
 `-checkpoint DIR` stops the emulator before the first action of the program that the
 outside could notice or that depends on the time of the run. `linux-user/checkpoint.c` has
-the list of system calls that may run before that. At the checkpoint, the emulator
+the list of system calls that may run before that. One of them returns a random number:
+glibc's `malloc` asks for a static 8-byte key once, only to find double frees. A program
+that fills a static variable with the same `getrandom` call before its first `malloc` is
+taken for it and gets the same number in every run. At the checkpoint, the emulator
 
 1. writes `ready` to `DIR/events` and waits for `DIR/resume`,
 2. translates the blocks named there, if any, and waits again (`guest-run warm`),

@@ -32,7 +32,7 @@ new file mode 100644
 index 000000000..c87710a69
 --- /dev/null
 +++ b/linux-user/checkpoint.c
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,229 @@
 +/*
 + * One-shot checkpoint before the first externally visible guest action.
 + *
@@ -198,6 +198,22 @@ index 000000000..c87710a69
 +    return same;
 +}
 +
++/*
++ * glibc's malloc once asks for a static key that only helps it find double frees. Every other
++ * random number belongs to the program, and must differ between runs.
++ */
++static bool checkpoint_malloc_key(abi_ulong addr, abi_long size, abi_long flags)
++{
++    static bool done;
++
++    if (done || size != 8 || flags != 1 /* GRND_NONBLOCK */ ||
++        addr >= cpu_env(thread_cpu)->regs[R_ESP]) {
++        return false;
++    }
++    done = true;
++    return true;
++}
++
 +/* Calls that only shape the process itself and answer alike in every run. */
 +static bool checkpoint_private(int num, abi_long arg1, abi_long arg2,
 +                               abi_long arg3, abi_long arg4)
@@ -223,8 +239,7 @@ index 000000000..c87710a69
 +        /* Reading a limit, not setting one. */
 +        return arg3 == 0;
 +    case TARGET_NR_getrandom:
-+        /* glibc seeds malloc this way. Programs that want entropy block. */
-+        return arg3 == 1 /* GRND_NONBLOCK */;
++        return checkpoint_malloc_key(arg1, arg2, arg3);
 +    case TARGET_NR_readlink:
 +        return checkpoint_self_exe(arg1);
 +    case TARGET_NR_readlinkat:

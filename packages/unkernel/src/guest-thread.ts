@@ -22,11 +22,25 @@ export class GuestThread {
 	/** Takes back the snapshot that the guest is reading. */
 	#returned?: (snapshot?: Bytes) => void;
 	#end?: { reason: unknown };
+	#markPrepared!: () => void;
+	#reportEnd!: (reason: unknown) => void;
+	/** Rejects when the thread ends, for whatever reason. */
+	readonly ended = new Promise<never>((_, reject) => (this.#reportEnd = reject));
+	/** Resolves when the thread can open a guest. */
+	readonly prepared = Promise.race([
+		new Promise<void>((resolve) => (this.#markPrepared = resolve)),
+		this.ended
+	]);
 
 	constructor(files: GuestFiles) {
+		// Whoever uses the thread hears of its end.
+		this.prepared.catch(() => {});
 		this.#worker.postMessage({ type: 'prepare', files } satisfies GuestRequest);
 		this.#worker.onmessage = ({ data }: MessageEvent<GuestResponse>) => {
 			const pending = this.#pending;
+			if (data.type === 'prepared') return this.#markPrepared();
+			// Without a request, the thread could not prepare itself.
+			if (data.type === 'error' && !pending) return this.#fail(data.message);
 			if (data.type === 'returned') return this.#return(data.snapshot);
 			if (data.type !== 'done' && data.type !== 'error') return pending?.onEvent?.(data);
 			this.#pending = undefined;
@@ -40,9 +54,14 @@ export class GuestThread {
 			this.#fail('Could not read a message of the unkernel Worker.');
 	}
 
+	get alive() {
+		return !this.#end;
+	}
+
 	/**
-	 * Starts the guest. A snapshot moves to the thread and back without a copy. `returned`
-	 * gives it back even if the guest is terminated meanwhile. Only a failed thread loses it.
+	 * Starts the guest. The thread must be prepared, so that it reads a snapshot at once. The
+	 * snapshot moves to the thread and back without a copy. `returned` gives it back even if
+	 * the guest is terminated meanwhile. Only a failed thread loses it.
 	 */
 	open(source: GuestSource) {
 		const { snapshot } = source;
@@ -88,6 +107,7 @@ export class GuestThread {
 		if (!this.#returned) this.#worker.terminate();
 		this.#pending?.reject(reason);
 		this.#pending = undefined;
+		this.#reportEnd(reason);
 	}
 
 	#fail(message: string) {

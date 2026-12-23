@@ -50,6 +50,7 @@ export class Guests {
 	/** Loads what every guest needs, so that the next one starts sooner. */
 	#blank?: GuestThread;
 	#threads = new Set<GuestThread>();
+	#disposed = false;
 
 	private constructor(assetBaseUrl: string, files: GuestFiles) {
 		this.#assetBaseUrl = assetBaseUrl;
@@ -110,16 +111,23 @@ export class Guests {
 	}
 
 	disposeAll() {
+		this.#disposed = true;
 		for (const thread of this.#threads) this.#end(thread);
 	}
 
 	#createThread() {
-		const thread = this.#blank ?? this.#createBlank();
+		let thread = this.#blank;
+		if (!thread?.alive) {
+			// It failed on its own, for example while the network was down.
+			if (thread) this.#end(thread);
+			thread = this.#createBlank();
+		}
 		this.#blank = this.#createBlank();
 		return thread;
 	}
 
 	#createBlank() {
+		if (this.#disposed) throw new Error('The guests are disposed.');
 		const thread = new GuestThread(this.#files);
 		this.#threads.add(thread);
 		return thread;
@@ -160,7 +168,9 @@ export class Guests {
 		let base = this.#bases.get(cpus);
 		if (!base) this.#bases.set(cpus, (base = {}));
 		const saved = program ?? base;
-		const snapshot = await available(saved);
+		// Only a thread that is about to read the snapshot may take it.
+		await thread.prepared;
+		const snapshot = await Promise.race([available(saved), thread.ended]);
 		if (program && !snapshot) throw new Error('The saved program is gone.');
 		const { opened, returned } = thread.open({
 			kernelUrl: new URL(unkernelAssets.kernel.path, this.#assetBaseUrl).href,
@@ -183,14 +193,14 @@ export class Guests {
 		const usable = await abortable(spare.ready, signal);
 		if (this.#spare !== spare) return;
 		this.#spare = undefined;
-		if (usable) return spare.thread;
+		if (usable && spare.thread.alive) return spare.thread;
 		this.#end(spare.thread);
 	}
 
 	/** A guest with the program at its checkpoint. */
 	async #start(program: GuestProgram, signal: AbortSignal) {
 		const cpus = program.job?.cpus ?? 1;
-		const saved = await available(program);
+		const saved = await abortable(available(program), signal);
 		const clean = saved ? undefined : await this.#takeSpare(undefined, signal, cpus);
 		return this.#use(clean ?? this.#createThread(), signal, async (thread) => {
 			if (saved) await this.#open(thread, cpus, program);

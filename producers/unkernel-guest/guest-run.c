@@ -1,13 +1,14 @@
 /*
  * Starts a program detached from the host's session and connects a later session to it.
  *
- *   guest-run start DIR COMMAND [ARGUMENT...]
+ *   guest-run start DIR USER COMMAND [ARGUMENT...]
  *   guest-run resume DIR [STDIN_FILE]
  *   guest-run warm DIR
  *
  * A session of the host does not survive a snapshot, but guest processes do. "start" runs
- * COMMAND under a supervisor with FIFOs for its output and returns once COMMAND writes "ready"
- * to DIR/events (qemu-checkpoint.patch does this before the program's first visible action).
+ * COMMAND as USER with FIFOs for its output and returns once COMMAND writes "ready" to
+ * DIR/events (qemu-checkpoint.patch does this before the program's first visible action). A
+ * supervisor waits for COMMAND. It stays root, so that the program cannot signal it.
  * "resume" lets it continue, connects this process's standard streams to it and ends the way
  * COMMAND ended. COMMAND reads a pipe, or STDIN_FILE after it has received this standard input.
  *
@@ -23,8 +24,10 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <libgen.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,7 +108,27 @@ static int report(int events, int messages)
 	return 1;
 }
 
-static void supervise(pid_t child)
+static void become(const struct passwd *user)
+{
+	if (initgroups(user->pw_name, user->pw_gid) || setgid(user->pw_gid) || setuid(user->pw_uid))
+		fail(user->pw_name);
+}
+
+static void end_all(const struct passwd *user)
+{
+	pid_t pid = fork();
+	if (pid < 0)
+		fail("fork");
+	if (pid == 0) {
+		become(user);
+		kill(-1, SIGKILL);
+		_exit(0);
+	}
+	while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+		;
+}
+
+static void supervise(pid_t child, const struct passwd *user)
 {
 	char event[32];
 	int status, fd;
@@ -115,8 +138,7 @@ static void supervise(pid_t child)
 	/* The host creates "stdin" when it resumes the program. Before that, "start" still reads. */
 	if (access("stdin", F_OK) == 0) {
 		/* Whatever the program left running must not keep its output open. */
-		if (geteuid() != 0)
-			kill(-1, SIGKILL);
+		end_all(user);
 		close(1);
 		close(2);
 	}
@@ -129,11 +151,14 @@ static void supervise(pid_t child)
 	_exit(0);
 }
 
-static int start(const char *directory, char **command)
+static int start(const char *directory, const char *name, char **command)
 {
+	const struct passwd *user = getpwnam(name);
 	int cwd = open_file(".", O_RDONLY | O_DIRECTORY);
 	int messages, events, output, errors;
 	pid_t pid;
+	if (!user || user->pw_uid == 0)
+		fail(name);
 	if (chdir(directory))
 		fail(directory);
 	messages = open_file("stderr", O_RDONLY | O_NONBLOCK);
@@ -155,11 +180,12 @@ static int start(const char *directory, char **command)
 	if (pid < 0)
 		fail("fork");
 	if (pid > 0)
-		supervise(pid);
+		supervise(pid, user);
 	/* The program may signal its own process group. */
 	setsid();
 	if (fchdir(cwd))
 		fail("fchdir");
+	become(user);
 	execv(command[0], command);
 	fail(command[0]);
 	return 125;
@@ -310,13 +336,13 @@ static int resume(const char *directory, const char *file)
 
 int main(int argc, char **argv)
 {
-	if (argc >= 4 && !strcmp(argv[1], "start"))
-		return start(argv[2], argv + 3);
+	if (argc >= 5 && !strcmp(argv[1], "start"))
+		return start(argv[2], argv[3], argv + 4);
 	if ((argc == 3 || argc == 4) && !strcmp(argv[1], "resume"))
 		return resume(argv[2], argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "warm"))
 		return warm(argv[2]);
-	fputs("Usage: guest-run start DIR COMMAND [ARGUMENT...]\n"
+	fputs("Usage: guest-run start DIR USER COMMAND [ARGUMENT...]\n"
 	      "       guest-run resume DIR [STDIN_FILE]\n"
 	      "       guest-run warm DIR\n", stderr);
 	return 125;

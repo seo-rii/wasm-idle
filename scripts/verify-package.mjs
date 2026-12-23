@@ -364,8 +364,8 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 		packageNames: ['@wasm-idle/unkernel', '@wasm-idle/core'],
 		// The first pinned install measures 2,569,408 bytes in 172 files and three packages. Core and
 		// its fflate dependency hold most of it. The guest assets are deployed separately.
-		// Minified modules reduce the pinned install to 2,182,504 bytes. Keep 2 KiB of headroom.
-		budget: { maxBytes: 2185216, maxFiles: 184, maxPackages: 3 },
+		// Minified modules reduce the pinned install to 2,183,526 bytes. Keep 2 KiB of headroom.
+		budget: { maxBytes: 2186240, maxFiles: 184, maxPackages: 3 },
 		absentPackageNames: ['wasm-idle', '@wasm-idle/gcc', '@wasm-idle/llvm-core', 'svelte'],
 		browserImports: ['@wasm-idle/unkernel'],
 		imports: [
@@ -640,8 +640,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The GCC sysroot reader brings the pinned aggregate to 44,212,193 bytes in 3,655 files.
 		// The unkernel package brings the pinned aggregate to 44,275,382 bytes in 3,684 files.
 		// The container's late-input fix adds 392 bytes to wasm-idle, for 44,275,774 bytes in total.
-		// Minified modules and packages without source maps reduce the pinned install to 40,774,826 bytes in 3,638 files. Keep 2 KiB of headroom.
-		budget: { maxBytes: 40777728, maxFiles: 3638, maxPackages: 70 },
+		// Minified modules and packages without source maps reduce the pinned install to 40,775,848 bytes in 3,638 files. Keep 2 KiB of headroom.
+		budget: { maxBytes: 40778752, maxFiles: 3638, maxPackages: 70 },
 		browserImports: ['wasm-idle', '@wasm-idle/react', '@wasm-idle/svelte', '@wasm-idle/vue'],
 		imports: [
 			"await import('@wasm-idle/core');",

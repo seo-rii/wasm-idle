@@ -204,7 +204,7 @@ describe('package install budgets', () => {
 				maxPackages: 4
 			},
 			'@wasm-idle/unkernel install': {
-				maxBytes: 2185216,
+				maxBytes: 2186240,
 				maxFiles: 184,
 				maxPackages: 3
 			},
@@ -229,7 +229,7 @@ describe('package install budgets', () => {
 				maxPackages: 10
 			},
 			'all public packages/adapters aggregate': {
-				maxBytes: 40777728,
+				maxBytes: 40778752,
 				maxFiles: 3638,
 				maxPackages: 70
 			}
@@ -262,7 +262,7 @@ describe('package install budgets', () => {
 			(entry) => entry.name === 'all public packages/adapters aggregate'
 		)!;
 		expect(() =>
-			assertInstallBudget(scenario, { bytes: 40_774_826, files: 3_638, packages: 67 })
+			assertInstallBudget(scenario, { bytes: 40_775_848, files: 3_638, packages: 67 })
 		).not.toThrow();
 		for (const entry of [root, scenario]) {
 			const atLimit = {

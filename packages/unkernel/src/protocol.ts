@@ -49,7 +49,7 @@ export interface OpenedGuest {
 }
 
 export type GuestRequest =
-	/** The first message. It has no answer: a failure surfaces in `open`. */
+	/** The first message. The thread answers it with `prepared` or `error`. */
 	| { type: 'prepare'; files: GuestFiles }
 	| { [T in keyof GuestRequests]: { type: T } & GuestRequests[T]['request'] }[keyof GuestRequests]
 	/** Answers `read`. `null` ends the input. */
@@ -59,6 +59,8 @@ export type GuestEvent = { type: 'started' | 'read' } | { type: 'stdout' | 'stde
 
 export type GuestResponse =
 	| GuestEvent
+	/** The thread has loaded everything that a guest needs. */
+	| { type: 'prepared' }
 	/** The guest has read its snapshot. */
 	| { type: 'returned'; snapshot: Bytes }
 	| { type: 'done'; result: GuestRequests[keyof GuestRequests]['result'] }
