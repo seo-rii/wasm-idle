@@ -3,8 +3,8 @@ import { cp, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promis
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import pthreadReceipts from '../runtimes/wasm-elixir/pthread-runtime.json' with { type: 'json' };
 
+import { WASM_ELIXIR_PTHREAD_RECEIPTS } from '../src/lib/playground/wasmElixirPthreadReceipts.js';
 import { STATIC_RUNTIME_MIN_COMPRESS_BYTES } from './compress-static-runtime-assets.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -136,7 +136,7 @@ export async function syncWasmElixirDist({
 			const legacy = await readFile(legacyDestination);
 			if (
 				createHash('sha256').update(legacy).digest('hex') !==
-				pthreadReceipts[fileName].uncompressedSha256
+				WASM_ELIXIR_PTHREAD_RECEIPTS[fileName].uncompressedSha256
 			) {
 				throw new Error(`Unexpected Popcorn pthread runtime for ${fileName}`);
 			}

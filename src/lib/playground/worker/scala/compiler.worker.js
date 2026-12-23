@@ -3,7 +3,6 @@ import { createMemoryFileSystem } from './memory-fs.js';
 import { runnerSource } from './runner.js';
 import { loadScalaCompilerAssets } from './asset-bootstrap.js';
 
-const assets = new URL('../../../../../runtimes/wasm-scala/assets/', import.meta.url);
 let runtimePromise;
 let busy = false;
 
@@ -14,41 +13,6 @@ async function initialize(payload) {
 	);
 	if (missing.length)
 		throw new Error(`Scala compiler requires WebAssembly ${missing.join(', ')}.`);
-	if (payload) return initializeVerifiedRuntime(payload);
-	const fs = createMemoryFileSystem();
-	globalThis.__scala3CompilerSJSHostFS = fs.hostFS;
-	const manifestResponse = await fetch(new URL('manifest.json', assets));
-	if (!manifestResponse.ok) throw new Error(`Scala manifest HTTP ${manifestResponse.status}`);
-	const manifest = await manifestResponse.json();
-	// Upstream manifest URLs are relative to its browser-ide root, not the manifest.
-	const base = new URL('../', assets);
-	await Promise.all(
-		manifest.classpath.map(async (entry) => {
-			const response = await fetch(new URL(entry.url, base));
-			if (!response.ok) throw new Error(`Scala classpath HTTP ${response.status}`);
-			fs.writeBinary(entry.path, new Uint8Array(await response.arrayBuffer()));
-		})
-	);
-	const compiler = await import(/* @vite-ignore */ new URL(manifest.compilerModule, base).href);
-	const { default: JSZip } = await import(
-		/* @vite-ignore */ new URL('vendor/jszip-wrapper.js', assets).href
-	);
-	const response = await fetch(new URL(manifest.runtimeIR, base));
-	if (!response.ok) throw new Error(`Scala runtime IR HTTP ${response.status}`);
-	const zip = await JSZip.loadAsync(await response.arrayBuffer());
-	const ir = await Promise.all(
-		Object.values(zip.files)
-			.filter((entry) => !entry.dir && entry.name.endsWith('.sjsir'))
-			.sort((a, b) => a.name.localeCompare(b.name))
-			.map(async (entry) => ({
-				path: `/runtime/${entry.name}`,
-				bytes: await entry.async('uint8array')
-			}))
-	);
-	return { fs, compiler, manifest, ir };
-}
-
-async function initializeVerifiedRuntime(payload) {
 	const fs = createMemoryFileSystem();
 	globalThis.__scala3CompilerSJSHostFS = fs.hostFS;
 	const { compiler, JSZip } = await loadScalaCompilerAssets(payload);
@@ -122,10 +86,7 @@ self.onmessage = async ({ data }) => {
 		}
 		if (bytes > 1024 * 1024) throw new Error('Scala source exceeds 1 MiB.');
 		const initializeStart = performance.now();
-		runtimePromise ??= initialize(runtimeAssets).catch((error) => {
-			runtimePromise = undefined;
-			throw error;
-		});
+		if (!runtimePromise) throw new Error('Scala compiler is not initialized.');
 		const { fs, compiler, manifest, ir } = await runtimePromise;
 		const initializeMs = performance.now() - initializeStart;
 		fs.removeTree('/workspace');

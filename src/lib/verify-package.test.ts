@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+	assertBundlesForBrowser,
 	assertFrameworkIndependentModule,
 	assertFrameworkIndependentPackage,
 	assertInstallBudget,
@@ -193,8 +194,8 @@ describe('package install budgets', () => {
 			Object.fromEntries(scenarios.map((scenario) => [scenario.name, scenario.budget]))
 		).toEqual({
 			'wasm-idle root install': {
-				maxBytes: 5897216,
-				maxFiles: 988,
+				maxBytes: 5899264,
+				maxFiles: 992,
 				maxPackages: 6
 			},
 			'@wasm-idle/gcc install': {
@@ -208,8 +209,8 @@ describe('package install budgets', () => {
 				maxPackages: 3
 			},
 			'wasm-idle/container install': {
-				maxBytes: 6279168,
-				maxFiles: 1106,
+				maxBytes: 6282240,
+				maxFiles: 1110,
 				maxPackages: 7
 			},
 			'@wasm-idle/terminal install': {
@@ -229,7 +230,7 @@ describe('package install budgets', () => {
 			},
 			'all public packages/adapters aggregate': {
 				maxBytes: 40723456,
-				maxFiles: 3620,
+				maxFiles: 3624,
 				maxPackages: 70
 			}
 		});
@@ -255,13 +256,13 @@ describe('package install budgets', () => {
 	it('accepts measured language installs and rejects each root and aggregate limit plus one', () => {
 		const root = scenarios.find((entry) => entry.name === 'wasm-idle root install')!;
 		expect(() =>
-			assertInstallBudget(root, { bytes: 5_894_322, files: 988, packages: 5 })
+			assertInstallBudget(root, { bytes: 5_897_092, files: 992, packages: 5 })
 		).not.toThrow();
 		const scenario = scenarios.find(
 			(entry) => entry.name === 'all public packages/adapters aggregate'
 		)!;
 		expect(() =>
-			assertInstallBudget(scenario, { bytes: 40_721_043, files: 3_620, packages: 67 })
+			assertInstallBudget(scenario, { bytes: 40_721_385, files: 3_624, packages: 67 })
 		).not.toThrow();
 		for (const entry of [root, scenario]) {
 			const atLimit = {
@@ -373,5 +374,51 @@ describe('package install budgets', () => {
 		expect(byName.get('@wasm-idle/lsp install')?.absentPackageNames).toEqual(
 			expect.arrayContaining(['@xterm/xterm', 'monaco-editor', 'svelte'])
 		);
+	});
+});
+
+describe('browser bundles of installed packages', () => {
+	const bundle = async (files: Record<string, string>) => {
+		const directory = await mkdtemp(path.join(os.tmpdir(), 'wasm-idle-browser-bundle-'));
+		try {
+			const packagePath = path.join(directory, 'node_modules/example');
+			await mkdir(path.join(packagePath, 'dist'), { recursive: true });
+			await writeFile(
+				path.join(packagePath, 'package.json'),
+				JSON.stringify({ name: 'example', type: 'module', exports: './dist/index.js' })
+			);
+			for (const [name, source] of Object.entries(files)) {
+				await writeFile(path.join(packagePath, 'dist', name), source);
+			}
+			await assertBundlesForBrowser(directory, ['example']);
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
+	};
+	const startWorker =
+		"export const start = () => new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });";
+
+	it('accepts a package whose Worker is complete', async () => {
+		await expect(
+			bundle({ 'index.js': startWorker, 'worker.js': 'postMessage(1);' })
+		).resolves.toBeUndefined();
+	});
+
+	it('rejects a Worker that imports a file outside the package', async () => {
+		await expect(
+			bundle({
+				'index.js': startWorker,
+				'worker.js': "import data from '../../../runtimes/data.json'; postMessage(data);"
+			})
+		).rejects.toThrow('runtimes/data.json');
+	});
+
+	it('rejects a URL of a file outside the package', async () => {
+		await expect(
+			bundle({
+				'index.js':
+					"export const assets = new URL('../../../runtimes/assets/', import.meta.url).href;"
+			})
+		).rejects.toThrow('runtimes/assets/');
 	});
 });

@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { build, createLogger } from 'vite';
+import lspManifest from '../packages/lsp/package.json' with { type: 'json' };
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** @type {Array<[string, string]>} */
@@ -43,6 +45,7 @@ const INSTALL_BUDGET_REGISTRY_DATE = '2026-11-19T00:30:25Z';
  *   packageNames: string[];
  *   absentPackageNames?: string[];
  *   imports: string[];
+ *   browserImports?: string[];
  *   typeCheck?: string;
  * }} InstallScenario
  * @typedef {{ bytes: number; files: number }} DirectoryMeasurement
@@ -55,6 +58,24 @@ const INSTALL_BUDGET_REGISTRY_DATE = '2026-11-19T00:30:25Z';
  * @typedef {{ path: string }} NpmPackFile
  * @typedef {{ files: NpmPackFile[]; unpackedSize: number }} NpmPackDryRun
  */
+
+// These LSP entry points need peer packages that the application chooses to install.
+const LSP_ENTRY_POINTS_WITH_PEERS = [
+	'.',
+	'./css',
+	'./document',
+	'./document/client',
+	'./graphql',
+	'./html',
+	'./javascript',
+	'./javascript/client',
+	'./json',
+	'./markdown',
+	'./toml',
+	'./typescript',
+	'./typescript/client',
+	'./yaml'
+];
 
 /** @type {InstallScenario[]} */
 export const scenarios = [
@@ -103,8 +124,9 @@ export const scenarios = [
 		// Teal, Coconut, jq and MiniZinc root installs measure 18,717 + 14,755 + 4,062 + 23,459 bytes over main in CI
 		// (24 files); the three jq runtime lock entries add about 600 more. Round the 8,168,672-byte projection up with 2 KiB of headroom.
 		// PureScript and Rattle each add three JS/declaration pairs and asset receipts.
-		// Minified modules reduce the pinned install to 5,894,322 bytes. Keep 2 KiB of headroom.
-		budget: { maxBytes: 5897216, maxFiles: 988, maxPackages: 6 },
+		// Minified modules reduce the pinned install to 5,897,092 bytes. Keep 2 KiB of headroom.
+		// This includes the Elixir receipts and the Haskell workspace helper that two Workers import.
+		budget: { maxBytes: 5899264, maxFiles: 992, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',
 			'java-parser',
@@ -122,6 +144,7 @@ export const scenarios = [
 			'monaco-editor',
 			'svelte'
 		],
+		browserImports: ['wasm-idle', '@wasm-idle/llvm-core', '@wasm-idle/llvm-core/cross-clang'],
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/llvm-core/core/gcc-compat');",
@@ -210,6 +233,7 @@ export const scenarios = [
 			'monaco-editor',
 			'svelte'
 		],
+		browserImports: ['@wasm-idle/gcc'],
 		imports: [
 			'let workers = 0, requests = 0;',
 			"globalThis.Worker = class { constructor() { workers++; throw new Error('Unexpected Worker'); } };",
@@ -361,6 +385,7 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 		// Minified modules reduce the pinned install to 2,147,380 bytes. Keep 2 KiB of headroom.
 		budget: { maxBytes: 2150400, maxFiles: 172, maxPackages: 3 },
 		absentPackageNames: ['wasm-idle', '@wasm-idle/gcc', '@wasm-idle/llvm-core', 'svelte'],
+		browserImports: ['@wasm-idle/unkernel'],
 		imports: [
 			'let workers = 0, requests = 0;',
 			"globalThis.Worker = class { constructor() { workers++; throw new Error('Unexpected Worker'); } };",
@@ -395,8 +420,9 @@ void [load, run, invalid];
 		// With live WASI and Clang, the pinned install measures 8,689,417 bytes in 1,069 files.
 		// Teal, Coconut, jq and MiniZinc add the same 61,593 projected bytes and 24 files as the root install; keep 2 KiB of headroom.
 		// PureScript and Rattle each add three JS/declaration pairs and asset receipts.
-		// Minified modules reduce the pinned install to 6,276,489 bytes. Keep 2 KiB of headroom.
-		budget: { maxBytes: 6279168, maxFiles: 1106, maxPackages: 7 },
+		// Minified modules reduce the pinned install to 6,279,259 bytes. Keep 2 KiB of headroom.
+		// This includes the Elixir receipts and the Haskell workspace helper that two Workers import.
+		budget: { maxBytes: 6282240, maxFiles: 1110, maxPackages: 7 },
 		absentPackageNames: [
 			'@wasm-idle/terminal',
 			'@wasm-idle/debug',
@@ -404,6 +430,12 @@ void [load, run, invalid];
 			'@xterm/xterm',
 			'svelte',
 			'monaco-editor'
+		],
+		browserImports: [
+			'wasm-idle/container',
+			'@wasm-idle/container',
+			'@wasm-idle/container/workspace',
+			'@wasm-idle/container/adapters/clang-live'
 		],
 		imports: [
 			'let workers = 0, requests = 0;',
@@ -488,6 +520,7 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 			'@xterm/xterm',
 			'monaco-editor'
 		],
+		browserImports: ['@wasm-idle/debug'],
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
@@ -508,7 +541,7 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// With streaming JS language servers, the pinned install measures 6,123,371 bytes in 896 files.
 		// Teal, Coconut, jq and MiniZinc grow the shared core by at most about 6 KiB (language metadata and lock entries); no files.
 		// Allow 3 KiB for the PureScript and Rattle registry entries and shared delivery receipts.
-		// Minified modules reduce the pinned install to 4,945,981 bytes. Keep 2 KiB of headroom.
+		// Minified modules reduce the pinned install to 4,946,189 bytes. Keep 2 KiB of headroom.
 		budget: { maxBytes: 4948992, maxFiles: 1050, maxPackages: 10 },
 		absentPackageNames: [
 			'@lezer/rust',
@@ -518,6 +551,9 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 			'monaco-editor',
 			'svelte'
 		],
+		browserImports: Object.keys(lspManifest.exports)
+			.filter((entry) => !LSP_ENTRY_POINTS_WITH_PEERS.includes(entry))
+			.map((entry) => `@wasm-idle/lsp${entry.slice(1)}`),
 		imports: [
 			'const savedFetch = globalThis.fetch;',
 			"globalThis.fetch = () => { throw new Error('Java LSP fetched assets during SSR import'); };",
@@ -621,8 +657,9 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The GCC sysroot reader brings the pinned aggregate to 44,212,193 bytes in 3,655 files.
 		// The unkernel package brings the pinned aggregate to 44,275,382 bytes in 3,684 files.
 		// The container's late-input fix adds 392 bytes to wasm-idle, for 44,275,774 bytes in total.
-		// Minified modules and packages without source maps reduce the pinned install to 40,721,043 bytes in 3,620 files. Keep 2 KiB of headroom.
-		budget: { maxBytes: 40723456, maxFiles: 3620, maxPackages: 70 },
+		// Minified modules and packages without source maps reduce the pinned install to 40,721,385 bytes in 3,624 files. Keep 2 KiB of headroom.
+		budget: { maxBytes: 40723456, maxFiles: 3624, maxPackages: 70 },
+		browserImports: ['wasm-idle', '@wasm-idle/react', '@wasm-idle/svelte', '@wasm-idle/vue'],
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
@@ -955,6 +992,44 @@ export function assertInstallBudget(scenario, installed, contributors = []) {
 }
 
 /**
+ * Bundle modules as a consumer's Vite app does, with its default settings. Node cannot import the
+ * ones that start Workers, so only this follows every import and Worker URL that they contain.
+ *
+ * @param {string} directory The consumer's directory, with `node_modules`.
+ * @param {string[]} specifiers
+ */
+export async function assertBundlesForBrowser(directory, specifiers) {
+	const entry = path.join(directory, 'browser-consumer.js');
+	await writeFile(
+		entry,
+		specifiers
+			.map((specifier, index) => `export * as module${index} from '${specifier}';\n`)
+			.join('')
+	);
+	/** @type {string[]} */
+	const warnings = [];
+	const customLogger = createLogger('warn');
+	// Vite only warns about a URL whose file is missing.
+	customLogger.warn = customLogger.warnOnce = (message) => void warnings.push(message);
+	customLogger.error = () => {};
+	await build({
+		root: directory,
+		configFile: false,
+		publicDir: false,
+		logLevel: 'warn',
+		customLogger,
+		build: {
+			write: false,
+			chunkSizeWarningLimit: Infinity,
+			rolldownOptions: { input: entry, preserveEntrySignatures: 'strict' }
+		}
+	});
+	if (warnings.length > 0) {
+		throw new Error(`Bundling ${specifiers.join(', ')} warns:\n${warnings.join('\n')}`);
+	}
+}
+
+/**
  * @param {string} tempRoot
  * @param {Map<string, string>} tarballs
  * @param {InstallScenario} scenario
@@ -1027,6 +1102,10 @@ async function verifyScenario(tempRoot, tarballs, scenario, index, registryBefor
 			);
 		}
 
+		if (scenario.browserImports) {
+			await assertBundlesForBrowser(installDir, scenario.browserImports);
+		}
+
 		const contributors = await measurePackageContributors(nodeModulesDirectory);
 		const installedPackageNames = new Set(
 			contributors.map((contributor) => contributor.packageName)
@@ -1067,7 +1146,11 @@ async function verifyScenario(tempRoot, tarballs, scenario, index, registryBefor
 			console.warn('Current registry footprint exceeds the qualified budget.');
 			console.warn(error instanceof Error ? error.message : error);
 		}
-		console.log('  Import smoke checks passed.');
+		console.log(
+			scenario.browserImports
+				? '  Import smoke checks and browser bundling passed.'
+				: '  Import smoke checks passed.'
+		);
 	} finally {
 		await rm(installDir, { recursive: true, force: true });
 	}
@@ -1196,7 +1279,7 @@ async function main() {
 				await verifyScenario(tempRoot, tarballs, scenario, index, registryBefore);
 			}
 		}
-		console.log('\nPacked packages install and import successfully in every scenario.');
+		console.log('\nPacked packages install, import and bundle successfully in every scenario.');
 	} finally {
 		await rm(tempRoot, { recursive: true, force: true });
 	}
