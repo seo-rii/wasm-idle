@@ -7,6 +7,7 @@ import {
 import { resolveJavaSourceIdentity } from '$lib/playground/javaSource';
 import { prepareJavaExceptionBridge } from '$lib/playground/javaRuntimeErrors';
 import { selectJavaMainInvocation } from '$lib/playground/javaMain';
+import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
 import { getJspi } from '@wasm-idle/core/jspi';
 import { WorkerProgramInput } from './programInput';
 import { createJavaPromiseEntry, JavaDebugCommands, teaVmImportAnnotation } from './javaJspi';
@@ -106,7 +107,11 @@ self.addEventListener('message', async (event) => {
 	try {
 		if (load) {
 			const runtimeAssets = assets as
-				(WorkerRuntimeAssetConfig & { streamCompiler?: boolean }) | undefined;
+				| (WorkerRuntimeAssetConfig & {
+						streamCompiler?: boolean;
+						persistentCache?: RuntimeAssetCacheOptions;
+				  })
+				| undefined;
 			configureWorkerRuntimeAssets(runtimeAssets || null);
 			const baseUrl = runtimeAssets?.baseUrl || '';
 			const streamCompiler = runtimeAssets?.streamCompiler === true;
@@ -139,7 +144,8 @@ self.addEventListener('message', async (event) => {
 								const module = streamCompiler
 									? await loadStreamingJavaCompiler(
 											baseUrl,
-											runtimeAssets?.maxAssetBytes ?? 128 * 1024 * 1024
+											runtimeAssets?.maxAssetBytes ?? 128 * 1024 * 1024,
+											runtimeAssets?.persistentCache
 										)
 									: undefined;
 								return module

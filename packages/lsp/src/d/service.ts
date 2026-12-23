@@ -8,6 +8,8 @@ import {
 	type WorkerLanguageService
 } from '../lsp.js';
 import { verifyRuntimeAssetIntegrity, verifyRuntimeAssetPair } from '@wasm-idle/core';
+import { createPersistentDirectoryFetch } from '../module-asset-fetch.js';
+import { resolveLanguageToolPersistentOptions } from '../persistent-assets.js';
 import { D_OUTER_ASSETS, snapshotDOuterAssetReceipts, type DOuterAssetReceipts } from './assets.js';
 
 const [D_MODULE_ASSET, D_MANIFEST_ASSET] = D_OUTER_ASSETS;
@@ -249,10 +251,20 @@ async function defaultLoadDCompilerHost(options: DWorkerOptions): Promise<DCompi
 	const manifestUrl = new URL(options.manifestUrl);
 	const runtimeBaseUrl = new URL('./', manifestUrl);
 	runtimeBaseUrl.search = manifestUrl.search;
+	const { assetRoot } = resolveLanguageToolPersistentOptions();
 	return await factory({
 		runtimeBaseUrl: runtimeBaseUrl.href,
 		manifest,
-		verifyRuntimeAssetIntegrity
+		verifyRuntimeAssetIntegrity,
+		// The toolchain shares its linker with other runtimes, outside the D directory.
+		...(assetRoot
+			? {
+					fetchImpl: createPersistentDirectoryFetch(
+						new URL(assetRoot.endsWith('/') ? assetRoot : `${assetRoot}/`),
+						globalThis.fetch.bind(globalThis)
+					)
+				}
+			: {})
 	});
 }
 

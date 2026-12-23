@@ -30,6 +30,7 @@ import {
 	createRuntimeAssetsKey,
 	normalizeDebugSourceBreakpoints,
 	resolveExecutionLimits,
+	resolveRuntimeAssetCacheOptions,
 	type DebugSourceBreakpoint
 } from '@wasm-idle/core';
 
@@ -183,6 +184,12 @@ class ObjectiveC extends CompiledLldbSandbox implements Sandbox {
 					},
 					objectivecAssets: {
 						...objectivecAssets,
+						persistentCache: resolveRuntimeAssetCacheOptions(
+							typeof runtimeAssets === 'object'
+								? runtimeAssets.persistentCache
+								: undefined,
+							options.persistentCache
+						),
 						maxAssetBytes: limits.maxAssetBytes
 					}
 				});

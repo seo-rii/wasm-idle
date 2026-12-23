@@ -45,7 +45,9 @@ import {
 	validateExecutionWorkspace,
 	type RuntimeAssetCache,
 	type ExecutionLimits,
-	type ResolvedRuntimeAssetCacheOptions
+	type ResolvedRuntimeAssetCacheOptions,
+	loadLockedRuntimeAsset,
+	type RuntimeAssetLockEntry
 } from '@wasm-idle/core';
 
 type TinyGoRuntimeHooks = {
@@ -958,9 +960,11 @@ class TinyGo implements Sandbox {
 				});
 				this.assertOperation(operation);
 				const executableGraph = nextExecutableGraph;
-				// The upstream loader owns gzip fallback and logical-byte verification.
-				// Preserve raw .wasm probes; cache only exact profile-pinned transport URLs.
+				// The upstream loader owns gzip fallback and logical-byte verification. It asks
+				// for the raw file first, which the release stores as .gz, so a raw request is
+				// also answered from the pinned gzip file. Other URLs stay network requests.
 				const transportReceipts = new Map<string, RuntimeAssetIntegrityEntry>();
+				const logicalReceipts = new Map<string, RuntimeAssetLockEntry>();
 				for (const [path, receipt] of [
 					[runtimeProfile.manifestPath, runtimeProfile.manifestReceipt],
 					...Object.entries(runtimeProfile.assetReceipts)
@@ -970,6 +974,12 @@ class TinyGo implements Sandbox {
 						new URL(transportPath, executableGraph.assetBaseUrl).href,
 						receipt
 					);
+					if (receipt.uncompressedSha256 && receipt.uncompressedBytes)
+						logicalReceipts.set(new URL(path, executableGraph.assetBaseUrl).href, {
+							sha256: receipt.uncompressedSha256,
+							bytes: receipt.uncompressedBytes,
+							deliveryPath: transportPath
+						});
 				}
 				const pinnedFetch: typeof fetch = async (input, init) => {
 					const url =
@@ -979,11 +989,29 @@ class TinyGo implements Sandbox {
 								? input.href
 								: input.url;
 					const receipt = transportReceipts.get(url);
-					if (!receipt) return globalThis.fetch(input, init);
+					const logical = logicalReceipts.has(url);
+					if (!receipt && !logical) return globalThis.fetch(input, init);
 					const owner = this.activeOperation;
 					if (!owner) throw new Error('TinyGo asset load has no active operation');
 					this.assertOperation(owner);
 					const signal = init?.signal ?? owner.controller.signal;
+					if (!receipt) {
+						const asset = await loadLockedRuntimeAsset(url, {
+							assetRoot: executableGraph.assetBaseUrl,
+							persistentCache: this.persistentCache,
+							maxAssetBytes: owner.limits?.maxAssetBytes ?? maxAssetBytes,
+							signal,
+							lookup: async (target) =>
+								logicalReceipts.get(String(target)) ??
+								(transportReceipts.get(String(target)) as
+									RuntimeAssetLockEntry | undefined)
+						});
+						this.assertOperation(owner);
+						if (!asset) return globalThis.fetch(input, { ...init, signal });
+						return new Response(asset.bytes, {
+							headers: { 'Content-Length': String(asset.bytes.byteLength) }
+						});
+					}
 					let bytes: Uint8Array;
 					try {
 						bytes = await fetchPinnedRuntimeAsset({

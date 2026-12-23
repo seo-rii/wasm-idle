@@ -4,14 +4,14 @@ import { createPhpAssetFetch } from './phpAssetFetch';
 import { WorkerProgramInput } from './programInput';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
-import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
-import { createModuleAssetFetch } from './moduleAssetCache';
+import type { ImportLockedRuntimeModuleOptions, RuntimeAssetCacheOptions } from '@wasm-idle/core';
+import { installModuleAssetCache } from './moduleAssetCache';
 
 const programInput = new WorkerProgramInput();
 
 // The runtime loader reads the global fetch at call time; each load installs the cached
 // variant over the fetch this Worker started with.
-let networkFetch: typeof fetch | undefined;
+let moduleCache: ImportLockedRuntimeModuleOptions | undefined;
 
 declare var self: any;
 
@@ -140,7 +140,7 @@ async function loadPhp(moduleUrl: string, log = true) {
 		let php: PhpRuntime | undefined;
 		try {
 			postProgress(5);
-			const runtime = await importRuntimeModule<PhpRuntimeModule>(moduleUrl);
+			const runtime = await importRuntimeModule<PhpRuntimeModule>(moduleUrl, moduleCache);
 			if (phpPromise !== operation || runtimeModuleUrl !== moduleUrl) {
 				throw new SupersededPhpStartup('PHP runtime startup was superseded.');
 			}
@@ -245,16 +245,18 @@ self.onmessage = async (event: { data: any }) => {
 		if (load) {
 			const moduleUrl = nextModuleUrl || runtimeModuleUrl;
 			if (log) console.log(`[wasm-idle:php-worker] load PHP 8.4 module=${moduleUrl}`);
-			networkFetch ??= globalThis.fetch.bind(globalThis);
-			const cached = createModuleAssetFetch(
+			moduleCache = installModuleAssetCache(
 				moduleUrl,
 				'wasm-php',
-				persistentCache as RuntimeAssetCacheOptions | undefined,
-				networkFetch
+				persistentCache as RuntimeAssetCacheOptions | undefined
 			);
-			globalThis.fetch = event.data.messageInput
-				? createPhpAssetFetch(moduleUrl, persistentCache, networkFetch, cached)
-				: cached;
+			if (event.data.messageInput)
+				globalThis.fetch = createPhpAssetFetch(
+					moduleUrl,
+					persistentCache,
+					moduleCache.fetch!,
+					globalThis.fetch
+				);
 			await loadPhp(moduleUrl, log);
 			postMessage({ load: true, ...(event.data.messageInput ? { messageInput: true } : {}) });
 			return;

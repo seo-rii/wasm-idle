@@ -1,11 +1,12 @@
 import { readSyncChannel } from '../syncWorkerChannel';
-import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
-import { createModuleAssetFetch } from './moduleAssetCache';
+import type { ImportLockedRuntimeModuleOptions, RuntimeAssetCacheOptions } from '@wasm-idle/core';
+import { importRuntimeModule } from '$lib/playground/runtimeModule';
+import { installModuleAssetCache } from './moduleAssetCache';
 import { createWorkerOutput } from './workerOutput';
 
 // The runtime loader reads the global fetch at call time; each load installs the cached
 // variant over the fetch this Worker started with.
-let networkFetch: typeof fetch | undefined;
+let moduleCache: ImportLockedRuntimeModuleOptions | undefined;
 
 const workerSelf = globalThis as any;
 
@@ -91,7 +92,7 @@ async function loadRuntime(url: string) {
 	compiledArtifact = null;
 	compiledCacheKey = '';
 	runtimePromise = (async () => {
-		const runtimeModule = (await import(/* @vite-ignore */ url)) as DotnetRuntimeModule;
+		const runtimeModule = await importRuntimeModule<DotnetRuntimeModule>(url, moduleCache);
 		if (typeof runtimeModule.createDotnetCompiler !== 'function') {
 			throw new Error('wasm-dotnet module must export createDotnetCompiler');
 		}
@@ -130,12 +131,10 @@ workerSelf.onmessage = async (event: { data: any }) => {
 			if (log) {
 				console.log(`[wasm-idle:dotnet-worker] load moduleUrl=${moduleUrl}`);
 			}
-			networkFetch ??= globalThis.fetch.bind(globalThis);
-			globalThis.fetch = createModuleAssetFetch(
+			moduleCache = installModuleAssetCache(
 				moduleUrl,
 				'wasm-dotnet',
-				persistentCache as RuntimeAssetCacheOptions | undefined,
-				networkFetch
+				persistentCache as RuntimeAssetCacheOptions | undefined
 			);
 			const runtime = await loadRuntime(moduleUrl);
 			// Older/custom runtime modules remain compatible without this optional API.

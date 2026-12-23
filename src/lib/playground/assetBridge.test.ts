@@ -3,8 +3,24 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
+const persistentStorage = vi.hoisted(
+	(): {
+		read?: (request: any) => Promise<Uint8Array | undefined>;
+		write?: (request: any) => Promise<boolean>;
+	} => ({})
+);
+vi.mock('@wasm-idle/core', async (original) => {
+	const actual = await original<typeof import('@wasm-idle/core')>();
+	return {
+		...actual,
+		readPersistentRuntimeAsset: (request: any) =>
+			(persistentStorage.read ?? actual.readPersistentRuntimeAsset)(request),
+		writePersistentRuntimeAsset: (request: any) =>
+			(persistentStorage.write ?? actual.writePersistentRuntimeAsset)(request)
+	};
+});
 import { AssetIntegrityError } from '@wasm-idle/core';
 import { RUNTIME_LOAD_ASSETS } from '$lib/playground/assets';
 import { WorkerAssetBridge, boundedUtf8ByteLength } from '$lib/playground/assetBridge';
@@ -1703,6 +1719,50 @@ describe('WorkerAssetBridge asset requests', () => {
 			expect((error as Error).message).toContain(`${asset} ${stage} size mismatch`);
 		}
 	);
+
+	it('stores an HTTP-decoded release file and serves it to the next Worker', async () => {
+		const asset = 'bin/memfs.wasm.gz';
+		const { RUNTIME_ASSET_LOCK } =
+			await import('../../../packages/core/src/runtime-asset-lock.generated.js');
+		const delivery = await readFile(resolve(process.cwd(), 'static/clang', asset));
+		const logical = Uint8Array.from(gunzipSync(delivery));
+		const receipt = RUNTIME_ASSET_LOCK.assets[`clang/${asset}`];
+		const stored = new Map<string, Uint8Array>();
+		persistentStorage.read = async ({ identity }) => stored.get(identity.sha256)?.slice();
+		persistentStorage.write = async ({ identity, bytes }) => {
+			stored.set(identity.sha256, bytes.slice());
+			return true;
+		};
+		const fetchMock = vi.fn(
+			async () => new Response(logical.slice(), { headers: { 'content-encoding': 'gzip' } })
+		);
+		vi.stubGlobal('fetch', fetchMock);
+		try {
+			for (let worker = 0; worker < 2; worker++) {
+				const postMessage = vi.fn();
+				const bridge = new WorkerAssetBridge(
+					{ postMessage } as unknown as Worker,
+					'clang',
+					{
+						baseUrl: 'https://assets.example.test/clang/',
+						assetPrefix: 'clang',
+						persistentCache: { enabled: true },
+						useAssetBridge: true
+					}
+				);
+				bridge.handleMessage({ data: { assetRequest: { id: 1, asset } } } as MessageEvent);
+				await vi.waitFor(() => expect(postMessage).toHaveBeenCalledOnce());
+				const { assetResponse } = postMessage.mock.calls[0][0];
+				expect(assetResponse, assetResponse.error).toMatchObject({ ok: true });
+				expect(Buffer.from(assetResponse.bytes).equals(logical)).toBe(true);
+				await vi.waitFor(() => expect(stored.size).toBe(1));
+			}
+			expect([...stored.keys()]).toEqual([receipt.uncompressedSha256]);
+			expect(fetchMock).toHaveBeenCalledOnce();
+		} finally {
+			persistentStorage.read = persistentStorage.write = undefined;
+		}
+	});
 
 	it('rejects gzip delivery bytes whose compressed digest does not match', async () => {
 		const postMessage = vi.fn();

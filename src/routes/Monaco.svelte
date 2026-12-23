@@ -3160,6 +3160,7 @@
 				]);
 				return await getJavaLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					java: {
 						...javaLspRuntime,
@@ -3177,6 +3178,7 @@
 				const { getPhpLanguageServer } = await import('@wasm-idle/lsp/php');
 				return await getPhpLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					php: { wasmUrl: phpLspWasmUrl },
 					onStatus
@@ -3191,6 +3193,7 @@
 				const { getFennelLanguageServer } = await import('@wasm-idle/lsp/fennel');
 				return getFennelLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					fennel: { baseUrl: fennelLspBaseUrl },
 					onStatus
@@ -3205,6 +3208,7 @@
 				const { getForthLanguageServer } = await import('@wasm-idle/lsp/forth');
 				return await getForthLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					forth: { wasmUrl: forthLspWasmUrl },
 					onStatus
@@ -3219,6 +3223,7 @@
 				const { getGrainLanguageServer } = await import('@wasm-idle/lsp/grain');
 				return getGrainLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					grain: { baseUrl: grainLspBaseUrl, workspaceFiles: grainLspWorkspaceFiles },
 					onStatus
@@ -3233,6 +3238,7 @@
 				const { getC3LanguageServer } = await import('@wasm-idle/lsp/c3');
 				return await getC3LanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					c3: { baseUrl: c3LspBaseUrl },
 					onStatus
@@ -3247,6 +3253,7 @@
 				const { getReScriptLanguageServer } = await import('@wasm-idle/lsp/rescript');
 				return getReScriptLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					rescript: {
 						baseUrl: rescriptLspBaseUrl,
@@ -3267,6 +3274,7 @@
 				const { getVLanguageServer } = await import('@wasm-idle/lsp/v');
 				return await getVLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					v: { baseUrl: vLspBaseUrl },
 					onStatus
@@ -3281,6 +3289,7 @@
 				const { getLean4LanguageServer } = await import('@wasm-idle/lsp/lean4');
 				return getLean4LanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					lean4: { baseUrl: lean4LspBaseUrl },
 					onStatus
@@ -3303,6 +3312,7 @@
 					),
 					workspaceFiles: clangdWorkspaceFiles,
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					compileProfile: {
 						cppVersion: clangdCppVersion,
@@ -3346,10 +3356,9 @@
 				const { getPythonLanguageServer } = await import('@wasm-idle/lsp/python');
 				return await getPythonLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
-					...(pythonLspBaseUrl
-						? { python: { baseUrl: pythonLspBaseUrl } }
-						: { rootUrl: lspAssetRootUrl }),
+					...(pythonLspBaseUrl ? { python: { baseUrl: pythonLspBaseUrl } } : {}),
 					onStatus
 				});
 			}
@@ -3374,8 +3383,8 @@
 				}[activeDotnetLanguage];
 				return await load({
 					currentUrl,
-					signal,
 					rootUrl: lspAssetRootUrl,
+					signal,
 					dotnet: { moduleUrl: dotnetLspModuleUrl || '' },
 					onStatus
 				});
@@ -3389,6 +3398,7 @@
 				const { getElixirLanguageServer } = await import('@wasm-idle/lsp/elixir');
 				return await getElixirLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					elixir: {
 						bundleUrl: elixirLspBundleUrl || '',
@@ -3407,6 +3417,7 @@
 				const { getErlangLanguageServer } = await import('@wasm-idle/lsp/erlang');
 				return await getErlangLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					erlang: {
 						bundleUrl: erlangLspBundleUrl || '',
@@ -3425,6 +3436,7 @@
 				const { getGleamLanguageServer } = await import('@wasm-idle/lsp/gleam');
 				return await getGleamLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					gleam: {
 						baseUrl: gleamLspBaseUrl || '',
@@ -3448,6 +3460,7 @@
 				if (!dLspManifestUrl) manifestUrl.search = moduleUrl.search;
 				return await getDLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					d: {
 						moduleUrl: moduleUrl.href,
@@ -3466,6 +3479,7 @@
 				const { getTclLanguageServer } = await import('@wasm-idle/lsp/tcl');
 				return await getTclLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					tcl: {
 						baseUrl: tclLspBaseUrl || '',
@@ -3485,6 +3499,7 @@
 				const { getPascalLanguageServer } = await import('@wasm-idle/lsp/pascal');
 				return await getPascalLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					pascal: runtime,
 					onStatus
@@ -3499,8 +3514,8 @@
 				const { getGoLanguageServer } = await import('@wasm-idle/lsp/go');
 				return await getGoLanguageServer({
 					currentUrl,
-					signal,
 					rootUrl: lspAssetRootUrl,
+					signal,
 					go: {
 						compilerUrl: goLspCompilerUrl || '',
 						runtimeManifestUrl: goLspManifestUrl,
@@ -3526,6 +3541,7 @@
 					const { getRustLanguageServer } = await import('@wasm-idle/lsp/rust');
 					const handle = await getRustLanguageServer({
 						currentUrl,
+						rootUrl: lspAssetRootUrl,
 						signal,
 						rust: {
 							compilerUrl: graph.entryUrl,
@@ -3568,6 +3584,7 @@
 				};
 				const options = {
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					onStatus
 				};
@@ -3585,6 +3602,7 @@
 					await import('@wasm-idle/lsp/assemblyscript');
 				return await getAssemblyScriptLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					assemblyscript: { moduleUrl: assemblyScriptLspModuleUrl || '' },
 					onStatus
@@ -3599,6 +3617,7 @@
 				const { getWatLanguageServer } = await import('@wasm-idle/lsp/wat/client');
 				return await getWatLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					onStatus
 				});
@@ -3612,6 +3631,7 @@
 				const { getWasmLanguageServer } = await import('@wasm-idle/lsp/wasm');
 				return await getWasmLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					onStatus
 				});
@@ -3625,6 +3645,7 @@
 				const { getZigLanguageServer } = await import('@wasm-idle/lsp/zig');
 				return await getZigLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					zig: {
 						compilerUrl: zigLspCompilerUrl || '',
@@ -3643,6 +3664,7 @@
 				const { getLuaLanguageServer } = await import('@wasm-idle/lsp/lua');
 				return await getLuaLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					lua: {
 						moduleUrl: luaLspModuleUrl || ''
@@ -3661,6 +3683,7 @@
 				const { getJanetLanguageServer } = await import('@wasm-idle/lsp/janet');
 				return await getJanetLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					janet: runtime,
 					onStatus
@@ -3679,6 +3702,7 @@
 				const { getLispLanguageServer } = await import('@wasm-idle/lsp/lisp');
 				return await getLispLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					lisp: {
 						moduleUrl: lispLspModuleUrl || '',
@@ -3697,6 +3721,7 @@
 				const { getOcamlLanguageServer } = await import('@wasm-idle/lsp/ocaml');
 				return await getOcamlLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					ocaml: {
 						moduleUrl: ocamlLspModuleUrl || '',
@@ -3720,6 +3745,7 @@
 				const { getHaskellLanguageServer } = await import('@wasm-idle/lsp/haskell');
 				return await getHaskellLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					haskell: {
 						moduleUrl: haskellLspModuleUrl || '',
@@ -3740,6 +3766,7 @@
 				const { getFortranLanguageServer } = await import('@wasm-idle/lsp/fortran');
 				return await getFortranLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					fortran: {
 						analyzerUrl: fortranLspAnalyzerUrl
@@ -3756,6 +3783,7 @@
 				const { getGraphqlLanguageServer } = await import('@wasm-idle/lsp/graphql');
 				return await getGraphqlLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					graphql: {
 						workspaceRootUri: 'file:///workspace',
@@ -3773,6 +3801,7 @@
 				const { getDuckDbLanguageServer } = await import('@wasm-idle/lsp/sql');
 				return await getDuckDbLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					sql: {
 						dialect: 'duckdb',
@@ -3791,6 +3820,7 @@
 				const { getSqlLanguageServer } = await import('@wasm-idle/lsp/sql');
 				return await getSqlLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					sql: {
 						dialect: 'sqlite',
@@ -3809,6 +3839,7 @@
 				const { getPostgresqlLanguageServer } = await import('@wasm-idle/lsp/postgresql');
 				return await getPostgresqlLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					postgresql: { moduleUrl: postgresqlLspModuleUrl },
 					onStatus
@@ -3823,6 +3854,7 @@
 				const { getBashLanguageServer } = await import('@wasm-idle/lsp/bash');
 				return await getBashLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					bash: { moduleUrl: bashLspModuleUrl, files: $state.snapshot(bashLspFiles) },
 					onStatus
@@ -3837,6 +3869,7 @@
 				const { getCobolLanguageServer } = await import('@wasm-idle/lsp/cobol');
 				return await getCobolLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					cobol: {
 						baseUrl: cobolLspBaseUrl,
@@ -3854,6 +3887,7 @@
 				const { getNimLanguageServer } = await import('@wasm-idle/lsp/nim');
 				return await getNimLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					nim: {
 						baseUrl: nimLspBaseUrl,
@@ -3878,6 +3912,7 @@
 				const { getPrologLanguageServer } = await import('@wasm-idle/lsp/prolog');
 				return await getPrologLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					prolog: {
 						baseUrl: prologLspBaseUrl || '',
@@ -3897,6 +3932,7 @@
 				if (!runtime) throw new Error('Ruby LSP runtime assets are not configured');
 				return await getRubyLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					ruby: runtime,
 					onStatus
@@ -3911,6 +3947,7 @@
 				const { getRLanguageServer } = await import('@wasm-idle/lsp/r');
 				return await getRLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					r: {
 						baseUrl: rLspBaseUrl || ''
@@ -3931,6 +3968,7 @@
 				const { getOctaveLanguageServer } = await import('@wasm-idle/lsp/octave');
 				return await getOctaveLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					octave: {
 						baseUrl: octaveLspBaseUrl || '',
@@ -3949,6 +3987,7 @@
 				const { getAwkLanguageServer } = await import('@wasm-idle/lsp/awk');
 				return await getAwkLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					awk: {
 						baseUrl: awkLspBaseUrl || '',
@@ -3968,6 +4007,7 @@
 				const { getPerlLanguageServer } = await import('@wasm-idle/lsp/perl');
 				return await getPerlLanguageServer({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					perl: runtime,
 					onStatus
@@ -3999,6 +4039,7 @@
 					throw new Error(`Unsupported document LSP language: ${activeLspLanguage}`);
 				return await load({
 					currentUrl,
+					rootUrl: lspAssetRootUrl,
 					signal,
 					onStatus
 				});

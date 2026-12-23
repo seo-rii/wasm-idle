@@ -1,6 +1,10 @@
 import { sqlField } from './sqlField';
 import type { AsyncDuckDBConnection } from '@duckdb/duckdb-wasm';
-import type { WorkspaceFile } from '@wasm-idle/core';
+import {
+	createLockedRuntimeWorker,
+	type ImportLockedRuntimeModuleOptions,
+	type WorkspaceFile
+} from '@wasm-idle/core';
 import { workspaceFileError } from '$lib/playground/options';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
 
@@ -12,6 +16,7 @@ let dbPromise: Promise<{
 	queryDuckDbResult: DuckDbRuntimeModule['queryDuckDbResult'];
 }> | null = null;
 let runtimeModuleUrl = '';
+let moduleCache: ImportLockedRuntimeModuleOptions | undefined;
 
 interface DuckDbRuntimeModule {
 	duckdb: any;
@@ -23,6 +28,18 @@ interface DuckDbRuntimeModule {
 	) => Promise<Parameters<typeof formatTable>[0]>;
 }
 
+async function prepareDuckDbWorker(moduleUrl: string, workerUrl: string, wasmUrl: string) {
+	try {
+		return await createLockedRuntimeWorker(workerUrl, [wasmUrl], {
+			assetRoot: new URL('./', new URL(moduleUrl, globalThis.location?.href)),
+			assetPrefix: 'wasm-duckdb',
+			persistentCache: moduleCache?.persistentCache
+		});
+	} catch {
+		return undefined;
+	}
+}
+
 async function loadDuckDB(moduleUrl: string, log: boolean) {
 	if (!moduleUrl) throw new Error('DuckDB runtime module URL is not configured.');
 	if (runtimeModuleUrl !== moduleUrl) {
@@ -32,18 +49,24 @@ async function loadDuckDB(moduleUrl: string, log: boolean) {
 	if (dbPromise) return await dbPromise;
 	dbPromise = (async () => {
 		const { duckdb, bundles, queryDuckDbResult } =
-			await importRuntimeModule<DuckDbRuntimeModule>(moduleUrl);
+			await importRuntimeModule<DuckDbRuntimeModule>(moduleUrl, moduleCache);
 		const bundle = await duckdb.selectBundle(bundles);
 		if (!bundle.mainWorker) {
 			throw new Error('DuckDB selected bundle does not include a browser worker');
 		}
-		const worker = new Worker(bundle.mainWorker);
-		const db = new duckdb.AsyncDuckDB(
-			log ? new duckdb.ConsoleLogger() : new duckdb.VoidLogger(),
-			worker
-		);
-		await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
-		return { db, queryDuckDbResult };
+		// DuckDB downloads its engine in a nested Worker, which cannot reach the cache.
+		const cached = await prepareDuckDbWorker(moduleUrl, bundle.mainWorker, bundle.mainModule);
+		try {
+			const worker = new Worker(cached?.url ?? bundle.mainWorker);
+			const db = new duckdb.AsyncDuckDB(
+				log ? new duckdb.ConsoleLogger() : new duckdb.VoidLogger(),
+				worker
+			);
+			await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+			return { db, queryDuckDbResult };
+		} finally {
+			cached?.dispose();
+		}
 	})();
 	return await dbPromise;
 }
@@ -235,13 +258,15 @@ self.onmessage = async (event: { data: any }) => {
 		activePath = 'main.duckdb',
 		workspaceFiles = [],
 		stdin,
-		log
+		log,
+		persistentCache
 	} = event.data;
 	try {
 		if (load) {
 			if (log) {
 				console.log('[wasm-idle:duckdb-worker] load');
 			}
+			moduleCache = { assetPrefix: 'wasm-duckdb', persistentCache };
 			await loadDuckDB(nextModuleUrl || runtimeModuleUrl, Boolean(log));
 			postMessage({ load: true });
 			return;

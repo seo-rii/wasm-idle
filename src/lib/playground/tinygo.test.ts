@@ -268,17 +268,24 @@ describe('TinyGo sandbox', () => {
 		moduleService.mockImplementation(() => ({ port: {}, close: vi.fn() }));
 	});
 
-	it('keeps raw TinyGo 404/query probes native and caches only exact pinned transport URLs', async () => {
-		const root = 'https://example.invalid/wasm-tinygo/';
-		const logical = `${root}tools/upstream/tinygo-compiler.wasm`;
+	it('answers raw TinyGo requests from the pinned gzip file and keeps other URLs native', async () => {
+		vi.stubGlobal('crypto', webcrypto);
+		const assetPath = 'tools/upstream/tinygo-compiler.wasm';
+		const logical = `https://example.invalid/wasm-tinygo/${assetPath}`;
+		const bytes = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0]);
+		const storage = Uint8Array.from(gzipSync(bytes));
+		const digest = (value: Uint8Array) => createHash('sha256').update(value).digest('hex');
 		const missing = new Response('missing', { status: 404 });
-		const fetcher = vi.fn(async () => missing);
+		const fetcher = vi.fn(async (input: RequestInfo | URL) =>
+			String(input) === `${logical}.gz` ? new Response(storage) : missing
+		);
 		vi.stubGlobal('fetch', fetcher);
 		upstreamFixtureState.onLoad = async ({ fetchImpl }) => {
-			expect(fetchImpl).toBeTypeOf('function');
-			// These original responses let the producer perform its existing gzip fallback.
-			expect(await fetchImpl!(logical)).toBe(missing);
 			expect(await fetchImpl!(`${logical}.gz?v=custom`)).toBe(missing);
+			expect(await fetchImpl!(`${logical}?v=custom`)).toBe(missing);
+			const raw = await fetchImpl!(logical);
+			expect(raw.headers.get('content-length')).toBe(String(bytes.byteLength));
+			expect(new Uint8Array(await raw.arrayBuffer())).toEqual(bytes);
 			expect(pinnedFetch).not.toHaveBeenCalled();
 			const verified = await fetchImpl!(`${logical}.gz`);
 			expect(verified.url).toBe('');
@@ -288,11 +295,27 @@ describe('TinyGo sandbox', () => {
 		};
 		const sandbox = new TinyGo();
 		await sandbox.load({
-			tinygo: { moduleUrl: upstreamModuleUrl },
+			tinygo: {
+				...WASM_TINYGO_RUNTIME_PROFILE,
+				moduleUrl: upstreamModuleUrl,
+				assetReceipts: {
+					...WASM_TINYGO_RUNTIME_PROFILE.assetReceipts,
+					[assetPath]: {
+						bytes: storage.byteLength,
+						sha256: digest(storage),
+						uncompressedBytes: bytes.byteLength,
+						uncompressedSha256: digest(bytes)
+					}
+				}
+			},
 			persistentCache: { enabled: true, maxBytes: 4096 }
 		});
 		await sandbox.run('package main\nfunc main() {}', true);
-		expect(fetcher).toHaveBeenCalledTimes(2);
+		expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
+			`${logical}.gz?v=custom`,
+			`${logical}?v=custom`,
+			`${logical}.gz`
+		]);
 		expect(pinnedFetch).toHaveBeenCalledWith(
 			expect.objectContaining({
 				url: `${logical}.gz`,

@@ -7,6 +7,7 @@ import {
 	type LspPosition,
 	type WorkerLanguageService
 } from '../lsp.js';
+import { importLanguageToolModule } from '../runtime-module.js';
 
 export interface AssemblyScriptWorkerOptions {
 	moduleUrl?: string;
@@ -174,9 +175,9 @@ async function importAssemblyScriptCompiler(
 	if (!options.moduleUrl) {
 		throw new Error('AssemblyScript language server requires a runtime module URL');
 	}
-	const runtime = (await import(/* @vite-ignore */ options.moduleUrl)) as {
+	const runtime = await importLanguageToolModule<{
 		loadCompiler?: () => Promise<AssemblyScriptCompiler> | AssemblyScriptCompiler;
-	};
+	}>(options.moduleUrl);
 	if (typeof runtime.loadCompiler !== 'function') {
 		throw new Error('AssemblyScript runtime module does not export loadCompiler()');
 	}

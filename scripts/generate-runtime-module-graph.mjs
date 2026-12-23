@@ -1,0 +1,161 @@
+#!/usr/bin/env node
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
+import { parse } from 'acorn';
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const REPO_ROOT = path.resolve(path.dirname(THIS_FILE), '..');
+const DEFAULT_OUTPUT = path.join(REPO_ROOT, 'packages/core/src/runtime-module-graph.generated.ts');
+
+/**
+ * A source range that names a URL: `import.meta`, or an import of `target`.
+ * @typedef {[start: number, end: number, target?: string, dynamic?: 1]} RuntimeModuleEdit
+ * @typedef {Record<string, { sha256: string, edits: RuntimeModuleEdit[] }>} RuntimeModuleGraph
+ */
+
+/** Release modules that a worker or language server loads as native ES modules. */
+export const RUNTIME_MODULE_ENTRIES = [
+	'pyodide/pyodide.asm.mjs',
+	'pyodide/pyodide.mjs',
+	'wasm-assemblyscript/runtime.mjs',
+	'wasm-bash-lsp/runtime.mjs',
+	'wasm-dotnet/index.js',
+	'wasm-duckdb/runtime.mjs',
+	'wasm-fortran/analyzer.js',
+	'wasm-go/index.js',
+	'wasm-lua/index.js',
+	'wasm-of-js-of-ocaml/browser-native/browser-harness/native-tool-worker.js',
+	'wasm-of-js-of-ocaml/browser-native/src/index.js',
+	'wasm-php/runtime.mjs',
+	'wasm-php/startup.mjs',
+	'wasm-postgresql-lsp/dist/lsp.js',
+	'wasm-postgresql/runtime.mjs',
+	'wasm-sqlite/runtime.mjs',
+	'wasm-wat/index.js',
+	'webr/5b6c0b33fc9be3d2/webr.js'
+];
+
+const isRelative = (/** @type {string} */ specifier) => /^\.{1,2}\//u.test(specifier);
+
+/** @param {any} node @returns {Generator<any>} */
+function* walk(node) {
+	if (!node || typeof node !== 'object') return;
+	if (Array.isArray(node)) {
+		for (const child of node) yield* walk(child);
+		return;
+	}
+	if (typeof node.type !== 'string') return;
+	yield node;
+	for (const key of Object.keys(node)) if (key !== 'type') yield* walk(node[key]);
+}
+
+/**
+ * Collect the URL-dependent source ranges of one ES module.
+ * @param {string} source
+ * @param {string} modulePath
+ */
+export function analyzeRuntimeModule(source, modulePath) {
+	const resolve = (/** @type {string} */ specifier) => {
+		const target = path.posix.join(path.posix.dirname(modulePath), specifier);
+		if (target.startsWith('../') || /[?#%\\]/u.test(target))
+			throw new Error(`${modulePath} imports an unsupported path: ${specifier}`);
+		return target;
+	};
+	/** @type {RuntimeModuleEdit[]} */
+	const edits = [];
+	const program = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+	for (const node of walk(program)) {
+		if (node.type === 'MetaProperty' && node.meta.name === 'import')
+			edits.push([node.start, node.end]);
+		else if (node.type === 'ImportExpression') {
+			// Computed specifiers already carry an absolute URL; packages belong to Node.js.
+			if (typeof node.source.value === 'string' && isRelative(node.source.value))
+				edits.push([node.start, node.source.end, resolve(node.source.value), 1]);
+		} else if (
+			(node.type === 'ImportDeclaration' ||
+				node.type === 'ExportNamedDeclaration' ||
+				node.type === 'ExportAllDeclaration') &&
+			node.source
+		) {
+			if (!isRelative(node.source.value))
+				throw new Error(`${modulePath} imports a bare module: ${node.source.value}`);
+			edits.push([node.source.start, node.source.end, resolve(node.source.value)]);
+		}
+	}
+	return edits.sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * Follow every static and literal dynamic import of the entry modules.
+ * @param {(modulePath: string) => Promise<Uint8Array>} readModule
+ */
+export async function createRuntimeModuleGraph(readModule, entries = RUNTIME_MODULE_ENTRIES) {
+	/** @type {RuntimeModuleGraph} */
+	const graph = {};
+	const pending = [...entries];
+	for (const modulePath of pending) {
+		if (graph[modulePath]) continue;
+		const bytes = await readModule(modulePath);
+		const edits = analyzeRuntimeModule(
+			new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+			modulePath
+		);
+		graph[modulePath] = { sha256: createHash('sha256').update(bytes).digest('hex'), edits };
+		for (const edit of edits) if (edit[2] !== undefined) pending.push(edit[2]);
+	}
+	const linked = new Set();
+	/** @type {(modulePath: string, parents: string[]) => void} */
+	const link = (modulePath, parents) => {
+		if (parents.includes(modulePath))
+			throw new Error(
+				`Runtime modules import each other: ${[...parents, modulePath].join(' > ')}`
+			);
+		if (linked.has(modulePath)) return;
+		for (const [, , target, dynamic] of graph[modulePath].edits)
+			if (target !== undefined && !dynamic) link(target, [...parents, modulePath]);
+		linked.add(modulePath);
+	};
+	for (const modulePath of Object.keys(graph)) link(modulePath, []);
+	return Object.fromEntries(Object.entries(graph).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/** @param {RuntimeModuleGraph} graph */
+export function renderRuntimeModuleGraph(graph) {
+	return (
+		`// Generated by scripts/generate-runtime-module-graph.mjs. Do not edit by hand.\n` +
+		`import type { RuntimeModuleGraph } from './locked-runtime-module.js';\n\n` +
+		`// prettier-ignore\n` +
+		`export const RUNTIME_MODULE_GRAPH: RuntimeModuleGraph = {\n` +
+		Object.entries(graph)
+			.map(([name, node]) => `\t${JSON.stringify(name)}: ${JSON.stringify(node)}`)
+			.join(',\n') +
+		`\n};\n`
+	);
+}
+
+export async function generateRuntimeModuleGraph(rootDir = path.join(REPO_ROOT, 'static')) {
+	return await createRuntimeModuleGraph(async (modulePath) => {
+		const file = path.join(rootDir, modulePath);
+		return await readFile(file).catch(async (error) => {
+			if (error?.code !== 'ENOENT') throw error;
+			return gunzipSync(await readFile(`${file}.gz`));
+		});
+	});
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === THIS_FILE) {
+	const args = process.argv.slice(2);
+	const rootDir = args.find((arg) => !arg.startsWith('--'));
+	const source = renderRuntimeModuleGraph(
+		await generateRuntimeModuleGraph(rootDir && path.resolve(rootDir))
+	);
+	if (args.includes('--check')) {
+		if ((await readFile(DEFAULT_OUTPUT, 'utf8')) !== source) {
+			console.error('Runtime module graph is stale. Run pnpm run assets:lock.');
+			process.exitCode = 1;
+		}
+	} else await writeFile(DEFAULT_OUTPUT, source);
+}

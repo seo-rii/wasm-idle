@@ -44,7 +44,7 @@ import {
 	WASM_JULIA_RUNNER_RECEIPT,
 	WASM_JULIA_RUNTIME_PROFILE
 } from './wasmJuliaVersion';
-import { WASM_LISP_ASSET_VERSION } from './wasmLispVersion';
+import { WASM_LISP_ASSET_VERSION, WASM_LISP_MANIFEST_RECEIPT } from './wasmLispVersion';
 import {
 	WASM_NIM_ASSET_VERSION,
 	WASM_NIM_RUNNER_RECEIPT,
@@ -238,7 +238,8 @@ describe('application runtime asset root', () => {
 		expect(assets.lisp).toEqual({
 			moduleUrl: `/foo/bar/wasm-lisp/index.js?v=${WASM_LISP_ASSET_VERSION}`,
 			manifestUrl: `/foo/bar/wasm-lisp/runtime-manifest.v2.json?v=${WASM_LISP_ASSET_VERSION}`,
-			manifestFingerprint: WASM_LISP_ASSET_VERSION
+			manifestFingerprint: WASM_LISP_ASSET_VERSION,
+			manifestReceipt: WASM_LISP_MANIFEST_RECEIPT
 		});
 		expect(assets.prolog).toEqual({
 			baseUrl: '/foo/bar/wasm-prolog/',

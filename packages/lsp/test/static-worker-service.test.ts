@@ -65,6 +65,39 @@ const testDocument: LspDocument = {
 const testConfig = { baseUrl: '/demo/', workerUrl: '/demo/runner-worker.js' };
 
 describe('createStaticWorkerDiagnostics', () => {
+	it.each([
+		['the prepared Worker', async () => ({ url: 'blob:worker' }), 'blob:worker'],
+		['the configured Worker', async () => undefined, testConfig.workerUrl],
+		[
+			'the configured Worker after a failure',
+			async () => {
+				throw new Error('storage unavailable');
+			},
+			testConfig.workerUrl
+		]
+	])('starts %s and prepares it once', async (_name, prepare, workerUrl) => {
+		mocks.runRuntimeWorkerDiagnostics.mockClear();
+		const prepareWorker = vi.fn(prepare);
+		const service = createStaticWorkerDiagnostics({
+			languageName: 'Demo',
+			loadProgressStage: 'load-demo-runtime',
+			defaultActivePath: 'main.demo',
+			timeoutMessage: 'Demo diagnostics timed out',
+			prepareWorker,
+			createMessage: () => ({}),
+			diagnosticsFromResult: () => []
+		});
+		const context = contextFor(testDocument);
+		await service.initialize?.(testConfig, context);
+		await service.diagnostics?.(testDocument, context);
+		await service.diagnostics?.({ ...testDocument, version: 2, text: 'NEXT' }, context);
+		expect(prepareWorker).toHaveBeenCalledOnce();
+		expect(mocks.runRuntimeWorkerDiagnostics).toHaveBeenCalledTimes(2);
+		expect(mocks.runRuntimeWorkerDiagnostics).toHaveBeenLastCalledWith(
+			expect.objectContaining({ workerUrl })
+		);
+	});
+
 	it('validates configuration, reports progress, runs diagnostics, and caches results', async () => {
 		const runDiagnostics = vi.fn(async () => ({
 			error: 'demo error'

@@ -154,7 +154,7 @@ describe('Octave sandbox', () => {
 			const sandbox = new Octave();
 			const output = vi.fn();
 			sandbox.output = output;
-			await sandbox.load('/absproxy/5173');
+			await sandbox.load({ rootUrl: '/absproxy/5173', persistentCache: false });
 			onPostMessage = () => undefined;
 
 			const running = sandbox.run('disp("bounded")', false, true, undefined, [], {
@@ -200,7 +200,7 @@ describe('Octave sandbox', () => {
 		vi.useFakeTimers();
 		try {
 			const sandbox = new Octave();
-			await sandbox.load('/absproxy/5173');
+			await sandbox.load({ rootUrl: '/absproxy/5173', persistentCache: false });
 
 			const running = sandbox.run('disp("done")', false, true, undefined, [], {
 				limits: {

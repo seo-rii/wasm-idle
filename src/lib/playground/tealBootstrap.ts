@@ -1,3 +1,4 @@
+import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
 import { luaQuotedString } from '$lib/playground/fennelBootstrap';
 import { loadLuaDialectSource, verifyLuaDialectSourceBytes } from '$lib/playground/luaDialectAsset';
 import type { WasmTealCompilerReceipt } from '$lib/playground/wasmTealVersion';
@@ -185,6 +186,9 @@ export async function verifyTealCompilerBytes(
 	return await verifyLuaDialectSourceBytes(bytes, receipt, TEAL_COMPILER_LABEL);
 }
 
-export async function loadTealCompilerSource(asset: TealCompilerAsset): Promise<string> {
-	return await loadLuaDialectSource(asset, TEAL_COMPILER_LABEL);
+export async function loadTealCompilerSource(
+	asset: TealCompilerAsset,
+	persistentCache?: RuntimeAssetCacheOptions
+): Promise<string> {
+	return await loadLuaDialectSource(asset, TEAL_COMPILER_LABEL, persistentCache);
 }

@@ -2,12 +2,12 @@ import { sqlField } from './sqlField';
 import type { WorkspaceFile } from '@wasm-idle/core';
 import { workspaceFileError } from '$lib/playground/options';
 import { importRuntimeModule } from '$lib/playground/runtimeModule';
-import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
-import { createModuleAssetFetch } from './moduleAssetCache';
+import type { ImportLockedRuntimeModuleOptions, RuntimeAssetCacheOptions } from '@wasm-idle/core';
+import { installModuleAssetCache } from './moduleAssetCache';
 
 // The runtime loader reads the global fetch at call time; each load installs the cached
 // variant over the fetch this Worker started with.
-let networkFetch: typeof fetch | undefined;
+let moduleCache: ImportLockedRuntimeModuleOptions | undefined;
 
 declare var self: any;
 
@@ -82,7 +82,7 @@ async function loadPostgresql(moduleUrl: string) {
 	}
 	if (runtimePromise) return await runtimePromise;
 	const pending = (async () => {
-		const runtime = await importRuntimeModule<PostgresqlRuntimeModule>(moduleUrl);
+		const runtime = await importRuntimeModule<PostgresqlRuntimeModule>(moduleUrl, moduleCache);
 		const [PGlite, pgliteWasmModule, initdbWasmModule, fsBundle] = await Promise.all([
 			runtime.loadPGlite(),
 			fetchBytes(runtime.pgliteWasmUrl).then((bytes) => WebAssembly.compile(bytes)),
@@ -215,12 +215,10 @@ self.onmessage = async (event: { data: any }) => {
 	try {
 		if (load) {
 			if (log) console.log('[wasm-idle:postgresql-worker] load');
-			networkFetch ??= globalThis.fetch.bind(globalThis);
-			globalThis.fetch = createModuleAssetFetch(
+			moduleCache = installModuleAssetCache(
 				nextModuleUrl || runtimeModuleUrl,
 				'wasm-postgresql',
-				persistentCache as RuntimeAssetCacheOptions | undefined,
-				networkFetch
+				persistentCache as RuntimeAssetCacheOptions | undefined
 			);
 			await loadPostgresql(nextModuleUrl || runtimeModuleUrl);
 			postMessage({ load: true });

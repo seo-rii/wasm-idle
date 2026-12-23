@@ -1,5 +1,5 @@
 import type { LspDiagnostic, LspDocument, WorkerLanguageService } from '../lsp.js';
-import { installPersistentModuleAssetFetch } from '../module-asset-fetch.js';
+import { importLanguageToolModule } from '../runtime-module.js';
 
 export type DotnetLanguage = 'csharp' | 'fsharp' | 'vbnet';
 
@@ -295,8 +295,8 @@ const FSHARP_KEYWORDS = [
 	'yield'
 ] as const;
 
-const loadDotnetModule: LoadDotnetModule = async (moduleUrl) =>
-	(await import(/* @vite-ignore */ moduleUrl)) as DotnetRuntimeModule;
+const loadDotnetModule: LoadDotnetModule = (moduleUrl) =>
+	importLanguageToolModule<DotnetRuntimeModule>(moduleUrl);
 
 export function createDotnetWorkerService(
 	defaultLanguage: DotnetLanguage,
@@ -366,7 +366,6 @@ export function createDotnetWorkerService(
 					`[wasm-idle:dotnet-lsp] initialize language=${language} moduleUrl=${config.moduleUrl}`
 				);
 			}
-			installPersistentModuleAssetFetch(config.moduleUrl);
 			const module = await loadModule(config.moduleUrl);
 			if (typeof module.createDotnetCompiler !== 'function') {
 				throw new Error('wasm-dotnet module must export createDotnetCompiler');

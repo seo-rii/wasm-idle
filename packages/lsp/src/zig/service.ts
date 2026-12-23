@@ -538,7 +538,11 @@ async function loadDefaultZigCompilerHost(
 		)
 	]);
 	const [compilerModule, libDirectory] = await Promise.all([
-		WebAssembly.compile(compilerBytes),
+		WebAssembly.compile(
+			compilerBytes[0] === 0x1f && compilerBytes[1] === 0x8b
+				? Uint8Array.from(await decompressGzip(compilerBytes, options.compilerUrl))
+				: compilerBytes
+		),
 		loadZigLibDirectory(stdlibBytes, options.stdlibUrl)
 	]);
 

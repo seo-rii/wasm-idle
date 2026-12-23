@@ -1,4 +1,6 @@
+import type { ImportLockedRuntimeModuleOptions } from '@wasm-idle/core';
 import { loadLuaModule } from '$lib/playground/luaDialectAsset';
+import { installModuleAssetCache } from './moduleAssetCache';
 import { WorkerProgramInput } from './programInput';
 import { readLuaDebugCommand } from '$lib/playground/luaDebug';
 import type { LuaDebugEvent } from '../../../../runtimes/wasm-lua/src/mobdebug';
@@ -53,6 +55,7 @@ class LuaDebugCommands {
 }
 let activeDebug: LuaDebugCommands | undefined;
 let moduleUrl = '';
+let moduleCache: ImportLockedRuntimeModuleOptions | undefined;
 let loadedModuleUrl = '';
 let runtimePromise: Promise<{
 	compiler: any;
@@ -112,7 +115,7 @@ async function loadRuntime(url: string) {
 	compiledArtifact = null;
 	compiledCacheKey = '';
 	runtimePromise = (async () => {
-		const module = await loadLuaModule(url);
+		const module = await loadLuaModule(url, moduleCache);
 		const factory =
 			typeof module.createLuaCompiler === 'function'
 				? module.createLuaCompiler
@@ -231,7 +234,8 @@ self.onmessage = async (event: { data: any }) => {
 		stdin,
 		activePath = 'main.lua',
 		workspaceFiles = [],
-		log
+		log,
+		persistentCache
 	} = event.data;
 	try {
 		if (load) {
@@ -239,10 +243,12 @@ self.onmessage = async (event: { data: any }) => {
 			if (log) {
 				console.log(`[wasm-idle:lua-worker] load moduleUrl=${moduleUrl}`);
 			}
+			moduleCache = installModuleAssetCache(moduleUrl, 'wasm-lua', persistentCache);
 			const runtime = await loadRuntime(moduleUrl);
 			if (fennelCompiler) {
 				const fennelSource = await loadFennelCompilerSource(
-					fennelCompiler as FennelCompilerAsset
+					fennelCompiler as FennelCompilerAsset,
+					persistentCache
 				);
 				hostedDialect = {
 					label: 'Fennel',
@@ -250,7 +256,10 @@ self.onmessage = async (event: { data: any }) => {
 						compileFennel(runtime, fennelSource, code, fileName)
 				};
 			} else if (tealCompiler) {
-				const tlSource = await loadTealCompilerSource(tealCompiler as TealCompilerAsset);
+				const tlSource = await loadTealCompilerSource(
+					tealCompiler as TealCompilerAsset,
+					persistentCache
+				);
 				hostedDialect = {
 					label: 'Teal',
 					compile: (runtime, code, fileName, files) =>

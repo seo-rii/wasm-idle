@@ -4,7 +4,7 @@ import { createPersistentModuleAssetFetch } from '../src/module-asset-fetch.js';
 const state = vi.hoisted(() => ({
 	load: vi.fn(async (_options: any) => new Uint8Array([0, 97, 115, 109])),
 	lookup: vi.fn(async (url: string, _options: unknown) =>
-		url === 'https://app.example/wasm-go/runtime/tools/compile.wasm.gz'
+		/^https:\/\/app\.example\/wasm-go\/runtime\/tools\/compile\.wasm\.gz(?:\?v=7)?$/u.test(url)
 			? {
 					sha256: 'a'.repeat(64),
 					bytes: 4,
@@ -38,8 +38,7 @@ describe('persistent module asset fetch', () => {
 			new Uint8Array([0, 97, 115, 109])
 		);
 		expect(response.headers.get('content-length')).toBe('4');
-		// The lock describes the file without its version query; the cache keys the full URL.
-		expect(state.lookup).toHaveBeenCalledWith(tool, options, undefined, undefined);
+		expect(state.lookup).toHaveBeenCalledWith(`${tool}?v=7`, options, undefined, undefined);
 		expect(state.load).toHaveBeenCalledWith(
 			expect.objectContaining({
 				url: `${tool}?v=7`,

@@ -9,7 +9,13 @@ import {
 	type WorkerLanguageService
 } from '../lsp.js';
 import { fetchBoundedExternalAsset } from '../external-asset.js';
-import { createRuntimeAssetCacheBackend, type RuntimeAssetCacheBackend } from '@wasm-idle/core';
+import {
+	createRuntimeAssetCacheBackend,
+	runtimeModuleSiblingUrl,
+	withLockedRuntimeWorker,
+	type RuntimeAssetCacheBackend
+} from '@wasm-idle/core';
+import { createLanguageToolModuleUrl, importLanguageToolModule } from '../runtime-module.js';
 import {
 	resolveLanguageToolPersistentOptions,
 	resolveLanguageToolPersistentReceipt
@@ -345,12 +351,16 @@ async function loadDefaultOcamlCompilerHost(
 		policy.persistentCache.enabled && manifestReceipt?.sha256
 			? createRuntimeAssetCacheBackend(policy.persistentCache)
 			: undefined;
-	const [compilerModule, manifest] = await Promise.all([
+	const toolWorkerUrl = runtimeModuleSiblingUrl(
+		'../browser-harness/native-tool-worker.js',
+		options.moduleUrl
+	);
+	const [compilerModule, manifest, toolWorker] = await Promise.all([
 		(async () => {
 			context.reportProgress('load-ocaml-compiler');
-			const module = (await import(
-				/* @vite-ignore */ options.moduleUrl
-			)) as Partial<OcamlCompilerModule>;
+			const module = await importLanguageToolModule<Partial<OcamlCompilerModule>>(
+				options.moduleUrl
+			);
 			if (typeof module.compile !== 'function') {
 				throw new Error('wasm-of-js-of-ocaml bundle must export compile');
 			}
@@ -377,29 +387,37 @@ async function loadDefaultOcamlCompilerHost(
 				) as BrowserNativeManifest,
 				options.manifestUrl
 			);
-		})()
+		})(),
+		toolWorkerUrl && createLanguageToolModuleUrl(toolWorkerUrl)
 	]);
 
 	return {
 		async compile(request) {
-			return await compilerModule.compile(
-				{
-					files: Object.fromEntries(
-						request.workspaceFiles.map((file) => [file.path, file.content])
-					),
-					entry: request.activePath,
-					target: request.target,
-					effectsMode: request.effectsMode,
-					wasmBinaryenMode: request.wasmBinaryenMode,
-					...(request.packages.length ? { packages: request.packages } : {})
-				},
-				{
-					system: compilerModule.createBrowserWorkerSystemDispatcher({
-						manifest,
-						...(persistentCache ? { runtimeAssets: { persistentCache } } : {})
-					}),
-					toolchainRoot: '/static/toolchain'
-				}
+			const compile = () =>
+				compilerModule.compile(
+					{
+						files: Object.fromEntries(
+							request.workspaceFiles.map((file) => [file.path, file.content])
+						),
+						entry: request.activePath,
+						target: request.target,
+						effectsMode: request.effectsMode,
+						wasmBinaryenMode: request.wasmBinaryenMode,
+						...(request.packages.length ? { packages: request.packages } : {})
+					},
+					{
+						system: compilerModule.createBrowserWorkerSystemDispatcher({
+							manifest,
+							...(persistentCache ? { runtimeAssets: { persistentCache } } : {})
+						}),
+						toolchainRoot: '/static/toolchain'
+					}
+				);
+			// Each compiler tool runs in its own nested Worker.
+			return await withLockedRuntimeWorker(
+				toolWorkerUrl,
+				toolWorker ? { url: toolWorker } : undefined,
+				compile
 			);
 		}
 	};

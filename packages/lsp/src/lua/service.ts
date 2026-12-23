@@ -7,6 +7,7 @@ import {
 	type LspPosition,
 	type WorkerLanguageService
 } from '../lsp.js';
+import { importLanguageToolModule } from '../runtime-module.js';
 
 export interface LuaWorkerOptions {
 	moduleUrl: string;
@@ -138,7 +139,7 @@ const diagnosticFor = (diagnostic: LuaCompilerDiagnostic): LspDiagnostic => {
 };
 
 async function loadLuaCompiler(moduleUrl: string): Promise<LuaCompiler> {
-	const module = await import(/* @vite-ignore */ moduleUrl);
+	const module = await importLanguageToolModule<Record<string, any>>(moduleUrl);
 	const factory =
 		typeof module.createLuaCompiler === 'function'
 			? module.createLuaCompiler

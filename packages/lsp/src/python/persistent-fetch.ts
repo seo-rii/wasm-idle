@@ -2,6 +2,11 @@ import { resolveRuntimeAssetCacheOptions, type RuntimeAssetCacheOptions } from '
 import { fetchBoundedExternalAsset } from '../external-asset.js';
 import { resolveLanguageToolPersistentReceipt } from '../persistent-assets.js';
 
+const subresourceIntegrity = (sha256: string) =>
+	`sha256-${btoa(
+		String.fromCharCode(...sha256.match(/../gu)!.map((byte) => Number.parseInt(byte, 16)))
+	)}`;
+
 /** Only intercept pinned, ordinary GET bootstrap requests inside this worker. */
 export async function withPersistentPythonLspAssets<T>(
 	options: { persistentCache?: RuntimeAssetCacheOptions; assetRoot?: string },
@@ -36,7 +41,13 @@ export async function withPersistentPythonLspAssets<T>(
 		// example by adding custom packages). An inferred stock receipt must not
 		// replace that lock or become a new integrity requirement for its packages.
 		const filename = new URL(url).pathname.split('/').at(-1);
-		if (filename !== 'pyodide.asm.wasm' && filename !== 'python_stdlib.zip') {
+		// The lock's own digest decides whether a package is the stock file.
+		const integrity = filename?.endsWith('.whl') ? init?.integrity : undefined;
+		if (
+			filename !== 'pyodide.asm.wasm' &&
+			filename !== 'python_stdlib.zip' &&
+			!integrity?.startsWith('sha256-')
+		) {
 			return nativeFetch.call(globalThis, input, init);
 		}
 		const receipt = await resolveLanguageToolPersistentReceipt(
@@ -45,7 +56,11 @@ export async function withPersistentPythonLspAssets<T>(
 			undefined,
 			init?.signal ?? request?.signal ?? undefined
 		);
-		if (!receipt?.sha256) return nativeFetch.call(globalThis, input, init);
+		if (
+			!receipt?.sha256 ||
+			(integrity !== undefined && integrity !== subresourceIntegrity(receipt.sha256))
+		)
+			return nativeFetch.call(globalThis, input, init);
 		const bytes = await fetchBoundedExternalAsset({
 			...options,
 			url,

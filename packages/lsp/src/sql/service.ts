@@ -7,6 +7,7 @@ import {
 	type LspPosition,
 	type WorkerLanguageService
 } from '../lsp.js';
+import { createLanguageToolWorker, importLanguageToolModule } from '../runtime-module.js';
 import type { DuckDBBundles } from '../types.js';
 
 export type SqlLanguageServerDialect = 'sql' | 'sqlite' | 'duckdb';
@@ -239,7 +240,7 @@ async function loadSqlJsEngine(options: SqlWorkerOptions): Promise<SqlEngine> {
 		if (!options.moduleUrl) {
 			throw new Error('DuckDB language server requires a runtime module URL');
 		}
-		const runtime = (await import(/* @vite-ignore */ options.moduleUrl)) as DuckDBRuntimeModule;
+		const runtime = await importLanguageToolModule<DuckDBRuntimeModule>(options.moduleUrl);
 		const duckdb = runtime.duckdb;
 		if (!duckdb || typeof duckdb.selectBundle !== 'function') {
 			throw new Error('DuckDB runtime module does not export the duckdb namespace');
@@ -252,11 +253,16 @@ async function loadSqlJsEngine(options: SqlWorkerOptions): Promise<SqlEngine> {
 		if (!bundle.mainWorker) {
 			throw new Error('DuckDB selected bundle does not include a browser worker');
 		}
-		const workerUrl = URL.createObjectURL(
-			new Blob([`importScripts(${JSON.stringify(bundle.mainWorker)});`], {
-				type: 'text/javascript'
-			})
-		);
+		// DuckDB downloads its engine in a nested Worker, which cannot reach the cache.
+		const cached = await createLanguageToolWorker(bundle.mainWorker, [bundle.mainModule]);
+		const workerUrl =
+			cached?.url ??
+			URL.createObjectURL(
+				new Blob([`importScripts(${JSON.stringify(bundle.mainWorker)});`], {
+					type: 'text/javascript'
+				})
+			);
+		const revokeWorkerUrl = () => (cached ? cached.dispose() : URL.revokeObjectURL(workerUrl));
 		let worker: Worker | undefined;
 		let db: DuckDBDatabase;
 		try {
@@ -264,7 +270,7 @@ async function loadSqlJsEngine(options: SqlWorkerOptions): Promise<SqlEngine> {
 			db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
 			await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
 		} catch (error) {
-			URL.revokeObjectURL(workerUrl);
+			revokeWorkerUrl();
 			worker?.terminate();
 			throw error;
 		}
@@ -317,7 +323,7 @@ async function loadSqlJsEngine(options: SqlWorkerOptions): Promise<SqlEngine> {
 				try {
 					await db.terminate();
 				} finally {
-					URL.revokeObjectURL(workerUrl);
+					revokeWorkerUrl();
 				}
 			}
 		};
@@ -326,7 +332,7 @@ async function loadSqlJsEngine(options: SqlWorkerOptions): Promise<SqlEngine> {
 	if (!options.moduleUrl) {
 		throw new Error('SQLite language server requires a runtime module URL');
 	}
-	const runtime = (await import(/* @vite-ignore */ options.moduleUrl)) as SqliteRuntimeModule;
+	const runtime = await importLanguageToolModule<SqliteRuntimeModule>(options.moduleUrl);
 	if (typeof runtime.default !== 'function') {
 		throw new Error('SQLite runtime module does not export initSqlJs as default');
 	}

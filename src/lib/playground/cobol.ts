@@ -13,6 +13,7 @@ import {
 	RuntimeConfigurationError,
 	TimeoutError,
 	resolveExecutionLimits,
+	resolveRuntimeAssetCacheOptions,
 	validateExecutionWorkspace
 } from '@wasm-idle/core';
 import type { SandboxExecutionOptions } from '$lib/playground/options';
@@ -422,6 +423,12 @@ class Cobol implements Sandbox {
 							useAssetBridge: clangAssets.useAssetBridge
 						},
 						cobolBaseUrl,
+						persistentCache: resolveRuntimeAssetCacheOptions(
+							typeof runtimeAssets === 'object'
+								? runtimeAssets.persistentCache
+								: undefined,
+							options.persistentCache
+						),
 						maxAssetBytes: limits.maxAssetBytes
 					});
 				} else {

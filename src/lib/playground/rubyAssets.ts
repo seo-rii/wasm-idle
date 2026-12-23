@@ -8,6 +8,7 @@ import {
 	requireRubyRuntimePreflightPayload,
 	type ExecutionLimits,
 	type RubyRuntimePreflightPayload,
+	type RuntimeAssetCacheOptions,
 	type RuntimeAssetPreflightProgress
 } from '@wasm-idle/core';
 
@@ -15,6 +16,7 @@ export interface RubyRuntimePreflightOptions {
 	readonly limits?: Partial<ExecutionLimits>;
 	readonly signal?: AbortSignal;
 	readonly fetch?: typeof globalThis.fetch;
+	readonly persistentCache?: RuntimeAssetCacheOptions;
 	readonly reportProgress?: (progress: RuntimeAssetPreflightProgress) => void;
 	readonly reportDecompressionProgress?: (loadedBytes: number, totalBytes: number) => void;
 }
@@ -108,6 +110,7 @@ export async function preflightVerifiedRubyRuntimeAssets(
 		limits: options.limits,
 		signal: options.signal,
 		fetch: options.fetch,
+		persistentCache: options.persistentCache,
 		reportProgress: options.reportProgress,
 		reportDecompressionProgress: options.reportDecompressionProgress
 	});

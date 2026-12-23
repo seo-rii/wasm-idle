@@ -8,6 +8,7 @@ import {
 	RuntimeConfigurationError,
 	TimeoutError,
 	resolveExecutionLimits,
+	resolveRuntimeAssetCacheOptions,
 	validateExecutionWorkspace
 } from '@wasm-idle/core';
 import {
@@ -61,6 +62,7 @@ class R implements Sandbox {
 	uid = 0;
 	exit = true;
 	baseUrl = '';
+	private persistentCacheKey = '';
 	oncompilerdiagnostic?: (diagnostic: CompilerDiagnostic) => void;
 	waitingForInput = false;
 	pendingEof = false;
@@ -312,8 +314,17 @@ class R implements Sandbox {
 				if (!nextBaseUrl) {
 					return rejectLoad('R runtime is not configured. Set runtimeAssets.r.baseUrl.');
 				}
-				const needsWorkerReset = !this.worker || this.baseUrl !== nextBaseUrl;
+				const persistentCache = resolveRuntimeAssetCacheOptions(
+					typeof runtimeAssets === 'object' ? runtimeAssets.persistentCache : undefined,
+					options.persistentCache
+				);
+				const nextPersistentCacheKey = JSON.stringify(persistentCache);
+				const needsWorkerReset =
+					!this.worker ||
+					this.baseUrl !== nextBaseUrl ||
+					this.persistentCacheKey !== nextPersistentCacheKey;
 				this.baseUrl = nextBaseUrl;
+				this.persistentCacheKey = nextPersistentCacheKey;
 				if (needsWorkerReset && this.worker) {
 					this.workerSession.reset();
 				}
@@ -358,7 +369,8 @@ class R implements Sandbox {
 					worker.postMessage({
 						load: true,
 						baseUrl: this.baseUrl,
-						log: _log
+						log: _log,
+						persistentCache
 					});
 				} else {
 					const worker = this.worker;

@@ -8,6 +8,7 @@ import {
 	RuntimeConfigurationError,
 	TimeoutError,
 	resolveExecutionLimits,
+	resolveRuntimeAssetCacheOptions,
 	validateExecutionWorkspace
 } from '@wasm-idle/core';
 import {
@@ -58,6 +59,7 @@ class AssemblyScriptSandbox implements Sandbox {
 	uid = 0;
 	exit = true;
 	moduleUrl = '';
+	private persistentCacheKey = '';
 	oncompilerdiagnostic?: (diagnostic: CompilerDiagnostic) => void;
 	waitingForInput = false;
 	pendingEof = false;
@@ -127,8 +129,18 @@ class AssemblyScriptSandbox implements Sandbox {
 			const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
 			const nextModuleUrl = resolveAssemblyScriptRuntimeModuleUrl(runtimeAssets, currentUrl);
 			if (!this.isOperationActive(operation)) return;
-			const needsWorkerReset = Boolean(this.worker && this.moduleUrl !== nextModuleUrl);
+			const persistentCache = resolveRuntimeAssetCacheOptions(
+				typeof runtimeAssets === 'object' ? runtimeAssets.persistentCache : undefined,
+				options.persistentCache
+			);
+			const nextPersistentCacheKey = JSON.stringify(persistentCache);
+			const needsWorkerReset = Boolean(
+				this.worker &&
+				(this.moduleUrl !== nextModuleUrl ||
+					this.persistentCacheKey !== nextPersistentCacheKey)
+			);
 			this.moduleUrl = nextModuleUrl;
+			this.persistentCacheKey = nextPersistentCacheKey;
 			if (needsWorkerReset) {
 				this.workerSession.reset();
 				if (!this.isOperationActive(operation)) return;
@@ -180,7 +192,8 @@ class AssemblyScriptSandbox implements Sandbox {
 				worker.postMessage({
 					load: true,
 					moduleUrl: this.moduleUrl,
-					log: _log
+					log: _log,
+					persistentCache
 				});
 			} else {
 				try {

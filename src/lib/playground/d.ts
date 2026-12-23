@@ -16,6 +16,7 @@ import {
 	RuntimeAssetCache,
 	TimeoutError,
 	resolveExecutionLimits,
+	resolveRuntimeAssetCacheOptions,
 	validateExecutionWorkspace
 } from '@wasm-idle/core';
 import {
@@ -340,8 +341,13 @@ class D extends CompiledLldbSandbox implements Sandbox {
 				const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
 				const nextAssets = resolveDRuntimeAssetConfig(runtimeAssets, currentUrl);
 				if (!this.isOperationActive(activeOperation)) return;
-				const nextAssetsKey = createRuntimeAssetsKey({ d: nextAssets });
-				if (!nextAssetsKey) throw new TypeError('D runtime asset key could not be created');
+				const persistentCache = resolveRuntimeAssetCacheOptions(
+					typeof runtimeAssets === 'object' ? runtimeAssets.persistentCache : undefined,
+					options.persistentCache
+				);
+				const runtimeKey = createRuntimeAssetsKey({ d: nextAssets });
+				if (!runtimeKey) throw new TypeError('D runtime asset key could not be created');
+				const nextAssetsKey = JSON.stringify([runtimeKey, persistentCache]);
 				const needsWorkerReset = !this.worker || this.activeDAssetsKey !== nextAssetsKey;
 				this.moduleUrl = nextAssets.moduleUrl;
 				this.manifestUrl = nextAssets.manifestUrl;
@@ -393,6 +399,7 @@ class D extends CompiledLldbSandbox implements Sandbox {
 						moduleUrl: this.moduleUrl,
 						manifestUrl: this.manifestUrl,
 						outerIntegrity: this.outerIntegrity,
+						persistentCache,
 						log: _log
 					});
 				} else {

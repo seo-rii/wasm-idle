@@ -9,13 +9,16 @@ import {
 import {
 	createRuntimeAssetsKey,
 	requestRuntimeWasmModule,
-	verifyRuntimeAssetIntegrity
+	verifyRuntimeAssetIntegrity,
+	type RuntimeAssetCacheOptions
 } from '@wasm-idle/core';
+import { createLockVerifiedFetch } from './lockVerifiedFetch';
 
 declare var self: any;
 
 const programInput = new WorkerProgramInput();
 let runtimeConfig: DOuterAssetConfig | null = null;
+let runtimeCache: RuntimeAssetCacheOptions | undefined;
 let loadedRuntimeKey = '';
 let runtimePromise: Promise<{
 	compiler: any;
@@ -50,7 +53,14 @@ async function loadRuntime(config: DOuterAssetConfig) {
 	compiledArtifact = null;
 	compiledCacheKey = '';
 	const pendingRuntime = (async () => {
-		const { moduleBytes, manifestBytes } = await loadVerifiedDOuterAssets(snapshot);
+		// The manifest also names linker files that other runtimes share at the release root.
+		const fetchImpl = createLockVerifiedFetch({
+			assetRoot: new URL('../', snapshot.moduleUrl).href,
+			assetPrefix: '',
+			validationKey: 'wasm-d-worker-v1',
+			persistentCache: runtimeCache
+		});
+		const { moduleBytes, manifestBytes } = await loadVerifiedDOuterAssets(snapshot, fetchImpl);
 		const moduleObjectUrl = URL.createObjectURL(
 			new Blob([moduleBytes.slice().buffer], { type: 'text/javascript' })
 		);
@@ -96,6 +106,7 @@ async function loadRuntime(config: DOuterAssetConfig) {
 				runtimeBaseUrl: runtimeBaseUrl.href,
 				manifest,
 				verifyRuntimeAssetIntegrity,
+				fetchImpl,
 				compileModule(kind: 'ldc2' | 'lld', bytes: Uint8Array, signal?: AbortSignal) {
 					const port = compilerModulePorts?.[kind];
 					return port
@@ -159,6 +170,7 @@ self.onmessage = async (event: { data: any }) => {
 				manifestUrl: nextManifestUrl,
 				integrity: outerIntegrity
 			});
+			runtimeCache = event.data.persistentCache;
 			if (log) console.log(`[wasm-idle:d-worker] load moduleUrl=${runtimeConfig.moduleUrl}`);
 			await loadRuntime(runtimeConfig);
 			postMessage({ load: true, ...(supportsJspi() ? { jspi: true } : {}) });

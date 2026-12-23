@@ -48,6 +48,7 @@ import {
 	TimeoutError,
 	fetchPinnedRuntimeAsset,
 	resolveExecutionLimits,
+	resolveRuntimeAssetCacheOptions,
 	validateExecutionWorkspace
 } from '@wasm-idle/core';
 
@@ -523,8 +524,13 @@ class Ruby implements Sandbox {
 							)
 					);
 				});
+				const persistentCache = resolveRuntimeAssetCacheOptions(
+					typeof runtimeAssets === 'object' ? runtimeAssets.persistentCache : undefined,
+					options.persistentCache
+				);
 				const payload = await preflightVerifiedRubyRuntimeAssets(nextConfig, {
 					limits,
+					persistentCache,
 					signal: preflightController.signal,
 					reportProgress: ({ loadedBytes, totalBytes }) => {
 						progress?.set?.(
@@ -538,7 +544,7 @@ class Ruby implements Sandbox {
 								url: golfscriptConfig.interpreterUrl,
 								receipt: WASM_GOLFSCRIPT_INTERPRETER_RECEIPT,
 								maxAssetBytes: limits.maxAssetBytes,
-								persistentCache: options.persistentCache,
+								persistentCache,
 								signal: preflightController.signal
 							})
 						)

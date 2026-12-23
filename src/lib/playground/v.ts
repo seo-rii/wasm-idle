@@ -14,6 +14,7 @@ import {
 	RuntimeConfigurationError,
 	TimeoutError,
 	resolveExecutionLimits,
+	resolveRuntimeAssetCacheOptions,
 	validateExecutionWorkspace
 } from '@wasm-idle/core';
 import type { SandboxExecutionOptions } from '$lib/playground/options';
@@ -429,6 +430,12 @@ class VLang extends CompiledLldbSandbox implements Sandbox {
 							useAssetBridge: clangAssets.useAssetBridge
 						},
 						vBaseUrl,
+						persistentCache: resolveRuntimeAssetCacheOptions(
+							typeof runtimeAssets === 'object'
+								? runtimeAssets.persistentCache
+								: undefined,
+							options.persistentCache
+						),
 						maxAssetBytes: limits.maxAssetBytes
 					});
 				} else {

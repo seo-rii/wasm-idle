@@ -4,7 +4,7 @@ import {
 	type LspDocumentContext,
 	type WorkerLanguageService
 } from '../lsp.js';
-import { installPersistentModuleAssetFetch } from '../module-asset-fetch.js';
+import { importLanguageToolModule } from '../runtime-module.js';
 
 export type GoLanguageServerTarget = 'wasip1/wasm' | 'wasip2/wasm' | 'wasip3/wasm' | 'js/wasm';
 
@@ -76,7 +76,7 @@ async function loadGoCompiler(
 	compilerUrl: string,
 	runtimeManifestUrl?: string
 ): Promise<GoCompiler> {
-	const module = await import(/* @vite-ignore */ compilerUrl);
+	const module = await importLanguageToolModule<Record<string, any>>(compilerUrl);
 	const factory =
 		typeof module.createGoCompiler === 'function'
 			? module.createGoCompiler
@@ -106,7 +106,6 @@ export function createGoWorkerService(): WorkerLanguageService {
 			}
 			target = config.target || target;
 			context.reportProgress('load-go-compiler');
-			installPersistentModuleAssetFetch(config.compilerUrl);
 			compiler = await loadGoCompiler(config.compilerUrl, config.runtimeManifestUrl);
 		},
 		async diagnostics(document, context: LspDocumentContext) {

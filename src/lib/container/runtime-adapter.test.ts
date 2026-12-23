@@ -245,6 +245,35 @@ describe('container runtime admission cancellation', () => {
 		expect(f.sandbox.terminate).not.toHaveBeenCalled();
 		expect(f.sandbox.write).not.toHaveBeenCalled();
 	});
+	it('does not hand input that arrives after a program ends to the next run', async () => {
+		const f = executionFixture();
+		const execute = (method: 'prepare' | 'run') =>
+			f.adapter.execute(
+				method,
+				'PYTHON',
+				'print(1)',
+				true,
+				[],
+				{},
+				new AbortController().signal
+			);
+		await execute('prepare');
+		await execute('run');
+		await f.adapter.write('PYTHON', 'late input');
+		await f.adapter.eof('PYTHON');
+		await execute('prepare');
+		await execute('run');
+		expect(f.sandbox.write).not.toHaveBeenCalled();
+		expect(f.sandbox.eof).not.toHaveBeenCalled();
+
+		// Input that the host queued for this run still reaches it.
+		await execute('prepare');
+		await f.adapter.write('PYTHON', 'typed ahead');
+		await f.adapter.eof('PYTHON');
+		await execute('run');
+		expect(f.sandbox.write).toHaveBeenCalledExactlyOnceWith('typed ahead');
+		expect(f.sandbox.eof).toHaveBeenCalledOnce();
+	});
 	it('disposes an owner whose active job is still waiting for admission', async () => {
 		const f = executionFixture(),
 			admission = runtimeGate(),
