@@ -1,0 +1,434 @@
+// Prints what a program sees of faults, signals, string instructions, changing code and threads.
+// scripts/verify-unkernel-guest.mjs compares the output of the emulator with that of the processor.
+//
+// SPDX-License-Identifier: MIT
+#include <atomic>
+#include <csetjmp>
+#include <csignal>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
+#include <sys/mman.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <thread>
+#include <ucontext.h>
+#include <unistd.h>
+#include <vector>
+
+static uint64_t digest(const void *data, size_t size, uint64_t hash = 0xcbf29ce484222325) {
+	for (size_t i = 0; i < size; i++)
+		hash = (hash ^ static_cast<const uint8_t *>(data)[i]) * 0x100000001b3;
+	return hash;
+}
+
+// Four pages of data with inaccessible pages around them.
+constexpr size_t page = 4096, data_size = 4 * page;
+static uint8_t *data;
+
+static void fill() {
+	for (size_t i = 0; i < data_size; i++) data[i] = i * 37 + (i >> 8);
+}
+// Addresses change from run to run.
+static uint64_t relative(uint64_t value) {
+	uint64_t base = reinterpret_cast<uint64_t>(data) - page;
+	return value - base < data_size + 2 * page ? 0x1000000 + value - base : value;
+}
+
+// RUN(TEXT) executes instructions with the registers of `in` and leaves them in `out`. When one
+// faults, they come from the signal handler instead.
+struct Registers {
+	uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp, r8, r9, r10, r11, r12, r13, r14, r15, flags;
+};
+extern "C" {
+Registers in, out;
+uint64_t kept[6], start;
+void enter_run();
+void leave_run();
+}
+asm(R"(
+	.macro each_register op
+	\op rax, 0; \op rbx, 8; \op rcx, 16; \op rdx, 24; \op rsi, 32; \op rdi, 40; \op rbp, 48
+	\op r8, 56; \op r9, 64; \op r10, 72; \op r11, 80; \op r12, 88; \op r13, 96; \op r14, 104
+	\op r15, 112
+	.endm
+	.macro each_kept op
+	\op rbx, 0; \op rbp, 8; \op r12, 16; \op r13, 24; \op r14, 32; \op r15, 40
+	.endm
+	.macro save reg, offset
+	mov %\reg, kept+\offset(%rip)
+	.endm
+	.macro restore reg, offset
+	mov kept+\offset(%rip), %\reg
+	.endm
+	.macro load reg, offset
+	mov in+\offset(%rip), %\reg
+	.endm
+	.macro store reg, offset
+	mov %\reg, out+\offset(%rip)
+	.endm
+enter_run:
+	each_kept save
+	pop start(%rip)
+	push start(%rip)
+	movq in(%rip), %xmm3
+	each_register load
+	add $127, %r8
+	ret
+leave_run:
+	each_register store
+	pushfq
+	pop out+120(%rip)
+	each_kept restore
+	cld
+	ret
+)");
+#define RUN(text) \
+	[]() __attribute__((naked)) { asm("call enter_run\n" text "\njmp leave_run"); }()
+
+static sigjmp_buf escape;
+static siginfo_t info;
+static uint64_t fault_ip, fault_xmm3;
+static unsigned resume_after; // Length of the instruction to skip
+
+static void on_fault(int, siginfo_t *what, void *context) {
+	auto &machine = static_cast<ucontext_t *>(context)->uc_mcontext;
+	greg_t *regs = machine.gregs;
+	info = *what;
+	fault_ip = regs[REG_RIP];
+	memcpy(&fault_xmm3, &machine.fpregs->_xmm[3], 8);
+	out = {};
+	static const int order[] = {REG_RAX, REG_RBX, REG_RCX, REG_RDX, REG_RSI, REG_RDI, REG_RBP,
+		REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15, REG_EFL};
+	auto values = reinterpret_cast<uint64_t *>(&out);
+	for (int i = 0; i < 16; i++) values[i] = regs[order[i]];
+	if (!resume_after) siglongjmp(escape, 1);
+	regs[REG_RIP] += resume_after;
+	regs[REG_RAX] = 0x1234;
+	regs[REG_R12] ^= 0xff;
+}
+
+// Returns whether RUN ended without a fault.
+template <class F> __attribute__((noinline)) static bool completes(F run) {
+	if (sigsetjmp(escape, 1)) return false;
+	run();
+	return true;
+}
+
+static void print_registers(const char *name) {
+	printf("%s:", name);
+	out.flags &= 0x4c5; // CF PF ZF SF DF
+	for (int i = 0; i < 16; i++) printf(" %lx", relative(reinterpret_cast<uint64_t *>(&out)[i]));
+	puts("");
+}
+static void print_fault(const char *name) {
+	uint64_t address = reinterpret_cast<uint64_t>(info.si_addr), ip = fault_ip - start;
+	if (ip > page) ip = relative(fault_ip);
+	printf("signal %d code %d address %lx ip %lx xmm3 %lx ", info.si_signo, info.si_code,
+		address == fault_ip ? ip : relative(address), ip, fault_xmm3);
+	print_registers(name);
+}
+
+static void try_to(const char *name, void (*run)()) {
+	if (completes(run)) print_registers(name);
+	else print_fault(name);
+}
+#define TRY(name, text) try_to(name, [] { RUN(text); })
+
+static void set(uint64_t rsi, uint64_t rdi, uint64_t rcx, uint64_t rax, uint64_t rdx) {
+	auto values = reinterpret_cast<uint64_t *>(&in);
+	for (int i = 0; i < 16; i++) values[i] = 0x1111111111111111u * i;
+	in.rsi = rsi, in.rdi = rdi, in.rcx = rcx, in.rax = rax, in.rdx = rdx;
+}
+
+static void memory_faults() {
+	uint64_t first = reinterpret_cast<uint64_t>(data), hole = first + data_size;
+	fill();
+	set(hole, 5, 1, 2, 3);
+	TRY("load", "mov (%rsi), %rax");
+	TRY("compare", "cmp (%rsi), %rdi");
+	TRY("after other changes", "inc %r12; add %r13, %rcx; mov (%rsi), %rax; inc %r13");
+	TRY("flags of a compare", "cmp %rcx, %rax; mov (%rsi), %rax");
+	TRY("vector load", "movups -8(%rsi), %xmm3");
+	TRY("vector store", "movups %xmm3, (%rsi)");
+	TRY("store across", "mov %rax, -4(%rsi)");
+	TRY("push", "mov %rsp, out(%rip); lea 8(%rsi), %rsp; push %rax; mov out(%rip), %rsp");
+	TRY("string", "mov %rsi, %rdi; sub $20, %rdi; mov %rdi, %rsi; sub $80, %rsi; mov $40, %ecx; "
+				  "inc %r9; rep movsb; inc %r10");
+	resume_after = 3;
+	RUN("mov (%rsi), %rax");
+	resume_after = 0;
+	print_registers("resumed");
+	set(first, 5, 1, 2, 3);
+	TRY("misaligned load", "movaps 1(%rsi), %xmm3");
+	TRY("misaligned store", "movaps %xmm3, 8(%rsi)");
+	TRY("misaligned operand", "addps 4(%rsi), %xmm3");
+	TRY("across pages", "movups %xmm3, 4089(%rsi); movups 4091(%rsi), %xmm3; movq %xmm3, %rax");
+	TRY("null", "xor %esi, %esi; mov (%rsi), %rax");
+	TRY("jump to data", "jmp *%rsi");
+	TRY("jump to null", "xor %esi, %esi; jmp *%rsi");
+	TRY("illegal", "ud2");
+	TRY("privileged", "hlt");
+	TRY("breakpoint", "int3");
+	printf("data %016lx\n", digest(data, data_size));
+}
+
+static void divisions() {
+	static const uint64_t values[] = {0, 1, 2, 3, 7, 100, 0x7fffffff, 0x80000000, 0xffffffff,
+		0x123456789abcdef0, INT64_MAX, 1ull << 63, ~0ull, ~0ull - 6, 0xffffffff80000000};
+	uint64_t hash = 0;
+	int faults = 0;
+	auto check = [&](auto divide) {
+		for (uint64_t divisor : values)
+			for (uint64_t low : values)
+				for (uint64_t high : {0ull, 1ull, 6ull, ~0ull, 1ull << 31}) {
+					set(divisor, 0, 0, low, high);
+					// Overflows, and divisions by 0
+					if (!completes(divide)) faults += info.si_signo == SIGFPE && fault_ip == start;
+					out.flags = 0;
+					hash = digest(&out, sizeof(out), hash);
+				}
+	};
+	check([] { RUN("div %rsi"); });
+	check([] { RUN("idiv %rsi"); });
+	check([] { RUN("div %esi"); });
+	check([] { RUN("idiv %esi"); });
+	check([] { RUN("div %si"); });
+	check([] { RUN("idiv %sil"); });
+	printf("divisions %016lx, %d faults\n", hash, faults);
+}
+
+// All results of a string instruction for many lengths, distances and faults.
+template <class F> static void string_instruction(const char *name, int size, F run) {
+	uint64_t first = reinterpret_cast<uint64_t>(data), hash = 0;
+	auto check = [&](uint64_t from, uint64_t to, uint64_t count) {
+		fill();
+		set(first + from, first + to, count, 0x8182838485868788, 7);
+		info = {};
+		completes(run);
+		uint64_t result[] = {out.rcx, relative(out.rsi), relative(out.rdi), out.rax,
+			out.flags & 0x4c5, uint64_t(info.si_signo), relative(uint64_t(info.si_addr))};
+		// The flags of a comparison that faults are not those of the processor.
+		if (info.si_signo) result[4] = 0;
+		hash = digest(result, sizeof(result), hash);
+		hash = digest(data, data_size, hash);
+	};
+	for (int count : {0, 1, 3, 15, 16, 17, 31, 100, 300}) check(5000, 9001, count);
+	for (int distance : {1, 2, 7, 8, 15, 16, 24, 63, 65, -1, -3, -8, -16, -40})
+		check(2 * page, 2 * page + distance, 300);
+	check(page - 8, 2 * page - 13, 700);                   // Over several pages
+	check(256, data_size - 40 * size - 1, 100);            // The destination ends in a hole
+	check(data_size - 33 * size - (size > 1), 512, 100);   // The source does
+	check(data_size - 8, data_size - 16, 100);             // Both do
+	check(33 * size, 40 * size + 1, 100);                  // Also downwards
+	mprotect(data + 2 * page, page, PROT_READ);
+	for (int count : {10, 100}) {
+		info = {};
+		set(first, first + 2 * page - 20 * size, count, 0x5152535455565758, 7);
+		completes(run);
+		hash = digest(&info.si_signo, sizeof(int), digest(&out.rcx, 8, hash));
+	}
+	mprotect(data + 2 * page, page, PROT_READ | PROT_WRITE);
+	printf("%s %016lx\n", name, hash);
+}
+#define STRING(size, text) string_instruction(text, size, [] { RUN(text); })
+
+static void strings() {
+	STRING(1, "rep movsb");
+	STRING(2, "rep movsw");
+	STRING(4, "rep movsl");
+	STRING(8, "rep movsq");
+	STRING(1, "rep stosb");
+	STRING(2, "rep stosw");
+	STRING(4, "rep stosl");
+	STRING(8, "rep stosq");
+	STRING(1, "std; rep movsb");
+	STRING(8, "std; rep movsq");
+	STRING(4, "std; rep stosl");
+	STRING(1, "repe cmpsb");
+	STRING(1, "repne scasb");
+	STRING(8, "rep lodsq");
+}
+
+static void changing_code() {
+	constexpr int all = PROT_READ | PROT_WRITE | PROT_EXEC;
+	auto code = static_cast<uint8_t *>(
+		mmap(nullptr, 5 * page, all, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	auto write = [](uint8_t *at, int value) { // mov eax, value; ret
+		*at = 0xb8;
+		memcpy(at + 1, &value, 4);
+		at[5] = 0xc3;
+	};
+	uint64_t sum = 0;
+	auto call = [&](uint8_t *at) {
+		int result = 0;
+		if (!completes([&] { result = reinterpret_cast<int (*)()>(at)(); }))
+			result = info.si_signo * 100 + (fault_ip - reinterpret_cast<uint64_t>(code));
+		sum = sum * 31 + result;
+	};
+
+	for (int i = 0; i < 300; i++) {
+		write(code, i);
+		call(code);
+	}
+	printf("same place %016lx\n", sum);
+
+	// Another page jumps here.
+	uint8_t *target = code + page + 100, *jump = code + 200;
+	int distance = target - (jump + 5);
+	*jump = 0xe9;
+	memcpy(jump + 1, &distance, 4);
+	for (int i = 0; i < 100; i++) {
+		write(target, i);
+		call(jump);
+		call(jump);
+		mprotect(code + page, page, PROT_READ);
+		call(jump);
+		mprotect(code + page, page, PROT_READ | PROT_EXEC);
+		call(jump);
+		munmap(code + page, page);
+		call(jump);
+		mmap(code + page, page, all, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	}
+	printf("other page %016lx\n", sum);
+
+	for (int round = 0; round < 4; round++) {
+		for (int i = 0; i < 500; i++) write(code + 2 * page + 8 * i, i * 7 + round);
+		for (int i = 0; i < 3000; i++) call(code + 2 * page + i * 13 % 500 * 8);
+	}
+	printf("many targets %016lx\n", sum);
+
+	// xor eax, eax; mov byte [rip + 1], VALUE; mov eax, 1; ret
+	uint8_t self[] = {0x31, 0xc0, 0xc6, 0x05, 1, 0, 0, 0, 0, 0xb8, 1, 0, 0, 0, 0xc3};
+	for (int i = 0; i < 20; i++) {
+		self[8] = i;
+		memcpy(code + 3 * page, self, sizeof(self));
+		call(code + 3 * page);
+	}
+	printf("own block %016lx\n", sum);
+
+	uint8_t *across = code + 3 * page - 2;
+	for (int i = 0; i < 40; i++) {
+		write(across, i * 0x01010101);
+		call(across);
+		across[3] ^= 0x55;
+		call(across);
+	}
+	mprotect(code + 3 * page, page, PROT_NONE);
+	call(across);
+	printf("across pages %016lx\n", sum);
+	munmap(code, 5 * page);
+}
+
+static void traced_steps() {
+	static std::atomic<int> steps;
+	struct sigaction action = {}, old;
+	action.sa_handler = [](int) { steps++; };
+	sigaction(SIGTRAP, &action, &old);
+	for (int count = 1; count < 8; count++) {
+		set(0, 0, count, 0, 0);
+		RUN("pushfq; orq $0x100, (%rsp); popfq\n"
+			"1: add %rcx, %rax; call 2f; dec %rcx; jnz 1b; jmp 3f\n"
+			"2: add $2, %rax; ret\n"
+			"3: pushfq; andq $~0x100, (%rsp); popfq");
+		printf("traced %d steps, %lu\n", steps.exchange(0), out.rax);
+	}
+	sigaction(SIGTRAP, &old, nullptr);
+}
+
+// Signals come at any time and must not change what the program has in registers.
+static void timer_signals() {
+	static std::atomic<int> ticks;
+	struct sigaction action = {};
+	action.sa_flags = SA_RESTART;
+	action.sa_handler = [](int) {
+		char text[64];
+		snprintf(text, sizeof(text), "%f", ticks++ * 1.5);
+	};
+	sigaction(SIGALRM, &action, nullptr);
+	itimerval timer = {{0, 2000}, {0, 2000}};
+	setitimer(ITIMER_REAL, &timer, nullptr);
+	int wrong = 0;
+	for (int round = 0; round < 1000 && (round < 5 || ticks < 100); round++) {
+		set(5, 6, 3, 1, 4);
+		RUN("mov $200000, %r14d; cvtsi2sd %rcx, %xmm3; xorps %xmm0, %xmm0; stc\n"
+			"1: adc $0, %rax; addsd %xmm3, %xmm0; sub $1, %rax; xor %rcx, %rdx; xor %rcx, %rdx\n"
+			"stc; dec %r14; jnz 1b\n"
+			"cvttsd2si %xmm0, %r14");
+		Registers expected = in;
+		expected.r8 += 127;
+		expected.r14 = 600000;
+		wrong += memcmp(&expected, &out, offsetof(Registers, flags)) != 0;
+	}
+	// Not even a loop without calls or memory accesses may hold them up.
+	int before = ticks;
+	set(0, 0, 60000000, 0, 0);
+	RUN("1: dec %rcx; jnz 1b");
+	printf("timer: %d wrong, %s\n", wrong, ticks > before ? "interrupted" : "not interrupted");
+	setitimer(ITIMER_REAL, &(timer = {}), nullptr);
+}
+
+static void threads() {
+	std::atomic<long> shared = 0;
+	for (int round = 0; round < 2; round++) {
+		std::vector<std::thread> workers;
+		for (int id = 1; id <= 6; id++)
+			workers.emplace_back([&, id] {
+				double x = id;
+				for (int i = 0; i < 20000; i++) {
+					shared += id;
+					x = __builtin_sqrt(x * x + 1);
+				}
+				shared += static_cast<long>(x * 1000);
+			});
+		for (auto &worker : workers) worker.join();
+	}
+	printf("threads %ld\n", shared.load());
+	fflush(stdout);
+	pid_t child = fork();
+	if (!child) _exit(shared & 0x3f);
+	int status;
+	waitpid(child, &status, 0);
+	printf("child %x\n", status);
+}
+
+__attribute__((noinline)) static int deep(int depth) {
+	volatile char space[256];
+	space[depth & 0xff] = depth;
+	if (!depth) throw std::runtime_error("deep");
+	return deep(depth - 1) + space[depth & 0xff];
+}
+
+int main() {
+	data = static_cast<uint8_t *>(mmap(nullptr, data_size + 2 * page, PROT_NONE,
+			   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) + page;
+	mprotect(data, data_size, PROT_READ | PROT_WRITE);
+	stack_t stack = {.ss_sp = malloc(65536), .ss_flags = 0, .ss_size = 65536};
+	sigaltstack(&stack, nullptr);
+	struct sigaction action = {};
+	action.sa_sigaction = on_fault;
+	action.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
+	for (int signal : {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP}) sigaction(signal, &action, nullptr);
+
+	memory_faults();
+	divisions();
+	strings();
+	changing_code();
+	traced_steps();
+	timer_signals();
+	threads();
+	int caught = 0;
+	for (int i = 0; i < 300; i++) {
+		try {
+			deep(i % 50);
+		} catch (const std::exception &) {
+			caught++;
+		}
+	}
+	printf("caught %d\n", caught);
+	fflush(stdout);
+	completes([] { deep(1 << 30); }); // Overflows the stack
+	printf("overflow: signal %d\n", info.si_signo);
+}

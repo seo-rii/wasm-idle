@@ -6,6 +6,7 @@ on:
             - 'examples/gcc-cross/**'
             - 'scripts/prepare-unkernel-assets.mjs'
             - 'scripts/verify-gcc-cross-unkernel.mjs'
+            - 'scripts/verify-unkernel-guest.mjs'
             - 'packages/core/**'
             - 'packages/gcc/**'
             - 'packages/llvm-core/**'
@@ -93,6 +94,8 @@ jobs:
               run: |
                   node scripts/prepare-unkernel-assets.mjs
                   node scripts/verify-gcc-cross-unkernel.mjs "$RUNNER_TEMP/bundles/gcc/gcc-toolchain.v1.json"
+            - name: Compare the browser guest with the processor
+              run: node scripts/verify-unkernel-guest.mjs
             - name: Keep qualification reports
               if: always()
               uses: actions/upload-artifact@v4
