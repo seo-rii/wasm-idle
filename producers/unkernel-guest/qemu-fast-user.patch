@@ -1,0 +1,2889 @@
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index 3ef48300f..45a749d4b 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -210,6 +210,33 @@ static TranslationBlock *tb_htable_lookup(CPUState *cpu, TCGTBCPUState s)
+     return qht_lookup_custom(&tb_ctx.htable, &desc, h, tb_lookup_cmp);
+ }
+ 
++#ifdef CONFIG_USER_ONLY
++int64_t tb_direct_flags = -1;
++#endif
++
++static void tb_jmp_cache_set(CPUState *cpu, uint32_t hash, TCGTBCPUState s,
++                             TranslationBlock *tb)
++{
++    CPUJumpCache *jc = cpu->tb_jmp_cache;
++
++    jc->array[hash].pc = s.pc;
++    qatomic_set(&jc->array[hash].tb, tb);
++#ifdef CONFIG_USER_ONLY
++    if (s.flags == tb_direct_flags && s.cs_base == 0 &&
++        s.cflags == cpu->tcg_cflags) {
++        jc->direct[hash].code = tb->tc.ptr;
++        qatomic_set(&jc->direct[hash].pc, s.pc);
++        /* Pairs with do_tb_phys_invalidate() in another thread. */
++        smp_mb();
++        if (unlikely(tb_cflags(tb) & CF_INVALID)) {
++            qatomic_set(&jc->direct[hash].pc, -1);
++        }
++    } else {
++        qatomic_set(&jc->direct[hash].pc, -1);
++    }
++#endif
++}
++
+ /**
+  * tb_lookup:
+  * @cpu: CPU that will execute the returned translation block
+@@ -250,8 +277,7 @@ static inline TranslationBlock *tb_lookup(CPUState *cpu, TCGTBCPUState s)
+         return NULL;
+     }
+ 
+-    jc->array[hash].pc = s.pc;
+-    qatomic_set(&jc->array[hash].tb, tb);
++    tb_jmp_cache_set(cpu, hash, s, tb);
+ 
+ hit:
+     /*
+@@ -965,9 +991,6 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
+ 
+             tb = tb_lookup(cpu, s);
+             if (tb == NULL) {
+-                CPUJumpCache *jc;
+-                uint32_t h;
+-
+                 mmap_lock();
+                 tb = tb_gen_code(cpu, s);
+                 mmap_unlock();
+@@ -976,10 +999,7 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
+                  * We add the TB in the virtual pc hash table
+                  * for the fast lookup
+                  */
+-                h = tb_jmp_cache_hash_func(s.pc);
+-                jc = cpu->tb_jmp_cache;
+-                jc->array[h].pc = s.pc;
+-                qatomic_set(&jc->array[h].tb, tb);
++                tb_jmp_cache_set(cpu, tb_jmp_cache_hash_func(s.pc), s, tb);
+             }
+ 
+ #ifndef CONFIG_USER_ONLY
+@@ -1068,6 +1088,10 @@ bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
+     }
+ 
+     cpu->tb_jmp_cache = g_new0(CPUJumpCache, 1);
++#ifdef CONFIG_USER_ONLY
++    cpu->neg.tb_direct = cpu->tb_jmp_cache->direct;
++#endif
++    tcg_flush_jmp_cache(cpu);
+     tlb_init(cpu);
+ #ifndef CONFIG_USER_ONLY
+     tcg_iommu_init_notifier_list(cpu);
+diff --git a/accel/tcg/tb-jmp-cache.h b/accel/tcg/tb-jmp-cache.h
+index c3a505e39..179f8df13 100644
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -15,6 +15,13 @@
+ #define TB_JMP_CACHE_BITS 12
+ #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
+ 
++#ifdef CONFIG_USER_ONLY
++typedef struct CPUDirectJump {
++    vaddr pc;
++    const void *code;
++} CPUDirectJump;
++#endif
++
+ /*
+  * Invalidated in parallel; all accesses to 'tb' must be atomic.
+  * A valid entry is read/written by a single CPU, therefore there is
+@@ -28,6 +35,26 @@ typedef struct CPUJumpCache {
+         TranslationBlock *tb;
+         vaddr pc;
+     } array[TB_JMP_CACHE_SIZE];
++#ifdef CONFIG_USER_ONLY
++    /*
++     * The entries of 'array' that translated code may jump to without further
++     * checks: blocks with tb_direct_flags and the CPU's usual cflags. Others,
++     * and empty entries, have the impossible pc -1.
++     */
++    CPUDirectJump direct[TB_JMP_CACHE_SIZE];
++#endif
+ } CPUJumpCache;
+ 
++#ifdef CONFIG_USER_ONLY
++/*
++ * The flags of the blocks that the whole program normally uses, or -1.
++ *
++ * Between such blocks, translated code can jump anywhere without going through
++ * the main loop, even to another page: page_set_flags() invalidates the blocks
++ * of a page that loses its code, and that unlinks the jumps to them. Only
++ * breakpoints would be missed.
++ */
++extern int64_t tb_direct_flags;
++#endif
++
+ #endif /* ACCEL_TCG_TB_JMP_CACHE_H */
+diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
+index 0c7ac5a72..328447261 100644
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -903,9 +903,17 @@ static void tb_jmp_cache_inval_tb(TranslationBlock *tb)
+     } else {
+         uint32_t h = tb_jmp_cache_hash_func(tb->pc);
+ 
++        /* Pairs with tb_jmp_cache_set(). */
++        smp_mb();
+         CPU_FOREACH(cpu) {
+             CPUJumpCache *jc = cpu->tb_jmp_cache;
+ 
++#ifdef CONFIG_USER_ONLY
++            if (qatomic_read(&jc->direct[h].pc) == tb->pc) {
++                qatomic_set(&jc->direct[h].pc, -1);
++            }
++#endif
++
+             if (qatomic_read(&jc->array[h].tb) == tb) {
+                 qatomic_set(&jc->array[h].tb, NULL);
+             }
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index fba4e9dc2..b652a7022 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -636,5 +636,8 @@ void tcg_flush_jmp_cache(CPUState *cpu)
+ 
+     for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+         qatomic_set(&jc->array[i].tb, NULL);
++#ifdef CONFIG_USER_ONLY
++        qatomic_set(&jc->direct[i].pc, -1);
++#endif
+     }
+ }
+diff --git a/accel/tcg/translator.c b/accel/tcg/translator.c
+index 179d74f96..806f17152 100644
+--- a/accel/tcg/translator.c
++++ b/accel/tcg/translator.c
+@@ -21,12 +21,14 @@
+ #include "disas/disas.h"
+ #include "tb-internal.h"
+ 
++#ifndef CONFIG_USER_ONLY
+ static void set_can_do_io(DisasContextBase *db, bool val)
+ {
+     QEMU_BUILD_BUG_ON(sizeof_field(CPUState, neg.can_do_io) != 1);
+     tcg_gen_st8_i32(tcg_constant_i32(val), tcg_env,
+                     offsetof(CPUState, neg.can_do_io) - sizeof(CPUState));
+ }
++#endif
+ 
+ bool translator_io_start(DisasContextBase *db)
+ {
+@@ -141,6 +143,7 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+     db->host_addr[1] = NULL;
+     db->record_start = 0;
+     db->record_len = 0;
++    db->no_exit_check = false;
+     db->code_mmuidx = cpu_mmu_index(cpu, true);
+ 
+     ops->init_disas_context(db, cpu);
+@@ -203,8 +206,17 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+ 
+     /* Emit code to exit the TB, as indicated by db->is_jmp.  */
+     ops->tb_stop(db, cpu);
++    if (db->no_exit_check && tcg_ctx->exitreq_label &&
++        !(cflags & CF_USE_ICOUNT)) {
++        TCGLabel *label = tcg_ctx->exitreq_label;
++
++        /* Without its branch, the load is dead. */
++        tcg_op_remove(tcg_ctx, QSIMPLEQ_FIRST(&label->branches)->op);
++        tcg_ctx->exitreq_label = NULL;
++    }
+     gen_tb_end(tb, cflags, icount_start_insn, db->num_insns);
+ 
++#ifndef CONFIG_USER_ONLY
+     /*
+      * Manage can_do_io for the translation block: set to false before
+      * the first insn and set to true before the last insn.
+@@ -219,6 +231,7 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+     tcg_ctx->emit_before_op = db->insn_start;
+     set_can_do_io(db, true);
+     tcg_ctx->emit_before_op = NULL;
++#endif
+ 
+     /* May be used by disas_log or plugin callbacks. */
+     tb->size = db->pc_next - db->pc_first;
+diff --git a/include/exec/translator.h b/include/exec/translator.h
+index 8d343627b..5bf4513ef 100644
+--- a/include/exec/translator.h
++++ b/include/exec/translator.h
+@@ -58,6 +58,8 @@ typedef enum DisasJumpType {
+  * @num_insns: Number of translated instructions (including current).
+  * @max_insns: Maximum number of instructions to be translated in this TB.
+  * @plugin_enabled: TCG plugin enabled in this TB.
++ * @no_exit_check: The TB need not check for exit requests, because every loop
++ *                 that translated code runs by itself has another TB that does.
+  * @fake_insn: True if translator_fake_ldb used.
+  * @insn_start: The last op emitted by the insn_start hook,
+  *              which is expected to be INDEX_op_insn_start.
+@@ -72,6 +74,7 @@ struct DisasContextBase {
+     int num_insns;
+     int max_insns;
+     bool plugin_enabled;
++    bool no_exit_check;
+     bool fake_insn;
+     uint8_t code_mmuidx;
+     struct TCGOp *insn_start;
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 04e1f970c..0c224e3f0 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -377,6 +377,7 @@ typedef struct CPUNegativeOffsetState {
+     uint64_t plugin_mem_value_high;
+     int32_t plugin_cb_flags;
+ #endif
++    void *tb_direct; /* user mode: tb_jmp_cache->direct */
+     IcountDecr icount_decr;
+     bool can_do_io;
+ } CPUNegativeOffsetState;
+diff --git a/include/tcg/startup.h b/include/tcg/startup.h
+index 95f574af2..f3e3393dc 100644
+--- a/include/tcg/startup.h
++++ b/include/tcg/startup.h
+@@ -55,4 +55,23 @@ void tcg_register_thread(void);
+  */
+ void tcg_prologue_init(void);
+ 
++struct TCGTemp;
++
++/**
++ * tcg_pin_global(): Keep a global in a host register
++ * @ts: the global
++ *
++ * Call this before tcg_prologue_init() for the most used globals first, and
++ * for neighbours in memory one after another. It has no effect where the host
++ * or the configuration does not support it.
++ */
++void tcg_pin_global(struct TCGTemp *ts);
++
++/**
++ * tcg_store_pinned_globals(): Store the pinned globals after a signal
++ * @env: the CPU that ran translated code
++ * @host_regs: the host registers at the interrupted instruction of that code
++ */
++void tcg_store_pinned_globals(void *env, const uint64_t *host_regs);
++
+ #endif
+diff --git a/include/tcg/tcg-op-common.h b/include/tcg/tcg-op-common.h
+index 4cded4ef9..342cc6b29 100644
+--- a/include/tcg/tcg-op-common.h
++++ b/include/tcg/tcg-op-common.h
+@@ -82,6 +82,7 @@ void tcg_gen_goto_tb(unsigned idx);
+  * this op is equivalent to calling tcg_gen_exit_tb() with 0 as the argument.
+  */
+ void tcg_gen_lookup_and_goto_ptr(void);
++void tcg_gen_goto_ptr(TCGv_ptr ptr);
+ 
+ void tcg_gen_plugin_cb(unsigned from);
+ void tcg_gen_plugin_mem_cb(TCGv_i64 addr, unsigned meminfo);
+@@ -266,6 +267,15 @@ void tcg_gen_ext_i64(TCGv_i64 ret, TCGv_i64 val, MemOp opc);
+ void tcg_gen_bswap16_i64(TCGv_i64 ret, TCGv_i64 arg, int flags);
+ void tcg_gen_bswap32_i64(TCGv_i64 ret, TCGv_i64 arg, int flags);
+ void tcg_gen_bswap64_i64(TCGv_i64 ret, TCGv_i64 arg);
++
++/* Only if tcg_op_supported(INDEX_op_host_fp, ...). See TCGHostFP. */
++void tcg_gen_host_fp_i32(TCGHostFP kind, TCGv_i32 ret, TCGv_i32 a, TCGv_i32 b);
++void tcg_gen_host_fp_i64(TCGHostFP kind, TCGv_i64 ret, TCGv_i64 a, TCGv_i64 b);
++void tcg_gen_host_fp_i32_i64(TCGHostFP kind, TCGv_i64 ret, TCGv_i32 a);
++void tcg_gen_host_fp_i64_i32(TCGHostFP kind, TCGv_i32 ret, TCGv_i64 a);
++void tcg_gen_host_fp_i64_i64_i32(TCGHostFP kind, TCGv_i32 ret,
++                                 TCGv_i64 a, TCGv_i64 b);
++void tcg_gen_host_fp_from_i64(TCGv_i32 ret, TCGv_i64 a);
+ void tcg_gen_hswap_i64(TCGv_i64 ret, TCGv_i64 arg);
+ void tcg_gen_wswap_i64(TCGv_i64 ret, TCGv_i64 arg);
+ void tcg_gen_smin_i64(TCGv_i64, TCGv_i64 arg1, TCGv_i64 arg2);
+@@ -484,6 +494,13 @@ void tcg_gen_cmpsel_vec(TCGCond cond, unsigned vece, TCGv_vec r,
+                         TCGv_vec a, TCGv_vec b, TCGv_vec c, TCGv_vec d);
+ 
+ void tcg_gen_ld_vec(TCGv_vec r, TCGv_ptr base, TCGArg offset);
++
++/*
++ * Load or store guest memory, if tcg_op_supported(). @align is MO_UNALN or an
++ * alignment that is enforced. The access is not atomic.
++ */
++void tcg_gen_qemu_ld_vec(TCGv_vec r, TCGv_i64 addr, TCGArg idx, MemOp align);
++void tcg_gen_qemu_st_vec(TCGv_vec r, TCGv_i64 addr, TCGArg idx, MemOp align);
+ void tcg_gen_st_vec(TCGv_vec r, TCGv_ptr base, TCGArg offset);
+ void tcg_gen_stl_vec(TCGv_vec r, TCGv_ptr base, TCGArg offset, TCGType t);
+ 
+diff --git a/include/tcg/tcg-opc.h b/include/tcg/tcg-opc.h
+index 61f1c2885..abbe56491 100644
+--- a/include/tcg/tcg-opc.h
++++ b/include/tcg/tcg-opc.h
+@@ -113,6 +113,9 @@ DEF(insn_start, 0, 0, INSN_START_WORDS, TCG_OPF_NOT_PRESENT)
+ 
+ DEF(exit_tb, 0, 0, 1, TCG_OPF_BB_EXIT | TCG_OPF_BB_END | TCG_OPF_NOT_PRESENT)
+ DEF(goto_tb, 0, 0, 1, TCG_OPF_BB_EXIT | TCG_OPF_BB_END | TCG_OPF_NOT_PRESENT)
++/* Host floating point on integer registers, see TCGHostFP. */
++DEF(host_fp, 1, 2, 1, TCG_OPF_INT)
++
+ DEF(goto_ptr, 0, 1, 0, TCG_OPF_BB_EXIT | TCG_OPF_BB_END)
+ 
+ DEF(plugin_cb, 0, 0, 1, TCG_OPF_NOT_PRESENT)
+@@ -130,6 +133,9 @@ DEF(mov_vec, 1, 1, 0, TCG_OPF_VECTOR | TCG_OPF_NOT_PRESENT)
+ DEF(dup_vec, 1, 1, 0, TCG_OPF_VECTOR)
+ 
+ DEF(ld_vec, 1, 1, 1, TCG_OPF_VECTOR)
++/* Guest memory, only for user mode. The address is that of an integer op. */
++DEF(qemu_ld_vec, 1, 1, 1, TCG_OPF_SIDE_EFFECTS | TCG_OPF_VECTOR)
++DEF(qemu_st_vec, 0, 2, 1, TCG_OPF_SIDE_EFFECTS | TCG_OPF_VECTOR)
+ DEF(st_vec, 0, 2, 1, TCG_OPF_VECTOR)
+ DEF(dupm_vec, 1, 1, 1, TCG_OPF_VECTOR)
+ 
+diff --git a/include/tcg/tcg.h b/include/tcg/tcg.h
+index 45c7e118c..8e5f45122 100644
+--- a/include/tcg/tcg.h
++++ b/include/tcg/tcg.h
+@@ -267,6 +267,29 @@ typedef enum TCGTempKind {
+     TEMP_CONST,
+ } TCGTempKind;
+ 
++/*
++ * The operations of INDEX_op_host_fp. The operands are IEEE values in integer
++ * registers. Rounding is to nearest, and the host keeps no exception flags:
++ * the front end must make sure that the guest would raise none that matter.
++ * TCG_TYPE_I32 operates on float32, TCG_TYPE_I64 on float64. Operations with
++ * one operand get it twice.
++ */
++typedef enum TCGHostFP {
++    TCG_HOST_FP_ADD,
++    TCG_HOST_FP_SUB,
++    TCG_HOST_FP_MUL,
++    TCG_HOST_FP_DIV,
++    TCG_HOST_FP_SQRT,
++    /* Bit 0: less or unordered, bit 2: unordered, bit 6: equal. */
++    TCG_HOST_FP_CMP,
++    /* Signed integer to float; the type is that of the result. */
++    TCG_HOST_FP_FROM_I64,
++    /* Float to signed integer, truncated; the type is that of the operand. */
++    TCG_HOST_FP_TO_I64,
++    /* float32 to float64 and back; the type is that of the operand. */
++    TCG_HOST_FP_CVT,
++} TCGHostFP;
++
+ typedef struct TCGTemp {
+     TCGReg reg:8;
+     TCGTempVal val_type:8;
+@@ -279,6 +302,9 @@ typedef struct TCGTemp {
+     unsigned int mem_allocated:1;
+     unsigned int temp_allocated:1;
+     unsigned int temp_subindex:2;
++    /* The global lives in home_reg. See tcg_pin_global(). */
++    unsigned int pinned:1;
++    TCGReg home_reg:8;
+ 
+     int64_t val;
+     struct TCGTemp *mem_base;
+diff --git a/linux-user/elfload.c b/linux-user/elfload.c
+index b995a85ea..b5a1413e5 100644
+--- a/linux-user/elfload.c
++++ b/linux-user/elfload.c
+@@ -1597,7 +1597,8 @@ static void load_elf_image(const char *image_name, const ImageSource *src,
+         info->end_data = info->end_code;
+     }
+ 
+-    if (qemu_log_enabled()) {
++    /* Sorting them takes longer than running a small program. */
++    if (qemu_loglevel_mask(CPU_LOG_TB_IN_ASM | CPU_LOG_EXEC)) {
+         load_symbols(ehdr, src, load_bias);
+     }
+ 
+diff --git a/linux-user/i386/cpu_loop.c b/linux-user/i386/cpu_loop.c
+index 8b31b42f9..8dbf5e08a 100644
+--- a/linux-user/i386/cpu_loop.c
++++ b/linux-user/i386/cpu_loop.c
+@@ -22,6 +22,8 @@
+ #include "qemu/timer.h"
+ #include "user-internals.h"
+ #include "user/checkpoint.h"
++#include "accel/tcg/cpu-ops.h"
++#include "accel/tcg/tb-jmp-cache.h"
+ #include "user/cpu_loop.h"
+ #include "signal-common.h"
+ #include "user-mmap.h"
+@@ -439,4 +441,7 @@ void init_main_thread(CPUState *cpu, struct image_info *info)
+     cpu_x86_load_seg(env, R_FS, 0);
+     cpu_x86_load_seg(env, R_GS, 0);
+ #endif
++#ifdef TARGET_X86_64
++    tb_direct_flags = cpu->cc->tcg_ops->get_tb_cpu_state(cpu).flags;
++#endif
+ }
+diff --git a/linux-user/i386/signal.c b/linux-user/i386/signal.c
+index b646fde43..bf2f37c9e 100644
+--- a/linux-user/i386/signal.c
++++ b/linux-user/i386/signal.c
+@@ -615,7 +615,7 @@ void setup_rt_frame(int sig, struct target_sigaction *ka,
+     cpu_x86_load_seg(env, R_ES, __USER_DS);
+     cpu_x86_load_seg(env, R_CS, __USER_CS);
+     cpu_x86_load_seg(env, R_SS, __USER_DS);
+-    env->eflags &= ~TF_MASK;
++    env->eflags &= ~(TF_MASK | DF_MASK);
+     return;
+ 
+ give_sigsegv:
+diff --git a/linux-user/include/host/aarch64/host-signal.h b/linux-user/include/host/aarch64/host-signal.h
+index be079684a..c62392407 100644
+--- a/linux-user/include/host/aarch64/host-signal.h
++++ b/linux-user/include/host/aarch64/host-signal.h
+@@ -79,7 +79,7 @@ static inline bool host_signal_write(siginfo_t *info, host_sigcontext *uc)
+         || (insn & 0x3fc00000) == 0x3d800000   /* ... 128bit */
+         /* Ignore bits 10, 11 & 21, controlling indexing.  */
+         || (insn & 0x3bc00000) == 0x38000000   /* C3.3.8-12 */
+-        || (insn & 0x3fe00000) == 0x3c800000   /* ... 128bit */
++        || (insn & 0x3fc00000) == 0x3c800000   /* ... 128bit */
+         /* Ignore bits 23 & 24, controlling indexing.  */
+         || (insn & 0x3a400000) == 0x28000000; /* C3.3.7,14-16 */
+ }
+diff --git a/linux-user/main.c b/linux-user/main.c
+index 1f0cdc069..4e1817302 100644
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -31,6 +31,7 @@
+ #include "qemu.h"
+ #include "user-internals.h"
+ #include "user/checkpoint.h"
++#include "accel/tcg/tb-jmp-cache.h"
+ #include "qemu/path.h"
+ #include "qemu/queue.h"
+ #include "qemu/config-file.h"
+@@ -1037,6 +1038,7 @@ int main(int argc, char **argv, char **envp)
+     init_main_thread(cpu, info);
+ 
+     if (gdbstub) {
++        tb_direct_flags = -1;
+         gdbserver_start(gdbstub, &error_fatal);
+     }
+ 
+diff --git a/linux-user/signal.c b/linux-user/signal.c
+index 4f8e2eecd..aab27af1e 100644
+--- a/linux-user/signal.c
++++ b/linux-user/signal.c
+@@ -1062,6 +1062,17 @@ static void host_signal_handler(int host_sig, siginfo_t *info, void *puc)
+      * SIGFPE, SIGTRAP are always host bugs.
+      */
+     if (info->si_code > 0) {
++#ifdef __aarch64__
++        /*
++         * Translated code only faults where it accesses guest memory, with every
++         * pinned global in its register. Other signals can come between a helper
++         * and the code that loads the registers again.
++         */
++        if ((host_sig == SIGSEGV || host_sig == SIGBUS) &&
++            in_code_gen_buffer((void *)(host_signal_pc(uc) - tcg_splitwx_diff))) {
++            tcg_store_pinned_globals(env, uc->uc_mcontext.regs);
++        }
++#endif
+         switch (host_sig) {
+         case SIGSEGV:
+             /* Only returns on handle_sigsegv_accerr_write success. */
+diff --git a/target/i386/helper.h b/target/i386/helper.h
+index 3f67098f1..68bc3a2c5 100644
+--- a/target/i386/helper.h
++++ b/target/i386/helper.h
+@@ -210,3 +210,8 @@ DEF_HELPER_1(emms, void, env)
+ #include "tcg/ops_sse_header.h.inc"
+ 
+ DEF_HELPER_1(rdrand, tl, env)
++
++#ifdef CONFIG_USER_ONLY
++DEF_HELPER_2(rep_movs, void, env, i32)
++DEF_HELPER_2(rep_stos, void, env, i32)
++#endif
+diff --git a/target/i386/tcg/emit.c.inc b/target/i386/tcg/emit.c.inc
+index 8c2191595..2d41dbedc 100644
+--- a/target/i386/tcg/emit.c.inc
++++ b/target/i386/tcg/emit.c.inc
+@@ -530,6 +530,194 @@ static void gen_3dnow(DisasContext *s, X86DecodedInsn *decode)
+     }
+ }
+ 
++/*
++ * Scalar SSE arithmetic on the host's FPU.
++ *
++ * Like softfloat's fast path: only when the sticky inexact flag is set already
++ * and rounding is to nearest, and only for operands and results for which no
++ * other flag can change. Everything else branches to the helper.
++ */
++typedef struct HostFP {
++    TCGLabel *slow;
++    TCGLabel *done;
++} HostFP;
++
++static bool host_fp_start(HostFP *f)
++{
++    if (!tcg_op_supported(INDEX_op_host_fp, TCG_TYPE_I64, 0)) {
++        return false;
++    }
++    f->slow = gen_new_label();
++    f->done = gen_new_label();
++    return true;
++}
++
++/* What follows is the slow path. */
++static void host_fp_slow(HostFP *f)
++{
++    tcg_gen_br(f->done);
++    gen_set_label(f->slow);
++}
++
++static void host_fp_check_status(HostFP *f)
++{
++    TCGv_i32 t = tcg_temp_ebb_new_i32();
++    int ofs = offsetof(CPUX86State, sse_status);
++
++    QEMU_BUILD_BUG_ON(HOST_BIG_ENDIAN);
++    QEMU_BUILD_BUG_ON(offsetof(float_status, float_exception_flags) != 0);
++    QEMU_BUILD_BUG_ON(offsetof(float_status, float_rounding_mode) != 2);
++    QEMU_BUILD_BUG_ON(sizeof(FloatRoundMode) != 1);
++    QEMU_BUILD_BUG_ON(float_round_nearest_even != 0);
++    tcg_gen_ld_i32(t, tcg_env, ofs);
++    tcg_gen_andi_i32(t, t, 0xff0000 | float_flag_inexact);
++    tcg_gen_brcondi_i32(TCG_COND_NE, t, float_flag_inexact, f->slow);
++}
++
++/* Denormal operands set a flag, or count as zero. */
++static void host_fp_check_operand_i64(HostFP *f, TCGv_i64 a)
++{
++    TCGv_i64 t = tcg_temp_ebb_new_i64();
++
++    tcg_gen_shli_i64(t, a, 1);
++    tcg_gen_subi_i64(t, t, 1);
++    tcg_gen_shri_i64(t, t, 53);
++    tcg_gen_brcondi_i64(TCG_COND_EQ, t, 0, f->slow);
++}
++
++static void host_fp_check_operand_i32(HostFP *f, TCGv_i32 a)
++{
++    TCGv_i32 t = tcg_temp_ebb_new_i32();
++
++    tcg_gen_shli_i32(t, a, 1);
++    tcg_gen_subi_i32(t, t, 1);
++    tcg_gen_shri_i32(t, t, 24);
++    tcg_gen_brcondi_i32(TCG_COND_EQ, t, 0, f->slow);
++}
++
++/*
++ * Exponents outside of 2 to @max go the slow way. With the largest exponent of
++ * finite values this leaves normal results of finite operands. The smallest
++ * normal number can be the rounded value of a tiny one, which sets a flag.
++ */
++static void host_fp_check_exponent_i64(HostFP *f, TCGv_i64 r, int max)
++{
++    TCGv_i64 t = tcg_temp_ebb_new_i64();
++
++    tcg_gen_extract_i64(t, r, 52, 11);
++    tcg_gen_subi_i64(t, t, 2);
++    tcg_gen_brcondi_i64(TCG_COND_GEU, t, max - 1, f->slow);
++}
++
++static void host_fp_check_exponent_i32(HostFP *f, TCGv_i32 r, int max)
++{
++    TCGv_i32 t = tcg_temp_ebb_new_i32();
++
++    tcg_gen_extract_i32(t, r, 23, 8);
++    tcg_gen_subi_i32(t, t, 2);
++    tcg_gen_brcondi_i32(TCG_COND_GEU, t, max - 1, f->slow);
++}
++
++/* x86 only, beside TCGHostFP */
++#define HOST_FP_MIN (-1)
++#define HOST_FP_MAX (-2)
++
++#define HOST_FP_MAX_EXP64 2046
++#define HOST_FP_MAX_EXP32 254
++
++/* @n results, stored only when all of them are fine */
++static void host_fp_binary(HostFP *f, X86DecodedInsn *decode, TCGHostFP kind,
++                           bool f64, int n)
++{
++    int d = decode->op[0].offset;
++    int a = decode->op[1].offset, b = decode->op[2].offset;
++
++    host_fp_check_status(f);
++    if (f64) {
++        TCGv_i64 r[2];
++
++        for (int i = 0; i < n; i++) {
++            TCGv_i64 x = tcg_temp_ebb_new_i64(), y = tcg_temp_ebb_new_i64();
++
++            r[i] = tcg_temp_ebb_new_i64();
++            tcg_gen_ld_i64(y, tcg_env, b + i * 8);
++            if (kind == TCG_HOST_FP_SQRT) {
++                /* Also negative operands */
++                tcg_gen_shri_i64(x, y, 52);
++                tcg_gen_subi_i64(x, x, 1);
++                tcg_gen_brcondi_i64(TCG_COND_GEU, x, HOST_FP_MAX_EXP64,
++                                    f->slow);
++                tcg_gen_host_fp_i64(kind, r[i], y, y);
++            } else {
++                tcg_gen_ld_i64(x, tcg_env, a + i * 8);
++                host_fp_check_operand_i64(f, x);
++                host_fp_check_operand_i64(f, y);
++                tcg_gen_host_fp_i64(kind, r[i], x, y);
++                host_fp_check_exponent_i64(f, r[i], HOST_FP_MAX_EXP64);
++            }
++        }
++        for (int i = 0; i < n; i++) {
++            tcg_gen_st_i64(r[i], tcg_env, d + i * 8);
++        }
++    } else {
++        TCGv_i32 r[4];
++
++        for (int i = 0; i < n; i++) {
++            TCGv_i32 x = tcg_temp_ebb_new_i32(), y = tcg_temp_ebb_new_i32();
++
++            r[i] = tcg_temp_ebb_new_i32();
++            tcg_gen_ld_i32(y, tcg_env, b + i * 4);
++            if (kind == TCG_HOST_FP_SQRT) {
++                tcg_gen_shri_i32(x, y, 23);
++                tcg_gen_subi_i32(x, x, 1);
++                tcg_gen_brcondi_i32(TCG_COND_GEU, x, HOST_FP_MAX_EXP32,
++                                    f->slow);
++                tcg_gen_host_fp_i32(kind, r[i], y, y);
++            } else {
++                tcg_gen_ld_i32(x, tcg_env, a + i * 4);
++                host_fp_check_operand_i32(f, x);
++                host_fp_check_operand_i32(f, y);
++                tcg_gen_host_fp_i32(kind, r[i], x, y);
++                host_fp_check_exponent_i32(f, r[i], HOST_FP_MAX_EXP32);
++            }
++        }
++        for (int i = 0; i < n; i++) {
++            tcg_gen_st_i32(r[i], tcg_env, d + i * 4);
++        }
++    }
++}
++
++/* EFLAGS after comparing the first elements of the operands @a and @b */
++static void host_fp_compare(HostFP *f, X86DecodedInsn *decode, bool f64,
++                            int a, int b, TCGv_i32 flags)
++{
++    if (f64) {
++        TCGv_i64 x = tcg_temp_ebb_new_i64(), y = tcg_temp_ebb_new_i64();
++
++        tcg_gen_ld_i64(x, tcg_env, decode->op[a].offset);
++        tcg_gen_ld_i64(y, tcg_env, decode->op[b].offset);
++        host_fp_check_operand_i64(f, x);
++        host_fp_check_operand_i64(f, y);
++        tcg_gen_host_fp_i64_i64_i32(TCG_HOST_FP_CMP, flags, x, y);
++    } else {
++        TCGv_i32 x = tcg_temp_ebb_new_i32(), y = tcg_temp_ebb_new_i32();
++
++        tcg_gen_ld_i32(x, tcg_env, decode->op[a].offset);
++        tcg_gen_ld_i32(y, tcg_env, decode->op[b].offset);
++        host_fp_check_operand_i32(f, x);
++        host_fp_check_operand_i32(f, y);
++        tcg_gen_host_fp_i32(TCG_HOST_FP_CMP, flags, x, y);
++    }
++    QEMU_BUILD_BUG_ON(CC_C != 1 || CC_P != 4 || CC_Z != 64);
++    tcg_gen_brcondi_i32(TCG_COND_TSTNE, flags, CC_P, f->slow);
++}
++
++/* The other elements of a scalar result come from the first operand. */
++static bool host_fp_keeps_rest(X86DecodedInsn *decode)
++{
++    return decode->op[0].offset == decode->op[1].offset;
++}
++
+ /*
+  * 00 = v*ps Vps, Hps, Wpd
+  * 66 = v*pd Vpd, Hpd, Wps
+@@ -541,12 +729,23 @@ static inline void gen_unary_fp_sse(DisasContext *s, X86DecodedInsn *decode,
+                               SSEFunc_0_epp pd_ymm, SSEFunc_0_epp ps_ymm,
+                               SSEFunc_0_eppp sd, SSEFunc_0_eppp ss)
+ {
++    HostFP f;
++
+     if ((s->prefix & (PREFIX_REPZ | PREFIX_REPNZ)) != 0) {
+         SSEFunc_0_eppp fn = s->prefix & PREFIX_REPZ ? ss : sd;
+         if (!fn) {
+             gen_illegal_opcode(s);
+             return;
+         }
++        if (sd == gen_helper_sqrtsd && host_fp_keeps_rest(decode) &&
++            host_fp_start(&f)) {
++            host_fp_binary(&f, decode, TCG_HOST_FP_SQRT,
++                           !(s->prefix & PREFIX_REPZ), 1);
++            host_fp_slow(&f);
++            fn(tcg_env, OP_PTR0, OP_PTR1, OP_PTR2);
++            gen_set_label(f.done);
++            return;
++        }
+         fn(tcg_env, OP_PTR0, OP_PTR1, OP_PTR2);
+     } else {
+         SSEFunc_0_epp ps, pd, fn;
+@@ -599,10 +798,49 @@ static inline void gen_fp_sse(DisasContext *s, X86DecodedInsn *decode,
+     }
+ }
+ 
+-#define FP_SSE(uname, lname)                                                       \
++/* As above, for what the host can do. */
++static void gen_host_fp_sse(DisasContext *s, X86DecodedInsn *decode, int kind,
++                            SSEFunc_0_eppp pd_xmm, SSEFunc_0_eppp ps_xmm,
++                            SSEFunc_0_eppp pd_ymm, SSEFunc_0_eppp ps_ymm,
++                            SSEFunc_0_eppp sd, SSEFunc_0_eppp ss)
++{
++    bool scalar = s->prefix & (PREFIX_REPZ | PREFIX_REPNZ);
++    bool f64 = scalar ? !(s->prefix & PREFIX_REPZ) : s->prefix & PREFIX_DATA;
++    HostFP f;
++
++    if (s->vex_l || !(scalar ? host_fp_keeps_rest(decode) : kind >= 0) ||
++        !host_fp_start(&f)) {
++        gen_fp_sse(s, decode, pd_xmm, ps_xmm, pd_ymm, ps_ymm, sd, ss);
++        return;
++    }
++    if (kind >= 0) {
++        host_fp_binary(&f, decode, kind, f64, scalar ? 1 : f64 ? 2 : 4);
++    } else {
++        /* The second operand, unless the first one is less or greater. */
++        bool max = kind == HOST_FP_MAX;
++        TCGv_i32 flags = tcg_temp_ebb_new_i32();
++
++        host_fp_compare(&f, decode, f64, 1 + max, 2 - max, flags);
++        tcg_gen_brcondi_i32(TCG_COND_TSTNE, flags, CC_C, f.done);
++        if (f64) {
++            TCGv_i64 t = tcg_temp_ebb_new_i64();
++            tcg_gen_ld_i64(t, tcg_env, decode->op[2].offset);
++            tcg_gen_st_i64(t, tcg_env, decode->op[0].offset);
++        } else {
++            TCGv_i32 t = tcg_temp_ebb_new_i32();
++            tcg_gen_ld_i32(t, tcg_env, decode->op[2].offset);
++            tcg_gen_st_i32(t, tcg_env, decode->op[0].offset);
++        }
++    }
++    host_fp_slow(&f);
++    gen_fp_sse(s, decode, pd_xmm, ps_xmm, pd_ymm, ps_ymm, sd, ss);
++    gen_set_label(f.done);
++}
++
++#define FP_SSE(uname, lname, kind)                                                 \
+ static void gen_##uname(DisasContext *s, X86DecodedInsn *decode)                   \
+ {                                                                                  \
+-    gen_fp_sse(s, decode,                                                          \
++    gen_host_fp_sse(s, decode, kind,                                               \
+                gen_helper_##lname##pd_xmm,                                         \
+                gen_helper_##lname##ps_xmm,                                         \
+                gen_helper_##lname##pd_ymm,                                         \
+@@ -610,12 +848,12 @@ static void gen_##uname(DisasContext *s, X86DecodedInsn *decode)
+                gen_helper_##lname##sd,                                             \
+                gen_helper_##lname##ss);                                            \
+ }
+-FP_SSE(VADD, add)
+-FP_SSE(VMUL, mul)
+-FP_SSE(VSUB, sub)
+-FP_SSE(VMIN, min)
+-FP_SSE(VDIV, div)
+-FP_SSE(VMAX, max)
++FP_SSE(VADD, add, TCG_HOST_FP_ADD)
++FP_SSE(VMUL, mul, TCG_HOST_FP_MUL)
++FP_SSE(VSUB, sub, TCG_HOST_FP_SUB)
++FP_SSE(VMIN, min, HOST_FP_MIN)
++FP_SSE(VDIV, div, TCG_HOST_FP_DIV)
++FP_SSE(VMAX, max, HOST_FP_MAX)
+ 
+ #define FMA_SSE_PACKED(uname, ptr0, ptr1, ptr2, even, odd)                         \
+ static void gen_##uname##Px(DisasContext *s, X86DecodedInsn *decode)               \
+@@ -1984,6 +2222,85 @@ static void gen_DEC(DisasContext *s, X86DecodedInsn *decode)
+     prepare_update_cc_incdec(decode, s, CC_OP_DECB + ot);
+ }
+ 
++#ifdef TARGET_X86_64
++/*
++ * Divide the way that nearly all programs do: the upper half of the dividend is
++ * its zero or sign extension, or together they still fit in 64 bits. The rest
++ * branches to the returned label.
++ */
++static TCGLabel *gen_simple_div(DisasContext *s, MemOp ot, bool is_signed)
++{
++    TCGLabel *slow = gen_new_label();
++    TCGv_i64 num = tcg_temp_ebb_new_i64();
++    TCGv_i64 den = tcg_temp_ebb_new_i64();
++    TCGv_i64 q = tcg_temp_ebb_new_i64();
++    TCGv_i64 r = tcg_temp_ebb_new_i64();
++    TCGv_i64 t = tcg_temp_ebb_new_i64();
++
++    if (ot == MO_64) {
++        tcg_gen_mov_i64(num, cpu_regs[R_EAX]);
++        tcg_gen_mov_i64(den, s->T0);
++        if (is_signed) {
++            tcg_gen_sari_i64(t, num, 63);
++            tcg_gen_brcond_i64(TCG_COND_NE, t, cpu_regs[R_EDX], slow);
++            /* 0 divides nothing, and -1 can overflow. */
++            tcg_gen_addi_i64(t, den, 1);
++            tcg_gen_brcondi_i64(TCG_COND_LEU, t, 1, slow);
++        } else {
++            tcg_gen_brcondi_i64(TCG_COND_NE, cpu_regs[R_EDX], 0, slow);
++            tcg_gen_brcondi_i64(TCG_COND_EQ, den, 0, slow);
++        }
++    } else {
++        tcg_gen_concat32_i64(num, cpu_regs[R_EAX], cpu_regs[R_EDX]);
++        if (is_signed) {
++            tcg_gen_ext32s_i64(den, s->T0);
++            tcg_gen_addi_i64(t, den, 1);
++            tcg_gen_brcondi_i64(TCG_COND_LEU, t, 1, slow);
++        } else {
++            tcg_gen_ext32u_i64(den, s->T0);
++            tcg_gen_brcondi_i64(TCG_COND_EQ, den, 0, slow);
++        }
++    }
++    if (is_signed) {
++        tcg_gen_div_i64(q, num, den);
++    } else {
++        tcg_gen_divu_i64(q, num, den);
++    }
++    if (ot != MO_64) {
++        if (is_signed) {
++            tcg_gen_ext32s_i64(t, q);
++        } else {
++            tcg_gen_ext32u_i64(t, q);
++        }
++        tcg_gen_brcond_i64(TCG_COND_NE, t, q, slow);
++    }
++    tcg_gen_mul_i64(r, q, den);
++    tcg_gen_sub_i64(r, num, r);
++    if (ot == MO_64) {
++        tcg_gen_mov_i64(cpu_regs[R_EAX], q);
++        tcg_gen_mov_i64(cpu_regs[R_EDX], r);
++    } else {
++        tcg_gen_ext32u_i64(cpu_regs[R_EAX], q);
++        tcg_gen_ext32u_i64(cpu_regs[R_EDX], r);
++    }
++    return slow;
++}
++#endif
++
++#ifdef TARGET_X86_64
++#define GEN_DIV(OT, IS_SIGNED, HELPER)                                             \
++    do {                                                                           \
++        TCGLabel *slow = gen_simple_div(s, OT, IS_SIGNED);                         \
++        TCGLabel *done = gen_new_label();                                          \
++        tcg_gen_br(done);                                                          \
++        gen_set_label(slow);                                                       \
++        HELPER;                                                                    \
++        gen_set_label(done);                                                       \
++    } while (0)
++#else
++#define GEN_DIV(OT, IS_SIGNED, HELPER) HELPER
++#endif
++
+ static void gen_DIV(DisasContext *s, X86DecodedInsn *decode)
+ {
+     MemOp ot = decode->op[1].ot;
+@@ -1996,11 +2313,11 @@ static void gen_DIV(DisasContext *s, X86DecodedInsn *decode)
+         gen_helper_divw_AX(tcg_env, s->T0);
+         break;
+     case MO_32:
+-        gen_helper_divl_EAX(tcg_env, s->T0);
++        GEN_DIV(MO_32, false, gen_helper_divl_EAX(tcg_env, s->T0));
+         break;
+ #ifdef TARGET_X86_64
+     case MO_64:
+-        gen_helper_divq_EAX(tcg_env, s->T0);
++        GEN_DIV(MO_64, false, gen_helper_divq_EAX(tcg_env, s->T0));
+         break;
+ #endif
+     default:
+@@ -2071,11 +2388,11 @@ static void gen_IDIV(DisasContext *s, X86DecodedInsn *decode)
+         gen_helper_idivw_AX(tcg_env, s->T0);
+         break;
+     case MO_32:
+-        gen_helper_idivl_EAX(tcg_env, s->T0);
++        GEN_DIV(MO_32, true, gen_helper_idivl_EAX(tcg_env, s->T0));
+         break;
+ #ifdef TARGET_X86_64
+     case MO_64:
+-        gen_helper_idivq_EAX(tcg_env, s->T0);
++        GEN_DIV(MO_64, true, gen_helper_idivq_EAX(tcg_env, s->T0));
+         break;
+ #endif
+     default:
+@@ -2999,6 +3316,24 @@ static void gen_PMOVMSKB(DisasContext *s, X86DecodedInsn *decode)
+     int vec_len = vector_len(s, decode);
+     TCGv t = tcg_temp_new();
+ 
++#ifdef TARGET_X86_64
++    if (TCG_TARGET_REG_BITS == 64) {
++        /* The product has the top bits of all bytes in its top byte. */
++        for (int i = 0; i < vec_len; i += 8) {
++            tcg_gen_ld_i64(t, tcg_env, decode->op[2].offset + i);
++            tcg_gen_andi_i64(t, t, 0x8080808080808080ull);
++            tcg_gen_muli_i64(t, t, 0x0002040810204081ull);
++            tcg_gen_shri_i64(t, t, 56);
++            if (i == 0) {
++                tcg_gen_mov_i64(s->T0, t);
++            } else {
++                tcg_gen_shli_i64(t, t, i);
++                tcg_gen_or_i64(s->T0, s->T0, t);
++            }
++        }
++        return;
++    }
++#endif
+     tcg_gen_gvec_2(offsetof(CPUX86State, xmm_t0) + xmm_offset(ot), decode->op[2].offset,
+                    vec_len, vec_len, &g);
+     tcg_gen_ld8u_tl(s->T0, tcg_env, offsetof(CPUX86State, xmm_t0.ZMM_B(vec_len - 1)));
+@@ -4250,12 +4585,31 @@ static void gen_VCMP(DisasContext *s, X86DecodedInsn *decode)
+     gen_helper_cmp_funcs[index][b](tcg_env, OP_PTR0, OP_PTR1, OP_PTR2);
+ }
+ 
++static void gen_fp_compare(DisasContext *s, X86DecodedInsn *decode,
++                           SSEFunc_0_epp fn)
++{
++    HostFP f;
++
++    if (host_fp_start(&f)) {
++        TCGv_i32 flags = tcg_temp_ebb_new_i32();
++
++        host_fp_compare(&f, decode, s->prefix & PREFIX_DATA, 1, 2, flags);
++        tcg_gen_extu_i32_tl(cpu_cc_src, flags);
++        host_fp_slow(&f);
++        fn(tcg_env, OP_PTR1, OP_PTR2);
++        gen_set_label(f.done);
++    } else {
++        fn(tcg_env, OP_PTR1, OP_PTR2);
++    }
++    /* Only the helper has stored it. */
++    set_cc_op(s, CC_OP_EFLAGS);
++}
++
+ static void gen_VCOMI(DisasContext *s, X86DecodedInsn *decode)
+ {
+     SSEFunc_0_epp fn;
+     fn = s->prefix & PREFIX_DATA ? gen_helper_comisd : gen_helper_comiss;
+-    fn(tcg_env, OP_PTR1, OP_PTR2);
+-    assume_cc_op(s, CC_OP_EFLAGS);
++    gen_fp_compare(s, decode, fn);
+ }
+ 
+ static void gen_VCVTPD2PS(DisasContext *s, X86DecodedInsn *decode)
+@@ -4292,11 +4646,44 @@ static void gen_VCVTPS2PH(DisasContext *s, X86DecodedInsn *decode)
+ 
+ static void gen_VCVTSD2SS(DisasContext *s, X86DecodedInsn *decode)
+ {
++    HostFP f;
++
++    if (host_fp_keeps_rest(decode) && host_fp_start(&f)) {
++        TCGv_i64 x = tcg_temp_ebb_new_i64();
++        TCGv_i32 r = tcg_temp_ebb_new_i32();
++
++        host_fp_check_status(&f);
++        tcg_gen_ld_i64(x, tcg_env, decode->op[2].offset);
++        host_fp_check_operand_i64(&f, x);
++        tcg_gen_host_fp_i64_i32(TCG_HOST_FP_CVT, r, x);
++        host_fp_check_exponent_i32(&f, r, HOST_FP_MAX_EXP32);
++        tcg_gen_st_i32(r, tcg_env, decode->op[0].offset);
++        host_fp_slow(&f);
++        gen_helper_cvtsd2ss(tcg_env, OP_PTR0, OP_PTR1, OP_PTR2);
++        gen_set_label(f.done);
++        return;
++    }
+     gen_helper_cvtsd2ss(tcg_env, OP_PTR0, OP_PTR1, OP_PTR2);
+ }
+ 
+ static void gen_VCVTSS2SD(DisasContext *s, X86DecodedInsn *decode)
+ {
++    HostFP f;
++
++    if (host_fp_keeps_rest(decode) && host_fp_start(&f)) {
++        TCGv_i32 x = tcg_temp_ebb_new_i32();
++        TCGv_i64 r = tcg_temp_ebb_new_i64();
++
++        /* Exact */
++        tcg_gen_ld_i32(x, tcg_env, decode->op[2].offset);
++        host_fp_check_exponent_i32(&f, x, HOST_FP_MAX_EXP32);
++        tcg_gen_host_fp_i32_i64(TCG_HOST_FP_CVT, r, x);
++        tcg_gen_st_i64(r, tcg_env, decode->op[0].offset);
++        host_fp_slow(&f);
++        gen_helper_cvtss2sd(tcg_env, OP_PTR0, OP_PTR1, OP_PTR2);
++        gen_set_label(f.done);
++        return;
++    }
+     gen_helper_cvtss2sd(tcg_env, OP_PTR0, OP_PTR1, OP_PTR2);
+ }
+ 
+@@ -4309,12 +4696,44 @@ static void gen_VCVTSI2Sx(DisasContext *s, X86DecodedInsn *decode)
+ 
+ #ifdef TARGET_X86_64
+     MemOp ot = decode->op[2].ot;
++    HostFP f;
++
++    if (host_fp_start(&f)) {
++        bool f64 = s->prefix & PREFIX_REPNZ;
++        bool exact = f64 && ot != MO_64;
++        TCGv_i32 r32 = tcg_temp_ebb_new_i32();
++        TCGv_i64 r64 = tcg_temp_ebb_new_i64();
++        TCGv_i64 x = tcg_temp_ebb_new_i64();
++
++        if (!exact) {
++            host_fp_check_status(&f);
++        }
++        if (ot == MO_64) {
++            tcg_gen_mov_i64(x, s->T1);
++        } else {
++            tcg_gen_ext32s_i64(x, s->T1);
++        }
++        if (f64) {
++            tcg_gen_host_fp_i64(TCG_HOST_FP_FROM_I64, r64, x, x);
++            tcg_gen_st_i64(r64, tcg_env, decode->op[0].offset);
++        } else {
++            tcg_gen_host_fp_from_i64(r32, x);
++            tcg_gen_st_i32(r32, tcg_env, decode->op[0].offset);
++        }
++        if (exact) {
++            return;
++        }
++        host_fp_slow(&f);
++    } else {
++        f.done = gen_new_label();
++    }
+     if (ot == MO_64) {
+         if (s->prefix & PREFIX_REPNZ) {
+             gen_helper_cvtsq2sd(tcg_env, OP_PTR0, s->T1);
+         } else {
+             gen_helper_cvtsq2ss(tcg_env, OP_PTR0, s->T1);
+         }
++        gen_set_label(f.done);
+         return;
+     }
+     in = tcg_temp_new_i32();
+@@ -4328,6 +4747,9 @@ static void gen_VCVTSI2Sx(DisasContext *s, X86DecodedInsn *decode)
+     } else {
+         gen_helper_cvtsi2ss(tcg_env, OP_PTR0, in);
+     }
++#ifdef TARGET_X86_64
++    gen_set_label(f.done);
++#endif
+ }
+ 
+ static inline void gen_VCVTtSx2SI(DisasContext *s, X86DecodedInsn *decode,
+@@ -4377,9 +4799,39 @@ static void gen_VCVTSx2SI(DisasContext *s, X86DecodedInsn *decode)
+ 
+ static void gen_VCVTTSx2SI(DisasContext *s, X86DecodedInsn *decode)
+ {
++#ifdef TARGET_X86_64
++    bool q = decode->op[0].ot == MO_64;
++    HostFP f;
++
++    if (host_fp_start(&f)) {
++        host_fp_check_status(&f);
++        if (s->prefix & PREFIX_REPNZ) {
++            TCGv_i64 x = tcg_temp_ebb_new_i64();
++
++            tcg_gen_ld_i64(x, tcg_env, decode->op[2].offset);
++            host_fp_check_exponent_i64(&f, x, 1022 + (q ? 63 : 31));
++            tcg_gen_host_fp_i64(TCG_HOST_FP_TO_I64, s->T0, x, x);
++        } else {
++            TCGv_i32 x = tcg_temp_ebb_new_i32();
++
++            tcg_gen_ld_i32(x, tcg_env, decode->op[2].offset);
++            host_fp_check_exponent_i32(&f, x, 126 + (q ? 63 : 31));
++            tcg_gen_host_fp_i32_i64(TCG_HOST_FP_TO_I64, s->T0, x);
++        }
++        if (!q) {
++            tcg_gen_ext32u_i64(s->T0, s->T0);
++        }
++        host_fp_slow(&f);
++    } else {
++        f.done = gen_new_label();
++    }
++#endif
+     gen_VCVTtSx2SI(s, decode,
+                    gen_helper_cvttss2si, gen_helper_cvttss2sq,
+                    gen_helper_cvttsd2si, gen_helper_cvttsd2sq);
++#ifdef TARGET_X86_64
++    gen_set_label(f.done);
++#endif
+ }
+ 
+ static void gen_VEXTRACTx128(DisasContext *s, X86DecodedInsn *decode)
+@@ -4662,8 +5114,7 @@ static void gen_VUCOMI(DisasContext *s, X86DecodedInsn *decode)
+ {
+     SSEFunc_0_epp fn;
+     fn = s->prefix & PREFIX_DATA ? gen_helper_ucomisd : gen_helper_ucomiss;
+-    fn(tcg_env, OP_PTR1, OP_PTR2);
+-    assume_cc_op(s, CC_OP_EFLAGS);
++    gen_fp_compare(s, decode, fn);
+ }
+ 
+ static void gen_VZEROALL(DisasContext *s, X86DecodedInsn *decode)
+diff --git a/target/i386/tcg/int_helper.c b/target/i386/tcg/int_helper.c
+index aa0353e30..b28e044fd 100644
+--- a/target/i386/tcg/int_helper.c
++++ b/target/i386/tcg/int_helper.c
+@@ -299,7 +299,7 @@ static void neg128(uint64_t *plow, uint64_t *phigh)
+ static int div64(uint64_t *plow, uint64_t *phigh, uint64_t b)
+ {
+     uint64_t q, r, a1, a0;
+-    int i, qb, ab;
++    int i;
+ 
+     a0 = *plow;
+     a1 = *phigh;
+@@ -312,18 +312,13 @@ static int div64(uint64_t *plow, uint64_t *phigh, uint64_t b)
+         if (a1 >= b) {
+             return 1;
+         }
+-        /* XXX: use a better algorithm */
+-        for (i = 0; i < 64; i++) {
+-            ab = a1 >> 63;
+-            a1 = (a1 << 1) | (a0 >> 63);
+-            if (ab || a1 >= b) {
+-                a1 -= b;
+-                qb = 1;
+-            } else {
+-                qb = 0;
+-            }
+-            a0 = (a0 << 1) | qb;
++        i = clz64(b);
++        if (i) {
++            a1 = (a1 << i) | (a0 >> (64 - i));
++            a0 <<= i;
+         }
++        a0 = udiv_qrnnd(&a1, a1, a0, b << i);
++        a1 >>= i;
+ #if defined(DEBUG_MULDIV)
+         printf("div: 0x%016" PRIx64 "%016" PRIx64 " / 0x%016" PRIx64
+                ": q=0x%016" PRIx64 " r=0x%016" PRIx64 "\n",
+diff --git a/target/i386/tcg/ops_sse_header.h.inc b/target/i386/tcg/ops_sse_header.h.inc
+index bbeb7301c..a1dfe9f65 100644
+--- a/target/i386/tcg/ops_sse_header.h.inc
++++ b/target/i386/tcg/ops_sse_header.h.inc
+@@ -38,34 +38,34 @@
+ #define dh_typecode_ZMMReg dh_typecode_ptr
+ #define dh_typecode_MMXReg dh_typecode_ptr
+ 
+-DEF_HELPER_4(glue(psrlw, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(psraw, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(psllw, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(psrld, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(psrad, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(pslld, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(psrlq, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(psllq, SUFFIX), void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(psrlw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(psraw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(psllw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(psrld, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(psrad, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(pslld, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(psrlq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(psllq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ 
+ #if SHIFT >= 1
+-DEF_HELPER_4(glue(psrldq, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(pslldq, SUFFIX), void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(psrldq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(pslldq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ #endif
+ 
+-#define SSE_HELPER_B(name, F)\
+-    DEF_HELPER_4(glue(name, SUFFIX), void, env, Reg, Reg, Reg)
++#define SSE_HELPER_B(name, F)                                           \
++    DEF_HELPER_FLAGS_4(glue(name, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ 
+-#define SSE_HELPER_W(name, F)\
+-    DEF_HELPER_4(glue(name, SUFFIX), void, env, Reg, Reg, Reg)
++#define SSE_HELPER_W(name, F)                                           \
++    DEF_HELPER_FLAGS_4(glue(name, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ 
+-#define SSE_HELPER_L(name, F)\
+-    DEF_HELPER_4(glue(name, SUFFIX), void, env, Reg, Reg, Reg)
++#define SSE_HELPER_L(name, F)                                           \
++    DEF_HELPER_FLAGS_4(glue(name, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ 
+-#define SSE_HELPER_Q(name, F)\
+-    DEF_HELPER_4(glue(name, SUFFIX), void, env, Reg, Reg, Reg)
++#define SSE_HELPER_Q(name, F)                                           \
++    DEF_HELPER_FLAGS_4(glue(name, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ 
+ #if SHIFT == 0
+-DEF_HELPER_3(glue(pmulhrw, SUFFIX), void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmulhrw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
+ #endif
+ SSE_HELPER_W(pmulhuw, FMULHUW)
+ SSE_HELPER_W(pmulhw, FMULHW)
+@@ -73,20 +73,20 @@ SSE_HELPER_W(pmulhw, FMULHW)
+ SSE_HELPER_B(pavgb, FAVG)
+ SSE_HELPER_W(pavgw, FAVG)
+ 
+-DEF_HELPER_4(glue(pmuludq, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(pmaddwd, SUFFIX), void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(pmuludq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(pmaddwd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ 
+-DEF_HELPER_4(glue(psadbw, SUFFIX), void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(psadbw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ #if SHIFT < 2
+ DEF_HELPER_4(glue(maskmov, SUFFIX), void, env, Reg, Reg, tl)
+ #endif
+ 
+ #if SHIFT == 0
+-DEF_HELPER_3(glue(pshufw, SUFFIX), void, Reg, Reg, int)
++DEF_HELPER_FLAGS_3(glue(pshufw, SUFFIX), TCG_CALL_NO_RWG, void, Reg, Reg, int)
+ #else
+-DEF_HELPER_3(glue(pshufd, SUFFIX), void, Reg, Reg, int)
+-DEF_HELPER_3(glue(pshuflw, SUFFIX), void, Reg, Reg, int)
+-DEF_HELPER_3(glue(pshufhw, SUFFIX), void, Reg, Reg, int)
++DEF_HELPER_FLAGS_3(glue(pshufd, SUFFIX), TCG_CALL_NO_RWG, void, Reg, Reg, int)
++DEF_HELPER_FLAGS_3(glue(pshuflw, SUFFIX), TCG_CALL_NO_RWG, void, Reg, Reg, int)
++DEF_HELPER_FLAGS_3(glue(pshufhw, SUFFIX), TCG_CALL_NO_RWG, void, Reg, Reg, int)
+ #endif
+ 
+ #if SHIFT >= 1
+@@ -94,29 +94,29 @@ DEF_HELPER_3(glue(pshufhw, SUFFIX), void, Reg, Reg, int)
+ /* XXX: not accurate */
+ 
+ #define SSE_HELPER_P4(name)                                             \
+-    DEF_HELPER_4(glue(name ## ps, SUFFIX), void, env, Reg, Reg, Reg)    \
+-    DEF_HELPER_4(glue(name ## pd, SUFFIX), void, env, Reg, Reg, Reg)
++    DEF_HELPER_FLAGS_4(glue(name ## ps, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg) \
++    DEF_HELPER_FLAGS_4(glue(name ## pd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ 
+ #define SSE_HELPER_P3(name, ...)                                        \
+-    DEF_HELPER_3(glue(name ## ps, SUFFIX), void, env, Reg, Reg)         \
+-    DEF_HELPER_3(glue(name ## pd, SUFFIX), void, env, Reg, Reg)
++    DEF_HELPER_FLAGS_3(glue(name ## ps, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg) \
++    DEF_HELPER_FLAGS_3(glue(name ## pd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
+ 
+ #if SHIFT == 1
+ #define SSE_HELPER_S4(name)                                             \
+     SSE_HELPER_P4(name)                                                 \
+-    DEF_HELPER_4(name ## ss, void, env, Reg, Reg, Reg)                  \
+-    DEF_HELPER_4(name ## sd, void, env, Reg, Reg, Reg)
++    DEF_HELPER_FLAGS_4(name ## ss, TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg) \
++    DEF_HELPER_FLAGS_4(name ## sd, TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ #define SSE_HELPER_S3(name)                                             \
+     SSE_HELPER_P3(name)                                                 \
+-    DEF_HELPER_4(name ## ss, void, env, Reg, Reg, Reg)                  \
+-    DEF_HELPER_4(name ## sd, void, env, Reg, Reg, Reg)
++    DEF_HELPER_FLAGS_4(name ## ss, TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg) \
++    DEF_HELPER_FLAGS_4(name ## sd, TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ #else
+ #define SSE_HELPER_S4(name, ...) SSE_HELPER_P4(name)
+ #define SSE_HELPER_S3(name, ...) SSE_HELPER_P3(name)
+ #endif
+ 
+-DEF_HELPER_4(glue(shufps, SUFFIX), void, Reg, Reg, Reg, int)
+-DEF_HELPER_4(glue(shufpd, SUFFIX), void, Reg, Reg, Reg, int)
++DEF_HELPER_FLAGS_4(glue(shufps, SUFFIX), TCG_CALL_NO_RWG, void, Reg, Reg, Reg, int)
++DEF_HELPER_FLAGS_4(glue(shufpd, SUFFIX), TCG_CALL_NO_RWG, void, Reg, Reg, Reg, int)
+ 
+ SSE_HELPER_S4(add)
+ SSE_HELPER_S4(sub)
+@@ -127,59 +127,59 @@ SSE_HELPER_S4(max)
+ 
+ SSE_HELPER_S3(sqrt)
+ 
+-DEF_HELPER_3(glue(cvtps2pd, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(cvtpd2ps, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(cvtdq2ps, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(cvtdq2pd, SUFFIX), void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(cvtps2pd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(cvtpd2ps, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(cvtdq2ps, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(cvtdq2pd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
+ 
+-DEF_HELPER_3(glue(cvtps2dq, SUFFIX), void, env, ZMMReg, ZMMReg)
+-DEF_HELPER_3(glue(cvtpd2dq, SUFFIX), void, env, ZMMReg, ZMMReg)
++DEF_HELPER_FLAGS_3(glue(cvtps2dq, SUFFIX), TCG_CALL_NO_RWG, void, env, ZMMReg, ZMMReg)
++DEF_HELPER_FLAGS_3(glue(cvtpd2dq, SUFFIX), TCG_CALL_NO_RWG, void, env, ZMMReg, ZMMReg)
+ 
+-DEF_HELPER_3(glue(cvttps2dq, SUFFIX), void, env, ZMMReg, ZMMReg)
+-DEF_HELPER_3(glue(cvttpd2dq, SUFFIX), void, env, ZMMReg, ZMMReg)
++DEF_HELPER_FLAGS_3(glue(cvttps2dq, SUFFIX), TCG_CALL_NO_RWG, void, env, ZMMReg, ZMMReg)
++DEF_HELPER_FLAGS_3(glue(cvttpd2dq, SUFFIX), TCG_CALL_NO_RWG, void, env, ZMMReg, ZMMReg)
+ 
+ #if SHIFT == 1
+-DEF_HELPER_4(cvtss2sd, void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(cvtsd2ss, void, env, Reg, Reg, Reg)
+-DEF_HELPER_3(cvtpi2ps, void, env, ZMMReg, MMXReg)
+-DEF_HELPER_3(cvtpi2pd, void, env, ZMMReg, MMXReg)
+-DEF_HELPER_3(cvtsi2ss, void, env, ZMMReg, i32)
+-DEF_HELPER_3(cvtsi2sd, void, env, ZMMReg, i32)
++DEF_HELPER_FLAGS_4(cvtss2sd, TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(cvtsd2ss, TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_3(cvtpi2ps, TCG_CALL_NO_RWG, void, env, ZMMReg, MMXReg)
++DEF_HELPER_FLAGS_3(cvtpi2pd, TCG_CALL_NO_RWG, void, env, ZMMReg, MMXReg)
++DEF_HELPER_FLAGS_3(cvtsi2ss, TCG_CALL_NO_RWG, void, env, ZMMReg, i32)
++DEF_HELPER_FLAGS_3(cvtsi2sd, TCG_CALL_NO_RWG, void, env, ZMMReg, i32)
+ 
+ #ifdef TARGET_X86_64
+-DEF_HELPER_3(cvtsq2ss, void, env, ZMMReg, i64)
+-DEF_HELPER_3(cvtsq2sd, void, env, ZMMReg, i64)
++DEF_HELPER_FLAGS_3(cvtsq2ss, TCG_CALL_NO_RWG, void, env, ZMMReg, i64)
++DEF_HELPER_FLAGS_3(cvtsq2sd, TCG_CALL_NO_RWG, void, env, ZMMReg, i64)
+ #endif
+ 
+-DEF_HELPER_3(cvtps2pi, void, env, MMXReg, ZMMReg)
+-DEF_HELPER_3(cvtpd2pi, void, env, MMXReg, ZMMReg)
+-DEF_HELPER_2(cvtss2si, s32, env, ZMMReg)
+-DEF_HELPER_2(cvtsd2si, s32, env, ZMMReg)
++DEF_HELPER_FLAGS_3(cvtps2pi, TCG_CALL_NO_RWG, void, env, MMXReg, ZMMReg)
++DEF_HELPER_FLAGS_3(cvtpd2pi, TCG_CALL_NO_RWG, void, env, MMXReg, ZMMReg)
++DEF_HELPER_FLAGS_2(cvtss2si, TCG_CALL_NO_RWG, s32, env, ZMMReg)
++DEF_HELPER_FLAGS_2(cvtsd2si, TCG_CALL_NO_RWG, s32, env, ZMMReg)
+ #ifdef TARGET_X86_64
+-DEF_HELPER_2(cvtss2sq, s64, env, ZMMReg)
+-DEF_HELPER_2(cvtsd2sq, s64, env, ZMMReg)
++DEF_HELPER_FLAGS_2(cvtss2sq, TCG_CALL_NO_RWG, s64, env, ZMMReg)
++DEF_HELPER_FLAGS_2(cvtsd2sq, TCG_CALL_NO_RWG, s64, env, ZMMReg)
+ #endif
+ 
+-DEF_HELPER_3(cvttps2pi, void, env, MMXReg, ZMMReg)
+-DEF_HELPER_3(cvttpd2pi, void, env, MMXReg, ZMMReg)
+-DEF_HELPER_2(cvttss2si, s32, env, ZMMReg)
+-DEF_HELPER_2(cvttsd2si, s32, env, ZMMReg)
++DEF_HELPER_FLAGS_3(cvttps2pi, TCG_CALL_NO_RWG, void, env, MMXReg, ZMMReg)
++DEF_HELPER_FLAGS_3(cvttpd2pi, TCG_CALL_NO_RWG, void, env, MMXReg, ZMMReg)
++DEF_HELPER_FLAGS_2(cvttss2si, TCG_CALL_NO_RWG, s32, env, ZMMReg)
++DEF_HELPER_FLAGS_2(cvttsd2si, TCG_CALL_NO_RWG, s32, env, ZMMReg)
+ #ifdef TARGET_X86_64
+-DEF_HELPER_2(cvttss2sq, s64, env, ZMMReg)
+-DEF_HELPER_2(cvttsd2sq, s64, env, ZMMReg)
++DEF_HELPER_FLAGS_2(cvttss2sq, TCG_CALL_NO_RWG, s64, env, ZMMReg)
++DEF_HELPER_FLAGS_2(cvttsd2sq, TCG_CALL_NO_RWG, s64, env, ZMMReg)
+ #endif
+ #endif
+ 
+-DEF_HELPER_3(glue(rsqrtps, SUFFIX), void, env, ZMMReg, ZMMReg)
+-DEF_HELPER_3(glue(rcpps, SUFFIX), void, env, ZMMReg, ZMMReg)
++DEF_HELPER_FLAGS_3(glue(rsqrtps, SUFFIX), TCG_CALL_NO_RWG, void, env, ZMMReg, ZMMReg)
++DEF_HELPER_FLAGS_3(glue(rcpps, SUFFIX), TCG_CALL_NO_RWG, void, env, ZMMReg, ZMMReg)
+ 
+ #if SHIFT == 1
+-DEF_HELPER_4(rsqrtss, void, env, ZMMReg, ZMMReg, ZMMReg)
+-DEF_HELPER_4(rcpss, void, env, ZMMReg, ZMMReg, ZMMReg)
+-DEF_HELPER_3(extrq_r, void, env, ZMMReg, ZMMReg)
+-DEF_HELPER_4(extrq_i, void, env, ZMMReg, int, int)
+-DEF_HELPER_3(insertq_r, void, env, ZMMReg, ZMMReg)
+-DEF_HELPER_5(insertq_i, void, env, ZMMReg, ZMMReg, int, int)
++DEF_HELPER_FLAGS_4(rsqrtss, TCG_CALL_NO_RWG, void, env, ZMMReg, ZMMReg, ZMMReg)
++DEF_HELPER_FLAGS_4(rcpss, TCG_CALL_NO_RWG, void, env, ZMMReg, ZMMReg, ZMMReg)
++DEF_HELPER_FLAGS_3(extrq_r, TCG_CALL_NO_RWG, void, env, ZMMReg, ZMMReg)
++DEF_HELPER_FLAGS_4(extrq_i, TCG_CALL_NO_RWG, void, env, ZMMReg, int, int)
++DEF_HELPER_FLAGS_3(insertq_r, TCG_CALL_NO_RWG, void, env, ZMMReg, ZMMReg)
++DEF_HELPER_FLAGS_5(insertq_i, TCG_CALL_NO_RWG, void, env, ZMMReg, ZMMReg, int, int)
+ #endif
+ 
+ SSE_HELPER_P4(hadd)
+@@ -231,104 +231,104 @@ DEF_HELPER_3(ucomisd, void, env, Reg, Reg)
+ DEF_HELPER_3(comisd, void, env, Reg, Reg)
+ #endif
+ 
+-DEF_HELPER_2(glue(movmskps, SUFFIX), i32, env, Reg)
+-DEF_HELPER_2(glue(movmskpd, SUFFIX), i32, env, Reg)
++DEF_HELPER_FLAGS_2(glue(movmskps, SUFFIX), TCG_CALL_NO_RWG, i32, env, Reg)
++DEF_HELPER_FLAGS_2(glue(movmskpd, SUFFIX), TCG_CALL_NO_RWG, i32, env, Reg)
+ #endif
+ 
+-DEF_HELPER_4(glue(packsswb, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(packuswb, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(packssdw, SUFFIX), void, env, Reg, Reg, Reg)
+-#define UNPCK_OP(name, base)                                       \
+-    DEF_HELPER_4(glue(punpck ## name ## bw, SUFFIX), void, env, Reg, Reg, Reg) \
+-    DEF_HELPER_4(glue(punpck ## name ## wd, SUFFIX), void, env, Reg, Reg, Reg) \
+-    DEF_HELPER_4(glue(punpck ## name ## dq, SUFFIX), void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(packsswb, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(packuswb, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(packssdw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++#define UNPCK_OP(name, base)                                            \
++    DEF_HELPER_FLAGS_4(glue(punpck ## name ## bw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg) \
++    DEF_HELPER_FLAGS_4(glue(punpck ## name ## wd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg) \
++    DEF_HELPER_FLAGS_4(glue(punpck ## name ## dq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ 
+ UNPCK_OP(l, 0)
+ UNPCK_OP(h, 1)
+ 
+ #if SHIFT >= 1
+-DEF_HELPER_4(glue(punpcklqdq, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(punpckhqdq, SUFFIX), void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(punpcklqdq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(punpckhqdq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ #endif
+ 
+ /* 3DNow! float ops */
+ #if SHIFT == 0
+-DEF_HELPER_3(pi2fd, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pi2fw, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pf2id, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pf2iw, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfacc, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfadd, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfcmpeq, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfcmpge, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfcmpgt, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfmax, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfmin, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfmul, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfnacc, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfpnacc, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfrcp, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfrsqrt, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfsub, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pfsubr, void, env, MMXReg, MMXReg)
+-DEF_HELPER_3(pswapd, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pi2fd, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pi2fw, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pf2id, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pf2iw, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfacc, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfadd, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfcmpeq, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfcmpge, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfcmpgt, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfmax, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfmin, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfmul, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfnacc, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfpnacc, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfrcp, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfrsqrt, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfsub, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pfsubr, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
++DEF_HELPER_FLAGS_3(pswapd, TCG_CALL_NO_RWG, void, env, MMXReg, MMXReg)
+ #endif
+ 
+ /* SSSE3 op helpers */
+-DEF_HELPER_4(glue(phaddw, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(phaddd, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(phaddsw, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(phsubw, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(phsubd, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(phsubsw, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(pmaddubsw, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(pmulhrsw, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(pshufb, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(psignb, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(psignw, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(psignd, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_5(glue(palignr, SUFFIX), void, env, Reg, Reg, Reg, i32)
++DEF_HELPER_FLAGS_4(glue(phaddw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(phaddd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(phaddsw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(phsubw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(phsubd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(phsubsw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(pmaddubsw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(pmulhrsw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(pshufb, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(psignb, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(psignw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(psignd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_5(glue(palignr, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, i32)
+ 
+ /* SSE4.1 op helpers */
+ #if SHIFT >= 1
+-DEF_HELPER_5(glue(pblendvb, SUFFIX), void, env, Reg, Reg, Reg, Reg)
+-DEF_HELPER_5(glue(blendvps, SUFFIX), void, env, Reg, Reg, Reg, Reg)
+-DEF_HELPER_5(glue(blendvpd, SUFFIX), void, env, Reg, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_5(glue(pblendvb, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_5(glue(blendvps, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_5(glue(blendvpd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, Reg)
+ DEF_HELPER_3(glue(ptest, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovsxbw, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovsxbd, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovsxbq, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovsxwd, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovsxwq, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovsxdq, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovzxbw, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovzxbd, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovzxbq, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovzxwd, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovzxwq, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovzxdq, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovsldup, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovshdup, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_3(glue(pmovdldup, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_4(glue(pmuldq, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(packusdw, SUFFIX), void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovsxbw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovsxbd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovsxbq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovsxwd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovsxwq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovsxdq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovzxbw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovzxbd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovzxbq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovzxwd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovzxwq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovzxdq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovsldup, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovshdup, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(pmovdldup, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(pmuldq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(packusdw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ #if SHIFT == 1
+-DEF_HELPER_3(glue(phminposuw, SUFFIX), void, env, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(phminposuw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
+ #endif
+-DEF_HELPER_4(glue(roundps, SUFFIX), void, env, Reg, Reg, i32)
+-DEF_HELPER_4(glue(roundpd, SUFFIX), void, env, Reg, Reg, i32)
++DEF_HELPER_FLAGS_4(glue(roundps, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, i32)
++DEF_HELPER_FLAGS_4(glue(roundpd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, i32)
+ #if SHIFT == 1
+-DEF_HELPER_5(roundss_xmm, void, env, Reg, Reg, Reg, i32)
+-DEF_HELPER_5(roundsd_xmm, void, env, Reg, Reg, Reg, i32)
++DEF_HELPER_FLAGS_5(roundss_xmm, TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, i32)
++DEF_HELPER_FLAGS_5(roundsd_xmm, TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, i32)
+ #endif
+-DEF_HELPER_5(glue(blendps, SUFFIX), void, env, Reg, Reg, Reg, i32)
+-DEF_HELPER_5(glue(blendpd, SUFFIX), void, env, Reg, Reg, Reg, i32)
+-DEF_HELPER_5(glue(pblendw, SUFFIX), void, env, Reg, Reg, Reg, i32)
+-DEF_HELPER_5(glue(dpps, SUFFIX), void, env, Reg, Reg, Reg, i32)
++DEF_HELPER_FLAGS_5(glue(blendps, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, i32)
++DEF_HELPER_FLAGS_5(glue(blendpd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, i32)
++DEF_HELPER_FLAGS_5(glue(pblendw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, i32)
++DEF_HELPER_FLAGS_5(glue(dpps, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, i32)
+ #if SHIFT == 1
+-DEF_HELPER_5(glue(dppd, SUFFIX), void, env, Reg, Reg, Reg, i32)
++DEF_HELPER_FLAGS_5(glue(dppd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, i32)
+ #endif
+-DEF_HELPER_5(glue(mpsadbw, SUFFIX), void, env, Reg, Reg, Reg, i32)
++DEF_HELPER_FLAGS_5(glue(mpsadbw, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, i32)
+ #endif
+ 
+ /* SSE4.2 op helpers */
+@@ -342,46 +342,46 @@ DEF_HELPER_3(crc32, tl, i32, tl, i32)
+ 
+ /* AES-NI op helpers */
+ #if SHIFT >= 1
+-DEF_HELPER_4(glue(aesdec, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(aesdeclast, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(aesenc, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(aesenclast, SUFFIX), void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(aesdec, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(aesdeclast, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(aesenc, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(aesenclast, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ #if SHIFT == 1
+-DEF_HELPER_3(glue(aesimc, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_4(glue(aeskeygenassist, SUFFIX), void, env, Reg, Reg, i32)
++DEF_HELPER_FLAGS_3(glue(aesimc, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(aeskeygenassist, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, i32)
+ #endif
+-DEF_HELPER_5(glue(pclmulqdq, SUFFIX), void, env, Reg, Reg, Reg, i32)
++DEF_HELPER_FLAGS_5(glue(pclmulqdq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, i32)
+ #endif
+ 
+ /* F16C helpers */
+ #if SHIFT >= 1
+-DEF_HELPER_3(glue(cvtph2ps, SUFFIX), void, env, Reg, Reg)
+-DEF_HELPER_4(glue(cvtps2ph, SUFFIX), void, env, Reg, Reg, int)
++DEF_HELPER_FLAGS_3(glue(cvtph2ps, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(cvtps2ph, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, int)
+ #endif
+ 
+ /* FMA3 helpers */
+ #if SHIFT == 1
+-DEF_HELPER_6(fma4ss, void, env, Reg, Reg, Reg, Reg, int)
+-DEF_HELPER_6(fma4sd, void, env, Reg, Reg, Reg, Reg, int)
++DEF_HELPER_FLAGS_6(fma4ss, TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, Reg, int)
++DEF_HELPER_FLAGS_6(fma4sd, TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, Reg, int)
+ #endif
+ 
+ #if SHIFT >= 1
+-DEF_HELPER_7(glue(fma4ps, SUFFIX), void, env, Reg, Reg, Reg, Reg, int, int)
+-DEF_HELPER_7(glue(fma4pd, SUFFIX), void, env, Reg, Reg, Reg, Reg, int, int)
++DEF_HELPER_FLAGS_7(glue(fma4ps, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, Reg, int, int)
++DEF_HELPER_FLAGS_7(glue(fma4pd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg, Reg, int, int)
+ #endif
+ 
+ /* AVX helpers */
+ #if SHIFT >= 1
+-DEF_HELPER_4(glue(vpermilpd, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(vpermilps, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_3(glue(vpermilpd_imm, SUFFIX), void, Reg, Reg, i32)
+-DEF_HELPER_3(glue(vpermilps_imm, SUFFIX), void, Reg, Reg, i32)
+-DEF_HELPER_4(glue(vpsrlvd, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(vpsravd, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(vpsllvd, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(vpsrlvq, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(vpsravq, SUFFIX), void, env, Reg, Reg, Reg)
+-DEF_HELPER_4(glue(vpsllvq, SUFFIX), void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(vpermilpd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(vpermilps, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_3(glue(vpermilpd_imm, SUFFIX), TCG_CALL_NO_RWG, void, Reg, Reg, i32)
++DEF_HELPER_FLAGS_3(glue(vpermilps_imm, SUFFIX), TCG_CALL_NO_RWG, void, Reg, Reg, i32)
++DEF_HELPER_FLAGS_4(glue(vpsrlvd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(vpsravd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(vpsllvd, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(vpsrlvq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(vpsravq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(glue(vpsllvq, SUFFIX), TCG_CALL_NO_RWG, void, env, Reg, Reg, Reg)
+ DEF_HELPER_3(glue(vtestps, SUFFIX), void, env, Reg, Reg)
+ DEF_HELPER_3(glue(vtestpd, SUFFIX), void, env, Reg, Reg)
+ DEF_HELPER_4(glue(vpmaskmovd_st, SUFFIX), void, env, Reg, Reg, tl)
+@@ -393,24 +393,24 @@ DEF_HELPER_7(glue(vpgatherdq, SUFFIX), void, env, Reg, Reg, Reg, tl, i32, tl)
+ DEF_HELPER_7(glue(vpgatherqd, SUFFIX), void, env, Reg, Reg, Reg, tl, i32, tl)
+ DEF_HELPER_7(glue(vpgatherqq, SUFFIX), void, env, Reg, Reg, Reg, tl, i32, tl)
+ #if SHIFT == 2
+-DEF_HELPER_3(vpermd_ymm, void, Reg, Reg, Reg)
+-DEF_HELPER_4(vpermdq_ymm, void, Reg, Reg, Reg, i32)
+-DEF_HELPER_3(vpermq_ymm, void, Reg, Reg, i32)
++DEF_HELPER_FLAGS_3(vpermd_ymm, TCG_CALL_NO_RWG, void, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_4(vpermdq_ymm, TCG_CALL_NO_RWG, void, Reg, Reg, Reg, i32)
++DEF_HELPER_FLAGS_3(vpermq_ymm, TCG_CALL_NO_RWG, void, Reg, Reg, i32)
+ #endif
+ #endif
+ 
+ /* SHA helpers */
+ #if SHIFT == 1
+-DEF_HELPER_3(sha1rnds4_f0, void, Reg, Reg, Reg)
+-DEF_HELPER_3(sha1rnds4_f1, void, Reg, Reg, Reg)
+-DEF_HELPER_3(sha1rnds4_f2, void, Reg, Reg, Reg)
+-DEF_HELPER_3(sha1rnds4_f3, void, Reg, Reg, Reg)
+-DEF_HELPER_3(sha1nexte, void, Reg, Reg, Reg)
+-DEF_HELPER_3(sha1msg1, void, Reg, Reg, Reg)
+-DEF_HELPER_3(sha1msg2, void, Reg, Reg, Reg)
+-DEF_HELPER_5(sha256rnds2, void, Reg, Reg, Reg, i32, i32)
+-DEF_HELPER_3(sha256msg1, void, Reg, Reg, Reg)
+-DEF_HELPER_3(sha256msg2, void, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_3(sha1rnds4_f0, TCG_CALL_NO_RWG, void, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_3(sha1rnds4_f1, TCG_CALL_NO_RWG, void, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_3(sha1rnds4_f2, TCG_CALL_NO_RWG, void, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_3(sha1rnds4_f3, TCG_CALL_NO_RWG, void, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_3(sha1nexte, TCG_CALL_NO_RWG, void, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_3(sha1msg1, TCG_CALL_NO_RWG, void, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_3(sha1msg2, TCG_CALL_NO_RWG, void, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_5(sha256rnds2, TCG_CALL_NO_RWG, void, Reg, Reg, Reg, i32, i32)
++DEF_HELPER_FLAGS_3(sha256msg1, TCG_CALL_NO_RWG, void, Reg, Reg, Reg)
++DEF_HELPER_FLAGS_3(sha256msg2, TCG_CALL_NO_RWG, void, Reg, Reg, Reg)
+ #endif
+ 
+ #undef SHIFT
+diff --git a/target/i386/tcg/translate.c b/target/i386/tcg/translate.c
+index 14210d569..94216a527 100644
+--- a/target/i386/tcg/translate.c
++++ b/target/i386/tcg/translate.c
+@@ -31,6 +31,7 @@
+ #include "exec/helper-proto.h"
+ #include "exec/helper-gen.h"
+ #include "helper-tcg.h"
++#include "accel/tcg/tb-jmp-cache.h"
+ #include "decode-new.h"
+ 
+ #include "exec/log.h"
+@@ -114,6 +115,8 @@ typedef struct DisasContext {
+ #endif
+     bool vex_w; /* used by AVX even on 32-bit processors */
+     bool jmp_opt; /* use direct block chaining for direct jumps */
++    bool direct_jumps; /* jump anywhere without a helper, see tb_direct_flags */
++    bool may_loop; /* translated code may come back here by itself */
+     bool cc_op_dirty;
+ 
+     CCOp cc_op;  /* current CC operation */
+@@ -1351,6 +1354,22 @@ static void do_gen_rep(DisasContext *s, MemOp ot, TCGv dshift,
+     gen_update_cc_op(s);
+     tcg_set_insn_start_param(s->base.insn_start, 1, CC_OP_DYNAMIC);
+ 
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_X86_64)
++    /* A helper does long copies and fills at once, except downwards. */
++    if (can_loop && s->aflag == MO_64 &&
++        (fn == gen_stos || (fn == gen_movs && s->override < 0))) {
++        TCGLabel *is_short = gen_new_label();
++
++        tcg_gen_brcondi_tl(TCG_COND_LTU, cpu_regs[R_ECX], 16, is_short);
++        if (fn == gen_stos) {
++            gen_helper_rep_stos(tcg_env, tcg_constant_i32(ot));
++        } else {
++            gen_helper_rep_movs(tcg_env, tcg_constant_i32(ot));
++        }
++        gen_set_label(is_short);
++    }
++#endif
++
+     /* Any iteration at all?  */
+     tcg_gen_brcondi_tl(TCG_COND_TSTEQ, cpu_regs[R_ECX], cx_mask, done);
+ 
+@@ -1973,6 +1992,36 @@ static void gen_bnd_jmp(DisasContext *s)
+     }
+ }
+ 
++/* Jump to EIP. The main loop only handles what is not in the jump cache. */
++static void gen_direct_jump(void)
++{
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_X86_64)
++    TCGLabel *miss = gen_new_label();
++    TCGv_i64 hash = tcg_temp_ebb_new_i64();
++    TCGv_i64 pc = tcg_temp_ebb_new_i64();
++    TCGv_ptr entry = tcg_temp_ebb_new_ptr();
++    TCGv_ptr ofs = tcg_temp_ebb_new_ptr();
++
++    /* tb_jmp_cache_hash_func() */
++    tcg_gen_shri_i64(hash, cpu_eip, TB_JMP_CACHE_BITS);
++    tcg_gen_xor_i64(hash, hash, cpu_eip);
++    QEMU_BUILD_BUG_ON(sizeof_field(CPUJumpCache, direct[0]) != 16);
++    tcg_gen_deposit_z_i64(hash, hash, 4, TB_JMP_CACHE_BITS);
++    tcg_gen_trunc_i64_ptr(ofs, hash);
++    tcg_gen_ld_ptr(entry, tcg_env,
++                   offsetof(CPUState, neg.tb_direct) - sizeof(CPUState));
++    tcg_gen_add_ptr(entry, entry, ofs);
++    tcg_gen_ld_i64(pc, entry, offsetof(CPUDirectJump, pc));
++    tcg_gen_brcond_i64(TCG_COND_NE, pc, cpu_eip, miss);
++    tcg_gen_ld_ptr(entry, entry, offsetof(CPUDirectJump, code));
++    tcg_gen_goto_ptr(entry);
++    gen_set_label(miss);
++    tcg_gen_exit_tb(NULL, 0);
++#else
++    g_assert_not_reached();
++#endif
++}
++
+ /*
+  * Generate an end of block, including common tasks such as generating
+  * single step traps, resetting the RF flag, and handling the interrupt
+@@ -2005,7 +2054,12 @@ gen_eob(DisasContext *s, int mode)
+     } else if (mode == DISAS_JUMP &&
+                /* give irqs a chance to happen */
+                !inhibit_reset) {
+-        tcg_gen_lookup_and_goto_ptr();
++        s->may_loop = true;
++        if (s->direct_jumps && s->flags == s->base.tb->flags) {
++            gen_direct_jump();
++        } else {
++            tcg_gen_lookup_and_goto_ptr();
++        }
+     } else {
+         tcg_gen_exit_tb(NULL, 0);
+     }
+@@ -2051,8 +2105,10 @@ static void gen_jmp_rel(DisasContext *s, MemOp ot, int diff, int tb_num)
+         new_pc = (uint32_t)(new_eip + s->cs_base);
+     }
+ 
+-    if (use_goto_tb && translator_use_goto_tb(&s->base, new_pc)) {
++    if (use_goto_tb &&
++        (s->direct_jumps || translator_use_goto_tb(&s->base, new_pc))) {
+         /* jump to same page: we can use a direct jump */
++        s->may_loop |= new_pc <= s->base.pc_first;
+         tcg_gen_goto_tb(tb_num);
+         if (!(tb_cflags(s->base.tb) & CF_PCREL)) {
+             tcg_gen_movi_tl(cpu_eip, new_eip);
+@@ -2094,14 +2150,44 @@ static inline void gen_stq_env_A0(DisasContext *s, int offset)
+     tcg_gen_qemu_st_i64(t, s->A0, s->mem_index, MO_LEUQ);
+ }
+ 
++/* Copy 16 bytes between guest memory and ENV with one access. */
++static bool gen_ldst_vec_env(DisasContext *s, TCGv addr, int offset,
++                             MemOp align, bool is_ld)
++{
++#ifdef TARGET_X86_64
++    TCGv_vec t;
++
++    /* Threads can expect atomic accesses. */
++    if ((tb_cflags(s->base.tb) & CF_PARALLEL) ||
++        !tcg_op_supported(INDEX_op_qemu_ld_vec, TCG_TYPE_V128, 0)) {
++        return false;
++    }
++    t = tcg_temp_new_vec(TCG_TYPE_V128);
++    if (is_ld) {
++        tcg_gen_qemu_ld_vec(t, addr, s->mem_index, align);
++        tcg_gen_st_vec(t, tcg_env, offset);
++    } else {
++        tcg_gen_ld_vec(t, tcg_env, offset);
++        tcg_gen_qemu_st_vec(t, addr, s->mem_index, align);
++    }
++    return true;
++#else
++    return false;
++#endif
++}
++
+ static inline void gen_ldo_env_A0(DisasContext *s, int offset, bool align)
+ {
+     MemOp atom = (s->cpuid_ext_features & CPUID_EXT_AVX
+                   ? MO_ATOM_IFALIGN : MO_ATOM_IFALIGN_PAIR);
+     MemOp mop = MO_128 | MO_LE | atom | (align ? MO_ALIGN_16 : 0);
+     int mem_index = s->mem_index;
+-    TCGv_i128 t = tcg_temp_new_i128();
++    TCGv_i128 t;
+ 
++    if (gen_ldst_vec_env(s, s->A0, offset, align ? MO_ALIGN_16 : 0, true)) {
++        return;
++    }
++    t = tcg_temp_new_i128();
+     tcg_gen_qemu_ld_i128(t, s->A0, mem_index, mop);
+     tcg_gen_st_i128(t, tcg_env, offset);
+ }
+@@ -2112,8 +2198,12 @@ static inline void gen_sto_env_A0(DisasContext *s, int offset, bool align)
+                   ? MO_ATOM_IFALIGN : MO_ATOM_IFALIGN_PAIR);
+     MemOp mop = MO_128 | MO_LE | atom | (align ? MO_ALIGN_16 : 0);
+     int mem_index = s->mem_index;
+-    TCGv_i128 t = tcg_temp_new_i128();
++    TCGv_i128 t;
+ 
++    if (gen_ldst_vec_env(s, s->A0, offset, align ? MO_ALIGN_16 : 0, false)) {
++        return;
++    }
++    t = tcg_temp_new_i128();
+     tcg_gen_ld_i128(t, tcg_env, offset);
+     tcg_gen_qemu_st_i128(t, s->A0, mem_index, mop);
+ }
+@@ -2122,25 +2212,51 @@ static void gen_ldy_env_A0(DisasContext *s, int offset, bool align)
+ {
+     MemOp mop = MO_128 | MO_LE | MO_ATOM_IFALIGN_PAIR;
+     int mem_index = s->mem_index;
+-    TCGv_i128 t0 = tcg_temp_new_i128();
+-    TCGv_i128 t1 = tcg_temp_new_i128();
++    TCGv_i128 t0, t1;
+     TCGv a0_hi = tcg_temp_new();
++    int lo = offset + offsetof(YMMReg, YMM_X(0));
++    int hi = offset + offsetof(YMMReg, YMM_X(1));
+ 
++#ifdef TARGET_X86_64
++    if (!(tb_cflags(s->base.tb) & CF_PARALLEL) &&
++        tcg_op_supported(INDEX_op_qemu_ld_vec, TCG_TYPE_V128, 0)) {
++        TCGv_vec v0 = tcg_temp_new_vec(TCG_TYPE_V128);
++        TCGv_vec v1 = tcg_temp_new_vec(TCG_TYPE_V128);
++
++        /* The register only changes if both loads succeed. */
++        tcg_gen_qemu_ld_vec(v0, s->A0, mem_index, align ? MO_ALIGN_32 : 0);
++        tcg_gen_addi_tl(a0_hi, s->A0, 16);
++        tcg_gen_qemu_ld_vec(v1, a0_hi, mem_index, 0);
++        tcg_gen_st_vec(v0, tcg_env, lo);
++        tcg_gen_st_vec(v1, tcg_env, hi);
++        return;
++    }
++#endif
++    t0 = tcg_temp_new_i128();
++    t1 = tcg_temp_new_i128();
+     tcg_gen_qemu_ld_i128(t0, s->A0, mem_index, mop | (align ? MO_ALIGN_32 : 0));
+     tcg_gen_addi_tl(a0_hi, s->A0, 16);
+     tcg_gen_qemu_ld_i128(t1, a0_hi, mem_index, mop);
+ 
+-    tcg_gen_st_i128(t0, tcg_env, offset + offsetof(YMMReg, YMM_X(0)));
+-    tcg_gen_st_i128(t1, tcg_env, offset + offsetof(YMMReg, YMM_X(1)));
++    tcg_gen_st_i128(t0, tcg_env, lo);
++    tcg_gen_st_i128(t1, tcg_env, hi);
+ }
+ 
+ static void gen_sty_env_A0(DisasContext *s, int offset, bool align)
+ {
+     MemOp mop = MO_128 | MO_LE | MO_ATOM_IFALIGN_PAIR;
+     int mem_index = s->mem_index;
+-    TCGv_i128 t = tcg_temp_new_i128();
++    TCGv_i128 t;
+     TCGv a0_hi = tcg_temp_new();
+ 
++    if (gen_ldst_vec_env(s, s->A0, offset + offsetof(YMMReg, YMM_X(0)),
++                         align ? MO_ALIGN_32 : 0, false)) {
++        tcg_gen_addi_tl(a0_hi, s->A0, 16);
++        gen_ldst_vec_env(s, a0_hi, offset + offsetof(YMMReg, YMM_X(1)),
++                         0, false);
++        return;
++    }
++    t = tcg_temp_new_i128();
+     tcg_gen_ld_i128(t, tcg_env, offset + offsetof(YMMReg, YMM_X(0)));
+     tcg_gen_qemu_st_i128(t, s->A0, mem_index, mop | (align ? MO_ALIGN_32 : 0));
+     tcg_gen_addi_tl(a0_hi, s->A0, 16);
+@@ -3416,6 +3532,20 @@ void tcg_x86_init(void)
+                                          reg_names[i]);
+     }
+ 
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_X86_64)
++    /* Most blocks read and write these. */
++    for (i = 0; i < 8; ++i) {
++        tcg_pin_global(tcgv_tl_temp(cpu_regs[i]));
++    }
++    tcg_pin_global(tcgv_tl_temp(cpu_cc_dst));
++    tcg_pin_global(tcgv_tl_temp(cpu_cc_src));
++    for (; i < CPU_NB_REGS; ++i) {
++        tcg_pin_global(tcgv_tl_temp(cpu_regs[i]));
++    }
++    tcg_pin_global(tcgv_i32_temp(cpu_cc_op));
++    tcg_pin_global(tcgv_tl_temp(cpu_eip));
++#endif
++
+     for (i = 0; i < 6; ++i) {
+         cpu_seg_base[i]
+             = tcg_global_mem_new(tcg_env,
+@@ -3479,6 +3609,13 @@ static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu)
+     dc->cpuid_xsave_features = env->features[FEAT_XSAVE];
+     dc->jmp_opt = !((cflags & CF_NO_GOTO_TB) ||
+                     (flags & (HF_RF_MASK | HF_TF_MASK | HF_INHIBIT_IRQ_MASK)));
++    dc->may_loop = false;
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_X86_64)
++    dc->direct_jumps = flags == tb_direct_flags && dc->cs_base == 0 &&
++        dc->jmp_opt && !(cflags & (CF_NO_GOTO_TB | CF_NO_GOTO_PTR | CF_PCREL));
++#else
++    dc->direct_jumps = false;
++#endif
+ 
+     dc->T0 = tcg_temp_new();
+     dc->T1 = tcg_temp_new();
+@@ -3600,6 +3737,7 @@ static void i386_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
+     default:
+         g_assert_not_reached();
+     }
++    dc->base.no_exit_check = !dc->may_loop;
+ }
+ 
+ static const TranslatorOps i386_tr_ops = {
+diff --git a/target/i386/tcg/user/meson.build b/target/i386/tcg/user/meson.build
+index 1df6bc434..630aa92ff 100644
+--- a/target/i386/tcg/user/meson.build
++++ b/target/i386/tcg/user/meson.build
+@@ -1,4 +1,5 @@
+ i386_user_ss.add(when: ['CONFIG_TCG', 'CONFIG_USER_ONLY'], if_true: files(
+   'excp_helper.c',
+   'seg_helper.c',
++  'string_helper.c',
+ ))
+diff --git a/target/i386/tcg/user/string_helper.c b/target/i386/tcg/user/string_helper.c
+new file mode 100644
+index 000000000..f1f14ddbd
+--- /dev/null
++++ b/target/i386/tcg/user/string_helper.c
+@@ -0,0 +1,145 @@
++/*
++ * x86 string instructions with a repeat prefix, user mode
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "qemu/osdep.h"
++#include "cpu.h"
++#include "exec/helper-proto.h"
++#include "exec/target_page.h"
++#include "tcg/tcg.h"
++#include "accel/tcg/getpc.h"
++#include "accel/tcg/helper-retaddr.h"
++#include "qemu/bswap.h"
++#include "accel/tcg/cpu-ldst.h"
++#include "user/guest-host.h"
++
++/*
++ * The registers must be exact when an access faults. A page either faults with
++ * its first access or not at all, so they only advance from page to page.
++ */
++static size_t elements_in_page(target_ulong addr, MemOp ot, size_t count)
++{
++    size_t n = -(addr | TARGET_PAGE_MASK) >> ot;
++
++    /* An element that crosses into the next page goes alone. */
++    return MIN(MAX(n, 1), count);
++}
++
++typedef uint8_t Vec __attribute__((vector_size(16), aligned(1), may_alias));
++
++static void copy_element(uint8_t *d, const uint8_t *s, MemOp ot)
++{
++    switch (ot) {
++    case MO_8:
++        *d = *s;
++        break;
++    case MO_16:
++        stw_he_p(d, lduw_he_p(s));
++        break;
++    case MO_32:
++        stl_he_p(d, ldl_he_p(s));
++        break;
++    default:
++        stq_he_p(d, ldq_he_p(s));
++        break;
++    }
++}
++
++/* Not memset(), whose instructions host_signal_write() may not know. */
++void helper_rep_stos(CPUX86State *env, uint32_t ot)
++{
++    target_ulong count = env->regs[R_ECX];
++    uint64_t value[2];
++
++    if (env->df != 1) {
++        return;
++    }
++    value[0] = value[1] = dup_const(ot, env->regs[R_EAX]);
++    set_helper_retaddr(GETPC());
++    while (count) {
++        uint8_t *d = g2h_untagged(env->regs[R_EDI]);
++        size_t n = elements_in_page(env->regs[R_EDI], ot, count);
++        size_t len = n << ot, i = 0;
++        Vec v = *(Vec *)value;
++
++        for (; i + 64 <= len; i += 64) {
++            *(Vec *)(d + i) = v;
++            *(Vec *)(d + i + 16) = v;
++            *(Vec *)(d + i + 32) = v;
++            *(Vec *)(d + i + 48) = v;
++            barrier();
++        }
++        for (; i + 16 <= len; i += 16) {
++            *(Vec *)(d + i) = v;
++            barrier();
++        }
++        for (; i < len; i += 1 << ot) {
++            copy_element(d + i, (uint8_t *)value, ot);
++            barrier();
++        }
++        count -= n;
++        env->regs[R_EDI] += len;
++        env->regs[R_ECX] = count;
++        barrier();
++    }
++    clear_helper_retaddr();
++}
++
++void helper_rep_movs(CPUX86State *env, uint32_t ot)
++{
++    target_ulong count = env->regs[R_ECX];
++
++    if (env->df != 1) {
++        return;
++    }
++    set_helper_retaddr(GETPC());
++    while (count) {
++        uint8_t *d = g2h_untagged(env->regs[R_EDI]);
++        const uint8_t *s = g2h_untagged(env->regs[R_ESI]);
++        size_t n = elements_in_page(env->regs[R_ESI], ot,
++                                    elements_in_page(env->regs[R_EDI], ot,
++                                                     count));
++        size_t len = n << ot, i = 0;
++
++        /* Overlapping operands can repeat what was just written. */
++        if ((uintptr_t)d - (uintptr_t)s >= 64) {
++            for (; i + 64 <= len; i += 64) {
++                Vec v0 = *(Vec *)(s + i), v1 = *(Vec *)(s + i + 16);
++                Vec v2 = *(Vec *)(s + i + 32), v3 = *(Vec *)(s + i + 48);
++
++                *(Vec *)(d + i) = v0;
++                *(Vec *)(d + i + 16) = v1;
++                *(Vec *)(d + i + 32) = v2;
++                *(Vec *)(d + i + 48) = v3;
++                barrier();
++            }
++            for (; i + 16 <= len; i += 16) {
++                *(Vec *)(d + i) = *(Vec *)(s + i);
++                barrier();
++            }
++        }
++        for (; i < len; i += 1 << ot) {
++            copy_element(d + i, s + i, ot);
++            barrier();
++        }
++        count -= n;
++        env->regs[R_EDI] += len;
++        env->regs[R_ESI] += len;
++        env->regs[R_ECX] = count;
++        barrier();
++    }
++    clear_helper_retaddr();
++}
+diff --git a/tcg/aarch64/tcg-target-has.h b/tcg/aarch64/tcg-target-has.h
+index 69e83efb6..f7a10207e 100644
+--- a/tcg/aarch64/tcg-target-has.h
++++ b/tcg/aarch64/tcg-target-has.h
+@@ -28,6 +28,12 @@
+ 
+ #define TCG_TARGET_HAS_tst              1
+ 
++#ifdef CONFIG_USER_ONLY
++#define TCG_TARGET_HAS_host_fp
++#define TCG_TARGET_HAS_inline_ldst
++#define TCG_TARGET_HAS_pinned_globals   1
++#endif
++
+ #define TCG_TARGET_HAS_v64              1
+ #define TCG_TARGET_HAS_v128             1
+ #define TCG_TARGET_HAS_v256             0
+diff --git a/tcg/aarch64/tcg-target.c.inc b/tcg/aarch64/tcg-target.c.inc
+index caf79c742..8a0dd60b2 100644
+--- a/tcg/aarch64/tcg-target.c.inc
++++ b/tcg/aarch64/tcg-target.c.inc
+@@ -71,6 +71,28 @@ static const int tcg_target_reg_alloc_order[] = {
+     TCG_REG_V28, TCG_REG_V29, TCG_REG_V30, TCG_REG_V31,
+ };
+ 
++#ifdef TCG_TARGET_HAS_pinned_globals
++/*
++ * The homes of pinned globals. Helpers preserve the first ones. X0 to X6 are
++ * enough for temporaries and must stay free, because they pass the arguments
++ * of helpers, at most TCG_MAX_CALL_IARGS.
++ */
++static const TCGReg tcg_target_pin_regs[] = {
++    TCG_REG_X20, TCG_REG_X21, TCG_REG_X22, TCG_REG_X23,
++    TCG_REG_X24, TCG_REG_X25, TCG_REG_X26, TCG_REG_X27,
++    TCG_REG_X28, TCG_REG_X29,
++    TCG_REG_X8, TCG_REG_X9, TCG_REG_X10, TCG_REG_X11,
++    TCG_REG_X12, TCG_REG_X13, TCG_REG_X14, TCG_REG_X15,
++    TCG_REG_X18, TCG_REG_X7,
++};
++
++/* Otherwise X28 holds guest_base. */
++static bool tcg_target_can_pin_globals(void)
++{
++    return guest_base == 0;
++}
++#endif
++
+ static const int tcg_target_call_iarg_regs[8] = {
+     TCG_REG_X0, TCG_REG_X1, TCG_REG_X2, TCG_REG_X3,
+     TCG_REG_X4, TCG_REG_X5, TCG_REG_X6, TCG_REG_X7
+@@ -87,6 +109,7 @@ static TCGReg tcg_target_call_oarg_reg(TCGCallReturnKind kind, int slot)
+ #define TCG_REG_TMP1 TCG_REG_X17
+ #define TCG_REG_TMP2 TCG_REG_X30
+ #define TCG_VEC_TMP0 TCG_REG_V31
++#define TCG_VEC_TMP1 TCG_REG_V30
+ 
+ #define TCG_REG_GUEST_BASE TCG_REG_X28
+ 
+@@ -723,6 +746,16 @@ static void tcg_out_insn_3314(TCGContext *s, AArch64Insn insn,
+     tcg_out32(s, insn | r2 << 10 | rn << 5 | r1);
+ }
+ 
++static bool tcg_out_ldst_pair(TCGContext *s, bool load, TCGReg r1, TCGReg r2,
++                              TCGReg base, intptr_t ofs)
++{
++    if (ofs < -0x200 || ofs >= 0x200 || (ofs & 7)) {
++        return false;
++    }
++    tcg_out_insn_3314(s, load ? I3314_LDP : I3314_STP, r1, r2, base, ofs, 1, 0);
++    return true;
++}
++
+ static void tcg_out_insn_3401(TCGContext *s, AArch64Insn insn, TCGType ext,
+                               TCGReg rd, TCGReg rn, uint64_t aimm)
+ {
+@@ -1611,8 +1644,13 @@ static bool tcg_out_qemu_ld_slow_path(TCGContext *s, TCGLabelQemuLdst *lb)
+         return false;
+     }
+ 
++    /* The helper raises an exception or returns. */
++    tcg_out_pinned_globals(s, false, pinned_regs);
+     tcg_out_ld_helper_args(s, lb, &ldst_helper_param);
+     tcg_out_call_int(s, qemu_ld_helpers[opc & MO_SIZE]);
++    /* Before the result, which may go to a home. */
++    tcg_out_pinned_globals(s, true,
++                           pinned_regs & tcg_target_call_clobber_regs);
+     tcg_out_ld_helper_ret(s, lb, false, &ldst_helper_param);
+     tcg_out_goto(s, lb->raddr);
+     return true;
+@@ -1626,8 +1664,11 @@ static bool tcg_out_qemu_st_slow_path(TCGContext *s, TCGLabelQemuLdst *lb)
+         return false;
+     }
+ 
++    tcg_out_pinned_globals(s, false, pinned_regs);
+     tcg_out_st_helper_args(s, lb, &ldst_helper_param);
+     tcg_out_call_int(s, qemu_st_helpers[opc & MO_SIZE]);
++    tcg_out_pinned_globals(s, true,
++                           pinned_regs & tcg_target_call_clobber_regs);
+     tcg_out_goto(s, lb->raddr);
+     return true;
+ }
+@@ -1736,6 +1777,8 @@ static TCGLabelQemuLdst *prepare_host_addr(TCGContext *s, HostAddress *h,
+         }
+ 
+         if (guest_base || addr_type == TCG_TYPE_I32) {
++            tcg_debug_assert(!tcg_regset_test_reg(pinned_regs,
++                                                  TCG_REG_GUEST_BASE));
+             h->base = TCG_REG_GUEST_BASE;
+             h->index = addr_reg;
+             h->index_ext = addr_type;
+@@ -1749,6 +1792,46 @@ static TCGLabelQemuLdst *prepare_host_addr(TCGContext *s, HostAddress *h,
+     return ldst;
+ }
+ 
++#ifdef TCG_TARGET_HAS_inline_ldst
++/* Without an alignment test, there is no slow path. */
++static bool tcg_target_ldst_is_inline(TCGContext *s, MemOpIdx oi)
++{
++    MemOp opc = get_memop(oi);
++
++    return atom_and_align_for_opc(s, opc, have_lse2 ? MO_ATOM_WITHIN16
++                                                    : MO_ATOM_IFALIGN,
++                                  (opc & MO_SIZE) == MO_128).align == MO_8;
++}
++
++/*
++ * The operation in OI is that of the first 64 bits, with the alignment of all.
++ * It only runs, in the slow path, to raise the exception for a misaligned
++ * address, so that the data does not matter.
++ */
++static void tcg_out_qemu_ldst_vec(TCGContext *s, TCGType type, TCGReg data,
++                                  TCGReg addr, MemOpIdx oi, bool is_ld)
++{
++    TCGLabelQemuLdst *ldst;
++    HostAddress h;
++
++    ldst = prepare_host_addr(s, &h, addr, oi, is_ld);
++    if (h.index != TCG_REG_XZR) {
++        tcg_debug_assert(type == TCG_TYPE_V128);
++        tcg_out_ldst_r(s, is_ld ? I3312_LDRVQ : I3312_STRVQ,
++                       data, h.base, h.index_ext, h.index);
++    } else if (is_ld) {
++        tcg_out_ld(s, type, data, h.base, 0);
++    } else {
++        tcg_out_st(s, type, data, h.base, 0);
++    }
++    if (ldst) {
++        ldst->type = TCG_TYPE_I64;
++        ldst->datalo_reg = addr;
++        ldst->raddr = tcg_splitwx_to_rx(s->code_ptr);
++    }
++}
++#endif
++
+ static void tcg_out_qemu_ld_direct(TCGContext *s, MemOp memop, TCGType ext,
+                                    TCGReg data_r, HostAddress h)
+ {
+@@ -2232,6 +2315,78 @@ static const TCGOutOpBinary outop_ctz = {
+     .out_rri = tgen_ctzi,
+ };
+ 
++#ifdef TCG_TARGET_HAS_host_fp
++static void tgen_host_fp(TCGContext *s, TCGType type, TCGHostFP kind,
++                         TCGReg a0, TCGReg a1, TCGReg a2)
++{
++    /* The bits that select 64-bit integers and float64. */
++    const uint32_t x = 1u << 31, d = 1u << 22;
++    const uint32_t ft = type == TCG_TYPE_I64 ? d : 0;
++    const uint32_t mv = type == TCG_TYPE_I64 ? x | d : 0;
++    const int v0 = TCG_VEC_TMP0 & 31, v1 = TCG_VEC_TMP1 & 31;
++    uint32_t back = mv;
++
++    if (kind == TCG_HOST_FP_FROM_I64) {
++        /* SCVTF */
++        tcg_out32(s, 0x1e220000 | ft | x | a1 << 5 | v0);
++    } else {
++        /* FMOV from an integer register */
++        tcg_out32(s, 0x1e270000 | mv | a1 << 5 | v0);
++    }
++
++    switch (kind) {
++    case TCG_HOST_FP_ADD:
++    case TCG_HOST_FP_SUB:
++    case TCG_HOST_FP_MUL:
++    case TCG_HOST_FP_DIV:
++        {
++            static const uint32_t insn[] = {
++                [TCG_HOST_FP_ADD] = 0x1e202800,
++                [TCG_HOST_FP_SUB] = 0x1e203800,
++                [TCG_HOST_FP_MUL] = 0x1e200800,
++                [TCG_HOST_FP_DIV] = 0x1e201800,
++            };
++            tcg_out32(s, 0x1e270000 | mv | a2 << 5 | v1);
++            tcg_out32(s, insn[kind] | ft | v1 << 16 | v0 << 5 | v0);
++        }
++        break;
++    case TCG_HOST_FP_SQRT:
++        tcg_out32(s, 0x1e21c000 | ft | v0 << 5 | v0);
++        break;
++    case TCG_HOST_FP_CMP:
++        tcg_out32(s, 0x1e270000 | mv | a2 << 5 | v1);
++        tcg_out32(s, 0x1e202000 | ft | v1 << 16 | v0 << 5);
++        /* After FCMP, LT is also true and VS only true if unordered. */
++        tcg_out_insn(s, 3506, CSINC, TCG_TYPE_I32, a0,
++                     TCG_REG_XZR, TCG_REG_XZR, TCG_COND_GE);
++        tcg_out32(s, I3506_CSINC | TCG_REG_XZR << 16 | 1 << 12 /* NE */
++                  | TCG_REG_XZR << 5 | TCG_REG_TMP0);
++        tcg_out32(s, I3510_ORR | TCG_REG_TMP0 << 16 | 6 << 10 | a0 << 5 | a0);
++        tcg_out32(s, I3506_CSINC | TCG_REG_XZR << 16 | 7 << 12 /* VC */
++                  | TCG_REG_XZR << 5 | TCG_REG_TMP0);
++        tcg_out32(s, I3510_ORR | TCG_REG_TMP0 << 16 | 2 << 10 | a0 << 5 | a0);
++        return;
++    case TCG_HOST_FP_TO_I64:
++        /* FCVTZS */
++        tcg_out32(s, 0x1e380000 | ft | x | v0 << 5 | a0);
++        return;
++    case TCG_HOST_FP_CVT:
++        tcg_out32(s, 0x1e224000 | ft | (ft ? 0 : 1 << 15) | v0 << 5 | v0);
++        back = (x | d) ^ mv;
++        break;
++    default:
++        break;
++    }
++    /* FMOV to an integer register */
++    tcg_out32(s, 0x1e260000 | back | v0 << 5 | a0);
++}
++
++static const TCGOutOpHostFP outop_host_fp = {
++    .base.static_constraint = C_O1_I2(r, r, r),
++    .out_rrr = tgen_host_fp,
++};
++#endif
++
+ static void tgen_divs(TCGContext *s, TCGType type,
+                       TCGReg a0, TCGReg a1, TCGReg a2)
+ {
+@@ -2941,6 +3096,12 @@ static void tcg_out_vec_op(TCGContext *s, TCGOpcode opc,
+     case INDEX_op_ld_vec:
+         tcg_out_ld(s, type, a0, a1, a2);
+         break;
++#ifdef TCG_TARGET_HAS_inline_ldst
++    case INDEX_op_qemu_ld_vec:
++    case INDEX_op_qemu_st_vec:
++        tcg_out_qemu_ldst_vec(s, type, a0, a1, a2, opc == INDEX_op_qemu_ld_vec);
++        break;
++#endif
+     case INDEX_op_st_vec:
+         tcg_out_st(s, type, a0, a1, a2);
+         break;
+@@ -3362,9 +3523,11 @@ tcg_target_op_def(TCGOpcode op, TCGType type, unsigned flags)
+     case INDEX_op_sari_vec:
+         return C_O1_I1(w, w);
+     case INDEX_op_ld_vec:
++    case INDEX_op_qemu_ld_vec:
+     case INDEX_op_dupm_vec:
+         return C_O1_I1(w, r);
+     case INDEX_op_st_vec:
++    case INDEX_op_qemu_st_vec:
+         return C_O0_I2(w, r);
+     case INDEX_op_dup_vec:
+         return C_O1_I1(w, wr);
+@@ -3422,6 +3585,9 @@ static void tcg_target_init(TCGContext *s)
+     tcg_regset_set_reg(s->reserved_regs, TCG_REG_TMP1);
+     tcg_regset_set_reg(s->reserved_regs, TCG_REG_TMP2);
+     tcg_regset_set_reg(s->reserved_regs, TCG_VEC_TMP0);
++#ifdef TCG_TARGET_HAS_host_fp
++    tcg_regset_set_reg(s->reserved_regs, TCG_VEC_TMP1);
++#endif
+ }
+ 
+ /* Saving pairs: (X19, X20) .. (X27, X28), (X29(fp), X30(lr)).  */
+@@ -3467,7 +3633,8 @@ static void tcg_target_qemu_prologue(TCGContext *s)
+     tcg_set_frame(s, TCG_REG_SP, TCG_STATIC_CALL_ARGS_SIZE,
+                   CPU_TEMP_BUF_NLONGS * sizeof(long));
+ 
+-    if (!tcg_use_softmmu) {
++    if (!tcg_use_softmmu &&
++        !tcg_regset_test_reg(pinned_regs, TCG_REG_GUEST_BASE)) {
+         /*
+          * Note that XZR cannot be encoded in the address base register slot,
+          * as that actually encodes SP.  Depending on the guest, we may need
+@@ -3479,6 +3646,7 @@ static void tcg_target_qemu_prologue(TCGContext *s)
+     }
+ 
+     tcg_out_mov(s, TCG_TYPE_PTR, TCG_AREG0, tcg_target_call_iarg_regs[0]);
++    tcg_out_pinned_globals(s, true, pinned_regs);
+     tcg_out_insn(s, 3207, BR, tcg_target_call_iarg_regs[1]);
+ 
+     /*
+@@ -3492,6 +3660,7 @@ static void tcg_target_qemu_prologue(TCGContext *s)
+     /* TB epilogue */
+     tb_ret_addr = tcg_splitwx_to_rx(s->code_ptr);
+     tcg_out_bti(s, BTI_J);
++    tcg_out_pinned_globals(s, false, pinned_regs);
+ 
+     /* Remove TCG locals stack space.  */
+     tcg_out_insn(s, 3401, ADDI, TCG_TYPE_I64, TCG_REG_SP, TCG_REG_SP,
+diff --git a/tcg/tcg-op-vec.c b/tcg/tcg-op-vec.c
+index 67e837174..e4b5c93a4 100644
+--- a/tcg/tcg-op-vec.c
++++ b/tcg/tcg-op-vec.c
+@@ -275,6 +275,25 @@ void tcg_gen_st_vec(TCGv_vec r, TCGv_ptr b, TCGArg o)
+     vec_gen_ldst(INDEX_op_st_vec, r, b, o);
+ }
+ 
++static void vec_gen_qemu_ldst(TCGOpcode opc, TCGv_vec r, TCGv_i64 addr,
++                              TCGArg idx, MemOp align)
++{
++    TCGArg ri = tcgv_vec_arg(r);
++
++    vec_gen_3(opc, arg_temp(ri)->base_type, 0, ri, tcgv_i64_arg(addr),
++              make_memop_idx(MO_LEUQ | align, idx));
++}
++
++void tcg_gen_qemu_ld_vec(TCGv_vec r, TCGv_i64 addr, TCGArg idx, MemOp align)
++{
++    vec_gen_qemu_ldst(INDEX_op_qemu_ld_vec, r, addr, idx, align);
++}
++
++void tcg_gen_qemu_st_vec(TCGv_vec r, TCGv_i64 addr, TCGArg idx, MemOp align)
++{
++    vec_gen_qemu_ldst(INDEX_op_qemu_st_vec, r, addr, idx, align);
++}
++
+ void tcg_gen_stl_vec(TCGv_vec r, TCGv_ptr b, TCGArg o, TCGType low_type)
+ {
+     TCGArg ri = tcgv_vec_arg(r);
+diff --git a/tcg/tcg-op.c b/tcg/tcg-op.c
+index 901dba34a..bef2dfefb 100644
+--- a/tcg/tcg-op.c
++++ b/tcg/tcg-op.c
+@@ -2585,6 +2585,51 @@ void tcg_gen_lookup_and_goto_ptr(void)
+     plugin_gen_disable_mem_helpers();
+     ptr = tcg_temp_ebb_new_ptr();
+     gen_helper_lookup_tb_ptr(ptr, tcg_env);
+-    tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(ptr));
++    tcg_gen_goto_ptr(ptr);
+     tcg_temp_free_ptr(ptr);
+ }
++
++/* End the TB by jumping to a code pointer that a lookup helper returned. */
++void tcg_gen_goto_ptr(TCGv_ptr ptr)
++{
++    tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(ptr));
++}
++
++/* Floating point */
++
++void tcg_gen_host_fp_i32(TCGHostFP kind, TCGv_i32 ret, TCGv_i32 a, TCGv_i32 b)
++{
++    tcg_gen_op4i_i32(INDEX_op_host_fp, ret, a, b, kind);
++}
++
++void tcg_gen_host_fp_i64(TCGHostFP kind, TCGv_i64 ret, TCGv_i64 a, TCGv_i64 b)
++{
++    tcg_gen_op4i_i64(INDEX_op_host_fp, ret, a, b, kind);
++}
++
++/* The type of the op is that of its operand. */
++void tcg_gen_host_fp_i32_i64(TCGHostFP kind, TCGv_i64 ret, TCGv_i32 a)
++{
++    tcg_gen_op4(INDEX_op_host_fp, TCG_TYPE_I32, tcgv_i64_arg(ret),
++                tcgv_i32_arg(a), tcgv_i32_arg(a), kind);
++}
++
++void tcg_gen_host_fp_i64_i32(TCGHostFP kind, TCGv_i32 ret, TCGv_i64 a)
++{
++    tcg_gen_op4(INDEX_op_host_fp, TCG_TYPE_I64, tcgv_i32_arg(ret),
++                tcgv_i64_arg(a), tcgv_i64_arg(a), kind);
++}
++
++void tcg_gen_host_fp_i64_i64_i32(TCGHostFP kind, TCGv_i32 ret,
++                                 TCGv_i64 a, TCGv_i64 b)
++{
++    tcg_gen_op4(INDEX_op_host_fp, TCG_TYPE_I64, tcgv_i32_arg(ret),
++                tcgv_i64_arg(a), tcgv_i64_arg(b), kind);
++}
++
++/* The type of the op is that of its result. */
++void tcg_gen_host_fp_from_i64(TCGv_i32 ret, TCGv_i64 a)
++{
++    tcg_gen_op4(INDEX_op_host_fp, TCG_TYPE_I32, tcgv_i32_arg(ret),
++                tcgv_i64_arg(a), tcgv_i64_arg(a), TCG_HOST_FP_FROM_I64);
++}
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+index 855560747..c4a092dd6 100644
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -253,6 +253,21 @@ tcg_prologue_fn *tcg_qemu_tb_exec;
+ static TCGRegSet tcg_target_available_regs[TCG_TYPE_COUNT];
+ static TCGRegSet tcg_target_call_clobber_regs;
+ 
++/*
++ * Pinned globals.
++ *
++ * TCG keeps the globals of the guest CPU in memory between translation blocks,
++ * and wherever a helper or an exception may look at them. A pinned global has a
++ * reserved host register instead, its home, for as long as translated code runs:
++ * the register allocator moves a value to and from the home where it would store
++ * and load it otherwise. The slot at mem_offset is only current outside
++ * translated code and during the helpers that read globals.
++ */
++static TCGTemp *pinned_globals[TCG_TARGET_NB_REGS];
++static int nb_pinned_globals;
++static TCGRegSet pinned_regs;
++static void tcg_out_pinned_globals(TCGContext *s, bool load, TCGRegSet regs);
++
+ #if TCG_TARGET_INSN_UNIT_SIZE == 1
+ static __attribute__((unused)) inline void tcg_out8(TCGContext *s, uint8_t v)
+ {
+@@ -1071,6 +1086,12 @@ typedef struct TCGOutOpUnary {
+     void (*out_rr)(TCGContext *s, TCGType type, TCGReg a0, TCGReg a1);
+ } TCGOutOpUnary;
+ 
++typedef struct TCGOutOpHostFP {
++    TCGOutOp base;
++    void (*out_rrr)(TCGContext *s, TCGType type, TCGHostFP kind,
++                    TCGReg a0, TCGReg a1, TCGReg a2);
++} TCGOutOpHostFP;
++
+ typedef struct TCGOutOpSetcond {
+     TCGOutOp base;
+     void (*out_rrr)(TCGContext *s, TCGType type, TCGCond cond,
+@@ -1157,6 +1178,9 @@ static const TCGOutOpLoad outop_ld = {
+ 
+ /* Register allocation descriptions for every TCGOpcode. */
+ static const TCGOutOp * const all_outop[NB_OPS] = {
++#ifdef TCG_TARGET_HAS_host_fp
++    OUTOP(INDEX_op_host_fp, TCGOutOpHostFP, outop_host_fp),
++#endif
+     OUTOP(INDEX_op_add, TCGOutOpBinary, outop_add),
+     OUTOP(INDEX_op_addci, TCGOutOpAddSubCarry, outop_addci),
+     OUTOP(INDEX_op_addcio, TCGOutOpBinary, outop_addcio),
+@@ -1850,6 +1874,67 @@ TranslationBlock *tcg_tb_alloc(TCGContext *s)
+     }
+ }
+ 
++/* Give the pinned globals their homes. Now guest_base is known. */
++static void tcg_assign_homes(TCGContext *s)
++{
++#ifdef TCG_TARGET_HAS_pinned_globals
++    int n = tcg_target_can_pin_globals()
++        ? MIN(nb_pinned_globals, ARRAY_SIZE(tcg_target_pin_regs)) : 0;
++
++    for (int i = 0; i < n; i++) {
++        TCGTemp *ts = pinned_globals[i];
++
++        ts->pinned = 1;
++        ts->home_reg = tcg_target_pin_regs[i];
++        tcg_regset_set_reg(pinned_regs, ts->home_reg);
++    }
++    s->reserved_regs |= pinned_regs;
++    nb_pinned_globals = n;
++#endif
++}
++
++/* Copy the homes in @regs to or from the slots in memory. */
++static void tcg_out_pinned_globals(TCGContext *s, bool load, TCGRegSet regs)
++{
++#ifdef TCG_TARGET_HAS_pinned_globals
++    for (int i = 0; regs && i < nb_pinned_globals; i++) {
++        const TCGTemp *ts = pinned_globals[i];
++        const TCGTemp *next = i + 1 < nb_pinned_globals
++                              ? pinned_globals[i + 1] : NULL;
++
++        if (!tcg_regset_test_reg(regs, ts->home_reg)) {
++            continue;
++        }
++        if (next && tcg_regset_test_reg(regs, next->home_reg) &&
++            ts->type == TCG_TYPE_I64 && next->type == TCG_TYPE_I64 &&
++            next->mem_offset == ts->mem_offset + 8 &&
++            tcg_out_ldst_pair(s, load, ts->home_reg, next->home_reg,
++                              ts->mem_base->reg, ts->mem_offset)) {
++            i++;
++        } else if (load) {
++            tcg_out_ld(s, ts->type, ts->home_reg,
++                       ts->mem_base->reg, ts->mem_offset);
++        } else {
++            tcg_out_st(s, ts->type, ts->home_reg,
++                       ts->mem_base->reg, ts->mem_offset);
++        }
++    }
++#endif
++}
++
++void tcg_store_pinned_globals(void *env, const uint64_t *host_regs)
++{
++    for (int i = 0; i < nb_pinned_globals; i++) {
++        const TCGTemp *ts = pinned_globals[i];
++
++        if (ts->pinned) {
++            /* The low part comes first on every host that supports this. */
++            memcpy(env + ts->mem_offset, &host_regs[ts->home_reg],
++                   tcg_type_size(ts->type));
++        }
++    }
++}
++
+ void tcg_prologue_init(void)
+ {
+     TCGContext *s = tcg_ctx;
+@@ -1866,6 +1951,7 @@ void tcg_prologue_init(void)
+     s->pool_labels = NULL;
+ 
+     qemu_thread_jit_write();
++    tcg_assign_homes(s);
+     /* Generate the prologue.  */
+     tcg_target_qemu_prologue(s);
+ 
+@@ -2004,6 +2090,13 @@ void tcg_set_frame(TCGContext *s, TCGReg reg, intptr_t start, intptr_t size)
+         = tcg_global_reg_new_internal(s, TCG_TYPE_PTR, reg, "_frame");
+ }
+ 
++void tcg_pin_global(TCGTemp *ts)
++{
++    tcg_debug_assert(ts->kind == TEMP_GLOBAL && !ts->indirect_reg);
++    tcg_debug_assert(nb_pinned_globals < TCG_TARGET_NB_REGS);
++    pinned_globals[nb_pinned_globals++] = ts;
++}
++
+ static TCGTemp *tcg_global_mem_new_internal(TCGv_ptr base, intptr_t offset,
+                                             const char *name, TCGType type)
+ {
+@@ -2363,6 +2456,13 @@ bool tcg_op_supported(TCGOpcode op, TCGType type, unsigned flags)
+         tcg_debug_assert(type == TCG_TYPE_I128);
+         goto do_lookup;
+ 
++    case INDEX_op_host_fp:
++#ifdef TCG_TARGET_HAS_host_fp
++        return has_type;
++#else
++        return false;
++#endif
++
+     case INDEX_op_add:
+     case INDEX_op_and:
+     case INDEX_op_brcond:
+@@ -2394,6 +2494,13 @@ bool tcg_op_supported(TCGOpcode op, TCGType type, unsigned flags)
+     case INDEX_op_extrh_i64_i32:
+         return true;
+ 
++    case INDEX_op_qemu_ld_vec:
++    case INDEX_op_qemu_st_vec:
++#ifdef TCG_TARGET_HAS_inline_ldst
++        return has_type && type >= TCG_TYPE_V64;
++#else
++        return false;
++#endif
+     case INDEX_op_mov_vec:
+     case INDEX_op_dup_vec:
+     case INDEX_op_dupm_vec:
+@@ -3679,6 +3786,17 @@ static inline void la_reset_pref(TCGTemp *ts)
+         = (ts->state == TS_DEAD ? 0 : tcg_target_available_regs[ts->type]);
+ }
+ 
++/* Does OP clobber the registers that calls clobber? */
++static bool op_call_clobbers(TCGContext *s, const TCGOp *op)
++{
++#ifdef TCG_TARGET_HAS_inline_ldst
++    if (op->opc == INDEX_op_qemu_ld || op->opc == INDEX_op_qemu_st) {
++        return !tcg_target_ldst_is_inline(s, op->args[2]);
++    }
++#endif
++    return tcg_op_defs[op->opc].flags & TCG_OPF_CALL_CLOBBER;
++}
++
+ /* liveness analysis: end of function: all temps are dead, and globals
+    should be in memory. */
+ static void la_func_end(TCGContext *s, int ng, int nt)
+@@ -4200,7 +4318,7 @@ liveness_pass_1(TCGContext *s)
+             } else if (def->flags & TCG_OPF_SIDE_EFFECTS) {
+                 assert_carry_dead(s);
+                 la_global_sync(s, nb_globals);
+-                if (def->flags & TCG_OPF_CALL_CLOBBER) {
++                if (op_call_clobbers(s, op)) {
+                     la_cross_call(s, nb_temps);
+                 }
+             }
+@@ -4579,6 +4697,35 @@ static void temp_free_or_dead(TCGContext *s, TCGTemp *ts, int free_or_dead)
+     set_temp_val_nonreg(s, ts, new_type);
+ }
+ 
++/* Load a temporary from its slot or its home. */
++static void temp_out_ld(TCGContext *s, TCGType type, TCGReg reg, TCGTemp *ts)
++{
++    if (ts->pinned) {
++        bool ok = tcg_out_mov(s, type, reg, ts->home_reg);
++        tcg_debug_assert(ok);
++    } else {
++        tcg_out_ld(s, type, reg, ts->mem_base->reg, ts->mem_offset);
++    }
++}
++
++/* Store a temporary to its slot or its home. */
++static void temp_out_st(TCGContext *s, TCGType type, TCGReg reg, TCGTemp *ts)
++{
++    if (ts->pinned) {
++        bool ok = tcg_out_mov(s, type, ts->home_reg, reg);
++        tcg_debug_assert(ok);
++    } else {
++        tcg_out_st(s, type, reg, ts->mem_base->reg, ts->mem_offset);
++    }
++}
++
++/* Whether an operation can use the home of @ts as the register for @ct. */
++static bool temp_home_matches(const TCGTemp *ts, const TCGArgConstraint *ct)
++{
++    return ts->pinned && ct->pair == 0 &&
++           tcg_regset_test_reg(ct->regs, ts->home_reg);
++}
++
+ /* Mark a temporary as dead.  */
+ static inline void temp_dead(TCGContext *s, TCGTemp *ts)
+ {
+@@ -4598,6 +4745,10 @@ static void temp_sync(TCGContext *s, TCGTemp *ts, TCGRegSet allocated_regs,
+         }
+         switch (ts->val_type) {
+         case TEMP_VAL_CONST:
++            if (ts->pinned) {
++                tcg_out_movi(s, ts->type, ts->home_reg, ts->val);
++                break;
++            }
+             /* If we're going to free the temp immediately, then we won't
+                require it later in a register, so attempt to store the
+                constant to memory directly.  */
+@@ -4611,8 +4762,7 @@ static void temp_sync(TCGContext *s, TCGTemp *ts, TCGRegSet allocated_regs,
+             /* fallthrough */
+ 
+         case TEMP_VAL_REG:
+-            tcg_out_st(s, ts->type, ts->reg,
+-                       ts->mem_base->reg, ts->mem_offset);
++            temp_out_st(s, ts->type, ts->reg, ts);
+             break;
+ 
+         case TEMP_VAL_MEM:
+@@ -4798,7 +4948,7 @@ static void temp_load(TCGContext *s, TCGTemp *ts, TCGRegSet desired_regs,
+         }
+         reg = tcg_reg_alloc(s, desired_regs, allocated_regs,
+                             preferred_regs, ts->indirect_base);
+-        tcg_out_ld(s, ts->type, reg, ts->mem_base->reg, ts->mem_offset);
++        temp_out_ld(s, ts->type, reg, ts);
+         ts->mem_coherent = 1;
+         break;
+     case TEMP_VAL_DEAD:
+@@ -4960,12 +5110,12 @@ static void tcg_reg_alloc_mov(TCGContext *s, const TCGOp *op)
+        to have it in a register in order to perform the copy.  Copy
+        the SOURCE value into its own register first, that way we
+        don't have to reload SOURCE the next time it is used. */
+-    if (ts->val_type == TEMP_VAL_MEM) {
++    if (ts->val_type == TEMP_VAL_MEM && !ts->pinned) {
+         temp_load(s, ts, tcg_target_available_regs[itype],
+                   allocated_regs, preferred_regs);
+     }
+-    tcg_debug_assert(ts->val_type == TEMP_VAL_REG);
+-    ireg = ts->reg;
++    tcg_debug_assert(ts->pinned || ts->val_type == TEMP_VAL_REG);
++    ireg = ts->val_type == TEMP_VAL_REG ? ts->reg : ts->home_reg;
+ 
+     if (IS_DEAD_ARG(0)) {
+         /* mov to a non-saved dead register makes no sense (even with
+@@ -4974,7 +5124,7 @@ static void tcg_reg_alloc_mov(TCGContext *s, const TCGOp *op)
+         if (!ots->mem_allocated) {
+             temp_allocate_frame(s, ots);
+         }
+-        tcg_out_st(s, otype, ireg, ots->mem_base->reg, ots->mem_offset);
++        temp_out_st(s, otype, ireg, ots);
+         if (IS_DEAD_ARG(1)) {
+             temp_dead(s, ts);
+         }
+@@ -4982,7 +5132,8 @@ static void tcg_reg_alloc_mov(TCGContext *s, const TCGOp *op)
+         return;
+     }
+ 
+-    if (IS_DEAD_ARG(1) && ts->kind != TEMP_FIXED) {
++    if (IS_DEAD_ARG(1) && ts->kind != TEMP_FIXED &&
++        ts->val_type == TEMP_VAL_REG) {
+         /*
+          * The mov can be suppressed.  Kill input first, so that it
+          * is unlinked from reg_to_temp, then set the output to the
+@@ -5009,7 +5160,7 @@ static void tcg_reg_alloc_mov(TCGContext *s, const TCGOp *op)
+             if (!ts->mem_allocated) {
+                 temp_allocate_frame(s, ots);
+             }
+-            tcg_out_st(s, ts->type, ireg, ots->mem_base->reg, ots->mem_offset);
++            temp_out_st(s, ts->type, ireg, ots);
+             set_temp_val_nonreg(s, ts, TEMP_VAL_MEM);
+             ots->mem_coherent = 1;
+             return;
+@@ -5103,6 +5254,10 @@ static void tcg_reg_alloc_dup(TCGContext *s, const TCGOp *op)
+         /* fall through */
+ 
+     case TEMP_VAL_MEM:
++        if (its->pinned) {
++            temp_out_ld(s, itype, ots->reg, its);
++            break;
++        }
+         lowpart_ofs = 0;
+         if (HOST_BIG_ENDIAN) {
+             lowpart_ofs = tcg_type_size(itype) - (1 << vece);
+@@ -5219,6 +5374,13 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
+             }
+         }
+ 
++        if (ts->val_type == TEMP_VAL_MEM && !arg_ct->ialias &&
++            temp_home_matches(ts, arg_ct)) {
++            const_args[i] = 0;
++            new_args[i] = ts->home_reg;
++            continue;
++        }
++
+         reg = ts->reg;
+         i_preferred_regs = 0;
+         i_required_regs = arg_ct->regs;
+@@ -5386,8 +5548,7 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
+                  * temp back to its slot and load from there.
+                  */
+                 temp_sync(s, ts, i_allocated_regs, 0, 0);
+-                tcg_out_ld(s, ts->type, reg,
+-                           ts->mem_base->reg, ts->mem_offset);
++                temp_out_ld(s, ts->type, reg, ts);
+             }
+         }
+         new_args[i] = reg;
+@@ -5407,7 +5568,7 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
+     } else if (def->flags & TCG_OPF_BB_END) {
+         tcg_reg_alloc_bb_end(s, i_allocated_regs);
+     } else {
+-        if (def->flags & TCG_OPF_CALL_CLOBBER) {
++        if (op_call_clobbers(s, op)) {
+             assert_carry_dead(s);
+             /* XXX: permit generic clobber register list ? */
+             for (i = 0; i < TCG_TARGET_NB_REGS; i++) {
+@@ -5432,6 +5593,15 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
+             /* ENV should not be modified.  */
+             tcg_debug_assert(!temp_readonly(ts));
+ 
++            if (NEED_SYNC_ARG(i) && !arg_ct->oalias && !arg_ct->newreg &&
++                temp_home_matches(ts, arg_ct)) {
++                /* Write the home directly. No other output can use it. */
++                set_temp_val_nonreg(s, ts, TEMP_VAL_MEM);
++                ts->mem_coherent = 1;
++                new_args[i] = ts->home_reg;
++                continue;
++            }
++
+             switch (arg_ct->pair) {
+             case 0: /* not paired */
+                 if (arg_ct->oalias && !const_args[arg_ct->alias_index]) {
+@@ -5573,6 +5743,13 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
+         }
+         break;
+ 
++#ifdef TCG_TARGET_HAS_host_fp
++    case INDEX_op_host_fp:
++        outop_host_fp.out_rrr(s, type, new_args[3],
++                              new_args[0], new_args[1], new_args[2]);
++        break;
++#endif
++
+     case INDEX_op_bswap64:
+     case INDEX_op_ext_i32_i64:
+     case INDEX_op_extu_i32_i64:
+@@ -5820,8 +5997,7 @@ static void load_arg_reg(TCGContext *s, TCGReg reg, TCGTemp *ts,
+                  * temp back to its slot and load from there.
+                  */
+                 temp_sync(s, ts, allocated_regs, 0, 0);
+-                tcg_out_ld(s, ts->type, reg,
+-                           ts->mem_base->reg, ts->mem_offset);
++                temp_out_ld(s, ts->type, reg, ts);
+             }
+         }
+     } else {
+@@ -5884,6 +6060,7 @@ static void tcg_reg_alloc_call(TCGContext *s, TCGOp *op)
+     const TCGLifeData arg_life = op->life;
+     const TCGHelperInfo *info = tcg_call_info(op);
+     TCGRegSet allocated_regs = s->reserved_regs;
++    TCGRegSet clobbered_pins = pinned_regs & tcg_target_call_clobber_regs;
+     int i;
+ 
+     /*
+@@ -5953,7 +6130,15 @@ static void tcg_reg_alloc_call(TCGContext *s, TCGOp *op)
+         load_arg_ref(s, 0, ts->mem_base->reg, ts->mem_offset, &allocated_regs);
+     }
+ 
++    tcg_out_pinned_globals(s, false, info->flags & TCG_CALL_NO_READ_GLOBALS
++                                     ? clobbered_pins : pinned_regs);
+     tcg_out_call(s, tcg_call_func(op), info);
++    if (!(info->flags & TCG_CALL_NO_RETURN)) {
++        tcg_out_pinned_globals(s, true,
++                               info->flags & (TCG_CALL_NO_READ_GLOBALS |
++                                              TCG_CALL_NO_WRITE_GLOBALS)
++                               ? clobbered_pins : pinned_regs);
++    }
+ 
+     /* Assign output registers and emit moves if needed.  */
+     switch (info->out_kind) {
