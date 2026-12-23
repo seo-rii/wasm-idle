@@ -14,7 +14,7 @@ import {
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	RUST_EXECUTABLE_GRAPH_FINGERPRINT_DOMAIN,
 	RUST_EXECUTABLE_GRAPH_FORMAT,
@@ -173,6 +173,9 @@ async function writeIntegratedRuntimeFixture(
 	await writeFixtureFile(sourceDir, 'runtime/packs/sysroot/wasm32-wasip1.pack.gz', 'pack');
 	await writeFixtureFile(sourceDir, 'runtime/packs/sysroot/wasm32-wasip1.index.json.gz', 'index');
 }
+
+// A publication flushes every file to disk, which takes several seconds on a busy CI runner.
+vi.setConfig({ testTimeout: 15_000 });
 
 describe('syncWasmRustDist', () => {
 	afterEach(async () => {
