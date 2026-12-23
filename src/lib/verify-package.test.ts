@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+	assertBundlesForBrowser,
 	assertFrameworkIndependentModule,
 	assertFrameworkIndependentPackage,
 	assertInstallBudget,
@@ -193,38 +194,43 @@ describe('package install budgets', () => {
 			Object.fromEntries(scenarios.map((scenario) => [scenario.name, scenario.budget]))
 		).toEqual({
 			'wasm-idle root install': {
-				maxBytes: 8283136,
-				maxFiles: 1000,
+				maxBytes: 5946368,
+				maxFiles: 1004,
 				maxPackages: 6
 			},
 			'@wasm-idle/gcc install': {
-				maxBytes: 3087360,
+				maxBytes: 2520064,
 				maxFiles: 228,
 				maxPackages: 4
 			},
+			'@wasm-idle/unkernel install': {
+				maxBytes: 2186240,
+				maxFiles: 184,
+				maxPackages: 3
+			},
 			'wasm-idle/container install': {
-				maxBytes: 8866816,
-				maxFiles: 1118,
+				maxBytes: 6328320,
+				maxFiles: 1122,
 				maxPackages: 7
 			},
 			'@wasm-idle/terminal install': {
-				maxBytes: 17833984,
+				maxBytes: 17411072,
 				maxFiles: 1370,
 				maxPackages: 32
 			},
 			'@wasm-idle/debug install': {
-				maxBytes: 8360960,
-				maxFiles: 1219,
+				maxBytes: 7570432,
+				maxFiles: 1165,
 				maxPackages: 25
 			},
 			'@wasm-idle/lsp install': {
-				maxBytes: 6194176,
+				maxBytes: 4990976,
 				maxFiles: 1050,
 				maxPackages: 10
 			},
 			'all public packages/adapters aggregate': {
-				maxBytes: 44297216,
-				maxFiles: 3669,
+				maxBytes: 40778752,
+				maxFiles: 3638,
 				maxPackages: 70
 			}
 		});
@@ -232,21 +238,8 @@ describe('package install budgets', () => {
 
 	it('accepts measured language core/GCC installs while retaining every size/count limit', () => {
 		const scenario = scenarios.find((entry) => entry.name === '@wasm-idle/gcc install')!;
-		for (const bytes of [2_860_946, 2_860_229, 2_859_590, 2859601, 2860167, 2859627])
-			expect(() =>
-				assertInstallBudget(scenario, { bytes, files: 196, packages: 4 })
-			).not.toThrow();
 		expect(() =>
-			assertInstallBudget(scenario, { bytes: 2_869_378, files: 200, packages: 4 })
-		).not.toThrow();
-		expect(() =>
-			assertInstallBudget(scenario, { bytes: 3_016_292, files: 214, packages: 4 })
-		).not.toThrow();
-		expect(() =>
-			assertInstallBudget(scenario, { bytes: 3_027_913, files: 214, packages: 4 })
-		).not.toThrow();
-		expect(() =>
-			assertInstallBudget(scenario, { bytes: 3_036_887, files: 216, packages: 4 })
+			assertInstallBudget(scenario, { bytes: 2_482_796, files: 216, packages: 4 })
 		).not.toThrow();
 		const atLimit = {
 			bytes: scenario.budget.maxBytes,
@@ -262,67 +255,15 @@ describe('package install budgets', () => {
 
 	it('accepts measured language installs and rejects each root and aggregate limit plus one', () => {
 		const root = scenarios.find((entry) => entry.name === 'wasm-idle root install')!;
-		// Compressed Verilog retains external compiler assets and the measured four-file SDK growth.
 		expect(() =>
-			assertInstallBudget(root, { bytes: 7_467_371, files: 813, packages: 5 })
-		).not.toThrow();
-		expect(() =>
-			assertInstallBudget(root, { bytes: 7_455_653, files: 813, packages: 5 })
-		).not.toThrow();
-		expect(() =>
-			assertInstallBudget(root, { bytes: 7_462_911, files: 813, packages: 5 })
-		).not.toThrow();
-		expect(() =>
-			assertInstallBudget(root, { bytes: 7461707, files: 813, packages: 5 })
-		).not.toThrow();
-		expect(() =>
-			assertInstallBudget(root, { bytes: 7455731, files: 813, packages: 5 })
-		).not.toThrow();
-		expect(() =>
-			assertInstallBudget(root, { bytes: 7458088, files: 813, packages: 5 })
-		).not.toThrow();
-		expect(() =>
-			assertInstallBudget(root, { bytes: 7_645_519, files: 865, packages: 5 })
-		).not.toThrow();
-		expect(() =>
-			assertInstallBudget(root, { bytes: 7_652_352, files: 865, packages: 5 })
-		).not.toThrow();
-		expect(() =>
-			assertInstallBudget(root, { bytes: 7_651_041, files: 869, packages: 5 })
-		).not.toThrow();
-		expect(() =>
-			assertInstallBudget(root, { bytes: 7_654_830, files: 869, packages: 5 })
-		).not.toThrow();
-		expect(() =>
-			assertInstallBudget(root, { bytes: 7_659_786, files: 873, packages: 5 })
+			assertInstallBudget(root, { bytes: 5_897_092, files: 992, packages: 5 })
 		).not.toThrow();
 		const scenario = scenarios.find(
 			(entry) => entry.name === 'all public packages/adapters aggregate'
 		)!;
-		// Actual baseline job 131822775029 and Java 25 job 131823558365, including all adapters.
-		for (const measurement of [
-			{ bytes: 43044327, files: 3434, packages: 66 },
-			{ bytes: 43041970, files: 3434, packages: 66 },
-			{ bytes: 43047946, files: 3434, packages: 66 },
-			{ bytes: 42_959_390, files: 3_410, packages: 66 },
-			{ bytes: 42_991_203, files: 3_412, packages: 66 },
-			{ bytes: 43_008_596, files: 3_418, packages: 66 },
-			{ bytes: 43_053_610, files: 3_434, packages: 66 },
-			{ bytes: 43_041_892, files: 3_434, packages: 66 },
-			{ bytes: 43_049_150, files: 3_434, packages: 66 },
-			{ bytes: 43_374_893, files: 3_494, packages: 66 },
-			{ bytes: 43_401_987, files: 3_494, packages: 66 },
-			{ bytes: 43_420_505, files: 3_498, packages: 66 },
-			{ bytes: 43_422_093, files: 3_498, packages: 66 },
-			{ bytes: 43_424_632, files: 3_498, packages: 66 },
-			{ bytes: 43_427_688, files: 3_498, packages: 66 },
-			{ bytes: 43_432_728, files: 3_502, packages: 66 },
-			{ bytes: 43_441_502, files: 3_502, packages: 66 },
-			{ bytes: 44_191_598, files: 3_653, packages: 66 },
-			{ bytes: 44_203_219, files: 3_653, packages: 66 },
-			{ bytes: 44_212_193, files: 3_655, packages: 66 }
-		])
-			expect(() => assertInstallBudget(scenario, measurement)).not.toThrow();
+		expect(() =>
+			assertInstallBudget(scenario, { bytes: 40_775_848, files: 3_638, packages: 67 })
+		).not.toThrow();
 		for (const entry of [root, scenario]) {
 			const atLimit = {
 				bytes: entry.budget.maxBytes,
@@ -351,9 +292,9 @@ describe('package install budgets', () => {
 
 	it('admits the measured standard module SDK and rejects each GCC limit plus one', () => {
 		const scenario = scenarios.find((entry) => entry.name === '@wasm-idle/gcc install')!;
-		// Actual GitHub packages job 128326182518; no compiler or BMI assets are included.
+		// No compiler or BMI assets are included.
 		expect(() =>
-			assertInstallBudget(scenario, { bytes: 2_855_516, files: 196, packages: 4 })
+			assertInstallBudget(scenario, { bytes: 2_482_796, files: 216, packages: 4 })
 		).not.toThrow();
 		const atLimit = {
 			bytes: scenario.budget.maxBytes,
@@ -433,5 +374,51 @@ describe('package install budgets', () => {
 		expect(byName.get('@wasm-idle/lsp install')?.absentPackageNames).toEqual(
 			expect.arrayContaining(['@xterm/xterm', 'monaco-editor', 'svelte'])
 		);
+	});
+});
+
+describe('browser bundles of installed packages', () => {
+	const bundle = async (files: Record<string, string>) => {
+		const directory = await mkdtemp(path.join(os.tmpdir(), 'wasm-idle-browser-bundle-'));
+		try {
+			const packagePath = path.join(directory, 'node_modules/example');
+			await mkdir(path.join(packagePath, 'dist'), { recursive: true });
+			await writeFile(
+				path.join(packagePath, 'package.json'),
+				JSON.stringify({ name: 'example', type: 'module', exports: './dist/index.js' })
+			);
+			for (const [name, source] of Object.entries(files)) {
+				await writeFile(path.join(packagePath, 'dist', name), source);
+			}
+			await assertBundlesForBrowser(directory, ['example']);
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
+	};
+	const startWorker =
+		"export const start = () => new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });";
+
+	it('accepts a package whose Worker is complete', async () => {
+		await expect(
+			bundle({ 'index.js': startWorker, 'worker.js': 'postMessage(1);' })
+		).resolves.toBeUndefined();
+	});
+
+	it('rejects a Worker that imports a file outside the package', async () => {
+		await expect(
+			bundle({
+				'index.js': startWorker,
+				'worker.js': "import data from '../../../runtimes/data.json'; postMessage(data);"
+			})
+		).rejects.toThrow('runtimes/data.json');
+	});
+
+	it('rejects a URL of a file outside the package', async () => {
+		await expect(
+			bundle({
+				'index.js':
+					"export const assets = new URL('../../../runtimes/assets/', import.meta.url).href;"
+			})
+		).rejects.toThrow('runtimes/assets/');
 	});
 });

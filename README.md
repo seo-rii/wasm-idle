@@ -949,8 +949,16 @@ Installing the root `wasm-idle` package does not install `@wasm-idle/lsp` transi
 that want browser editor LSP support must add it explicitly, along with the optional provider peers
 they use.
 
-The `wasm-idle`, `@wasm-idle/debug`, `@wasm-idle/terminal`, `@wasm-idle/llvm-core`, and
-`@wasm-idle/lsp` npm packages contain host/provider JS, types, and lightweight UI/editor-service
+[`@wasm-idle/unkernel`](packages/unkernel/README.md) runs static x86-64 Linux executables, such as
+those that `@wasm-idle/gcc` links, inside a Linux guest in the browser. It must be installed
+separately as well:
+
+```bash
+pnpm add @wasm-idle/unkernel
+```
+
+The `wasm-idle`, `@wasm-idle/debug`, `@wasm-idle/terminal`, `@wasm-idle/llvm-core`,
+`@wasm-idle/lsp`, and `@wasm-idle/unkernel` npm packages contain host/provider JS, types, and lightweight UI/editor-service
 code, but no compiler or language-runtime payloads. The `wasm-llvm` repository produces compiler
 assets but is not an npm runtime dependency. Static compiler/runtime assets are deployed separately
 and loaded through `runtimeAssets` HTTP(S) URLs. References to bundled assets below mean files

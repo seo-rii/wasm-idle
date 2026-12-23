@@ -52,6 +52,7 @@ jobs:
             - run: pnpm --dir packages/gcc test
             - run: pnpm --dir packages/lsp test
             - run: pnpm --dir packages/terminal test
+            - run: pnpm --dir packages/unkernel test
             - run: pnpm --dir runtimes/wasm-go test
             - run: pnpm --dir runtimes/wasm-rust exec vitest run test/runtime-pack.test.ts test/runtime-manifest-edge.test.ts
             - run: pnpm exec vitest run --no-file-parallelism --testTimeout=15000 src/lib/sync-*.test.ts
@@ -60,6 +61,7 @@ jobs:
             - run: node --test runtimes/wasm-awk/scripts/build.test.mjs
             - run: pnpm --dir packages/llvm-core run verify:package-boundary
             - run: pnpm --dir packages/gcc run verify:package-boundary
+            - run: pnpm --dir packages/unkernel run verify:package-boundary
             - run: pnpm run verify:package
 
     workspace-unit:

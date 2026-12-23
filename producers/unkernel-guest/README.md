@@ -1,0 +1,71 @@
+# unkernel guest programs
+
+Two static aarch64 Linux programs that `@wasm-idle/unkernel` runs inside its guest.
+
+- `qemu-x86_64` is QEMU 11.0.5's user-mode emulator with `qemu-checkpoint.patch` and
+  `qemu-fast-user.patch`.
+- `guest-run` (`guest-run.c`) starts the emulator as the program's user, connects a run's
+  streams to it and passes on its exit status. It stays root itself, so the program cannot
+  stop it.
+
+`prebuilt/` holds the results with their license notice. To rebuild them on x86-64 Linux:
+
+```sh
+python3 build.py          # compares the result with the digests in inputs.lock.json
+python3 build.py --update # replaces prebuilt/ and the digests
+```
+
+The build needs Python 3 (tested with 3.13), `tar` with xz support, a native C compiler and about
+2 GiB of disk space. It downloads the pinned QEMU source, Zig, Ninja and Alpine packages to
+`.cache/unkernel-guest` and checks each against its digest. After an update, set the new
+digests in `packages/unkernel/src/asset-lock.ts`.
+
+Then compare the emulator with a real processor. The programs in `check/` print what
+random instruction sequences, floating-point operations, faults, signals, changing code
+and threads do, and the script runs them on both. `isolation.cpp` runs only in the guest,
+because it kills every process of its user.
+
+```sh
+node scripts/prepare-unkernel-assets.mjs
+node scripts/verify-unkernel-guest.mjs # needs an x86-64 computer with g++
+```
+
+## qemu-checkpoint.patch
+
+`-checkpoint DIR` stops the emulator before the first action of the program that the
+outside could notice or that depends on the time of the run. `linux-user/checkpoint.c` has
+the list of system calls that may run before that. One of them returns a random number:
+glibc's `malloc` asks for a static 8-byte key once, only to find double frees. A program
+that fills a static variable with the same `getrandom` call before its first `malloc` is
+taken for it and gets the same number in every run. At the checkpoint, the emulator
+
+1. writes `ready` to `DIR/events` and waits for `DIR/resume`,
+2. translates the blocks named there, if any, and waits again (`guest-run warm`),
+3. otherwise connects `DIR/stdin`, `DIR/stdout` and `DIR/stderr` and continues
+   (`guest-run resume`).
+
+When the program ends, the emulator writes the addresses of all blocks it translated to
+`DIR/blocks`.
+
+## qemu-fast-user.patch
+
+The guest kernel translates the emulator's aarch64 code once more, to WebAssembly. There,
+a memory access, a call and an indirect jump each cost far more than arithmetic. The
+patch makes generated code for x86-64 programs use fewer of them. It is only meant for
+this pair of processors.
+
+- The x86 registers, the flags and the instruction pointer stay in fixed aarch64 registers
+  across blocks. Only calls that read or change them, faults and system calls write them
+  back.
+- Jumps within a process go directly to translated code, also from one page to another.
+  Generated code looks up the targets of returns and other indirect jumps. Only backward
+  and indirect jumps look for a pending signal.
+- SSE arithmetic, comparisons and conversions run as single aarch64 instructions. This
+  needs the default rounding mode, a set inexact flag and ordinary operands. All other
+  cases call QEMU's software floating point as before.
+- 64-bit divisions, `pmovmskb` and 16-byte loads and stores are inline as well.
+- `rep movs` and `rep stos` copy whole ranges, page by page.
+- The symbols of the program are only read for QEMU's logs.
+
+It also fixes two errors of QEMU 11.0.5: a signal handler started with the direction flag
+of the interrupted code, and some faults of 16-byte stores were reported as loads.

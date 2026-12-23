@@ -13,7 +13,10 @@ import {
 	snapshotHaskellRuntimeAssetConfig,
 	type HaskellRuntimeAssetReceipts
 } from '$lib/playground/haskellAssets';
-import { mountWorkspace, appendWorkspaceCompilerArgs } from '@wasm-idle/lsp/haskell/workspace';
+import {
+	appendWorkspaceCompilerArgs,
+	mountWorkspace
+} from '@wasm-idle/llvm-core/core/haskell-workspace';
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
 
 declare const self: any;

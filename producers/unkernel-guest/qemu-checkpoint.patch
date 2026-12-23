@@ -1,0 +1,415 @@
+diff --git a/include/user/checkpoint.h b/include/user/checkpoint.h
+new file mode 100644
+index 000000000..df89b2316
+--- /dev/null
++++ b/include/user/checkpoint.h
+@@ -0,0 +1,23 @@
++/*
++ * One-shot checkpoint before the first externally visible guest action.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef USER_CHECKPOINT_H
++#define USER_CHECKPOINT_H
++
++#include "user/abitypes.h"
++
++/* The host's control directory. NULL when there is nothing to stop for. */
++extern const char *checkpoint_dir;
++
++/* Stop here if the program has not stopped yet. */
++void checkpoint_wait(void);
++/* Stop before a system call that another process or a second run can tell. */
++void checkpoint_syscall(int num, abi_long arg1, abi_long arg2, abi_long arg3,
++                        abi_long arg4);
++
++/* Record the translated blocks if the host asked for them. */
++void checkpoint_exit(void);
++
++#endif
+diff --git a/linux-user/checkpoint.c b/linux-user/checkpoint.c
+new file mode 100644
+index 000000000..c87710a69
+--- /dev/null
++++ b/linux-user/checkpoint.c
+@@ -0,0 +1,229 @@
++/*
++ * One-shot checkpoint before the first externally visible guest action.
++ *
++ * A host that can snapshot the whole machine starts a program with
++ * "-checkpoint DIR". QEMU translates and runs the program's startup code and
++ * stops before the first system call, clock read or random number that could
++ * differ between two runs. The host takes one snapshot there and restores it
++ * for every run, so no run pays for the startup again.
++ *
++ * QEMU then writes "ready" to the FIFO DIR/events and opens the FIFO
++ * DIR/resume, which blocks until the host opens the other end. It takes
++ * DIR/stdin as the program's standard input before it continues.
++ *
++ * If the file DIR/blocks exists, QEMU records there which blocks it translated
++ * after the checkpoint. When the host writes that record to DIR/resume of an
++ * earlier snapshot, QEMU translates the blocks ahead and stops again.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "qemu/osdep.h"
++#include "qemu.h"
++#include "user-internals.h"
++#include "accel/tcg/internal-common.h"
++#include "exec/mmap-lock.h"
++#include "exec/translation-block.h"
++#include "tcg/tcg.h"
++#include "user/checkpoint.h"
++
++const char *checkpoint_dir;
++
++typedef struct CheckpointBlock {
++    uint64_t pc;
++    uint32_t flags;
++    uint32_t cflags;
++} CheckpointBlock;
++
++/* Where to record the blocks at exit, and where their code starts. */
++static char *checkpoint_blocks;
++static const void *checkpoint_code;
++
++static int checkpoint_open(const char *name, int flags)
++{
++    g_autofree char *path = g_build_filename(checkpoint_dir, name, NULL);
++    int fd = RETRY_ON_EINTR(open(path, flags | O_CLOEXEC));
++
++    if (fd < 0) {
++        fprintf(stderr, "qemu: checkpoint %s: %s\n", path, strerror(errno));
++        _exit(EXIT_FAILURE);
++    }
++    return fd;
++}
++
++static void checkpoint_translate(CPUState *cpu, const CheckpointBlock *blocks,
++                                 size_t count)
++{
++    struct image_info *info = get_task_state(cpu)->info;
++
++    mmap_lock();
++    for (size_t i = 0; i < count; i++) {
++        /* The program's own code. Other mappings may not exist yet. */
++        if (blocks[i].pc >= info->start_code && blocks[i].pc < info->end_code &&
++            blocks[i].cflags == cpu->tcg_cflags) {
++            tb_gen_code(cpu, (TCGTBCPUState) {
++                .pc = blocks[i].pc,
++                .flags = blocks[i].flags,
++                .cflags = blocks[i].cflags,
++            });
++        }
++    }
++    mmap_unlock();
++}
++
++static gboolean checkpoint_record(gpointer key, gpointer value, gpointer data)
++{
++    const TranslationBlock *tb = value;
++    CheckpointBlock block = {
++        .pc = tb_page_addr0(tb),
++        .flags = tb->flags,
++        .cflags = tb_cflags(tb),
++    };
++
++    if ((const void *)tb->tc.ptr >= checkpoint_code && tb->cs_base == 0) {
++        g_array_append_val((GArray *)data, block);
++    }
++    return false;
++}
++
++void checkpoint_exit(void)
++{
++    g_autoptr(GArray) blocks = NULL;
++    int fd;
++
++    if (likely(!checkpoint_blocks)) {
++        return;
++    }
++    fd = open(checkpoint_blocks, O_WRONLY | O_TRUNC | O_CLOEXEC);
++    if (fd >= 0) {
++        blocks = g_array_new(false, false, sizeof(CheckpointBlock));
++        tcg_tb_foreach(checkpoint_record, blocks);
++        /* A lost record only costs time. */
++        qemu_write_full(fd, blocks->data, blocks->len * sizeof(CheckpointBlock));
++        close(fd);
++    }
++}
++
++static void checkpoint_stop(CPUState *cpu, bool can_translate)
++{
++    static const char ready[] = "ready\n";
++    size_t length;
++    int fd;
++
++    do {
++        g_autoptr(GByteArray) blocks = g_byte_array_new();
++        uint8_t buf[4096];
++        ssize_t part;
++
++        fd = checkpoint_open("events", O_WRONLY);
++        if (qemu_write_full(fd, ready, strlen(ready)) != strlen(ready)) {
++            _exit(EXIT_FAILURE);
++        }
++        close(fd);
++        fd = checkpoint_open("resume", O_RDONLY);
++        while ((part = RETRY_ON_EINTR(read(fd, buf, sizeof(buf)))) > 0) {
++            g_byte_array_append(blocks, buf, part);
++        }
++        close(fd);
++        length = blocks->len;
++        if (can_translate) {
++            checkpoint_translate(cpu, (CheckpointBlock *)blocks->data,
++                                 length / sizeof(CheckpointBlock));
++        }
++    } while (length);
++
++    fd = checkpoint_open("stdin", O_RDONLY);
++    if (dup2(fd, STDIN_FILENO) < 0) {
++        _exit(EXIT_FAILURE);
++    }
++    close(fd);
++    checkpoint_code = tcg_splitwx_to_rx(tcg_ctx->code_gen_ptr);
++    checkpoint_blocks = g_build_filename(checkpoint_dir, "blocks", NULL);
++    if (access(checkpoint_blocks, W_OK)) {
++        g_free(checkpoint_blocks);
++        checkpoint_blocks = NULL;
++    }
++    checkpoint_dir = NULL;
++}
++
++void checkpoint_wait(void)
++{
++    if (unlikely(checkpoint_dir)) {
++        /* Called from translated code or on the way out. */
++        checkpoint_stop(thread_cpu, false);
++    }
++}
++
++/* glibc looks up /proc/self/exe, which QEMU answers itself. */
++static bool checkpoint_self_exe(abi_ulong addr)
++{
++    char *path = lock_user_string(addr);
++    bool same = path && !strcmp(path, "/proc/self/exe");
++
++    unlock_user(path, addr, 0);
++    return same;
++}
++
++/*
++ * glibc's malloc once asks for a static key that only helps it find double frees. Every other
++ * random number belongs to the program, and must differ between runs.
++ */
++static bool checkpoint_malloc_key(abi_ulong addr, abi_long size, abi_long flags)
++{
++    static bool done;
++
++    if (done || size != 8 || flags != 1 /* GRND_NONBLOCK */ ||
++        addr >= cpu_env(thread_cpu)->regs[R_ESP]) {
++        return false;
++    }
++    done = true;
++    return true;
++}
++
++/* Calls that only shape the process itself and answer alike in every run. */
++static bool checkpoint_private(int num, abi_long arg1, abi_long arg2,
++                               abi_long arg3, abi_long arg4)
++{
++    switch (num) {
++    case TARGET_NR_brk:
++    case TARGET_NR_munmap:
++    case TARGET_NR_mprotect:
++    case TARGET_NR_mremap:
++    case TARGET_NR_madvise:
++    case TARGET_NR_arch_prctl:
++    case TARGET_NR_set_tid_address:
++    case TARGET_NR_set_robust_list:
++    case TARGET_NR_rseq:
++    case TARGET_NR_rt_sigaction:
++    case TARGET_NR_rt_sigprocmask:
++    case TARGET_NR_sigaltstack:
++    case TARGET_NR_uname:
++        return true;
++    case TARGET_NR_mmap:
++        return arg4 & TARGET_MAP_ANONYMOUS;
++    case TARGET_NR_prlimit64:
++        /* Reading a limit, not setting one. */
++        return arg3 == 0;
++    case TARGET_NR_getrandom:
++        return checkpoint_malloc_key(arg1, arg2, arg3);
++    case TARGET_NR_readlink:
++        return checkpoint_self_exe(arg1);
++    case TARGET_NR_readlinkat:
++        return checkpoint_self_exe(arg2);
++    case TARGET_NR_fstat:
++        return arg1 == STDOUT_FILENO || arg1 == STDERR_FILENO;
++    case TARGET_NR_newfstatat:
++        return (arg1 == STDOUT_FILENO || arg1 == STDERR_FILENO) &&
++               (arg4 & AT_EMPTY_PATH);
++    default:
++        return false;
++    }
++}
++
++void checkpoint_syscall(int num, abi_long arg1, abi_long arg2, abi_long arg3,
++                        abi_long arg4)
++{
++    if (unlikely(checkpoint_dir) &&
++        !checkpoint_private(num, arg1, arg2, arg3, arg4)) {
++        checkpoint_stop(thread_cpu, true);
++    }
++}
+diff --git a/linux-user/exit.c b/linux-user/exit.c
+index 1ff8fe4f0..8fef39a6d 100644
+--- a/linux-user/exit.c
++++ b/linux-user/exit.c
+@@ -22,6 +22,7 @@
+ #include "qemu.h"
+ #include "user-internals.h"
+ #include "qemu/plugin.h"
++#include "user/checkpoint.h"
+ 
+ #ifdef CONFIG_GCOV
+ extern void __gcov_dump(void);
+@@ -32,6 +33,7 @@ void preexit_cleanup(CPUArchState *env, int code)
+ #ifdef CONFIG_GCOV
+         __gcov_dump();
+ #endif
++        checkpoint_exit();
+         gdb_exit(code);
+         qemu_plugin_user_exit();
+         perf_exit();
+diff --git a/linux-user/i386/cpu_loop.c b/linux-user/i386/cpu_loop.c
+index fe922fceb..8b31b42f9 100644
+--- a/linux-user/i386/cpu_loop.c
++++ b/linux-user/i386/cpu_loop.c
+@@ -21,6 +21,7 @@
+ #include "qemu.h"
+ #include "qemu/timer.h"
+ #include "user-internals.h"
++#include "user/checkpoint.h"
+ #include "user/cpu_loop.h"
+ #include "signal-common.h"
+ #include "user-mmap.h"
+@@ -30,6 +31,7 @@
+ 
+ uint64_t cpu_get_tsc(CPUX86State *env)
+ {
++    checkpoint_wait();
+     return cpu_get_host_ticks();
+ }
+ 
+diff --git a/linux-user/main.c b/linux-user/main.c
+index c08c73fd8..1f0cdc069 100644
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -30,6 +30,7 @@
+ #include "qapi/error.h"
+ #include "qemu.h"
+ #include "user-internals.h"
++#include "user/checkpoint.h"
+ #include "qemu/path.h"
+ #include "qemu/queue.h"
+ #include "qemu/config-file.h"
+@@ -344,6 +345,11 @@ static void handle_arg_seed(const char *arg)
+     seed_optarg = arg;
+ }
+ 
++static void handle_arg_checkpoint(const char *arg)
++{
++    checkpoint_dir = arg;
++}
++
+ static void handle_arg_gdb(const char *arg)
+ {
+     gdbstub = g_strdup(arg);
+@@ -481,6 +487,8 @@ static const struct qemu_argument arg_table[] = {
+      "",           "print this help"},
+     {"help",       "",                 false, handle_arg_help,
+      "",           ""},
++    {"checkpoint", "",                 true,  handle_arg_checkpoint,
++     "dir",        "stop once before the first external action of the program"},
+     {"g",          "QEMU_GDB",         true,  handle_arg_gdb,
+      "port",       "wait gdb connection to 'port'"},
+     {"L",          "QEMU_LD_PREFIX",   true,  handle_arg_ld_prefix,
+diff --git a/linux-user/meson.build b/linux-user/meson.build
+index 332847a62..4cf377b52 100644
+--- a/linux-user/meson.build
++++ b/linux-user/meson.build
+@@ -8,6 +8,7 @@ common_user_inc += include_directories('include/host/' / host_arch)
+ common_user_inc += include_directories('include')
+ 
+ linux_user_ss.add(files(
++  'checkpoint.c',
+   'elfload.c',
+   'exit.c',
+   'fd-trans.c',
+diff --git a/linux-user/signal.c b/linux-user/signal.c
+index f0a22577e..4f8e2eecd 100644
+--- a/linux-user/signal.c
++++ b/linux-user/signal.c
+@@ -28,6 +28,7 @@
+ 
+ #include "qemu.h"
+ #include "user-internals.h"
++#include "user/checkpoint.h"
+ #include "strace.h"
+ #include "loader.h"
+ #include "trace.h"
+@@ -817,6 +818,8 @@ void dump_core_and_abort(CPUArchState *env, int target_sig)
+     TaskState *ts = get_task_state(cpu);
+     int host_sig, core_dumped = 0;
+ 
++    checkpoint_wait();
++
+     /* On exit, undo the remapping of SIGABRT. */
+     if (target_sig == TARGET_SIGABRT) {
+         host_sig = SIGABRT;
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+index af9daa165..69e703625 100644
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -133,6 +133,7 @@
+ #include "qemu.h"
+ #include "gdbstub/user.h"
+ #include "user-internals.h"
++#include "user/checkpoint.h"
+ #include "strace.h"
+ #include "signal-common.h"
+ #include "loader.h"
+@@ -14674,6 +14675,8 @@ abi_long do_syscall(CPUArchState *cpu_env, int num, abi_long arg1,
+         return -QEMU_ESETPC;
+     }
+ 
++    checkpoint_syscall(num, arg1, arg2, arg3, arg4);
++
+     record_syscall_start(cpu, num, arg1,
+                          arg2, arg3, arg4, arg5, arg6, arg7, arg8);
+ 
+diff --git a/target/i386/tcg/int_helper.c b/target/i386/tcg/int_helper.c
+index 46741d9f6..aa0353e30 100644
+--- a/target/i386/tcg/int_helper.c
++++ b/target/i386/tcg/int_helper.c
+@@ -25,6 +25,9 @@
+ #include "qapi/error.h"
+ #include "qemu/guest-random.h"
+ #include "helper-tcg.h"
++#ifdef CONFIG_LINUX_USER
++#include "user/checkpoint.h"
++#endif
+ 
+ //#define DEBUG_MULDIV
+ 
+@@ -446,6 +449,9 @@ target_ulong HELPER(rdrand)(CPUX86State *env)
+     Error *err = NULL;
+     target_ulong ret;
+ 
++#ifdef CONFIG_LINUX_USER
++    checkpoint_wait();
++#endif
+     if (qemu_guest_getrandom(&ret, sizeof(ret), &err) < 0) {
+         qemu_log_mask(LOG_UNIMP, "rdrand: Crypto failure: %s",
+                       error_get_pretty(err));

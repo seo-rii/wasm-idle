@@ -1,11 +1,12 @@
-import { getCSSLanguageService } from 'vscode-css-languageservice';
-import { getLanguageService as getHtmlLanguageService } from 'vscode-html-languageservice';
-import { getLanguageService as getJsonLanguageService } from 'vscode-json-languageservice';
-import { TextDocument } from 'vscode-languageserver-textdocument';
-import { DiagnosticSeverity, type Diagnostic, type TextEdit } from 'vscode-languageserver-types';
+import * as cssLanguage from 'vscode-css-languageservice';
+import * as htmlLanguage from 'vscode-html-languageservice';
+import * as jsonLanguage from 'vscode-json-languageservice';
+import * as textDocument from 'vscode-languageserver-textdocument';
+import * as languageServerTypes from 'vscode-languageserver-types';
+import type { Diagnostic, TextEdit } from 'vscode-languageserver-types';
 import MarkdownIt from 'markdown-it';
-import { parse as parseToml } from 'smol-toml';
-import { LineCounter, parseAllDocuments } from 'yaml';
+import * as toml from 'smol-toml';
+import * as yaml from 'yaml';
 import {
 	positionAt,
 	type LspDiagnostic,
@@ -14,6 +15,16 @@ import {
 	type LspRange,
 	type WorkerLanguageService
 } from '../lsp.js';
+
+// Vite replaces an optional package that is not installed with a module that throws. It has no named
+// exports, so importing one of them would stop the build of applications without these languages.
+const { getCSSLanguageService } = cssLanguage;
+const { getLanguageService: getHtmlLanguageService } = htmlLanguage;
+const { getLanguageService: getJsonLanguageService } = jsonLanguage;
+const { TextDocument } = textDocument;
+const { DiagnosticSeverity } = languageServerTypes;
+const { LineCounter, parseAllDocuments } = yaml;
+const { parse: parseToml } = toml;
 
 export type DocumentLanguageId = 'json' | 'yaml' | 'toml' | 'html' | 'css' | 'markdown';
 
@@ -202,7 +213,7 @@ const rangeFromMarkdownToken = (document: LspDocument, token: MarkdownToken): Ls
 	};
 };
 
-function markdownLinkRange(doc: TextDocument, block: MarkdownToken, href: string) {
+function markdownLinkRange(doc: textDocument.TextDocument, block: MarkdownToken, href: string) {
 	const start = doc.offsetAt({ line: block.map![0], character: 0 });
 	const end = doc.offsetAt({ line: block.map![1], character: 0 });
 	const source = doc.getText().slice(start, end);
@@ -223,7 +234,11 @@ function markdownLinkRange(doc: TextDocument, block: MarkdownToken, href: string
 	}
 }
 
-function inlineDestinationRange(doc: TextDocument, block: MarkdownToken, link: MarkdownToken) {
+function inlineDestinationRange(
+	doc: textDocument.TextDocument,
+	block: MarkdownToken,
+	link: MarkdownToken
+) {
 	const offset = link.meta?.destinationOffset;
 	if (offset === undefined) return;
 	const before = block.content.slice(0, offset).split('\n');

@@ -1,4 +1,4 @@
-import * as ts from 'typescript';
+import ts from 'typescript';
 import { decompressGzip } from '@wasm-idle/llvm-core';
 import { fetchBoundedExternalAsset } from '../external-asset.js';
 import {

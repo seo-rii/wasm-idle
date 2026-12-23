@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
 	chmod,
+	copyFile,
 	link,
 	lstat,
 	mkdir,
@@ -15,9 +16,21 @@ import {
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { gunzipSync } from 'node:zlib';
 
-const { values } = parseArgs({ options: { from: { type: 'string' }, help: { type: 'boolean' } } });
-const version = '0.3.0-261130-3ef745b';
+import {
+	localeFiles,
+	unkernelAssets,
+	unkernelVersion as version
+} from '../packages/unkernel/src/asset-lock.ts';
+
+const { values } = parseArgs({
+	options: {
+		from: { type: 'string' },
+		out: { type: 'string' },
+		help: { type: 'boolean' }
+	}
+});
 const assets = [
 	{
 		name: 'sdk.tgz',
@@ -32,12 +45,6 @@ const assets = [
 		sha256: 'b7f5c84d35dbcb999a8b59e57928fc3411e5f153d7cbf8422dd8efee60da15af'
 	},
 	{
-		name: 'qemu-x86_64.apk',
-		url: 'https://dl-cdn.alpinelinux.org/alpine/v3.24/community/aarch64/qemu-x86_64-11.0.5-r0.apk',
-		size: 1410591,
-		sha256: 'e8645c19f4ef7719a15786cdf7eacfa8fab1420abd0346fde84727aed7991b0e'
-	},
-	{
 		// Debian trixie libc-bin_2.41-12+deb13u6_amd64.deb, preserved after mirror updates.
 		name: 'libc-bin.deb',
 		url: 'https://snapshot.debian.org/file/c422c75c6b688b7af1f0d807de528ef16e42c783',
@@ -46,7 +53,9 @@ const assets = [
 	}
 ];
 if (values.help) {
-	console.log('Usage: node scripts/prepare-gcc-cross-unkernel.mjs [--from DIRECTORY]');
+	console.log(
+		'Usage: node scripts/prepare-unkernel-assets.mjs [--from DIRECTORY] [--out DIRECTORY]'
+	);
 	console.log('Offline inputs:', assets.map(({ name }) => name).join(', '));
 	process.exit(0);
 }
@@ -83,9 +92,15 @@ async function readAsset({ name, url, size, sha256 }) {
 	return bytes;
 }
 
-const exampleDir = fileURLToPath(new URL('../examples/gcc-cross/', import.meta.url));
-const publicDir = path.join(exampleDir, 'public');
-const destination = path.join(publicDir, 'unkernel');
+// Built from source by producers/unkernel-guest/build.py.
+const guestPrograms = {
+	'qemu-x86_64': unkernelAssets.emulator,
+	'guest-run': unkernelAssets.launcher
+};
+const prebuilt = fileURLToPath(new URL('../producers/unkernel-guest/prebuilt/', import.meta.url));
+const destination = path.resolve(
+	values.out ?? fileURLToPath(new URL('../examples/gcc-cross/public/unkernel', import.meta.url))
+);
 
 async function extractLocale(bytes) {
 	// Extract only the verified Debian locale and its notice. No host glibc or dpkg required.
@@ -128,14 +143,21 @@ async function verifyInstalled(name) {
 	}
 	const file = path.join(destination, name);
 	if (!(await readFile(file)).equals(await readFile(expected))) {
-		throw new Error(`Existing ${file} differs from the pinned asset`);
+		throw new Error(`Existing ${file} differs from the pinned asset. Remove ${destination}.`);
 	}
 }
 
-await mkdir(publicDir, { recursive: true });
-const stage = await mkdtemp(path.join(exampleDir, '.unkernel-'));
+/** The package refuses files that differ from its lock, so never publish any. */
+async function verifyLock({ path: name, integrity }) {
+	const bytes = await readFile(path.join(stage, name));
+	const actual = `sha256-${createHash('sha256').update(bytes).digest('base64')}`;
+	if (actual !== integrity)
+		throw new Error(`${name} is ${actual}, but packages/unkernel expects ${integrity}`);
+}
+
+await mkdir(path.dirname(destination), { recursive: true });
+const stage = await mkdtemp(path.join(path.dirname(destination), '.unkernel-'));
 const directoryMode = 0o777 & ~process.umask();
-const executable = 'qemu-x86_64-11.0.5';
 try {
 	for (const asset of assets) {
 		const bytes = await readAsset(asset);
@@ -154,43 +176,42 @@ try {
 				],
 				{ input: bytes }
 			);
-		} else if (asset.name === 'qemu-x86_64.apk') {
-			execFileSync(
-				'tar',
-				['-xzf', '-', '-C', stage, '--strip-components=2', 'usr/bin/qemu-x86_64'],
-				{ input: bytes }
-			);
-			await rename(path.join(stage, 'qemu-x86_64'), path.join(stage, executable));
 		} else if (asset.name === 'libc-bin.deb') {
 			await extractLocale(bytes);
 		} else {
 			await writeFile(path.join(stage, asset.name), bytes);
 		}
 	}
+	for (const [name, asset] of Object.entries(guestPrograms)) {
+		const bytes = gunzipSync(await readFile(path.join(prebuilt, `${name}.gz`)));
+		await writeFile(path.join(stage, asset.path), bytes);
+	}
+	for (const name of ['NOTICE.txt', 'COPYING', 'COPYING.LIB'])
+		await copyFile(path.join(prebuilt, name), path.join(stage, name));
+	for (const asset of Object.values(unkernelAssets)) {
+		if ('integrity' in asset) await verifyLock(asset);
+	}
+	for (const [name, integrity] of Object.entries(localeFiles)) {
+		await verifyLock({ path: `C.utf8/${name}`, integrity });
+	}
 	// mkdtemp creates a private directory. Apply the installer's umask before publishing it.
 	await chmod(stage, directoryMode);
 	if (!(await publishDirectory(stage, destination))) {
-		// A previous or concurrent preparation may already have installed these exact files.
-		await verifyInstalled('sdk');
-		await verifyInstalled('alpine.erofs');
-		// Upgrade older installations with the complete locale in a single rename.
-		if (
-			!(await publishDirectory(path.join(stage, 'C.utf8'), path.join(destination, 'C.utf8')))
-		) {
-			await verifyInstalled('C.utf8');
-		}
-		// Existing Workers may still use the previous emulator. Install the verified update beside it.
-		const qemu = path.join(stage, executable);
-		try {
-			await link(qemu, path.join(destination, executable));
-		} catch (error) {
-			if (error.code !== 'EEXIST') throw error;
-		}
-		await verifyInstalled(executable);
-		// Older installations published mkdtemp's owner-only mode.
-		const installed = await lstat(destination);
-		if (installed.isDirectory() && (installed.mode & 0o7777) === 0o700) {
-			await chmod(destination, directoryMode);
+		// A previous or concurrent preparation may already have installed files. The names of the
+		// guest programs carry their digest, so Workers that still use older ones keep working.
+		for (const name of await readdir(stage)) {
+			const source = path.join(stage, name);
+			const target = path.join(destination, name);
+			if ((await lstat(source)).isDirectory()) {
+				if (await publishDirectory(source, target)) continue;
+			} else {
+				try {
+					await link(source, target);
+				} catch (error) {
+					if (error.code !== 'EEXIST') throw error;
+				}
+			}
+			await verifyInstalled(name);
 		}
 	}
 	console.log(`Prepared unkernel ${version} at ${destination}`);

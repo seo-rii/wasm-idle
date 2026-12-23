@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 describe('published declaration generation', () => {
@@ -30,5 +30,14 @@ describe('published declaration generation', () => {
 
 		expect(manifest.files).toEqual(['dist', '!dist/**/*.map']);
 		expect(manifest.exports?.['.']?.types).toBe('./dist/index.d.ts');
+	});
+
+	it('publishes no source maps, because their sources are not published', async () => {
+		for (const name of await readdir('packages')) {
+			const manifest = JSON.parse(
+				await readFile(`packages/${name}/package.json`, 'utf8')
+			) as { private?: boolean; files: string[] };
+			if (!manifest.private) expect(manifest.files, name).toContain('!dist/**/*.map');
+		}
 	});
 });

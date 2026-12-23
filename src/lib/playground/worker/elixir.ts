@@ -1,4 +1,4 @@
-import pthreadReceipts from '../../../../runtimes/wasm-elixir/pthread-runtime.json';
+import { WASM_ELIXIR_PTHREAD_RECEIPTS } from '$lib/playground/wasmElixirPthreadReceipts.js';
 import { WASM_ELIXIR_ASSET_RECEIPTS } from '$lib/playground/wasmElixirVersion';
 import { decompressGzip } from '@wasm-idle/core/runtime-asset-loader';
 import { WorkerProgramInput } from './programInput';
@@ -466,7 +466,7 @@ async function loadRuntime(
 			'Elixir and Erlang require WebAssembly JSPI or an isolated page for the pthread runtime'
 		);
 	}
-	if (usePthreads) receipts = { ...receipts, ...pthreadReceipts };
+	if (usePthreads) receipts = { ...receipts, ...WASM_ELIXIR_PTHREAD_RECEIPTS };
 	const assetPath = (name: ElixirRuntimeAssetName) =>
 		usePthreads && name !== 'bundle.avm' ? `pthread/${name}` : name;
 	for (const asset of ELIXIR_RUNTIME_ASSET_NAMES) {

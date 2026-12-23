@@ -1,0 +1,24 @@
+Guest programs of @wasm-idle/unkernel
+=====================================
+
+These aarch64 Linux programs run inside the unkernel guest. They are separate works from the MIT
+licensed JavaScript that loads them. producers/unkernel-guest in https://github.com/seo-rii/wasm-idle
+holds their complete build recipe: build.py, the pinned inputs with their digests, and the changes
+to QEMU in qemu-checkpoint.patch.
+
+qemu-x86_64
+	QEMU 11.0.5 user-mode emulator with qemu-checkpoint.patch. QEMU as a whole is released under
+	the GNU General Public License, version 2 (COPYING). The Tiny Code Generator is mostly under
+	BSD and MIT licenses.
+	Source: https://download.qemu.org/qemu-11.0.5.tar.xz
+
+	It is statically linked with these libraries from Alpine Linux 3.24 and the musl libc that
+	ships with Zig 0.17.1:
+	GLib 2.88.4 and GNU libintl 1.0, GNU Lesser General Public License 2.1 or later (COPYING.LIB)
+	PCRE2 10.49, BSD 3-Clause
+	zlib 1.4, zlib license
+	musl, MIT
+	Sources: https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable/main
+
+guest-run
+	Built from guest-run.c, MIT, and statically linked with musl, MIT.

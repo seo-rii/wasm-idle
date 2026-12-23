@@ -16,7 +16,7 @@ scheduler and Emscripten JSPI. It embeds `src/wasm_idle_stdio.erl` as a BEAM arc
 
 The compatibility VM in `static/wasm-elixir/pthread/` is copied from
 `@swmansion/popcorn@0.3.3`. Its loader and Wasm module have their own pinned hashes in
-`pthread-runtime.json`. Both profiles execute the same application bundle.
+`src/lib/playground/wasmElixirPthreadReceipts.js`. Both profiles execute the same application bundle.
 
 To rebuild and publish the static runtime assets:
 

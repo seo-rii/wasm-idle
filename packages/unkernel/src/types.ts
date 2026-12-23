@@ -1,0 +1,82 @@
+/** The judge workspace, environment and limits of an Aonohako batch job. */
+export interface AonohakoOptions {
+	/** Default `/work`. */
+	workRoot?: '/work' | '/tmp';
+	/** Names the job directory. Default: a random unsigned 32-bit integer per loaded program. */
+	runId?: number;
+	/** Guest CPUs, 1 (default) to 16. More than one needs cross-origin isolation. */
+	cpus?: number;
+	/** Address space of the whole emulator process, 512 to 4160 MiB. Default: unlimited. */
+	addressSpaceMiB?: number;
+	/** Limit of preloaded standard input. Default 8 MiB. */
+	stdinBytes?: number;
+	/** Limit of standard output. A run that exceeds it fails. Default 8 MiB. */
+	stdoutBytes?: number;
+	/** Limit of standard error. The excess is dropped. Default 1 MiB. */
+	stderrBytes?: number;
+}
+
+export interface UnkernelRunnerOptions {
+	/** The directory that `scripts/prepare-unkernel-assets.mjs` writes, as a URL. */
+	assetBaseUrl: string | URL;
+	/** Cancels the start. */
+	signal?: AbortSignal;
+}
+
+export interface UnkernelOperationOptions {
+	/** Cancels the operation. The runner stays usable. */
+	signal?: AbortSignal;
+	/** Limit from the moment the operation leaves the queue. Default 60 seconds. */
+	timeoutMs?: number;
+}
+
+export interface UnkernelLoadOptions extends UnkernelOperationOptions {
+	/** Run as a judge job. Without it, the program runs as an ordinary guest user. */
+	aonohako?: AonohakoOptions;
+}
+
+export type UnkernelInput = string | Uint8Array | ReadableStream<string | Uint8Array>;
+
+export interface UnkernelRunOptions extends UnkernelOperationOptions {
+	/**
+	 * Standard input. A stream is read on demand, for interactive programs. With `aonohako`,
+	 * text and bytes arrive as a regular file, as in the judge. Everything else is a pipe.
+	 */
+	stdin?: UnkernelInput;
+	/** The program is about to continue from its checkpoint. */
+	onStarted?(): void;
+	onStdout?(text: string): void;
+	onStderr?(text: string): void;
+}
+
+export interface UnkernelRunResult {
+	/** `null` when a signal ended the program. */
+	exitCode: number | null;
+	/** The number of the signal that ended the program, or `null`. */
+	signal: number | null;
+	stdout: string;
+	stderr: string;
+	/** Only with `aonohako`: output was dropped at its limit or at invalid UTF-8. */
+	stdoutTruncated?: boolean;
+	stderrTruncated?: boolean;
+}
+
+/** A program that waits in a snapshot just before its first visible action. */
+export interface UnkernelProgram {
+	/** Every run starts from the same untouched guest. Runs of one runner queue up. */
+	run(options?: UnkernelRunOptions): Promise<UnkernelRunResult>;
+	/** Frees the snapshot. Runs that are queued or active still finish. */
+	dispose(): void;
+}
+
+export interface UnkernelRunner {
+	/** Starts a static x86-64 Linux ELF executable up to its checkpoint. */
+	load(elf: Uint8Array, options?: UnkernelLoadOptions): Promise<UnkernelProgram>;
+	/** Loads and runs a program once. `timeoutMs` covers both. */
+	run(
+		elf: Uint8Array,
+		options?: UnkernelLoadOptions & UnkernelRunOptions
+	): Promise<UnkernelRunResult>;
+	/** Ends every guest and rejects everything that is unfinished. */
+	dispose(): void;
+}

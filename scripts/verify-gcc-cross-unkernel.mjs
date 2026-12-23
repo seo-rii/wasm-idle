@@ -139,15 +139,15 @@ try {
 		base,
 		build: { outDir, emptyOutDir: true },
 		logLevel: 'warn',
-		// Exercise the opt-in API from the same bundle without changing the example UI.
+		// Exercise the package API from the same bundle without changing the example UI.
 		plugins: [
 			{
-				name: 'verify-run-elf',
+				name: 'verify-unkernel-package',
 				buildStart() {
 					this.emitFile({
 						type: 'chunk',
-						id: path.join(root, 'examples/gcc-cross/run-elf.js'),
-						fileName: 'run-elf.js',
+						id: path.join(root, 'packages/unkernel/src/index.ts'),
+						fileName: 'unkernel.js',
 						preserveSignature: 'strict'
 					});
 				}
@@ -180,6 +180,12 @@ try {
 	});
 	const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'Asia/Seoul' });
 	await addBrowserTestCookies(context, origin + base);
+	await context.addInitScript(() => {
+		globalThis.startUnkernel = async () => {
+			const { createUnkernelRunner } = await import(new URL('../../unkernel.js', location));
+			return createUnkernelRunner({ assetBaseUrl: new URL('../../unkernel/', location) });
+		};
+	});
 	const page = await context.newPage();
 	await page.goto(origin + base + 'examples/gcc-cross/');
 	assert.deepEqual(await page.evaluate(() => [crossOriginIsolated, typeof SharedArrayBuffer]), [
@@ -233,10 +239,10 @@ try {
 	await run(23); // The second guest must be able to create the same exclusive file.
 
 	const profiles = await page.evaluate(async () => {
-		const { runElf } = await import('../../run-elf.js');
+		const runner = await startUnkernel();
 		const response = await fetch(document.querySelector('#download').href);
 		const program = new Uint8Array(await response.arrayBuffer());
-		const probe = (aonohako) => runElf(program, '-5\n', { aonohako });
+		const probe = (aonohako) => runner.run(program, { stdin: '-5\n', aonohako });
 		for (const invalid of [
 			null,
 			[],
@@ -277,11 +283,30 @@ try {
 			if (!/cross-origin isolation/i.test(error.message)) throw error;
 		}
 		const fixed = { workRoot: '/tmp', runId: 0 };
-		return [
+		const results = [
 			await probe({}),
 			await probe({ ...fixed, cpus: 1, addressSpaceMiB: 4160 }),
 			await probe(fixed)
 		];
+		// Every run of a loaded program starts from the same guest: before and after its snapshot
+		// has the translated code, and after a cancelled run. The program creates its marker
+		// exclusively, so a reused guest would fail.
+		const loaded = await runner.load(program, { aonohako: fixed });
+		for (let i = 0; i < 3; i++) results.push(await loaded.run({ stdin: '-5\n' }));
+		const controller = new AbortController();
+		const spinning = loaded.run({
+			stdin: '-1\n',
+			signal: controller.signal,
+			onStdout: () => controller.abort(new Error('Stop spinning'))
+		});
+		const error = await spinning.then(
+			() => undefined,
+			(reason) => reason
+		);
+		if (error?.message !== 'Stop spinning') throw error ?? new Error('Ignored a cancellation');
+		results.push(await loaded.run({ stdin: '-5\n' }));
+		runner.dispose();
+		return results;
 	});
 	// Run the same ELF with real SMP workers and the minimum supported address-space limit.
 	const isolatedServer = await preview({ ...previewOptions, mode: 'isolated' });
@@ -292,13 +317,16 @@ try {
 		await isolated.goto(isolatedBase + 'examples/gcc-cross/');
 		assert(await isolated.evaluate(() => crossOriginIsolated));
 		const result = await isolated.evaluate(async (encoded) => {
-			const { runElf } = await import('../../run-elf.js');
-			const program = Uint8Array.fromBase64(encoded);
-			return runElf(program, '-5\n', {
+			const runner = await startUnkernel();
+			const loaded = await runner.load(Uint8Array.fromBase64(encoded), {
 				aonohako: { workRoot: '/tmp', runId: 0, cpus: 2, addressSpaceMiB: 512 }
 			});
+			const results = [];
+			for (let i = 0; i < 3; i++) results.push(await loaded.run({ stdin: '-5\n' }));
+			runner.dispose();
+			return results;
 		}, elf.toString('base64'));
-		profiles.push(result);
+		profiles.push(...result);
 		await isolated.close();
 	} finally {
 		await isolatedServer.close();
@@ -306,9 +334,10 @@ try {
 	const resources = [
 		'cpus=1 as=-1/-1',
 		'cpus=1 as=4362076160/4362076160',
-		'cpus=1 as=-1/-1',
-		'cpus=2 as=536870912/536870912'
+		...Array(5).fill('cpus=1 as=-1/-1'),
+		...Array(3).fill('cpus=2 as=536870912/536870912')
 	];
+	assert.equal(profiles.length, resources.length);
 	for (const [i, result] of profiles.entries()) {
 		assert.equal(result.exitCode, 0, result.stderr);
 		const [cwd, executable, limits, ...env] = result.stdout.trimEnd().split('\n');
@@ -333,10 +362,10 @@ try {
 	}
 
 	const streams = await page.evaluate(async () => {
-		const { runElf } = await import('../../run-elf.js');
+		const runner = await startUnkernel();
 		const response = await fetch(document.querySelector('#download').href);
 		const program = new Uint8Array(await response.arrayBuffer());
-		const probe = (input, aonohako = {}) => runElf(program, input, { aonohako });
+		const probe = (stdin, aonohako = {}) => runner.run(program, { stdin, aonohako });
 		const interactive = new ReadableStream({
 			start(controller) {
 				controller.enqueue('-2\n여름\n');

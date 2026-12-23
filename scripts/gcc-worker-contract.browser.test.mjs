@@ -146,6 +146,10 @@ test(
 						replacement: path.join(root, 'packages/gcc/src/index.ts')
 					},
 					{
+						find: /^@wasm-idle\/unkernel$/,
+						replacement: path.join(root, 'packages/unkernel/src/index.ts')
+					},
+					{
 						find: /^@wasm-idle\/core$/,
 						replacement: path.join(root, 'packages/core/src/index.ts')
 					},

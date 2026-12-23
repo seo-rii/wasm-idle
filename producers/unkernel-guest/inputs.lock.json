@@ -1,0 +1,84 @@
+{
+	"schemaVersion": 1,
+	"qemu": {
+		"version": "11.0.5",
+		"signedBy": "CEACC9E15534EBABB82D3FA03353C9CEF108B584",
+		"url": "https://download.qemu.org/qemu-11.0.5.tar.xz",
+		"bytes": 141568528,
+		"sha256": "38a1a09f349660cb0e20b8fe5f224d6a53ec4235eb36f2e33a31e21bb6138147"
+	},
+	"tools": [
+		{
+			"name": "ziglang",
+			"url": "https://files.pythonhosted.org/packages/59/e3/2a34676370a11c36b7cd04ffb2439c1089c0530cf4b01408c77cf7f8d9c3/ziglang-0.17.1-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64.whl",
+			"bytes": 101083562,
+			"sha256": "ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54"
+		},
+		{
+			"name": "ninja",
+			"url": "https://files.pythonhosted.org/packages/6e/53/ebfed7b689c338dd8ebeec9c0730c8d56821292f14e2536e5f3ef1a05744/ninja-1.13.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+			"bytes": 183365,
+			"sha256": "65a24341b5ac09fcadcc37082660be40a94174e51a937fabf6e2cae26225fa2c"
+		}
+	],
+	"sysroot": [
+		{
+			"name": "gettext-static-1.0-r0",
+			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/gettext-static-1.0-r0.apk",
+			"bytes": 4548928,
+			"sha256": "4a3c6e47edd4901d22531bdacf5abe9f2e968d7ebcd044b004e4ffec352b8d71"
+		},
+		{
+			"name": "glib-dev-2.88.4-r1",
+			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/glib-dev-2.88.4-r1.apk",
+			"bytes": 1880007,
+			"sha256": "01b32854d1137e81f2a403373cb0e8cc760af62c9a14e637c81f6a0f6032744b"
+		},
+		{
+			"name": "glib-static-2.88.4-r1",
+			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/glib-static-2.88.4-r1.apk",
+			"bytes": 10801267,
+			"sha256": "c4b54b460412586e91e031c26d80cc2de31d4a326552a4948e59c29f1725e94f"
+		},
+		{
+			"name": "musl-dev-1.2.6-r3",
+			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/musl-dev-1.2.6-r3.apk",
+			"bytes": 2540248,
+			"sha256": "45afe0a9f78de3402b6b5d11f5153ed955bf59d59b45344d9c3fed9f4bbf2f66"
+		},
+		{
+			"name": "pcre2-dev-10.49-r0",
+			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/pcre2-dev-10.49-r0.apk",
+			"bytes": 17153,
+			"sha256": "5af8ecfec3059ddb2b2727d08484335c45422b5993fc31481bafee04683e9495"
+		},
+		{
+			"name": "pcre2-static-10.49-r0",
+			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/pcre2-static-10.49-r0.apk",
+			"bytes": 958367,
+			"sha256": "4b183fe83073e1de9c94c38c775650c5d1060af34451443e64d8f90bb6c92a02"
+		},
+		{
+			"name": "zlib-dev-1.4-r0",
+			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/zlib-dev-1.4-r0.apk",
+			"bytes": 34770,
+			"sha256": "a74c9e3ca4e52700066c6cfee6a965dc1bc2e5e7896f987625afd9fdb121ada3"
+		},
+		{
+			"name": "zlib-static-1.4-r0",
+			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/zlib-static-1.4-r0.apk",
+			"bytes": 59452,
+			"sha256": "09c420737aa31d37b0b6d2b1dd510078aa4e4794772a0ed9cf86732573b74a15"
+		}
+	],
+	"outputs": {
+		"qemu-x86_64": {
+			"bytes": 3592600,
+			"sha256": "1e0fde82bf7ea78de70a256874d0793a9fc91cb1d4140c41d149044ad7588c97"
+		},
+		"guest-run": {
+			"bytes": 72552,
+			"sha256": "119fbb4b2e312210bf298c72bac0769b7f80f6ed1e1a673cea0ab4a976fe481e"
+		}
+	}
+}

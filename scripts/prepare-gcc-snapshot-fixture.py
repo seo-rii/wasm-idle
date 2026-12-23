@@ -12,7 +12,7 @@ from pathlib import Path
 
 from gcc_aonohako_headers import headers
 
-# dist/unkernel.wasm in the SDK archive pinned by prepare-gcc-cross-unkernel.mjs.
+# dist/unkernel.wasm in the SDK archive pinned by prepare-unkernel-assets.mjs.
 KERNEL_BYTES = 12_692_003
 KERNEL_SHA256 = "a0a4efd7c0d321fab7fb1d287659550586fc7aad0cd41c645fe0e3f090ba12ab"
 

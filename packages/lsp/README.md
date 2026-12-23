@@ -66,10 +66,15 @@ No WASM modules, compressed standard libraries, compiler archives, or runtime-en
 the package tarball.
 
 Pure JavaScript provider engines are optional peer dependencies. Install only the providers used by
-the application: `typescript` for TypeScript/JavaScript, `graphql` for GraphQL, `wabt` for WAT, and
-the corresponding VS Code language-service packages for document languages. Importing
-`@wasm-idle/lsp` does not load these providers; the selected provider is imported when its language
-server is initialized. The wasm-idle Pages app keeps `@wasm-idle/lsp` as a dev dependency and
+the application: `typescript` for TypeScript/JavaScript, `graphql` for GraphQL and `wabt` for WAT.
+JSON, YAML, TOML, HTML, CSS and Markdown share one worker, which needs all of `markdown-it`,
+`smol-toml`, `yaml`, `vscode-css-languageservice`, `vscode-html-languageservice`,
+`vscode-json-languageservice`, `vscode-languageserver-textdocument` and
+`vscode-languageserver-types`. A Vite application builds without the packages that it does not use.
+Starting a provider without its package rejects with an error that names the package.
+
+Importing `@wasm-idle/lsp` does not load these providers; the selected provider is imported when its
+language server is initialized. The wasm-idle Pages app keeps `@wasm-idle/lsp` as a dev dependency and
 dynamically imports each provider only after LSP is enabled and its language is selected, so
 provider chunks are not downloaded before they are needed.
 
