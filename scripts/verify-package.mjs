@@ -613,7 +613,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The 11,621-byte GCC increase brings the total to 44,203,219 bytes with the same files.
 		// The GCC sysroot reader brings the pinned aggregate to 44,212,193 bytes in 3,655 files.
 		// The unkernel package brings the pinned aggregate to 44,275,382 bytes in 3,684 files.
-		budget: { maxBytes: 44275712, maxFiles: 3684, maxPackages: 70 },
+		// The container's late-input fix adds 392 bytes to wasm-idle, for 44,275,774 bytes in total.
+		budget: { maxBytes: 44276224, maxFiles: 3684, maxPackages: 70 },
 		imports: [
 			"await import('@wasm-idle/core');",
 			"await import('@wasm-idle/debug');",
