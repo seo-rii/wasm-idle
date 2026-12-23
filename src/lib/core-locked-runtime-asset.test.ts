@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const store = vi.hoisted(() => new Map<string, Uint8Array>());
+const supportsBlobWorkers = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('../../packages/core/src/blob-worker-support.js', () => ({ supportsBlobWorkers }));
 vi.mock('../../packages/core/src/persistent-asset-cache.js', async (original) => {
 	const read = async ({ identity }: any) => store.get(JSON.stringify(identity))?.slice();
 	return {
@@ -189,5 +191,15 @@ describe('locked runtime assets', () => {
 		const url = urls.get(`${root}lib/plain.js?v=1`)!;
 		expect(new Uint8Array(await (await fetch(url)).arrayBuffer())).toEqual(body);
 		URL.revokeObjectURL(url);
+	});
+
+	it('creates no Blob URL when Workers may not read them', async () => {
+		supportsBlobWorkers.mockImplementationOnce(async () => false);
+		const plain = vi.fn(() => new Response(body.slice()));
+		const { options } = fixture({ [`${root}lib/plain.js`]: plain });
+		expect(await createLockedRuntimeAssetUrls([`${root}lib/plain.js`], options)).toEqual(
+			new Map()
+		);
+		expect(plain).not.toHaveBeenCalled();
 	});
 });

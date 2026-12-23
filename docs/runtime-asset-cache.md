@@ -202,7 +202,9 @@ Worker, which do not pass through a loader. Their host prepares these files inst
 
 A file takes this path only when the release lock describes it below the asset root and its bytes
 match. Otherwise, as for a rebuilt or custom distribution, a content security policy without
-`blob:`, or a disabled cache, the runtime loads its original URL.
+`blob:`, or a disabled cache, the runtime loads its original URL. Before a Worker uses Blob URLs,
+`supportsBlobWorkers` starts a tiny one to check that `worker-src`, `script-src` and `connect-src`
+permit them.
 
 A language server uses the release lock only when the host passes `rootUrl`. A runtime-specific
 `baseUrl` or `moduleUrl` below that root is then cached as well.

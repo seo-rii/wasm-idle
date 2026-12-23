@@ -100,6 +100,8 @@ describe('DuckDB worker', () => {
 		(globalThis as any).self = globalThis as any;
 		(globalThis as any).postMessage = vi.fn();
 		(globalThis as any).Worker = vi.fn(function MockWorker(this: { url: string }, url: string) {
+			// DuckDB then starts the Worker of its own bundle.
+			if (url.startsWith('blob:')) throw new Error('Blob Workers are blocked');
 			this.url = url;
 		});
 	});

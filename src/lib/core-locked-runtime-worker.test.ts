@@ -2,6 +2,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const files = vi.hoisted(() => new Map<string, string>());
+const supportsBlobWorkers = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('../../packages/core/src/blob-worker-support.js', () => ({ supportsBlobWorkers }));
 vi.mock('../../packages/core/src/locked-runtime-asset.js', async (original) => {
 	const load = async (url: string) => {
 		const source = files.get(url);
@@ -53,6 +55,7 @@ function start(assets: Map<string, string>) {
 
 afterEach(() => {
 	files.clear();
+	supportsBlobWorkers.mockImplementation(async () => true);
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
@@ -133,6 +136,20 @@ describe('locked runtime Workers', () => {
 			)
 		).toBeUndefined();
 		expect(revoke).toHaveBeenCalledOnce();
+	});
+
+	it('starts the release URL when the content security policy forbids Blob Workers', async () => {
+		supportsBlobWorkers.mockImplementation(async () => false);
+		files.set(script, 'self.started = true;');
+		const createUrl = vi.spyOn(URL, 'createObjectURL');
+		expect(await createLockedRuntimeWorker(script, [], options)).toBeUndefined();
+		expect(createUrl).not.toHaveBeenCalled();
+		// The OCaml tools supply a module URL that was prepared without this check.
+		class NativeWorker {}
+		vi.stubGlobal('Worker', NativeWorker);
+		await withLockedRuntimeWorker(script, { url: 'blob:worker' }, async () => {
+			expect(globalThis.Worker).toBe(NativeWorker);
+		});
 	});
 
 	it('replaces only the prepared Worker while the runtime starts', async () => {

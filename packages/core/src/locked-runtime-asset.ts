@@ -1,3 +1,4 @@
+import { supportsBlobWorkers } from './blob-worker-support.js';
 import {
 	loadPersistentRuntimeAsset,
 	readPersistentRuntimeAsset,
@@ -179,12 +180,19 @@ export async function loadLockedRuntimeAsset(
 
 /**
  * Create Blob URLs for the bundled release files among `urls`, keyed by the requested URL.
- * A file that is not available from the bundled release is left out. The caller owns the URLs.
+ * A file that is not available from the bundled release is left out, and so is every file when
+ * the content security policy keeps Workers from reading Blob URLs. The caller owns the URLs.
  */
 export async function createLockedRuntimeAssetUrls(
 	urls: readonly string[],
 	options: LockedRuntimeAssetOptions
 ): Promise<Map<string, string>> {
+	if (
+		!urls.length ||
+		!resolveRuntimeAssetCacheOptions(options.persistentCache).enabled ||
+		!(await supportsBlobWorkers())
+	)
+		return new Map();
 	const assets = await Promise.all(
 		urls.map(async (url) => [url, await loadLockedRuntimeAsset(url, options)] as const)
 	);

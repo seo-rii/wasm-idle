@@ -1,8 +1,10 @@
+import { supportsBlobWorkers } from './blob-worker-support.js';
 import {
 	createLockedRuntimeAssetUrls,
 	loadLockedRuntimeAsset,
 	type LockedRuntimeAssetOptions
 } from './locked-runtime-asset.js';
+import { resolveRuntimeAssetCacheOptions } from './persistent-asset-cache.js';
 
 export interface LockedRuntimeWorker {
 	/** Blob URL of the Worker script. */
@@ -51,14 +53,20 @@ function lockedRuntimeWorkerSource(
  * Prepare a pinned Worker script and the files that it downloads at startup from the
  * persistent cache. A nested Worker, `importScripts()` and synchronous requests cannot consult
  * the cache themselves. The result is `undefined` when the script is not available from the
- * bundled release; the caller then starts the original URL.
+ * bundled release or a content security policy forbids Blob Workers; the caller then starts the
+ * original URL.
  */
 export async function createLockedRuntimeWorker(
 	scriptUrl: string,
 	assetUrls: readonly string[],
 	options: LockedRuntimeAssetOptions
 ): Promise<LockedRuntimeWorker | undefined> {
-	if (typeof URL.createObjectURL !== 'function') return undefined;
+	if (
+		typeof URL.createObjectURL !== 'function' ||
+		!resolveRuntimeAssetCacheOptions(options.persistentCache).enabled ||
+		!(await supportsBlobWorkers())
+	)
+		return undefined;
 	const [script, assets] = await Promise.all([
 		loadLockedRuntimeAsset(scriptUrl, options),
 		createLockedRuntimeAssetUrls(assetUrls, options)
@@ -95,8 +103,8 @@ export async function withLockedRuntimeWorker<T>(
 	worker: Pick<LockedRuntimeWorker, 'url'> | undefined,
 	start: () => Promise<T>
 ): Promise<T> {
+	if (!worker || !(await supportsBlobWorkers())) return await start();
 	const NativeWorker = globalThis.Worker;
-	if (!worker || typeof NativeWorker !== 'function') return await start();
 	const resolve = (url: string | URL) => (String(url) === scriptUrl ? worker.url : url);
 	const requests = globalThis.XMLHttpRequest?.prototype;
 	const open = requests?.open;
