@@ -1,4 +1,9 @@
-import { TEAVM_RUNTIME_ASSET_RECEIPTS } from '@wasm-idle/core';
+import {
+	readPersistentRuntimeAsset,
+	TEAVM_RUNTIME_ASSET_RECEIPTS,
+	writePersistentRuntimeAsset,
+	type RuntimeAssetCacheOptions
+} from '@wasm-idle/core';
 
 // Capture before the worker asset shim installs its buffered fetch adapter.
 const nativeFetch = globalThis.fetch?.bind(globalThis);
@@ -9,7 +14,8 @@ export async function compileVerifiedWasmResponse(
 	response: Response,
 	receipt: { bytes: number; sha256: string },
 	maxAssetBytes: number,
-	onProgress?: (loaded: number, total: number) => void
+	onProgress?: (loaded: number, total: number) => void,
+	onVerified?: (bytes: Uint8Array) => void
 ): Promise<WebAssembly.Module> {
 	if (!Number.isSafeInteger(maxAssetBytes) || maxAssetBytes < 1 || receipt.bytes > maxAssetBytes ||
 		!Number.isSafeInteger(receipt.bytes) || receipt.bytes < 1 || !/^[a-f0-9]{64}$/.test(receipt.sha256)) {
@@ -38,7 +44,7 @@ export async function compileVerifiedWasmResponse(
 					const digest = await crypto.subtle.digest('SHA-256', snapshot);
 					const actual = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 					if (actual !== receipt.sha256) throw new Error('Java compiler SHA-256 mismatch');
-					release(); controller.close(); return;
+					release(); controller.close(); onVerified?.(snapshot); return;
 				}
 				if (received + value.byteLength > receipt.bytes) throw new Error('Java compiler exceeds its receipt byte limit');
 				snapshot.set(value, received);
@@ -67,10 +73,29 @@ export async function compileVerifiedWasmResponse(
 }
 
 /** Only enabled by the host for the pinned, non-custom-loader TeaVM profile. */
-export async function loadStreamingJavaCompiler(baseUrl: string, maxAssetBytes: number) {
+export async function loadStreamingJavaCompiler(
+	baseUrl: string,
+	maxAssetBytes: number,
+	persistentCache?: RuntimeAssetCacheOptions
+) {
 	if (typeof WebAssembly.compileStreaming !== 'function' || !globalThis.crypto?.subtle || !nativeFetch) return undefined;
 	const url = new URL('compiler.wasm', baseUrl);
 	if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) throw new Error('Invalid Java compiler URL');
+	const onProgress = (loaded: number, total: number) => {
+		globalThis.postMessage?.({ assetProgress: { asset: 'compiler.wasm', loaded, total } });
+	};
+	const entry = {
+		identity: { url: url.href, ...compilerReceipt, validationKey: 'java-streaming-compiler-v1' },
+		cache: persistentCache
+	};
+	const cached = await readPersistentRuntimeAsset(entry);
+	if (cached)
+		return await compileVerifiedWasmResponse(
+			new Response(cached as Uint8Array<ArrayBuffer>),
+			compilerReceipt,
+			maxAssetBytes,
+			onProgress
+		);
 	const response = await nativeFetch(url.href, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' });
 	if (response.url && new URL(response.url).href !== url.href) {
 		void response.body?.cancel().catch(() => {});
@@ -78,9 +103,14 @@ export async function loadStreamingJavaCompiler(baseUrl: string, maxAssetBytes: 
 	}
 	// Static hosts without logical .wasm delivery retain the verified buffered path.
 	if (response.status === 404) { void response.body?.cancel().catch(() => {}); return undefined; }
-	return await compileVerifiedWasmResponse(response, compilerReceipt, maxAssetBytes, (loaded, total) => {
-		globalThis.postMessage?.({ assetProgress: { asset: 'compiler.wasm', loaded, total } });
-	});
+	return await compileVerifiedWasmResponse(
+		response,
+		compilerReceipt,
+		maxAssetBytes,
+		onProgress,
+		// Compilation does not wait for storage, which may be unavailable or full.
+		(bytes) => void writePersistentRuntimeAsset({ ...entry, bytes }).catch(() => false)
+	);
 }
 
 /** Transform only the known verified loader, preserving TeaVM imports and exports. */

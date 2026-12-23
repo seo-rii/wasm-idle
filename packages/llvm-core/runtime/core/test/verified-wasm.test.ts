@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
+
+const storage = vi.hoisted(() => ({
+	read: vi.fn(async (_request: any): Promise<Uint8Array | undefined> => undefined),
+	write: vi.fn(async (_request: any) => false)
+}));
+vi.mock('@wasm-idle/core', async (original) => ({
+	...(await original<typeof import('@wasm-idle/core')>()),
+	readPersistentRuntimeAsset: storage.read,
+	writePersistentRuntimeAsset: storage.write
+}));
 import { compileVerifiedWasmAsset, type VerifiedWasmReceipt } from '../src/verified-wasm.js';
 
 // (module (func (export "answer") (result i32) i32.const 42))
@@ -32,11 +42,30 @@ const answer = async (module: WebAssembly.Module) =>
 	(await WebAssembly.instantiate(module)).exports.answer as () => number;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 afterEach(() => {
+	storage.read.mockReset();
+	storage.write.mockReset();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
 
 describe('verified native Wasm streaming', () => {
+	it.each([
+		['the gzip delivery', gzip],
+		['an HTTP-decoded delivery', wasm]
+	])('stores %s and compiles the next session from it', async (_name, delivery) => {
+		const stored = new Map<string, Uint8Array>();
+		storage.read.mockImplementation(async ({ identity }) => stored.get(identity.sha256));
+		storage.write.mockImplementation(async ({ identity, bytes }) => {
+			stored.set(identity.sha256, Uint8Array.from(bytes));
+			return true;
+		});
+		await load(response(delivery));
+		expect([...stored]).toEqual([[hash(delivery), delivery]]);
+		const fetch = vi.fn();
+		expect((await answer(await load(response(delivery), {}, { fetch })))()).toBe(42);
+		expect(fetch).not.toHaveBeenCalled();
+		expect(storage.write).toHaveBeenCalledOnce();
+	});
 	it('compiles and runs raw gzip with storage and logical receipts', async () => {
 		expect((await answer(await load(response(gzip))))()).toBe(42);
 	});

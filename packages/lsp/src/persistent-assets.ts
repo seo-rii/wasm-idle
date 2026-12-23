@@ -2,6 +2,7 @@ import {
 	resolveRuntimeAssetCacheOptions,
 	configureRuntimeAssetCache,
 	loadRuntimeAssetLockEntry,
+	lockedRuntimeAssetUrl,
 	type RuntimeAssetCacheOptions,
 	type RuntimeAssetIntegrityEntry
 } from '@wasm-idle/core';
@@ -46,5 +47,6 @@ export async function resolveLanguageToolPersistentReceipt(
 	signal?.throwIfAborted();
 	if (receipt !== undefined) return typeof receipt === 'string' ? { sha256: receipt } : receipt;
 	const assetRoot = resolveLanguageToolPersistentOptions(options).assetRoot;
-	return assetRoot ? loadRuntimeAssetLockEntry(url, { assetRoot, signal }) : undefined;
+	const pinned = assetRoot && lockedRuntimeAssetUrl(url);
+	return pinned ? loadRuntimeAssetLockEntry(pinned, { assetRoot, signal }) : undefined;
 }

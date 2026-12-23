@@ -245,6 +245,12 @@ describe('Monaco route debug sync', () => {
 		expect(source).toMatch(/progressPercent = Math\.round\(fraction \* 100\);/);
 		expect(source).toMatch(/lspStatus = activeLspStatusView;/);
 		expect(source).toMatch(/const lspRoutes: LspRoute\[] = \[/);
+		// A language server caches its files only below an explicit distribution root.
+		const calls = source.match(
+			/\bget\w+LanguageServer\(\{\s+(?:currentUrl|cpp:)[\s\S]*?onStatus\b/gu
+		);
+		expect(calls!.length).toBeGreaterThan(30);
+		for (const call of calls!) expect(call).toContain('rootUrl: lspAssetRootUrl');
 		expect(source).toMatch(/function disableAllLspStatuses\(\) \{/);
 		expect(source).toMatch(/if \(!lspEnabled\) \{\s+disableAllLspStatuses\(\);/);
 		expect(source).toMatch(/const route = lspRoutes\.find/);

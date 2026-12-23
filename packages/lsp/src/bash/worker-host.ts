@@ -1,3 +1,9 @@
+import {
+	configureWorkerLanguageToolPersistentAssets,
+	type LanguageToolPersistentOptions
+} from '../persistent-assets.js';
+import { importLanguageToolModule } from '../runtime-module.js';
+
 export interface BashUpstreamModule {
 	startBashLanguageServer(options: {
 		scope: unknown;
@@ -12,7 +18,7 @@ interface WorkerScope {
 
 export type LoadBashLanguageServer = (url: string) => Promise<BashUpstreamModule>;
 
-const loadUpstream: LoadBashLanguageServer = (url) => import(/* @vite-ignore */ url);
+const loadUpstream: LoadBashLanguageServer = (url) => importLanguageToolModule(url);
 
 /** Upstream owns the JSON-RPC reader, document state, analyzer and LSP handlers. */
 export function startBashLanguageServerWorker(
@@ -30,11 +36,11 @@ export function startBashLanguageServerWorker(
 			return;
 		initialized = true;
 		void (async () => {
-			const options = (
-				data as {
-					options?: { moduleUrl?: string; files?: Readonly<Record<string, string>> };
-				}
-			).options;
+			const { options, persistentAssets } = data as {
+				options?: { moduleUrl?: string; files?: Readonly<Record<string, string>> };
+				persistentAssets?: LanguageToolPersistentOptions;
+			};
+			if (persistentAssets) configureWorkerLanguageToolPersistentAssets(persistentAssets);
 			if (!options?.moduleUrl) throw new Error('Bash LSP module URL is required');
 			scope.postMessage({
 				type: 'progress',

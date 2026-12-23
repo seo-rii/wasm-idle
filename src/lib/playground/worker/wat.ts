@@ -1,3 +1,4 @@
+import type { ImportLockedRuntimeModuleOptions } from '@wasm-idle/core';
 import { createWasiClockPoll } from '@wasm-idle/core/wasi-host';
 import { WorkerProgramInput } from './programInput';
 import {
@@ -7,7 +8,9 @@ import {
 	suspendingWasiImports
 } from '@wasm-idle/core/jspi';
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
+import { importRuntimeModule } from '$lib/playground/runtimeModule';
 import { waitForBufferedStdin } from '$lib/playground/stdinBuffer';
+import { installModuleAssetCache } from './moduleAssetCache';
 
 declare var self: any;
 const programInput = new WorkerProgramInput();
@@ -15,6 +18,7 @@ const programInput = new WorkerProgramInput();
 const encoder = new TextEncoder();
 
 let moduleUrl = '';
+let moduleCache: ImportLockedRuntimeModuleOptions | undefined;
 let loadedModuleUrl = '';
 let runtimePromise: Promise<{
 	compiler: any;
@@ -109,7 +113,7 @@ async function loadRuntime(url: string) {
 	compiledArtifact = null;
 	compiledCacheKey = '';
 	runtimePromise = (async () => {
-		const module = await import(/* @vite-ignore */ url);
+		const module = await importRuntimeModule<any>(url, moduleCache);
 		const factory =
 			typeof module.createWatCompiler === 'function'
 				? module.createWatCompiler
@@ -163,7 +167,8 @@ self.onmessage = async (event: { data: any }) => {
 		activePath = 'main.wat',
 		args = [],
 		workspaceFiles = [],
-		log
+		log,
+		persistentCache
 	} = event.data;
 	try {
 		if (load) {
@@ -171,6 +176,7 @@ self.onmessage = async (event: { data: any }) => {
 			if (log) {
 				console.log(`[wasm-idle:wat-worker] load moduleUrl=${moduleUrl}`);
 			}
+			moduleCache = installModuleAssetCache(moduleUrl, 'wasm-wat', persistentCache);
 			const runtime = await loadRuntime(moduleUrl);
 			postMessage({ load: true, jspi: runtime.supportsSuspendingImports && supportsJspi() });
 			return;

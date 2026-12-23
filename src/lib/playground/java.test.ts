@@ -1186,6 +1186,7 @@ public class Main {
 					baseUrl: sandbox.baseUrl,
 					useAssetBridge: true,
 					maxAssetBytes: 128 * 1024 * 1024,
+					persistentCache: expect.objectContaining({ enabled: true }),
 					streamCompiler: false
 				}
 			})

@@ -15,6 +15,7 @@ import {
 	RuntimeConfigurationError,
 	TimeoutError,
 	resolveExecutionLimits,
+	resolveRuntimeAssetCacheOptions,
 	validateExecutionWorkspace
 } from '@wasm-idle/core';
 
@@ -45,6 +46,7 @@ class DuckDB implements Sandbox {
 	uid = 0;
 	exit = true;
 	moduleUrl = '';
+	private persistentCacheKey = '';
 	oncompilerdiagnostic?: (diagnostic: CompilerDiagnostic) => void;
 	private activeOperation: DuckDbOperation | null = null;
 	private disposed = false;
@@ -272,8 +274,19 @@ class DuckDB implements Sandbox {
 				const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
 				const nextModuleUrl = resolveDuckDbRuntimeModuleUrl(runtimeAssets, currentUrl);
 				if (!this.isOperationActive(activeOperation)) return;
-				if (this.worker && this.moduleUrl !== nextModuleUrl) this.workerSession.reset();
+				const persistentCache = resolveRuntimeAssetCacheOptions(
+					typeof runtimeAssets === 'object' ? runtimeAssets.persistentCache : undefined,
+					options.persistentCache
+				);
+				const nextPersistentCacheKey = JSON.stringify(persistentCache);
+				if (
+					this.worker &&
+					(this.moduleUrl !== nextModuleUrl ||
+						this.persistentCacheKey !== nextPersistentCacheKey)
+				)
+					this.workerSession.reset();
 				this.moduleUrl = nextModuleUrl;
+				this.persistentCacheKey = nextPersistentCacheKey;
 				if (!this.isOperationActive(activeOperation)) return;
 				if (!this.worker) {
 					const WorkerConstructor = (await import('$lib/playground/worker/duckdb?worker'))
@@ -323,7 +336,8 @@ class DuckDB implements Sandbox {
 					worker.postMessage({
 						load: true,
 						moduleUrl: this.moduleUrl,
-						log: _log
+						log: _log,
+						persistentCache
 					});
 				} else {
 					const worker = this.worker;

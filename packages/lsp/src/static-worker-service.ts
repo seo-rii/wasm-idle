@@ -44,6 +44,8 @@ export interface StaticWorkerDiagnosticsOptions<
 	workerAsset?: string;
 	singleFlight?: boolean;
 	runDiagnostics?: StaticWorkerDiagnosticRunner<TConfig, TResult>;
+	/** Supply another URL for the configured Worker, such as one with cached runtime files. */
+	prepareWorker?: (config: TConfig) => Promise<{ readonly url: string } | undefined>;
 	createMessage: (request: StaticWorkerDiagnosticRequest<TConfig>) => Record<string, unknown>;
 	messageTransfer?: (
 		message: Record<string, unknown>,
@@ -79,6 +81,16 @@ export function createStaticWorkerDiagnostics<
 	let lastKey = '';
 	let lastDiagnostics: readonly LspDiagnostic[] = [];
 	let serializedDiagnostics: Promise<void> = Promise.resolve();
+	const preparedWorkers = new Map<string, Promise<{ readonly url: string } | undefined>>();
+	const prepareWorker = (request: TConfig) => {
+		const key = JSON.stringify(options.cacheKeyParts?.(request) ?? [request.workerUrl]);
+		let prepared = preparedWorkers.get(key);
+		if (!prepared) {
+			prepared = options.prepareWorker!(request).catch(() => undefined);
+			preparedWorkers.set(key, prepared);
+		}
+		return prepared;
+	};
 	const latestRequestByDocument = new Map<string, symbol>();
 	const pendingDiagnosticsByKey = new Map<
 		string,
@@ -89,12 +101,13 @@ export function createStaticWorkerDiagnostics<
 	>();
 	const runDiagnostics =
 		options.runDiagnostics ||
-		(((request: StaticWorkerDiagnosticRequest<TConfig>) => {
+		((async (request: StaticWorkerDiagnosticRequest<TConfig>) => {
+			const prepared = options.prepareWorker ? await prepareWorker(request) : undefined;
 			const message = options.createMessage(request);
-			return runRuntimeWorkerDiagnostics({
+			return (await runRuntimeWorkerDiagnostics({
 				...(options.runtime ? { runtime: options.runtime } : {}),
 				...(options.workerAsset ? { workerAsset: options.workerAsset } : {}),
-				workerUrl: request.workerUrl,
+				workerUrl: prepared?.url ?? request.workerUrl,
 				workerReceipt: request.workerReceipt,
 				workerBytes: request.runnerWorkerBytes,
 				timeoutMessage: options.timeoutMessage,
@@ -102,7 +115,7 @@ export function createStaticWorkerDiagnostics<
 				...(options.messageTransfer
 					? { messageTransfer: options.messageTransfer(message, request) }
 					: {})
-			}) as Promise<TResult>;
+			})) as TResult;
 		}) satisfies StaticWorkerDiagnosticRunner<TConfig, TResult>);
 
 	return {

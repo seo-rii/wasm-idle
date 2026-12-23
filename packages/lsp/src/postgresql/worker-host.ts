@@ -1,3 +1,9 @@
+import {
+	configureWorkerLanguageToolPersistentAssets,
+	type LanguageToolPersistentOptions
+} from '../persistent-assets.js';
+import { importLanguageToolModule } from '../runtime-module.js';
+
 /** The upstream server owns document state, capabilities, analysis and JSON-RPC handling. */
 export interface PostgresqlUpstreamServer {
 	handleMessage(message: Record<string, unknown>): unknown[];
@@ -14,7 +20,7 @@ interface WorkerScope {
 
 export type LoadPostgresqlLanguageServer = (url: string) => Promise<PostgresqlUpstreamModule>;
 
-const loadUpstream: LoadPostgresqlLanguageServer = (url) => import(/* @vite-ignore */ url);
+const loadUpstream: LoadPostgresqlLanguageServer = (url) => importLanguageToolModule(url);
 
 export function startPostgresqlLanguageServerWorker(
 	scope: WorkerScope = globalThis as unknown as WorkerScope,
@@ -34,6 +40,10 @@ export function startPostgresqlLanguageServerWorker(
 				const options = message.options as
 					{ moduleUrl?: string; schema?: string } | undefined;
 				if (!options?.moduleUrl) throw new Error('PostgreSQL LSP module URL is required');
+				if (message.persistentAssets)
+					configureWorkerLanguageToolPersistentAssets(
+						message.persistentAssets as LanguageToolPersistentOptions
+					);
 				scope.postMessage({
 					type: 'progress',
 					stage: 'load-postgresql-lsp',

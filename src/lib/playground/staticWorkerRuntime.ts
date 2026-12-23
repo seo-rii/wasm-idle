@@ -22,7 +22,10 @@ import {
 	validateExecutionWorkspace,
 	verifyRuntimeAssetIntegrity,
 	createRuntimeWasmModuleService,
+	createLockedRuntimeAssetUrls,
+	lockedRuntimeWorkerPrelude,
 	type ExecutionLimits,
+	type LockedRuntimeAssetOptions,
 	type RuntimeAssetIntegrityEntry,
 	type RuntimeAssetCacheOptions,
 	type RuntimeAssetCache,
@@ -126,6 +129,18 @@ export interface StaticWorkerRuntimeConfig {
 		urls: StaticWorkerRuntimeUrls,
 		context: StaticWorkerRuntimePreflightContext
 	) => unknown | Promise<unknown>;
+	/**
+	 * Release files that the worker downloads itself, supplied from the persistent cache. The
+	 * worker keeps downloading a file that the bundled release does not describe.
+	 */
+	workerAssets?: {
+		/** Release directory of the resolved `baseUrl`, for example `wasm-gleam`. */
+		readonly assetPrefix: string;
+		list(
+			urls: StaticWorkerRuntimeUrls,
+			options: LockedRuntimeAssetOptions
+		): readonly string[] | Promise<readonly string[]>;
+	};
 	/** Only the host selects verified logical receipts and deterministic compilation settings. */
 	compilerModules?: (
 		urls: StaticWorkerRuntimeUrls,
@@ -276,6 +291,7 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 	private workerGeneration = 0;
 	private workerStartPromise: Promise<Worker> | null = null;
 	private resolvedRuntimeUrls: StaticWorkerRuntimeUrls | null = null;
+	private readonly workerAssetUrls = new WeakMap<Worker, ReadonlyMap<string, string>>();
 	private readonly workerRuntimePreflight = new WeakMap<Worker, unknown>();
 	private readonly workerRuntimePreflightMaxAssetBytes = new WeakMap<Worker, number>();
 	private readonly workersWithCachedRuntimePreflight = new WeakSet<Worker>();
@@ -1225,7 +1241,43 @@ export class StaticWorkerRuntimeSandbox implements Sandbox {
 		}
 	}
 
-	private createBootstrapUrl(verifiedWorkerBytes?: Uint8Array<ArrayBuffer>) {
+	private async preloadWorkerAssets(
+		controls: StaticWorkerExecutionControls
+	): Promise<ReadonlyMap<string, string>> {
+		const { workerAssets, displayName, languageId } = this.config;
+		const urls = this.resolvedRuntimeUrls;
+		if (!workerAssets || !urls) return new Map();
+		const { limits, signal } = controls;
+		const deadline = AbortSignal.timeout(limits.assetTimeoutMs);
+		const options: LockedRuntimeAssetOptions = {
+			assetRoot: urls.baseUrl,
+			assetPrefix: workerAssets.assetPrefix,
+			persistentCache: controls.persistentCache,
+			maxAssetBytes: limits.maxAssetBytes,
+			signal: signal ? AbortSignal.any([signal, deadline]) : deadline
+		};
+		try {
+			return await createLockedRuntimeAssetUrls(
+				await workerAssets.list(urls, options),
+				options
+			);
+		} catch (error) {
+			if (signal?.aborted || !deadline.aborted) throw error;
+			throw new TimeoutError(
+				`${displayName} runtime download timed out after ${limits.assetTimeoutMs} ms`,
+				{ phase: 'asset', runtimeId: languageId, timeoutMs: limits.assetTimeoutMs }
+			);
+		}
+	}
+
+	private revokeWorkerAssets(assets: ReadonlyMap<string, string> | undefined) {
+		for (const url of assets?.values() ?? []) URL.revokeObjectURL(url);
+	}
+
+	private createBootstrapUrl(
+		verifiedWorkerBytes?: Uint8Array<ArrayBuffer>,
+		workerAssets?: ReadonlyMap<string, string>
+	) {
 		if (
 			typeof Blob !== 'function' ||
 			typeof URL?.createObjectURL !== 'function' ||
@@ -1300,15 +1352,19 @@ self.postMessage = (message, transferOrOptions) => {
 		const workerSource = this.config.moduleWorker
 			? `await import(${JSON.stringify(this.workerUrl)});`
 			: `importScripts(${JSON.stringify(this.workerUrl)});`;
+		const prelude = workerAssets?.size
+			? lockedRuntimeWorkerPrelude(this.workerUrl, workerAssets)
+			: '';
 		const parts: BlobPart[] = verifiedWorkerSource
 			? [
 					prefix,
+					prelude,
 					'\n/* wasm-idle verified worker source */\n',
 					verifiedWorkerSource,
 					'\n',
 					suffix
 				]
-			: [prefix, workerSource, '\n', suffix];
+			: [prefix, prelude, workerSource, '\n', suffix];
 		return URL.createObjectURL(new Blob(parts, { type: 'text/javascript' }));
 	}
 
@@ -1709,6 +1765,7 @@ self.postMessage = (message, transferOrOptions) => {
 			}
 		};
 		let runtimePreflight: unknown;
+		const workerAssets = this.preloadWorkerAssets(preparationControls);
 		controls.signal?.addEventListener('abort', abort, { once: true });
 		try {
 			if (controls.signal?.aborted) abort();
@@ -1735,13 +1792,18 @@ self.postMessage = (message, transferOrOptions) => {
 					}
 					runtimePreflight = value;
 				}),
-				this.preloadWorkerScript(preparationProgress, preparationControls)
+				this.preloadWorkerScript(preparationProgress, preparationControls),
+				workerAssets
 			]);
-			return { runtimePreflight, verifiedWorkerBytes };
+			return { runtimePreflight, verifiedWorkerBytes, workerAssets: await workerAssets };
 		} catch (error) {
 			active = false;
 			controller.abort(error);
 			this.retireRuntimePreflight(runtimePreflight);
+			void workerAssets.then(
+				(assets) => this.revokeWorkerAssets(assets),
+				() => {}
+			);
 			throw error;
 		} finally {
 			active = false;
@@ -1754,11 +1816,8 @@ self.postMessage = (message, transferOrOptions) => {
 		progress: SandboxProgress | undefined,
 		controls: StaticWorkerExecutionControls
 	) {
-		const { runtimePreflight, verifiedWorkerBytes } = await this.prepareWorkerAssets(
-			generation,
-			progress,
-			controls
-		);
+		const { runtimePreflight, verifiedWorkerBytes, workerAssets } =
+			await this.prepareWorkerAssets(generation, progress, controls);
 		let worker!: Worker;
 		let workerCreated = false;
 		try {
@@ -1781,7 +1840,7 @@ self.postMessage = (message, transferOrOptions) => {
 					runtimeId: this.config.languageId
 				});
 			}
-			this.bootstrapUrl = this.createBootstrapUrl(verifiedWorkerBytes);
+			this.bootstrapUrl = this.createBootstrapUrl(verifiedWorkerBytes, workerAssets);
 			if (this.disposed || generation !== this.workerGeneration) {
 				this.revokeBootstrapUrl();
 				if (this.disposed) throw this.getDisposeReason();
@@ -1795,6 +1854,7 @@ self.postMessage = (message, transferOrOptions) => {
 					? new Worker(this.bootstrapUrl, { type: 'module' })
 					: new Worker(this.bootstrapUrl);
 				workerCreated = true;
+				this.workerAssetUrls.set(worker, workerAssets);
 				const serviceWorkers = getServiceWorkerContainer();
 				if (serviceWorkers && !serviceWorkers.controller) {
 					this.workersCreatedBeforeControl.add(worker);
@@ -1824,6 +1884,7 @@ self.postMessage = (message, transferOrOptions) => {
 			}
 		} catch (error) {
 			if (workerCreated) this.detachAndTerminateWorker(worker);
+			else this.revokeWorkerAssets(workerAssets);
 			this.retireRuntimePreflight(runtimePreflight);
 			throw error;
 		}
@@ -2259,6 +2320,8 @@ self.postMessage = (message, transferOrOptions) => {
 
 	private detachAndTerminateWorker(worker: Worker) {
 		this.closeCompilerModuleServices(worker);
+		this.revokeWorkerAssets(this.workerAssetUrls.get(worker));
+		this.workerAssetUrls.delete(worker);
 		this.retireRuntimePreflight(this.workerRuntimePreflight.get(worker));
 		this.workerRuntimePreflight.delete(worker);
 		this.workerRuntimePreflightMaxAssetBytes.delete(worker);

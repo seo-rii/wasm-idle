@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { gzipSync } from 'node:zlib';
+import { readFile } from 'node:fs/promises';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { configureRuntimeAssetCache, resolveRuntimeAssetCacheOptions } from '@wasm-idle/core';
 import { loadLanguageToolAsset } from '../src/assets.js';
 import { fetchBoundedExternalAsset } from '../src/external-asset.js';
@@ -109,6 +110,51 @@ describe('persistent language tool integration', () => {
 		expect(fetch.mock.calls[1]?.[1]).toMatchObject({ cache: 'force-cache' });
 		expect(storage.reads.mock.calls[0][0].cache.maxBytes).toBe(1024);
 		expect(storage.reads.mock.calls[1][0].cache.enabled).toBe(false);
+	});
+
+	it.each([false, true])(
+		'caches a release .gz file below the distribution root (HTTP decoded: %s)',
+		async (decoded) => {
+			const asset = 'memfs.wasm.gz';
+			const delivery = await readFile(
+				new URL(`../../../static/clang/bin/${asset}`, import.meta.url)
+			);
+			const body = Uint8Array.from(decoded ? gunzipSync(delivery) : delivery);
+			const fetch = vi.fn(
+				async () =>
+					new Response(body.slice(), { headers: { 'content-type': 'application/gzip' } })
+			);
+			vi.stubGlobal('fetch', fetch);
+			const release = {
+				baseUrl: 'https://assets.example/repl/clang/bin/',
+				assetRoot: 'https://assets.example/repl/',
+				headerAsset: asset
+			};
+			for (let load = 0; load < 2; load++) {
+				const loaded = await loadLanguageToolAsset('clangd', asset, release, vi.fn());
+				expect(Buffer.from(loaded.bytes).equals(body)).toBe(true);
+			}
+			expect(fetch).toHaveBeenCalledOnce();
+			body[body.length - 1] ^= 1;
+			storage.values.clear();
+			await expect(loadLanguageToolAsset('clangd', asset, release, vi.fn())).rejects.toThrow(
+				'SHA-256 mismatch'
+			);
+		}
+	);
+
+	it('finds the receipt of a file requested with its version fingerprint', async () => {
+		const { resolveLanguageToolPersistentReceipt } =
+			await import('../src/persistent-assets.js');
+		const options = { assetRoot: 'https://assets.example/repl/' };
+		const url = 'https://assets.example/repl/pyodide/pyodide.asm.wasm';
+		const stock = await resolveLanguageToolPersistentReceipt(url, options);
+		expect(stock?.sha256).toMatch(/^[a-f0-9]{64}$/u);
+		expect(await resolveLanguageToolPersistentReceipt(`${url}?v=1`, options)).toEqual(stock);
+		expect(
+			await resolveLanguageToolPersistentReceipt(`${url}?v=1&debug=1`, options)
+		).toBeUndefined();
+		expect(await resolveLanguageToolPersistentReceipt(url, {})).toBeUndefined();
 	});
 
 	it('bypasses persistent storage for custom loaders without a receipt', async () => {

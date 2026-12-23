@@ -10,8 +10,12 @@ import {
 	OutputLimitError,
 	RuntimeConfigurationError,
 	TimeoutError,
+	createLockedOctaveWorker,
 	resolveExecutionLimits,
-	validateExecutionWorkspace
+	resolveRuntimeAssetCacheOptions,
+	validateExecutionWorkspace,
+	type LockedRuntimeWorker,
+	type RuntimeAssetCacheOptions
 } from '@wasm-idle/core';
 import type { Sandbox, SandboxProgress } from '$lib/playground/sandbox';
 import {
@@ -66,6 +70,7 @@ class Octave implements Sandbox {
 	baseUrl = '';
 	workerUrl = '';
 	manifestUrl = '';
+	private persistentCache?: RuntimeAssetCacheOptions;
 	oncompilerdiagnostic?: (diagnostic: CompilerDiagnostic) => void;
 	waitingForInput = false;
 	pendingEof = false;
@@ -222,6 +227,11 @@ class Octave implements Sandbox {
 			try {
 				const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
 				let resolverAssets: string | PlaygroundRuntimeAssets = runtimeAssets;
+				const persistentCache = resolveRuntimeAssetCacheOptions(
+					typeof runtimeAssets === 'object' ? runtimeAssets.persistentCache : undefined,
+					options.persistentCache
+				);
+				if (!ownsLoad()) return;
 				if (typeof runtimeAssets === 'object') {
 					const source = runtimeAssets.octave;
 					if (!ownsLoad()) return;
@@ -258,6 +268,7 @@ class Octave implements Sandbox {
 				this.baseUrl = config.baseUrl;
 				this.workerUrl = config.workerUrl;
 				this.manifestUrl = config.manifestUrl;
+				this.persistentCache = persistentCache;
 				cleanup();
 				resolve();
 			} catch (error) {
@@ -487,9 +498,13 @@ class Octave implements Sandbox {
 			let onAbort: (() => void) | undefined;
 			let timeout: ReturnType<typeof setTimeout> | undefined;
 			let cleanedUp = false;
+			let lockedWorker: LockedRuntimeWorker | undefined;
+			const preparation = new AbortController();
 			const cleanup = () => {
 				if (cleanedUp) return;
 				cleanedUp = true;
+				preparation.abort();
+				lockedWorker?.dispose();
 				if (timeout !== undefined) {
 					const ownedTimeout = timeout;
 					timeout = undefined;
@@ -640,7 +655,7 @@ class Octave implements Sandbox {
 			}
 			this.begin = Date.now();
 			this.collectStdinForRun(code, stdinOption, ownsSnapshot, _prog)
-				.then((stdin) => {
+				.then(async (stdin) => {
 					if (
 						this.activeRun?.token !== runToken ||
 						runOperation.cancelled ||
@@ -648,11 +663,22 @@ class Octave implements Sandbox {
 					) {
 						return;
 					}
+					lockedWorker = await createLockedOctaveWorker({
+						workerUrl,
+						baseUrl,
+						manifestUrl,
+						persistentCache: this.persistentCache,
+						signal: preparation.signal
+					});
+					if (cleanedUp) {
+						lockedWorker?.dispose();
+						return;
+					}
 					const ownsCreation = () =>
 						this.activeRun?.token === runToken &&
 						!runOperation.cancelled &&
 						_uid === this.uid;
-					const worker = this.createWorker(workerUrl, ownsCreation);
+					const worker = this.createWorker(lockedWorker?.url ?? workerUrl, ownsCreation);
 					if (!worker) return;
 					let handler: (event: MessageEvent<OctaveWorkerMessage>) => void;
 					const ownsRun = () =>

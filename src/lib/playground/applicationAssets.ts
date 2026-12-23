@@ -23,7 +23,7 @@ import { WASM_HASKELL_ASSET_VERSION } from './wasmHaskellVersion';
 import { WASM_J_ASSET_VERSION, WASM_J_RUNNER_RECEIPT } from './wasmJVersion';
 import { WASM_JANET_RUNTIME_BUNDLE } from './wasmJanetVersion';
 import { WASM_JULIA_RUNTIME_BUNDLE } from './wasmJuliaVersion';
-import { WASM_LISP_ASSET_VERSION } from './wasmLispVersion';
+import { WASM_LISP_ASSET_VERSION, WASM_LISP_MANIFEST_RECEIPT } from './wasmLispVersion';
 import { WASM_LUA_ASSET_VERSION } from './wasmLuaVersion';
 import { WASM_FENNEL_ASSET_VERSION, WASM_FENNEL_COMPILER_RECEIPT } from './wasmFennelVersion';
 import { WASM_TEAL_ASSET_VERSION, WASM_TEAL_COMPILER_RECEIPT } from './wasmTealVersion';
@@ -369,7 +369,8 @@ export function createApplicationRuntimeAssets(rootUrl: string): PlaygroundRunti
 		lisp: {
 			moduleUrl: asset('wasm-lisp/index.js', WASM_LISP_ASSET_VERSION),
 			manifestUrl: asset('wasm-lisp/runtime-manifest.v2.json', WASM_LISP_ASSET_VERSION),
-			manifestFingerprint: WASM_LISP_ASSET_VERSION
+			manifestFingerprint: WASM_LISP_ASSET_VERSION,
+			manifestReceipt: WASM_LISP_MANIFEST_RECEIPT
 		},
 		ruby: {
 			splitStdlib: true,

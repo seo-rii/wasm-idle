@@ -55,7 +55,34 @@ export {
 	loadRuntimeAssetLockEntry,
 	type LoadRuntimeAssetLockOptions
 } from './runtime-asset-lock-loader.js';
-export { resolveRuntimeAssetLockEntryFromManifest } from './runtime-asset-lock-manifest.js';
+export {
+	createLockedRuntimeAssetUrls,
+	loadLockedRuntimeAsset,
+	lockedRuntimeAssetUrl,
+	type LockedRuntimeAsset,
+	type LockedRuntimeAssetOptions
+} from './locked-runtime-asset.js';
+export {
+	createLockedRuntimeModuleUrl,
+	importLockedRuntimeModule,
+	runtimeModuleSiblingUrl,
+	type ImportLockedRuntimeModuleOptions,
+	type RuntimeModuleGraph
+} from './locked-runtime-module.js';
+export {
+	createLockedRuntimeWorker,
+	lockedRuntimeWorkerPrelude,
+	withLockedRuntimeWorker,
+	type LockedRuntimeWorker
+} from './locked-runtime-worker.js';
+export {
+	createLockedOctaveWorker,
+	type LockedOctaveWorkerOptions
+} from './locked-octave-worker.js';
+export {
+	resolveRuntimeAssetLockEntryFromManifest,
+	type RuntimeAssetLockEntry
+} from './runtime-asset-lock-manifest.js';
 export { WASM_IDLE_ASSET_VERSION } from './runtime-asset-version.generated.js';
 export {
 	DEFAULT_RESTRICTED_RUNTIME_TRUST_PROFILE,

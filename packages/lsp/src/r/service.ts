@@ -5,6 +5,8 @@ import {
 	type LspPosition,
 	type WorkerLanguageService
 } from '../lsp.js';
+import { withLockedRuntimeWorker } from '@wasm-idle/core';
+import { createLanguageToolWorker, importLanguageToolModule } from '../runtime-module.js';
 
 export interface RWorkerOptions {
 	baseUrl: string;
@@ -87,20 +89,31 @@ async function loadWebRParser(options: RWorkerOptions): Promise<RSyntaxParser> {
 	const normalizedBaseUrl = options.baseUrl.endsWith('/')
 		? options.baseUrl
 		: `${options.baseUrl}/`;
-	const { ChannelType, WebR } = (await import(
-		/* @vite-ignore */ `${normalizedBaseUrl}webr.js`
-	)) as typeof import('webr');
-	const webR = new WebR({
-		baseUrl: options.baseUrl,
-		serviceWorkerUrl: options.baseUrl,
-		channelType: ChannelType.PostMessage,
-		interactive: false,
-		REnv: {
-			R_HOME: '/usr/lib/R',
-			R_ENABLE_JIT: '0'
-		}
-	});
-	await webR.init();
+	// webR downloads its interpreter in a nested Worker, which cannot reach the cache.
+	const workerUrl = `${normalizedBaseUrl}webr-worker.js`;
+	const [{ ChannelType, WebR }, worker] = await Promise.all([
+		importLanguageToolModule<typeof import('webr')>(`${normalizedBaseUrl}webr.js`),
+		createLanguageToolWorker(
+			workerUrl,
+			['R.js', 'R.wasm', 'libRblas.so', 'libRlapack.so'].map(
+				(name) => normalizedBaseUrl + name
+			)
+		)
+	]);
+	const webR = await withLockedRuntimeWorker(workerUrl, worker, async () => {
+		const webR = new WebR({
+			baseUrl: options.baseUrl,
+			serviceWorkerUrl: options.baseUrl,
+			channelType: ChannelType.PostMessage,
+			interactive: false,
+			REnv: {
+				R_HOME: '/usr/lib/R',
+				R_ENABLE_JIT: '0'
+			}
+		});
+		await webR.init();
+		return webR;
+	}).finally(() => worker?.dispose());
 	return {
 		async parse(code) {
 			try {

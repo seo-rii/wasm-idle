@@ -4,13 +4,17 @@ import { describe, expect, it } from 'vitest';
 import assemblyScriptServiceSource from '../src/assemblyscript/service.ts?raw';
 import rubyServiceSource from '../src/ruby/service.ts?raw';
 import sqlServiceSource from '../src/sql/service.ts?raw';
+import runtimeModuleSource from '../src/runtime-module.ts?raw';
 import typesSource from '../src/types.ts?raw';
 
 describe('heavy LSP static runtime loaders', () => {
 	it('uses Vite-ignored dynamic imports for configured runtime modules', () => {
 		for (const source of [assemblyScriptServiceSource, sqlServiceSource]) {
-			expect(source).toContain('/* @vite-ignore */ options.moduleUrl');
+			expect(source).toMatch(
+				/importLanguageToolModule<[\s\S]+?>\(\s*options\.moduleUrl\s*\)/u
+			);
 		}
+		expect(runtimeModuleSource).toContain('import(/* @vite-ignore */ moduleUrl)');
 		expect(rubyServiceSource).toContain('/* @vite-ignore */ moduleUrl');
 		expect(rubyServiceSource).toContain('rewriteVerifiedRubyRuntimeModule');
 		expect(rubyServiceSource).toContain('verifyRubyRuntimePreflightPayload');

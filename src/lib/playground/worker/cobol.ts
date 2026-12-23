@@ -1,5 +1,7 @@
 import type { SandboxWorkspaceFile } from '$lib/playground/options';
+import type { RuntimeAssetCacheOptions } from '@wasm-idle/core';
 import { supportsJspi } from '@wasm-idle/core/jspi';
+import { createLockVerifiedFetch } from './lockVerifiedFetch';
 import { WorkerProgramInput } from './programInput';
 import {
 	configureWorkerRuntimeAssets,
@@ -41,6 +43,7 @@ async function loadCobolRuntime(
 	clangAssets: WorkerRuntimeAssetConfig | undefined,
 	cobolBaseUrl: string,
 	maxAssetBytes: number | undefined,
+	persistentCache: RuntimeAssetCacheOptions | undefined,
 	log: boolean
 ) {
 	configureWorkerRuntimeAssets(clangAssets || null);
@@ -48,6 +51,13 @@ async function loadCobolRuntime(
 		runtimeBaseUrl: cobolBaseUrl,
 		clangRuntimeBaseUrl: clangAssets?.baseUrl || '',
 		maxAssetBytes,
+		// Clang files keep the shared asset loader; this covers the files of wasm-cobol itself.
+		fetchImpl: createLockVerifiedFetch({
+			assetRoot: cobolBaseUrl,
+			assetPrefix: 'wasm-cobol',
+			validationKey: 'wasm-cobol-worker-v1',
+			persistentCache
+		}),
 		log
 	});
 }
@@ -67,11 +77,12 @@ self.onmessage = async (event: { data: any }) => {
 		stdin,
 		clangAssets,
 		cobolBaseUrl,
+		persistentCache,
 		maxAssetBytes
 	} = event.data;
 	if (load) {
 		try {
-			await loadCobolRuntime(clangAssets, cobolBaseUrl, maxAssetBytes, log);
+			await loadCobolRuntime(clangAssets, cobolBaseUrl, maxAssetBytes, persistentCache, log);
 			postMessage({ load: true, ...(supportsJspi() ? { jspi: true } : {}) });
 		} catch (error: any) {
 			postMessage({ error: error?.message || String(error) });

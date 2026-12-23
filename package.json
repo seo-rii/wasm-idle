@@ -143,7 +143,7 @@
 		"compact:build-runtimes": "node scripts/compact-runtime-aliases.mjs build",
 		"layer:static-runtimes": "node scripts/build-layered-runtime-assets.mjs static",
 		"asset:sizes": "node scripts/static-asset-sizes.mjs report",
-		"assets:lock": "node scripts/generate-runtime-asset-lock.mjs",
+		"assets:lock": "node scripts/generate-runtime-asset-lock.mjs && node scripts/generate-runtime-module-graph.mjs",
 		"check:assets-lock": "node scripts/runtime-asset-lock-inputs.mjs --check",
 		"check:asset-sizes": "node scripts/static-asset-sizes.mjs check",
 		"build:page-runtimes": "node scripts/prepare-page-runtimes.mjs",

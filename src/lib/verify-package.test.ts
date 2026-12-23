@@ -194,43 +194,43 @@ describe('package install budgets', () => {
 			Object.fromEntries(scenarios.map((scenario) => [scenario.name, scenario.budget]))
 		).toEqual({
 			'wasm-idle root install': {
-				maxBytes: 5899264,
-				maxFiles: 992,
+				maxBytes: 5946368,
+				maxFiles: 1004,
 				maxPackages: 6
 			},
 			'@wasm-idle/gcc install': {
-				maxBytes: 2485248,
-				maxFiles: 216,
+				maxBytes: 2520064,
+				maxFiles: 228,
 				maxPackages: 4
 			},
 			'@wasm-idle/unkernel install': {
-				maxBytes: 2150400,
-				maxFiles: 172,
+				maxBytes: 2185216,
+				maxFiles: 184,
 				maxPackages: 3
 			},
 			'wasm-idle/container install': {
-				maxBytes: 6282240,
-				maxFiles: 1110,
+				maxBytes: 6328320,
+				maxFiles: 1122,
 				maxPackages: 7
 			},
 			'@wasm-idle/terminal install': {
-				maxBytes: 17376256,
+				maxBytes: 17411072,
 				maxFiles: 1370,
 				maxPackages: 32
 			},
 			'@wasm-idle/debug install': {
-				maxBytes: 7534592,
-				maxFiles: 1153,
+				maxBytes: 7570432,
+				maxFiles: 1165,
 				maxPackages: 25
 			},
 			'@wasm-idle/lsp install': {
-				maxBytes: 4948992,
+				maxBytes: 4990976,
 				maxFiles: 1050,
 				maxPackages: 10
 			},
 			'all public packages/adapters aggregate': {
-				maxBytes: 40724480,
-				maxFiles: 3624,
+				maxBytes: 40777728,
+				maxFiles: 3638,
 				maxPackages: 70
 			}
 		});
@@ -262,7 +262,7 @@ describe('package install budgets', () => {
 			(entry) => entry.name === 'all public packages/adapters aggregate'
 		)!;
 		expect(() =>
-			assertInstallBudget(scenario, { bytes: 40_721_798, files: 3_624, packages: 67 })
+			assertInstallBudget(scenario, { bytes: 40_774_826, files: 3_638, packages: 67 })
 		).not.toThrow();
 		for (const entry of [root, scenario]) {
 			const atLimit = {

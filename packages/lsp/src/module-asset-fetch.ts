@@ -9,15 +9,6 @@ import {
 const abortError = (signal: AbortSignal) =>
 	signal.reason ?? new DOMException('The language tool asset request was aborted', 'AbortError');
 
-/** A sole `v` fingerprint names the same release file; any other query is not a pinned asset. */
-function lockUrl(url: URL) {
-	const keys = [...url.searchParams.keys()];
-	if (keys.length > 1 || (keys.length === 1 && keys[0] !== 'v') || url.hash) return undefined;
-	const canonical = new URL(url.href);
-	canonical.search = '';
-	return canonical.href;
-}
-
 /**
  * Serve the pinned release files under a runtime module's directory from the persistent
  * cache. Loaders such as wasm-go and the .NET boot loader resolve the global fetch when they
@@ -39,6 +30,15 @@ export function createPersistentModuleAssetFetch(
 	} catch {
 		return network;
 	}
+	return createPersistentDirectoryFetch(directory, network, options);
+}
+
+/** {@link createPersistentModuleAssetFetch} for every pinned release file below `directory`. */
+export function createPersistentDirectoryFetch(
+	directory: URL,
+	network: typeof fetch,
+	options: LanguageToolPersistentOptions = resolveLanguageToolPersistentOptions()
+): typeof fetch {
 	if (
 		!options.assetRoot ||
 		!/^https?:$/u.test(directory.protocol) ||
@@ -61,7 +61,7 @@ export function createPersistentModuleAssetFetch(
 		}
 		const pinned =
 			url.origin === directory.origin && url.pathname.startsWith(directory.pathname)
-				? lockUrl(url)
+				? url.href
 				: undefined;
 		const signal = init?.signal ?? undefined;
 		const receipt = pinned
@@ -101,10 +101,14 @@ export function createPersistentModuleAssetFetch(
 
 let installed: { network: typeof fetch; moduleUrl: string } | undefined;
 
+/** The global fetch as it was before a runtime module's cached fetch replaced it. */
+export const networkFetch = (): typeof fetch | undefined =>
+	installed?.network ?? globalThis.fetch?.bind(globalThis);
+
 /** Install the cached fetch for the runtime module that this worker owns. */
 export function installPersistentModuleAssetFetch(moduleUrl: string) {
 	if (installed?.moduleUrl === moduleUrl) return;
-	const network = installed?.network ?? globalThis.fetch?.bind(globalThis);
+	const network = networkFetch();
 	if (!network) return;
 	const cached = createPersistentModuleAssetFetch(moduleUrl, network);
 	if (cached === network) return;

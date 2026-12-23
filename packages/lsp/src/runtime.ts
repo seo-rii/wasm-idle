@@ -107,6 +107,9 @@ export function resolveCppLanguageServerRuntimeAssetConfig(
 		return {
 			...assetPolicy,
 			baseUrl: normalizeBaseUrl(runtimeConfig.baseUrl, currentUrl),
+			...(options?.rootUrl
+				? { assetRoot: normalizeBaseUrl(options.rootUrl, currentUrl) }
+				: {}),
 			persistentCache,
 			loader: runtimeConfig.loader,
 			allowedBaseUrls,
