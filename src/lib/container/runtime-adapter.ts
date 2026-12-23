@@ -785,6 +785,9 @@ export class ContainerRuntimeAdapter {
 			requestId
 		};
 		session.active = job;
+		// Hosts queue input for a run only after its preparation. Anything that is still
+		// here arrived after the previous program ended.
+		if (method !== 'run') this.discardInput(session);
 		this.#jobs.set(job.id, job);
 		try {
 			const process = await this.#container!.spawn(COMMAND, [job.id], {
@@ -829,6 +832,7 @@ export class ContainerRuntimeAdapter {
 			throw error;
 		} finally {
 			if (session.active === job) session.active = undefined;
+			if (method === 'run') this.discardInput(session);
 			this.#jobs.delete(job.id);
 			if (session.failed) void this.retireSession(language, session).catch(() => {});
 			finish();
@@ -896,6 +900,11 @@ export class ContainerRuntimeAdapter {
 			.catch(() => {});
 		return warm;
 	}
+	private discardInput(session: Session) {
+		session.pendingInput.length = 0;
+		session.pendingBytes = 0;
+		session.pendingEof = false;
+	}
 	private async flushInput(session: Session, sandbox: EngineSandbox) {
 		if (!session.active?.readyForInput) return;
 		for (const value of session.pendingInput.splice(0)) sandbox.write?.(value);
@@ -925,9 +934,7 @@ export class ContainerRuntimeAdapter {
 		const session = this.#sessions.get(language);
 		if (!session) return;
 		session.debugging = false;
-		session.pendingInput.length = 0;
-		session.pendingBytes = 0;
-		session.pendingEof = false;
+		this.discardInput(session);
 		const job = session.active;
 		if (job) {
 			job.controller.abort(new DOMException('Runtime cancelled', 'AbortError'));
