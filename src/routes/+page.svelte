@@ -122,7 +122,11 @@
 		validateWorkspaceSnapshot
 	} from './workspaceSnapshot';
 	import { preserveUnrestoredWorkspace, type UnrestoredWorkspace } from './workspaceRecovery';
-	import { copyWorkspaceShare, isNavigableWorkspaceShare } from './workspaceShare';
+	import {
+		copyWorkspaceShare,
+		customizedWorkspaces,
+		isNavigableWorkspaceShare
+	} from './workspaceShare';
 	import { serializeWorkspaceBackup } from './workspaceBackup';
 	import { requestWorkspaceArchive, type WorkspaceArchiveRequest } from './workspaceArchive';
 	import { stageWorkspaceImport } from './workspaceImport';
@@ -2467,7 +2471,11 @@
 		void saveWorkspace();
 		const url = consumeWorkspaceQueryInput(new URL(location.href));
 		url.searchParams.delete('workspace');
-		const project = snapshot();
+		const current = snapshot();
+		const project = {
+			...current,
+			workspaces: customizedWorkspaces(current.workspaces, language, createDefaultWorkspace)
+		};
 		url.hash = SHARE_PREFIX + encodeBase64Url(JSON.stringify(project));
 		// Keep the portable v6 shape for older receivers when it fits. v7 avoids
 		// including active files twice and restores the same selected language.

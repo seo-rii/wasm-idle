@@ -591,9 +591,8 @@ describe('workspace import browser integration', () => {
 				expect(shared.workspaces.CPP.files).toEqual([
 					expect.objectContaining({ path: 'main.cpp', content: source })
 				]);
-				expect(
-					shared.workspaces.PYTHON.files.map((file: { path: string }) => file.path)
-				).not.toContain(previousFile.path);
+				// The Python project is back to its default files, which a link leaves out.
+				expect(Object.keys(shared.workspaces)).toEqual(['CPP']);
 				expect(shared.argsInput).toBe('');
 				expect(shared.compilerOptions).toEqual({});
 

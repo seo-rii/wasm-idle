@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { copyWorkspaceShare, isNavigableWorkspaceShare } from './workspaceShare';
+import {
+	copyWorkspaceShare,
+	customizedWorkspaces,
+	isNavigableWorkspaceShare
+} from './workspaceShare';
 
 describe('share clipboard confirmation', () => {
 	it('reports success only after writing the complete URL', async () => {
@@ -34,6 +38,36 @@ describe('share clipboard confirmation', () => {
 				}
 			})
 		).toBe(false);
+	});
+});
+
+it('leaves untouched languages out of a share', () => {
+	const project = (path: string, content: string) => ({
+		activePath: path,
+		files: [{ path, content }],
+		openTabs: [path]
+	});
+	const defaults = {
+		C: project('main.c', 'default C'),
+		CPP: project('main.cpp', 'default C++'),
+		GO: project('main.go', 'default Go'),
+		PYTHON: project('main.py', 'default Python'),
+		RUBY: project('main.rb', 'default Ruby')
+	};
+	const workspaces = {
+		...defaults,
+		GO: project('main.go', 'edited Go'),
+		PYTHON: {
+			...defaults.PYTHON,
+			files: [...defaults.PYTHON.files, { path: 'data.txt', content: '' }]
+		},
+		RUBY: { activePath: '', files: [], openTabs: [] }
+	};
+	expect(customizedWorkspaces(workspaces, 'CPP', (language) => defaults[language])).toEqual({
+		CPP: workspaces.CPP,
+		GO: workspaces.GO,
+		PYTHON: workspaces.PYTHON,
+		RUBY: workspaces.RUBY
 	});
 });
 
