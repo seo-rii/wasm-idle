@@ -29,8 +29,9 @@ run, so each happens once.
    that could depend on a run: reading input, writing output, the clock, random numbers,
    a new process or thread, or a crash. Dynamic initialization that does none of these is
    already done. The guest is saved again at this checkpoint.
-3. The first `run` continues from the checkpoint. Afterwards, another guest translates the
-   code that this run needed, and is saved as well.
+3. The first `run` continues from the checkpoint. If the emulator records translated
+   blocks, another guest translates them ahead of time and saves an updated snapshot.
+   If the record is empty, later runs reuse the checkpoint saved by `load`.
 4. Every later `run` uses a guest that was restored ahead of time.
 
 Each run gets its own copy of the guest. Files, processes and memory of one run never
