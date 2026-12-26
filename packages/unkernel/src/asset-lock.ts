@@ -13,8 +13,8 @@ export const unkernelAssets = {
 		integrity: 'sha256-t/XITTXby5mai1nleSj8NBHl8VPXy/hCLdjv7mDaFa8='
 	},
 	emulator: {
-		path: 'qemu-x86_64.1e0fde82',
-		integrity: 'sha256-Hg/egr9+p43nCiVodNB5Op/JHLHUFAxB0UkEStdYjJc='
+		path: 'qemu-x86_64.ec82c3ff',
+		integrity: 'sha256-7ILD/0ByhSE9urbeDNnYe1RHPeaZbKJPYS7iFPi+hKE='
 	},
 	launcher: {
 		path: 'guest-run.119fbb4b',
