@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GuestRequest, GuestResponse } from '../src/protocol.js';
 import { createUnkernelRunner } from '../src/runner.js';
@@ -84,6 +85,51 @@ beforeEach(() => {
 afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
+});
+
+describe('runner options', () => {
+	it('honors an inherited abort signal before fetching any assets', async () => {
+		class Options {
+			assetBaseUrl = 'https://example.test/unkernel';
+			get signal() {
+				return AbortSignal.abort(new Error('left the page'));
+			}
+		}
+		await expect(createUnkernelRunner(new Options())).rejects.toThrow('left the page');
+		expect(fetch).not.toHaveBeenCalled();
+		expect(FixtureWorker.guests).toHaveLength(0);
+	});
+
+	it('reads guest data and memory from getters', async () => {
+		class Options {
+			assetBaseUrl = 'https://example.test/unkernel';
+			get timeZones() {
+				return true;
+			}
+			get iconv() {
+				return true;
+			}
+			get memoryMiB() {
+				return 640;
+			}
+		}
+		const archive = gzipSync(new Uint8Array(1024));
+		vi.stubGlobal('fetch', async () => new Response(archive));
+		const prepared = vi.fn();
+		intercept((request) => {
+			if (request.type === 'prepare') prepared(request.files);
+		});
+		const runner = await createUnkernelRunner(new Options());
+		try {
+			const open = guests()[0].requests.find((r) => r.type === 'open');
+			expect(open?.source.memoryMiB).toBe(640);
+			expect(prepared).toHaveBeenCalledWith(
+				expect.objectContaining({ zoneinfo: expect.any(Blob), gconv: expect.any(Blob) })
+			);
+		} finally {
+			runner.dispose();
+		}
+	});
 });
 
 describe('guest memory', () => {
