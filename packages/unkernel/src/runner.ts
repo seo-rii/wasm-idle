@@ -60,7 +60,7 @@ class Runner implements UnkernelRunner {
 	#disposal = new AbortController();
 
 	start(options: UnkernelRunnerOptions) {
-		return this.#enqueue({ signal: options.signal }, async (controller) => {
+		return this.#enqueue(options, async (controller) => {
 			this.#guests = await Guests.create(options, controller.signal);
 		});
 	}
@@ -196,13 +196,21 @@ export async function createUnkernelRunner({
 	memoryMiB,
 	timeZones,
 	iconv,
-	signal
+	signal,
+	timeoutMs
 }: UnkernelRunnerOptions): Promise<UnkernelRunner> {
 	const base = new URL(assetBaseUrl, globalThis.document?.baseURI ?? globalThis.location?.href);
 	if (!base.pathname.endsWith('/')) base.pathname += '/';
 	const runner = new Runner();
 	try {
-		await runner.start({ assetBaseUrl: base.href, memoryMiB, timeZones, iconv, signal });
+		await runner.start({
+			assetBaseUrl: base.href,
+			memoryMiB,
+			timeZones,
+			iconv,
+			signal,
+			timeoutMs
+		});
 		return runner;
 	} catch (error) {
 		runner.dispose();
