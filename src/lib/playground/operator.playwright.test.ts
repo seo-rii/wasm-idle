@@ -1,0 +1,121 @@
+// @vitest-environment node
+import { chromium } from 'playwright-core';
+import { describe, expect, it } from 'vitest';
+import { addBrowserTestCookies } from '../../../scripts/browser-test-cookies.mjs';
+import { resolveChromiumExecutable } from '../../../scripts/rust-browser-probe-lib.mjs';
+
+const browserUrl = process.env.WASM_IDLE_BROWSER_URL;
+const enabled = process.env.WASM_IDLE_RUN_REAL_BROWSER_OPERATORS === '1';
+
+function sourceFor(language: string) {
+	if (language === 'PYTHON')
+		return [
+			'# 계산 🧮',
+			'def fact(n):',
+			'    return n * fact(n-1) if n > 1 else 1',
+			'x = fact(int(input()))',
+			'old = x',
+			'x += 1',
+			'ok = False and 1/0',
+			'print(x, old)'
+		].join('\n');
+	const cpp = language === 'CPP';
+	return [
+		'// 계산 🧮',
+		cpp ? '#include <iostream>' : '#include <stdio.h>',
+		'int fact(int n) {',
+		'    if (n<=1) return 1;',
+		'    return n * fact(n-1);',
+		'}',
+		'int main() {',
+		'    int n;',
+		cpp ? '    std::cin >> n;' : '    scanf("%d", &n);',
+		'    int x = fact(n);',
+		'    int old = x++;',
+		'    int ok = 0 && ++old;',
+		cpp ? '    std::cout << x << " " << old << "\\n";' : '    printf("%d %d\\n", x, old);',
+		'    return 0;',
+		'}'
+	].join('\n');
+}
+
+describe('playground operator mode', () => {
+	for (const language of ['C', 'CPP', 'PYTHON']) {
+		it(
+			language + ' records the active file and replays recursive calls in the debugger',
+			{
+				skip: !enabled,
+				timeout: 120_000,
+				meta: { browser: true, requiredBrowser: enabled }
+			},
+			async () => {
+				if (!browserUrl)
+					throw new Error('Set WASM_IDLE_BROWSER_URL to a running playground');
+				const browser = await chromium.launch({
+					headless: true,
+					executablePath: await resolveChromiumExecutable(
+						process.env.WASM_IDLE_CHROMIUM_EXECUTABLE || ''
+					)
+				});
+				try {
+					const context = await browser.newContext();
+					await addBrowserTestCookies(context, browserUrl);
+					const page = await context.newPage();
+					const url = new URL(browserUrl);
+					url.searchParams.set('lang', language);
+					url.searchParams.set('code', sourceFor(language));
+					url.searchParams.set('terminalTranscript', '1');
+					await page.goto(url.href, { waitUntil: 'domcontentloaded' });
+					await page.locator('[data-workspace-save-state="saved"]').waitFor();
+					const button = (name: string) =>
+						page.getByRole('button', { name, exact: true });
+					const mode = page.getByLabel('Stepping mode');
+					expect(await mode.inputValue()).toBe('line');
+					await mode.selectOption('operator');
+					await page.getByLabel('Preloaded stdin').fill('4\n');
+					await button('Debug').click();
+					await page
+						.getByLabel('Operator step', { exact: true })
+						.waitFor({ timeout: 75000 });
+					expect(await button('Previous Operator').isDisabled()).toBe(true);
+					await page
+						.getByTestId('terminal-debug-output')
+						.filter({ hasText: '25 24' })
+						.waitFor({ state: 'attached' });
+					const expression = page.getByLabel('Current expression');
+					const observed: string[] = [];
+					let depth = 0;
+					while ((await button('Next Operator').isEnabled()) && observed.length < 50) {
+						observed.push(await expression.innerText());
+						depth = Math.max(depth, await page.locator('.debug-frame-select').count());
+						await button('Next Operator').click();
+					}
+					expect(depth).toBe(5);
+					expect(observed).toContain('n * fact(n-1) → 24');
+					expect(observed).not.toContainEqual(
+						expect.stringMatching(/^(?:1\/0|\+\+old) →/)
+					);
+					const inc = language === 'PYTHON' ? 'x += 1 → 25' : 'x++ → 24';
+					expect(observed).toContain(inc);
+					for (let i = observed.length; i > observed.indexOf(inc); i--)
+						await button('Previous Operator').click();
+					expect(await expression.innerText()).toBe(inc);
+					expect(await page.getByText('x 24 → 25', { exact: true }).isVisible()).toBe(
+						true
+					);
+					expect(
+						await page
+							.locator('.debug-current-expression')
+							.allTextContents()
+							.then((parts) => parts.join('').replaceAll('\u00a0', ' '))
+					).toBe(inc.split(' → ')[0]);
+					await button('Stop Debug').click();
+					await mode.selectOption('line');
+					expect(await page.getByLabel('Operator step', { exact: true }).count()).toBe(0);
+				} finally {
+					await browser.close();
+				}
+			}
+		);
+	}
+});

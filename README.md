@@ -21,8 +21,8 @@ Compiler source pins, patches, and reproducible asset builds live in
 [`seo-rii/wasm-llvm`](https://github.com/seo-rii/wasm-llvm); wasm-idle loads the generated
 artifacts from external URLs instead of embedding them in npm packages.
 
-The optional [operator stepping example](examples/operator-stepping) records C, C++ and
-Python expressions in a browser worker and replays intermediate values and local changes.
+For C, C++ and Python, select **Operator** next to **Debug** to
+[step through recorded expressions](docs/operator-stepping.md) in the editor.
 
 The optional [`wasm-idle/container` entry](docs/container-website.md#sharing-the-execution-host)
 shares the language/terminal owner, Bash/Clang setup, cancellation, and workspace synchronization

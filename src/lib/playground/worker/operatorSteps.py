@@ -1,4 +1,4 @@
-"""Small Pyodide recording adapter for the operator stepping example."""
+"""Record expression values in a disposable Pyodide debugger worker."""
 import ast
 import contextlib
 import io
@@ -14,6 +14,9 @@ for _i, _byte in enumerate(_bytes):
 _sites = []
 _steps = []
 _truncated = False
+_active = {}
+_next_id = 0
+_frame_count = 0
 
 
 def _utf16(line, column):
@@ -29,14 +32,31 @@ def _preview(value):
 
 
 def _tap(index, value):
-    global _truncated
-    if len(_steps) >= 4000:
+    global _truncated, _active, _next_id, _frame_count
+    if len(_steps) >= 4000 or _frame_count >= 16000:
         _truncated = True
         return value
     frame = sys._getframe(1)
-    visible = {name: _preview(v) for name, v in frame.f_locals.items()
-               if not name.startswith("__") and not name.startswith(".")}
-    _steps.append(dict(_sites[index], value=_preview(value), locals=visible))
+    frames = []
+    active = {}
+    while frame and frame.f_code.co_filename == 'main.py' and len(frames) < 128:
+        if frame not in _active:
+            _next_id += 1
+            _active[frame] = _next_id
+        active[frame] = _active[frame]
+        visible = {}
+        for name, v in frame.f_locals.items():
+            if not name.startswith(("__", ".")):
+                visible[name] = _preview(v)
+                if len(visible) >= 64:
+                    break
+        start = _utf16(frame.f_lineno, 0) if frames else _sites[index]['start']
+        frames.append(dict(id=active[frame], functionName=frame.f_code.co_name,
+                           start=start, locals=visible))
+        frame = frame.f_back
+    _active = active
+    _frame_count += len(frames)
+    _steps.append(dict(_sites[index], value=_preview(value), frames=frames))
     return value
 
 
@@ -88,14 +108,25 @@ class _Record(ast.NodeTransformer):
 
 
 _tree = ast.fix_missing_locations(_Record().visit(ast.parse(_source_text, "main.py")))
-_stdout = io.StringIO()
-_stderr = io.StringIO()
+class _Output(io.StringIO):
+    def write(self, data):
+        super().write(data[:max(0, 65536-self.tell())])
+        return len(data)
+
+
+_stdout = _Output()
+_stderr = _Output()
 _original = sys.stdin
+_exit = 0
 try:
     sys.stdin = io.StringIO(_input_text)
     with contextlib.redirect_stdout(_stdout), contextlib.redirect_stderr(_stderr):
         exec(compile(_tree, "main.py", "exec"), {"__name__": "__main__", "__wi_tap__": _tap})
+except BaseException as error:
+    import traceback
+    _exit = 1
+    traceback.print_exception(error, file=_stderr)
 finally:
     sys.stdin = _original
 json.dumps(dict(events=_steps, stdout=_stdout.getvalue(), stderr=_stderr.getvalue(),
-                exitCode=0, truncated=_truncated))
+                exitCode=_exit, truncated=_truncated))

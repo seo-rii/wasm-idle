@@ -2520,6 +2520,7 @@
 		debugLanguage?: DebugLanguageAdapter | null;
 		compilerDiagnostics?: CompilerDiagnostic[];
 		pausedLine?: number | null;
+		operatorRange?: { start: number; end: number } | null;
 		lspStatus?: MonacoLspStatusView | null;
 		onCursorLineChange?: (line: number | null) => void;
 		onRunToCursor?: (line: number | null) => void;
@@ -2666,6 +2667,7 @@
 		debugLanguage = null,
 		compilerDiagnostics = [],
 		pausedLine = null,
+		operatorRange = null,
 		lspStatus = $bindable<MonacoLspStatusView | null>(null),
 		onCursorLineChange,
 		onRunToCursor,
@@ -4488,6 +4490,24 @@
 	});
 
 	$effect(() => {
+		const active = editor;
+		if (!active || !model || !operatorRange || active.getModel() !== model) return;
+		const start = model.getPositionAt(operatorRange.start);
+		const end = model.getPositionAt(operatorRange.end);
+		const range = {
+			startLineNumber: start.lineNumber,
+			startColumn: start.column,
+			endLineNumber: end.lineNumber,
+			endColumn: end.column
+		};
+		const highlights = active.createDecorationsCollection([
+			{ range, options: { inlineClassName: 'debug-current-expression' } }
+		]);
+		active.revealRangeInCenterIfOutsideViewport(range);
+		return () => highlights.clear();
+	});
+
+	$effect(() => {
 		const monacoApi = Monaco;
 		const activeEditor = editor;
 		void model;
@@ -4937,6 +4957,12 @@
 		flex: 1;
 		min-width: 0;
 		min-height: 0;
+	}
+
+	:global(.monaco-editor .debug-current-expression) {
+		background: rgb(241 174 32 / 34%);
+		box-shadow: inset 0 -2px #d48a05;
+		border-radius: 3px;
 	}
 
 	:global(.monaco-editor .debug-breakpoint-glyph) {

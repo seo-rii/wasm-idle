@@ -129,6 +129,7 @@ export type { IncrementalCompilationOptions } from './incremental-compilation.js
 export { BrowserClangTraceCommands } from './debug/trace-commands.js';
 export {
 	recordClangOperators,
+	type OperatorFrame,
 	type OperatorStep,
 	type OperatorStepRequest
 } from './debug/operator-steps.js';

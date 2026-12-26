@@ -157,6 +157,20 @@ async function loadClang(
 self.onmessage = async (event: { data: any }) => {
 	if (handleWorkerAssetMessage(event.data)) return;
 	const data = event.data;
+	if (data.operatorRecording) {
+		try {
+			configureWorkerRuntimeAssets(data.assets);
+			const { recordClangOperators, loadRuntimeManifest, resolveRuntimeManifestUrl } =
+				await import('@wasm-idle/llvm-core/clang');
+			const runtimeBaseUrl = data.assets.baseUrl;
+			const manifest = await loadRuntimeManifest(resolveRuntimeManifestUrl(runtimeBaseUrl));
+			const recording = await recordClangOperators({ runtimeBaseUrl, manifest }, data);
+			postMessage({ recording });
+		} catch (error) {
+			postMessage({ error: String(error) });
+		}
+		return;
+	}
 	if (data.control) {
 		if (data.runId !== runId) return;
 		switch (data.control) {

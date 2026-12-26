@@ -2,12 +2,21 @@ import Runtime from '../artifact-runtime.js';
 import { executeBrowserClangArtifact } from '../browser-execution.js';
 import type { BrowserClangRuntimeOptions } from '../types.js';
 
+export interface OperatorFrame {
+	id: number;
+	functionName: string;
+	start: number;
+	locals: Record<string, number>;
+}
+
 export interface OperatorStep {
 	/** Offsets are UTF-16, with an exclusive end. */
 	start: number;
 	end: number;
 	operator: string;
 	value: number;
+	/** Innermost first. Each invocation has its own id, including recursive calls. */
+	frames: OperatorFrame[];
 	locals: Record<string, number>;
 }
 
@@ -16,13 +25,17 @@ export interface OperatorStepRequest {
 	code: string;
 	stdin?: string;
 	maxSteps?: number;
+	cppVersion?: string;
+	cVersion?: string;
+	programArgs?: string[];
+	compileArgs?: string[];
 }
 
 interface Ast {
 	kind?: string;
 	name?: string;
 	id?: string;
-	loc?: { file?: string; offset?: number };
+	loc?: { file?: string; offset?: number; tokLen?: number; includedFrom?: unknown };
 	storageClass?: string;
 	constexpr?: boolean;
 	inner?: Ast[];
@@ -50,17 +63,47 @@ const skipped = new Set([
 	'CXXForRangeStmt'
 ]);
 
-function findMain(dump: string, path: string) {
-	// Clang filters by substring, so C++ headers can yield several top-level JSON objects.
-	for (const block of dump.trim().split(/\r?\n(?=\{\r?\n  "id":)/)) {
-		if (!block) continue;
-		const root = JSON.parse(block) as Ast;
-		if (root.kind !== 'FunctionDecl' || root.name !== 'main' || root.loc?.file !== path)
-			continue;
-		const body = root.inner?.find((n) => n.kind === 'CompoundStmt');
-		if (body) return body;
+// A PCH keeps standard library declarations out of Clang's JSON output. Only split
+// complete, unconditional leading directives. Preserve UTF-8 byte offsets in the unit.
+function splitPreamble(code: string) {
+	const prefix =
+		code.match(
+			/^(?:(?:[ \t\r]*(?:\/\/[^\n]*|#[ \t]*(?:include|define|undef|pragma)\b[^\n]*|\/\*[\s\S]*?\*\/[ \t\r]*)?)\n)*/u
+		)?.[0] ?? '';
+	if (!prefix.includes('#') || /\\\r?\n/u.test(prefix)) return { prefix: '', unit: code };
+	const masked = new TextEncoder().encode(prefix);
+	for (let i = 0; i < masked.length; i++) if (masked[i] !== 10) masked[i] = 32;
+	return { prefix, unit: new TextDecoder().decode(masked) + code.slice(prefix.length) };
+}
+
+function definitions(unit: Ast, path: string) {
+	const found: { name: string; node: Ast; body: Ast }[] = [];
+	// File names are elided by Clang when the file has not changed since the last location.
+	function scan(node: Ast) {
+		if (
+			['TranslationUnitDecl', 'NamespaceDecl', 'LinkageSpecDecl', 'CXXRecordDecl'].includes(
+				node.kind ?? ''
+			)
+		) {
+			for (const child of node.inner ?? []) scan(child);
+			return;
+		}
+		if (
+			(node.kind !== 'FunctionDecl' && node.kind !== 'CXXMethodDecl') ||
+			!node.name ||
+			node.name.startsWith('operator') ||
+			node.constexpr ||
+			node.loc?.includedFrom ||
+			(node.loc?.file && node.loc.file !== path)
+		)
+			return;
+		const body = node.inner?.find((c) => c.kind === 'CompoundStmt');
+		if (body) found.push({ name: node.name, node, body });
 	}
-	throw new Error('No definition of main in the input file');
+	scan(unit);
+	if (!found.some((f) => f.name === 'main'))
+		throw new Error('No definition of main in the input file');
+	return found;
 }
 
 function variableId(n: Ast): string | undefined {
@@ -74,10 +117,11 @@ type Site = Pick<OperatorStep, 'start' | 'end' | 'operator'> & {
 	scope: Scope;
 	target?: string;
 	inputs?: string[];
+	fn?: string;
 };
 
 /** Only rewrite Clang-provided expressions. No re-parsing, no evaluation of source text in JS. */
-function prepare(code: string, main: Ast, cpp: boolean) {
+function prepare(code: string, functions: ReturnType<typeof definitions>, cpp: boolean) {
 	const src = new TextEncoder().encode(code);
 	const utf16 = new Map<number, number>();
 	let byte = 0,
@@ -107,6 +151,8 @@ function prepare(code: string, main: Ast, cpp: boolean) {
 		(cpp ? 'extern "C" ' : '') +
 		'void __wi_emit(int, double) ' +
 		'__attribute__((import_module("wasm_idle_step"), import_name("value")));\n';
+	header += 'static inline void __wi_leave(int *frame){__wi_emit(-2048,0);}\n';
+	const names = new Set(functions.map((f) => f.name));
 	function wrap(
 		n: Ast,
 		value: Ast,
@@ -177,7 +223,28 @@ function prepare(code: string, main: Ast, cpp: boolean) {
 			if (init) visit(init, inner, n);
 			return;
 		}
-		if (k === 'CallExpr' && scalar.test(t)) {
+		// Save the caller's scope at the call expression, before entering a child.
+		const member = k === 'CXXMemberCallExpr' && names.has(children[0]?.name ?? '');
+		if (
+			member ||
+			(k === 'CallExpr' && names.has(children[0]?.inner?.[0]?.referencedDecl?.name ?? ''))
+		) {
+			const pos = span(n);
+			if (pos) {
+				const id = sites.push({ ...pos, operator: 'invoke', scope: new Map(scope) }) - 1;
+				at(pos.start).open += '(__wi_emit(' + id + ',0),(';
+				// A void expression cannot be passed to a typed tap. Record the return in
+				// the caller using a sequenced comma expression that still has type void.
+				let after = '';
+				if (t === 'void') {
+					const done =
+						sites.push({ ...pos, operator: 'void call', scope: new Map(scope) }) - 1;
+					after = ',__wi_emit(' + done + ',0)';
+				}
+				at(pos.end).close = ')' + after + ')' + at(pos.end).close;
+			}
+		}
+		if ((k === 'CallExpr' || member) && scalar.test(t) && n.valueCategory === 'prvalue') {
 			const callee = children[0]?.inner?.[0]?.referencedDecl?.name;
 			const inputs: string[] = [];
 			if (callee === 'scanf') {
@@ -232,7 +299,36 @@ function prepare(code: string, main: Ast, cpp: boolean) {
 		}
 		for (const child of children) visit(child, scope, n);
 	}
-	visit(main, new Map());
+	for (const { node, body, name } of functions) {
+		const start = span(body)?.start,
+			offset = node.loc?.offset;
+		if (start == null || code[start] !== '{' || offset == null || !utf16.has(offset)) continue;
+		const scope: Scope = new Map();
+		let entry = 'int __wi_frame __attribute__((cleanup(__wi_leave)))=0;';
+		for (const param of node.inner ?? []) {
+			if (
+				param.kind !== 'ParmVarDecl' ||
+				!param.name ||
+				!param.id ||
+				!scalar.test(param.type?.qualType ?? '')
+			)
+				continue;
+			scope.set(param.name, param.id);
+			entry += '__wi_emit(-' + scope.size + ',(double)' + param.name + ');';
+		}
+		const id =
+			sites.push({
+				start: utf16.get(offset)!,
+				end: utf16.get(offset + (node.loc?.tokLen ?? 0)) ?? start,
+				operator: 'enter',
+				fn: name,
+				scope,
+				inputs: [...scope.values()]
+			}) - 1;
+		at(start + 1).open += entry + '__wi_emit(' + id + ',' + scope.size + ');';
+		visit(body, scope);
+	}
+	if (sites.length > 1024) throw new Error('Too many operator sites');
 	let modified = header + '#line 1\n',
 		last = 0;
 	for (const [i, { open, close }] of [...changes].sort(([a], [b]) => a - b)) {
@@ -257,7 +353,8 @@ export async function recordClangOperators(
 	if (!Number.isSafeInteger(maxSteps) || maxSteps < 1 || maxSteps > 10000)
 		throw new RangeError('maxSteps must be in [1, 10000]');
 	const path = language === 'C' ? 'main.c' : 'main.cpp';
-	const version = { cVersion: '17', cppVersion: '17' };
+	const version = { cVersion: request.cVersion ?? '17', cppVersion: request.cppVersion ?? '17' };
+	const args = request.compileArgs ?? [];
 	let output = '';
 	const runtime = new Runtime({
 		...options,
@@ -270,22 +367,36 @@ export async function recordClangOperators(
 	await runtime.ready;
 	let compiled;
 	try {
+		const { prefix, unit } = splitPreamble(code);
+		const precompiled = prefix ? ['-include-pch', 'operator.pch'] : [];
+		if (prefix) {
+			await runtime.compile({
+				code: prefix,
+				input: 'operator.h',
+				obj: 'operator.pch',
+				language,
+				...version,
+				emitOperatorPreamble: true,
+				compileArgs: [...args, '-w']
+			});
+			output = '';
+		}
 		await runtime.compile({
-			code,
+			code: unit,
 			input: path,
 			obj: 'operator-ast.o',
 			language,
 			...version,
-			compileArgs: ['-ast-dump=json', '-ast-dump-filter', 'main', '-w']
+			compileArgs: [...args, ...precompiled, '-ast-dump=json', '-w']
 		});
-		const body = findMain(output, path);
+		const functions = definitions(JSON.parse(output) as Ast, path);
 		output = '';
-		const plan = prepare(code, body, language === 'CPP');
+		const plan = prepare(code, functions, language === 'CPP');
 		const artifact = await runtime.compileArtifact(plan.code, {
 			language,
 			...version,
 			fileName: path,
-			compileArgs: ['-O0', '-Wno-unused-value']
+			compileArgs: [...args, '-O0', '-Wno-unused-value']
 		});
 		compiled = { artifact, sites: plan.sites };
 	} catch (cause) {
@@ -293,13 +404,15 @@ export async function recordClangOperators(
 	}
 	const { sites, artifact } = compiled;
 	const events: OperatorStep[] = [];
-	const values = new Map<string, number>(),
-		pending = new Map<number, number>();
+	const pending = new Map<number, number>();
+	const stack: { values: Map<string, number>; frame: OperatorFrame }[] = [];
+	let nextId = 0;
 	let truncated = false,
 		input: string | null = stdin;
 	const result = await executeBrowserClangArtifact(artifact, {
 		signal: options.signal,
 		maxOutputBytes: 65536,
+		args: request.programArgs,
 		stdin: () => {
 			const chunk = input;
 			input = null;
@@ -312,6 +425,10 @@ export async function recordClangOperators(
 						truncated = true;
 						return;
 					}
+					if (id === -2048) {
+						stack.pop();
+						return;
+					}
 					if (id < 0) {
 						if (id >= -1024) pending.set(-id - 1, value);
 						return;
@@ -319,6 +436,17 @@ export async function recordClangOperators(
 					const site = sites[id];
 					if (!site) throw new Error('Unknown operator id');
 					const { start, end, operator, scope, target, inputs } = site;
+					if (site.fn) {
+						if (stack.length >= 128)
+							throw new Error('Operator recording exceeded 128 nested calls');
+						stack.push({
+							values: new Map(),
+							frame: { id: ++nextId, functionName: site.fn, start, locals: {} }
+						});
+					}
+					const active = stack.at(-1);
+					if (!active) throw new Error('Missing operator frame');
+					const { values } = active;
 					if (target) values.set(target, pending.get(0) ?? value);
 					inputs?.forEach((key, i) => {
 						if (pending.has(i)) values.set(key, pending.get(i)!);
@@ -329,7 +457,16 @@ export async function recordClangOperators(
 							.filter(([, key]) => values.has(key))
 							.map(([k, key]) => [k, values.get(key)!])
 					);
-					events.push({ start, end, operator, value, locals });
+					active.frame = { ...active.frame, start, locals };
+					if (operator !== 'invoke')
+						events.push({
+							start,
+							end,
+							operator,
+							value,
+							locals,
+							frames: stack.map((s) => s.frame).reverse()
+						});
 				}
 			}
 		}
