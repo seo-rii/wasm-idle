@@ -3,7 +3,8 @@
 Two static aarch64 Linux programs that `@wasm-idle/unkernel` runs inside its guest.
 
 - `qemu-x86_64` is QEMU 11.0.5's user-mode emulator with `qemu-checkpoint.patch`,
-  `qemu-fast-user.patch`, `qemu-judge-signals.patch` and `qemu-simd-exceptions.patch`.
+  `qemu-fast-user.patch`, `qemu-judge-signals.patch`, `qemu-simd-exceptions.patch` and
+  `qemu-x87-exceptions.patch`.
 - `guest-run` (`guest-run.c`) starts the emulator as the program's user, connects a run's
   streams to it and passes on its exit status. It stays root itself, so the program cannot
   stop it.
@@ -99,3 +100,15 @@ Only translation blocks with an exception unmasked check for traps. Each instruc
 collects its own exceptions separately from the sticky flags. This also handles a second
 fault of the same kind. Restoring MXCSR with `ldmxcsr`, `fxrstor` or `xrstor` ends the
 block so subsequent instructions use the new masks.
+
+## qemu-x87-exceptions.patch
+
+The x87 unit reports an unmasked exception at the next waiting instruction, including
+`fwait`. The signal frame records both that instruction and the x87 operation that raised
+the exception. Non-waiting instructions can inspect, mask or clear pending exceptions.
+
+For x87 add, subtract, multiply and divide, invalid operands and division by zero can
+leave the original stack in place. Range exceptions use the x87 exponent adjustment.
+The C1 bit tells the handler when rounding increased the magnitude at 24, 53 or 64 bits
+of precision. Restoring the control and status words updates pending exceptions before
+the program resumes.

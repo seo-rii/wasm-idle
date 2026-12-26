@@ -1,0 +1,386 @@
+diff --git a/fpu/softfloat-parts.c.inc b/fpu/softfloat-parts.c.inc
+index edfcbeb80..c63d4e7d1 100644
+--- a/fpu/softfloat-parts.c.inc
++++ b/fpu/softfloat-parts.c.inc
+@@ -285,6 +285,18 @@
+     }
+ }
+
++/* x87 needs to distinguish an increment from truncation at all three
++ * precisions, including the full-width significand (round_mask == -1). */
++static int partsN(inexact_flags)(const FloatPartsN *p, const FloatFmt *fmt,
++                                 uint64_t inc)
++{
++    if (fmt->track_increment &&
++        (p->frac_lo & fmt->round_mask) > fmt->round_mask - inc) {
++        return float_flag_inexact | float_flag_inexact_incremented;
++    }
++    return float_flag_inexact;
++}
++
+ static void partsN(uncanon_normal)(FloatPartsN *p, float_status *s,
+                                    const FloatFmt *fmt, bool saturate)
+ {
+@@ -343,7 +355,7 @@
+     exp = p->exp + fmt->exp_bias;
+     if (likely(exp > 0)) {
+         if (p->frac_lo & round_mask) {
+-            flags |= float_flag_inexact;
++            flags |= partsN(inexact_flags)(p, fmt, inc);
+             if (frac_addi(p, p, inc)) {
+                 frac_shr(p, 1);
+                 p->frac_hi |= DECOMPOSED_IMPLICIT_BIT;
+@@ -360,11 +372,15 @@
+                     exp -= fmt->exp_re_bias;
+                 } else if (overflow_norm) {
+                     flags |= float_flag_inexact;
++                    flags &= ~float_flag_inexact_incremented;
+                     exp = exp_max - 1;
+                     frac_allones(p);
+                     p->frac_lo &= ~round_mask;
+                 } else {
+                     flags |= float_flag_inexact;
++                    if (fmt->track_increment) {
++                        flags |= float_flag_inexact_incremented;
++                    }
+                     p->cls = float_class_inf;
+                     exp = exp_max;
+                     frac_clear(p);
+@@ -400,7 +416,7 @@
+         flags |= float_flag_underflow;
+         exp += fmt->exp_re_bias;
+         if (p->frac_lo & round_mask) {
+-            flags |= float_flag_inexact;
++            flags |= partsN(inexact_flags)(p, fmt, inc);
+             if (frac_addi(p, p, inc)) {
+                 frac_shr(p, 1);
+                 p->frac_hi |= DECOMPOSED_IMPLICIT_BIT;
+@@ -452,7 +468,7 @@
+             default:
+                 break;
+             }
+-            flags |= float_flag_inexact;
++            flags |= partsN(inexact_flags)(p, fmt, inc);
+             frac_addi(p, p, inc);
+             p->frac_lo &= ~round_mask;
+         }
+diff --git a/fpu/softfloat.c b/fpu/softfloat.c
+index 91c34307c..daefec46d 100644
+--- a/fpu/softfloat.c
++++ b/fpu/softfloat.c
+@@ -557,6 +557,7 @@
+     int frac_shift;
+     FloatFmtExpMaxKind exp_max_kind;
+     bool has_explicit_bit;
++    bool track_increment;
+     bool overflow_raises_invalid;
+     uint64_t round_mask;
+ } FloatFmt;
+@@ -618,6 +619,7 @@
+ };
+
+ #define FLOATX80_PARAMS(R)              \
++    .track_increment = true,            \
+     FLOAT_PARAMS_(15),                  \
+     .frac_size = R == 64 ? 63 : R,      \
+     .frac_shift = 0,                    \
+diff --git a/include/fpu/softfloat-types.h b/include/fpu/softfloat-types.h
+index ead146c22..70622eaf8 100644
+--- a/include/fpu/softfloat-types.h
++++ b/include/fpu/softfloat-types.h
+@@ -179,6 +179,8 @@
+      * wasn't actually carried out (divide-by-zero; invalid))
+      */
+     float_flag_input_denormal_used = 0x4000,
++    /* x87 C1 records whether rounding increased the magnitude. */
++    float_flag_inexact_incremented = 0x8000,
+ };
+
+ /*
+diff --git a/linux-user/i386/cpu_loop.c b/linux-user/i386/cpu_loop.c
+index 5270e4541..a7824f572 100644
+--- a/linux-user/i386/cpu_loop.c
++++ b/linux-user/i386/cpu_loop.c
+@@ -308,9 +308,12 @@
+             }
+             force_sig_fault(TARGET_SIGFPE, TARGET_FPE_INTDIV, env->eip);
+             break;
++        case EXCP10_COPR:
+         case EXCP13_XM:
+             force_sig_fault(TARGET_SIGFPE,
+-                            x86_fpe_code(env->mxcsr & ~(env->mxcsr >> 7)),
++                            x86_fpe_code(trapnr == EXCP10_COPR ?
++                                         env->fpus & ~env->fpuc :
++                                         env->mxcsr & ~(env->mxcsr >> 7)),
+                             env->eip);
+             /* cpu_exec has already cleared the trap number that
+              * setup_sigcontext needs for the synchronous signal frame. */
+@@ -371,7 +374,7 @@
+     bool is64 = (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_LM) != 0;
+
+     OBJECT(cpu)->free = target_cpu_free;
+-    env->cr[0] = CR0_PG_MASK | CR0_WP_MASK | CR0_PE_MASK;
++    env->cr[0] = CR0_PG_MASK | CR0_WP_MASK | CR0_PE_MASK | CR0_NE_MASK;
+     env->hflags |= HF_PE_MASK | HF_CPL_MASK;
+     if (env->features[FEAT_1_EDX] & CPUID_SSE) {
+         env->cr[4] |= CR4_OSFXSR_MASK;
+diff --git a/target/i386/tcg/fpu_helper.c b/target/i386/tcg/fpu_helper.c
+index 88f05200b..64abbc184 100644
+--- a/target/i386/tcg/fpu_helper.c
++++ b/target/i386/tcg/fpu_helper.c
+@@ -60,6 +60,7 @@
+ #define FPUS_PE (1 << 5)
+ #define FPUS_SF (1 << 6)
+ #define FPUS_SE (1 << 7)
++#define FPUS_C1 (1 << 9)
+ #define FPUS_B  (1 << 15)
+
+ #define FPUC_EM 0x3f
+@@ -75,6 +76,7 @@
+
+ static inline void fpush(CPUX86State *env)
+ {
++    env->fpus &= ~FPUS_C1;
+     env->fpstt = (env->fpstt - 1) & 7;
+     env->fptags[env->fpstt] = 0; /* validate stack entry */
+ }
+@@ -213,12 +215,31 @@
+                        (new_flags & float_flag_input_denormal_used ? FPUS_DE : 0)));
+ }
+
+-static inline floatx80 helper_fdiv(CPUX86State *env, floatx80 a, floatx80 b)
++/* Invalid operation, denormal operand and division by zero stop before
++ * writing the result or popping the operand. Range and precision exceptions
++ * leave a rounded result for the handler to inspect. */
++static bool x87_defer_result(CPUX86State *env)
++{
++    return env->fpus & ~env->fpuc & (FPUS_IE | FPUS_DE | FPUS_ZE);
++}
++
++static inline void x87_arithmetic(CPUX86State *env, floatx80 *dest,
++                                  floatx80 a, floatx80 b,
++                                  floatx80 (*op)(floatx80, floatx80,
++                                                 float_status *))
+ {
+     int old_flags = save_exception_flags(env);
+-    floatx80 ret = floatx80_div(a, b, &env->fp_status);
++    floatx80 result = op(a, b, &env->fp_status);
++    int flags = get_float_exception_flags(&env->fp_status);
++
+     merge_exception_flags(env, old_flags);
+-    return ret;
++    env->fpus &= ~FPUS_C1;
++    if (!x87_defer_result(env)) {
++        *dest = result;
++        if (flags & float_flag_inexact_incremented) {
++            env->fpus |= FPUS_C1;
++        }
++    }
+ }
+
+ static void fpu_raise_exception(CPUX86State *env, uintptr_t retaddr)
+@@ -465,7 +486,9 @@
+
+ void helper_fpop(CPUX86State *env)
+ {
+-    fpop(env);
++    if (!x87_defer_result(env)) {
++        fpop(env);
++    }
+ }
+
+ void helper_fdecstp(CPUX86State *env)
+@@ -575,86 +598,64 @@
+
+ void helper_fadd_ST0_FT0(CPUX86State *env)
+ {
+-    int old_flags = save_exception_flags(env);
+-    ST0 = floatx80_add(ST0, FT0, &env->fp_status);
+-    merge_exception_flags(env, old_flags);
++    x87_arithmetic(env, &ST0, ST0, FT0, floatx80_add);
+ }
+
+ void helper_fmul_ST0_FT0(CPUX86State *env)
+ {
+-    int old_flags = save_exception_flags(env);
+-    ST0 = floatx80_mul(ST0, FT0, &env->fp_status);
+-    merge_exception_flags(env, old_flags);
++    x87_arithmetic(env, &ST0, ST0, FT0, floatx80_mul);
+ }
+
+ void helper_fsub_ST0_FT0(CPUX86State *env)
+ {
+-    int old_flags = save_exception_flags(env);
+-    ST0 = floatx80_sub(ST0, FT0, &env->fp_status);
+-    merge_exception_flags(env, old_flags);
++    x87_arithmetic(env, &ST0, ST0, FT0, floatx80_sub);
+ }
+
+ void helper_fsubr_ST0_FT0(CPUX86State *env)
+ {
+-    int old_flags = save_exception_flags(env);
+-    ST0 = floatx80_sub(FT0, ST0, &env->fp_status);
+-    merge_exception_flags(env, old_flags);
++    x87_arithmetic(env, &ST0, FT0, ST0, floatx80_sub);
+ }
+
+ void helper_fdiv_ST0_FT0(CPUX86State *env)
+ {
+-    ST0 = helper_fdiv(env, ST0, FT0);
++    x87_arithmetic(env, &ST0, ST0, FT0, floatx80_div);
+ }
+
+ void helper_fdivr_ST0_FT0(CPUX86State *env)
+ {
+-    ST0 = helper_fdiv(env, FT0, ST0);
++    x87_arithmetic(env, &ST0, FT0, ST0, floatx80_div);
+ }
+
+ /* fp operations between STN and ST0 */
+
+ void helper_fadd_STN_ST0(CPUX86State *env, int st_index)
+ {
+-    int old_flags = save_exception_flags(env);
+-    ST(st_index) = floatx80_add(ST(st_index), ST0, &env->fp_status);
+-    merge_exception_flags(env, old_flags);
++    x87_arithmetic(env, &ST(st_index), ST(st_index), ST0, floatx80_add);
+ }
+
+ void helper_fmul_STN_ST0(CPUX86State *env, int st_index)
+ {
+-    int old_flags = save_exception_flags(env);
+-    ST(st_index) = floatx80_mul(ST(st_index), ST0, &env->fp_status);
+-    merge_exception_flags(env, old_flags);
++    x87_arithmetic(env, &ST(st_index), ST(st_index), ST0, floatx80_mul);
+ }
+
+ void helper_fsub_STN_ST0(CPUX86State *env, int st_index)
+ {
+-    int old_flags = save_exception_flags(env);
+-    ST(st_index) = floatx80_sub(ST(st_index), ST0, &env->fp_status);
+-    merge_exception_flags(env, old_flags);
++    x87_arithmetic(env, &ST(st_index), ST(st_index), ST0, floatx80_sub);
+ }
+
+ void helper_fsubr_STN_ST0(CPUX86State *env, int st_index)
+ {
+-    int old_flags = save_exception_flags(env);
+-    ST(st_index) = floatx80_sub(ST0, ST(st_index), &env->fp_status);
+-    merge_exception_flags(env, old_flags);
++    x87_arithmetic(env, &ST(st_index), ST0, ST(st_index), floatx80_sub);
+ }
+
+ void helper_fdiv_STN_ST0(CPUX86State *env, int st_index)
+ {
+-    floatx80 *p;
+-
+-    p = &ST(st_index);
+-    *p = helper_fdiv(env, *p, ST0);
++    x87_arithmetic(env, &ST(st_index), ST(st_index), ST0, floatx80_div);
+ }
+
+ void helper_fdivr_STN_ST0(CPUX86State *env, int st_index)
+ {
+-    floatx80 *p;
+-
+-    p = &ST(st_index);
+-    *p = helper_fdiv(env, ST0, *p);
++    x87_arithmetic(env, &ST(st_index), ST0, ST(st_index), floatx80_div);
+ }
+
+ /* misc FPU operations */
+@@ -791,6 +792,12 @@
+         break;
+     }
+     set_floatx80_rounding_precision(rnd_prec, &env->fp_status);
++#ifdef CONFIG_USER_ONLY
++    env->fp_status.rebias_overflow = !(env->fpuc & FPUS_OE);
++    env->fp_status.rebias_underflow = !(env->fpuc & FPUS_UE);
++    env->fpus &= ~(FPUS_SE | FPUS_B);
++    fpu_set_exception(env, 0);
++#endif
+ }
+
+ void helper_fldcw(CPUX86State *env, uint32_t val)
+@@ -2502,6 +2509,10 @@
+
+     access_prepare(&ac, env, ptr, 14 << data32, MMU_DATA_STORE, GETPC());
+     do_fstenv(&ac, ptr, data32);
++#ifdef CONFIG_USER_ONLY
++    /* FNSTENV masks the exceptions after storing the old control word. */
++    cpu_set_fpuc(env, env->fpuc | FPUC_EM);
++#endif
+ }
+
+ static void cpu_set_fpus(CPUX86State *env, uint16_t fpus)
+@@ -2509,6 +2520,11 @@
+     env->fpstt = (fpus >> 11) & 7;
+     env->fpus = fpus & ~0x3800 & ~FPUS_B;
+     env->fpus |= env->fpus & FPUS_SE ? FPUS_B : 0;
++#ifdef CONFIG_USER_ONLY
++    /* FLDENV and FXRSTOR recompute pending exceptions from status and masks. */
++    env->fpus &= ~(FPUS_SE | FPUS_B);
++    fpu_set_exception(env, 0);
++#endif
+ #if !defined(CONFIG_USER_ONLY)
+     if (!(env->fpus & FPUS_SE)) {
+         /*
+@@ -2610,11 +2626,15 @@
+     access_stw(ac, ptr + XO(legacy.fsw), fpus);
+     access_stw(ac, ptr + XO(legacy.ftw), fptag ^ 0xff);
+
+-    /* In 32-bit mode this is eip, sel, dp, sel.
+-       In 64-bit mode this is rip, rdp.
+-       But in either case we don't write actual data, just zeros.  */
+-    access_stq(ac, ptr + XO(legacy.fpip), 0); /* eip+sel; rip */
+-    access_stq(ac, ptr + XO(legacy.fpdp), 0); /* edp+sel; rdp */
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_X86_64)
++    /* The saved IP identifies the x87 operation, while the signal's RIP
++     * identifies the later waiting instruction that took the exception. */
++    access_stq(ac, ptr + XO(legacy.fpip), env->fpip);
++    access_stq(ac, ptr + XO(legacy.fpdp), env->fpdp);
++#else
++    access_stq(ac, ptr + XO(legacy.fpip), 0);
++    access_stq(ac, ptr + XO(legacy.fpdp), 0);
++#endif
+
+     addr = ptr + XO(legacy.fpregs);
+
+@@ -2829,6 +2849,10 @@
+     fptag = access_ldw(ac, ptr + XO(legacy.ftw));
+     cpu_set_fpuc(env, fpuc);
+     cpu_set_fpus(env, fpus);
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_X86_64)
++    env->fpip = access_ldq(ac, ptr + XO(legacy.fpip));
++    env->fpdp = access_ldq(ac, ptr + XO(legacy.fpdp));
++#endif
+
+     fptag ^= 0xff;
+     for (i = 0; i < 8; i++) {
+diff --git a/target/i386/tcg/translate.c b/target/i386/tcg/translate.c
+index 94216a527..c7c0a2fc2 100644
+--- a/target/i386/tcg/translate.c
++++ b/target/i386/tcg/translate.c
+@@ -2282,6 +2282,14 @@
+     mod = (modrm >> 6) & 3;
+     rm = modrm & 7;
+     op = ((b & 7) << 3) | ((modrm >> 3) & 7);
++#ifdef CONFIG_USER_ONLY
++    /* Check a deferred exception before the next waiting instruction.
++     * Leave FNSTENV, FNSTCW, FNSAVE, FNSTSW, FNCLEX and FNINIT usable. */
++    if (mod == 3 ? !(op == 0x3c || op == 0x1c || op == 0x0a) :
++                   !(op == 0x0e || op == 0x0f || op == 0x2e || op == 0x2f)) {
++        gen_helper_fwait(tcg_env);
++    }
++#endif
+     if (mod != 3) {
+         /* memory op */
+         TCGv ea = gen_lea_modrm_1(s, decode->mem, false);
+@@ -2761,6 +2769,7 @@
+                 gen_helper_fnstsw(t32, tcg_env);
+                 tcg_gen_extu_i32_tl(s->T0, t32);
+                 gen_op_mov_reg_v(s, MO_16, R_EAX, s->T0);
++                update_fip = false; /* FNSTSW does not replace the saved IP. */
+                 break;
+             default:
+                 goto illegal_op;
