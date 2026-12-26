@@ -21,18 +21,9 @@ export async function forwardOutput(
 	let remaining = limit;
 	let truncated = false;
 	let invalid = false;
-	for await (const bytes of stream) {
-		if (bytes.byteLength > remaining) {
-			if (!judge || name !== 'stderr') {
-				const size = limit % MiB ? `${limit} bytes` : `${limit / MiB} MiB`;
-				throw new Error(`Guest ${name} exceeds ${size}.`);
-			}
-			// Keep draining stderr so diagnostics cannot block the program.
-			truncated = true;
-		}
-		const chunk = bytes.subarray(0, remaining);
-		remaining -= chunk.byteLength;
-		if (!chunk.byteLength || invalid) continue;
+
+	function decode(chunk: Uint8Array) {
+		if (!chunk.byteLength || invalid) return '';
 		if (check) {
 			try {
 				check.decode(chunk, { stream: true });
@@ -46,12 +37,28 @@ export async function forwardOutput(
 				} catch {
 					invalid = true;
 				}
-				if (prefix) emit(prefix);
-				continue;
+				return prefix;
 			}
 		}
-		const text = decoder.decode(chunk, { stream: true });
-		if (text) emit(text);
+		return decoder.decode(chunk, { stream: true });
+	}
+
+	for await (const bytes of stream) {
+		const overflow = bytes.byteLength > remaining;
+		// The judge reports the valid prefix even when stdout exceeds its limit.
+		if (judge || !overflow) {
+			const chunk = bytes.subarray(0, remaining);
+			remaining -= chunk.byteLength;
+			const text = decode(chunk);
+			if (text) emit(text);
+		}
+		if (!overflow) continue;
+		if (!judge || name === 'stdout') {
+			const size = limit % MiB ? `${limit} bytes` : `${limit / MiB} MiB`;
+			throw new Error(`Guest ${name} exceeds ${size}.`);
+		}
+		// Keep draining judge stderr so diagnostics cannot block the program.
+		truncated = true;
 	}
 	if (invalid || truncated) return true;
 	let tail;

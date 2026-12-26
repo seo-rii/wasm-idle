@@ -373,15 +373,21 @@ try {
 			}
 		});
 		const failures = [];
+		let prefix = '';
 		for (const options of [{ stdinBytes: 4 }, { stdoutBytes: 3 }]) {
 			try {
-				await probe('-6 가', options);
+				await runner.run(program, {
+					stdin: '-6 가',
+					aonohako: options,
+					onStdout: (text) => (prefix += text)
+				});
 			} catch (error) {
 				failures.push(error.message);
 			}
 		}
 		return {
 			failures,
+			prefix,
 			// The final byte of this character is one byte past 64 KiB.
 			bulk: await probe('-6 ' + ' '.repeat(65531) + '가'),
 			stream: await probe(interactive),
@@ -393,6 +399,7 @@ try {
 		'Standard input exceeds 4 bytes.',
 		'Guest stdout exceeds 3 bytes.'
 	]);
+	assert.equal(streams.prefix, 'num');
 	assert.equal(streams.bulk.exitCode, 0, streams.bulk.stderr);
 	assert.equal(streams.bulk.stdout, 'number? U+AC00 stack=1\n');
 	assert.equal(streams.stream.exitCode, 9);

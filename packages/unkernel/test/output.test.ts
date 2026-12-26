@@ -41,16 +41,41 @@ describe('guest output', () => {
 		expect(await forward(['a', [0xea]], 'stdout', 9)).toEqual({ text: 'a', truncated: true });
 	});
 
-	it('fails when stdout exceeds its limit and cuts stderr in the judge', async () => {
-		await expect(forward(['abcd'], 'stdout', 3)).rejects.toThrow(
-			'Guest stdout exceeds 3 bytes.'
-		);
+	it('forwards the valid judge stdout prefix before failing at any chunk boundary', async () => {
+		const korean = new TextEncoder().encode('A가Z');
+		for (const [bytes, limit, expected] of [
+			[new TextEncoder().encode('abcd'), 3, 'abc'],
+			[korean, 3, 'A'],
+			[korean, 4, 'A가'],
+			[Uint8Array.of(0x61, 0xff, 0x62, 0x63), 3, 'a']
+		] as const) {
+			for (let split = 0; split <= bytes.length; split++) {
+				async function* stream() {
+					yield bytes.subarray(0, split);
+					yield bytes.subarray(split);
+					throw new Error('Read past the overflowing chunk.');
+				}
+				let text = '';
+				const run = forwardOutput(stream(), 'stdout', limit, (part) => (text += part));
+				await expect(run).rejects.toThrow(`Guest stdout exceeds ${limit} bytes.`);
+				expect(text).toBe(expected);
+			}
+		}
+	});
+
+	it('cuts judge stderr and rejects oversized ordinary output without forwarding the chunk', async () => {
 		expect(await forward(['ab', 'cd', 'ef'], 'stderr', 3)).toEqual({
 			text: 'abc',
 			truncated: true
 		});
-		const large = 'x'.repeat(1024 * 1024 + 1);
-		for (const name of ['stdout', 'stderr'] as const)
-			await expect(forward([large], name)).rejects.toThrow(`Guest ${name} exceeds 1 MiB.`);
+		async function* large() {
+			yield new Uint8Array(1024 * 1024 + 1);
+		}
+		for (const name of ['stdout', 'stderr'] as const) {
+			let text = '';
+			const run = forwardOutput(large(), name, undefined, (part) => (text += part));
+			await expect(run).rejects.toThrow(`Guest ${name} exceeds 1 MiB.`);
+			expect(text).toBe('');
+		}
 	});
 });
