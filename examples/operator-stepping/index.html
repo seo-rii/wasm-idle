@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<title>Operator stepping · wasm-idle</title>
+		<style>
+			* {
+				box-sizing: border-box;
+			}
+			body {
+				margin: 0;
+				background: #f2f5f9;
+				color: #1b263a;
+				font:
+					15px/1.5 system-ui,
+					sans-serif;
+			}
+			main {
+				max-width: 1140px;
+				margin: 4vh auto;
+				padding: 0 20px;
+			}
+			header,
+			nav,
+			.controls {
+				display: flex;
+				align-items: center;
+				gap: 10px;
+				flex-wrap: wrap;
+			}
+			h1 {
+				font-size: 23px;
+				letter-spacing: -0.5px;
+				margin: 0 auto 0 0;
+			}
+			h2 {
+				font-size: 13px;
+				color: #596781;
+				margin: 0 0 10px;
+			}
+			header {
+				margin: 0 0 18px;
+			}
+			button,
+			select,
+			textarea {
+				font: inherit;
+				color: inherit;
+				border: 1px solid #d4dbea;
+				background: white;
+				border-radius: 8px;
+				padding: 8px 13px;
+			}
+			button,
+			select {
+				font-weight: 600;
+				cursor: pointer;
+			}
+			button:disabled {
+				opacity: 0.45;
+				cursor: auto;
+			}
+			#run {
+				color: white;
+				background: #5d4edf;
+				border-color: #5d4edf;
+			}
+			section,
+			nav {
+				background: white;
+				border: 1px solid #dfe5ef;
+				border-radius: 14px;
+				min-width: 0;
+				overflow: hidden;
+			}
+			.workspace {
+				display: grid;
+				grid-template-columns: 1.45fr 1fr;
+				gap: 16px;
+			}
+			textarea,
+			pre,
+			td,
+			#operation {
+				font:
+					15px/1.6 ui-monospace,
+					Consolas,
+					monospace;
+				tab-size: 4;
+			}
+			textarea {
+				resize: vertical;
+				display: block;
+				width: 100%;
+			}
+			.editor {
+				background: #191f30;
+				position: relative;
+				isolation: isolate;
+			}
+			#source,
+			#paint {
+				margin: 0;
+				color: #eef1ff;
+				padding: 19px;
+				border: 0;
+				border-radius: 0;
+				white-space: pre;
+				letter-spacing: 0;
+				word-break: normal;
+				font-variant-ligatures: none;
+			}
+			#source {
+				position: relative;
+				min-height: 280px;
+				height: 46vh;
+				overflow: auto;
+				background: transparent;
+				color: transparent;
+				caret-color: white;
+			}
+			#paint {
+				position: absolute;
+				inset: 0;
+				overflow: hidden;
+				pointer-events: none;
+			}
+			mark {
+				background: #6757d8;
+				color: white;
+				border-radius: 3px;
+				box-shadow: 0 2px 0 #bcb3ff;
+			}
+			#source::selection {
+				background: #6757d8;
+				color: white;
+			}
+			.pad {
+				padding: 18px;
+			}
+			#input {
+				height: 65px;
+			}
+			#operation {
+				font-size: 20px;
+				word-break: break-word;
+				white-space: pre-wrap;
+				margin: 0 0 22px;
+				color: #4941bf;
+				font-weight: 600;
+			}
+			table {
+				width: 100%;
+				border-collapse: collapse;
+				table-layout: fixed;
+			}
+			td {
+				border-top: 1px solid #e9edf3;
+				overflow-wrap: anywhere;
+				padding: 7px 5px;
+			}
+			td:first-child {
+				width: 36%;
+			}
+			tr.changed {
+				color: #087865;
+				background: #e8f9f3;
+			}
+			#locals {
+				max-height: 29vh;
+				overflow: auto;
+				margin-bottom: 24px;
+			}
+			#output {
+				margin: 0;
+				max-height: 170px;
+				white-space: pre-wrap;
+				overflow-wrap: anywhere;
+				overflow: auto;
+			}
+			nav {
+				margin: 16px 0;
+				padding: 16px;
+			}
+			#position {
+				flex: 1;
+				min-width: 88px;
+				accent-color: #5d4edf;
+			}
+			#count {
+				min-width: 80px;
+				text-align: center;
+				font-variant-numeric: tabular-nums;
+			}
+			#status {
+				font-size: 14px;
+				color: #495979;
+				white-space: pre-wrap;
+				overflow-wrap: anywhere;
+			}
+			small {
+				color: #65728b;
+				display: block;
+				margin-top: 18px;
+			}
+			@media (max-width: 760px) {
+				.workspace {
+					grid-template-columns: 1fr;
+				}
+				main {
+					padding: 0 10px;
+					margin-top: 16px;
+				}
+				h1 {
+					width: 100%;
+				}
+				#source {
+					height: 300px;
+				}
+				nav {
+					position: sticky;
+					bottom: 4px;
+				}
+				#position {
+					order: 3;
+					flex-basis: 100%;
+				}
+			}
+		</style>
+		<script type="module" src="page.js"></script>
+	</head>
+	<body>
+		<main>
+			<header>
+				<h1>wasm-idle · Operator stepping</h1>
+				<select id="language" aria-label="Language">
+					<option value="C">C17</option>
+					<option value="CPP">C++17</option>
+					<option value="PY">Python</option>
+				</select>
+				<button id="run">Record</button><button id="stop" disabled>Stop</button>
+			</header>
+			<div class="workspace">
+				<section>
+					<div class="editor">
+						<pre id="paint" aria-hidden="true"></pre>
+						<textarea
+							id="source"
+							aria-label="Source code"
+							wrap="off"
+							spellcheck="false"
+						></textarea>
+					</div>
+					<div class="pad">
+						<h2>Standard input</h2>
+						<textarea id="input" aria-label="Standard input" spellcheck="false">
+4</textarea>
+					</div>
+				</section>
+				<section class="pad">
+					<h2 id="step">Expression</h2>
+					<div id="operation" aria-live="polite">Select Record to begin.</div>
+					<h2>Variables</h2>
+					<div id="locals">
+						<table aria-label="Variables">
+							<tbody id="values"></tbody>
+						</table>
+					</div>
+					<h2>Final output</h2>
+					<pre id="output"></pre>
+				</section>
+			</div>
+			<nav aria-label="Replay">
+				<button id="prev" disabled>← Back</button>
+				<input
+					type="range"
+					id="position"
+					min="0"
+					max="0"
+					value="0"
+					aria-label="Step"
+					disabled
+				/>
+				<span id="count">0 / 0</span>
+				<button id="next" disabled>Next →</button>
+			</nav>
+			<div id="status" role="status">
+				Runs in a new Web Worker. Use trusted programs only.
+			</div>
+			<small
+				>Experimental · C/C++ records numeric expressions in main. Python records expression
+				results and local values. Replay does not run the program again.</small
+			>
+		</main>
+	</body>
+</html>
