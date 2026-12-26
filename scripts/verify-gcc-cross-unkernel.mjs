@@ -27,6 +27,7 @@ const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'gcc-unkernel-qualific
 const outDir = path.join(temporary, 'dist');
 const base = '/qualification/';
 const source = `#define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <locale.h>
 #include <stdio.h>
@@ -88,8 +89,15 @@ int main(int argc, char **argv) {
         puts(cwd);
         puts(argv[0]);
         if (getrlimit(RLIMIT_AS, &limit)) return 21;
-        printf("cpus=%ld as=%lld/%lld\\n", sysconf(_SC_NPROCESSORS_ONLN),
-               (long long)limit.rlim_cur, (long long)limit.rlim_max);
+        // Reserve virtual space without touching any pages. Only the 512 MiB job should fail.
+        const size_t bytes = 520u << 20;
+        void *area = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (area == MAP_FAILED) {
+            if (errno != ENOMEM) return 23;
+        } else if (munmap(area, bytes)) return 24;
+        printf("cpus=%ld as=%lld/%lld mmap=%s\\n", sysconf(_SC_NPROCESSORS_ONLN),
+               (long long)limit.rlim_cur, (long long)limit.rlim_max,
+               area == MAP_FAILED ? "ENOMEM" : "ok");
         if (stat("..", &dir) || dir.st_uid != 0 || dir.st_gid != getgid() ||
             (dir.st_mode & 07777) != 0710 || access("..", X_OK) || !access("..", W_OK)) return 11;
         if (stat(".", &dir) || dir.st_uid != 0 || (dir.st_mode & 07777) != 01777) return 12;
@@ -332,10 +340,10 @@ try {
 		await isolatedServer.close();
 	}
 	const resources = [
-		'cpus=1 as=-1/-1',
-		'cpus=1 as=4362076160/4362076160',
-		...Array(5).fill('cpus=1 as=-1/-1'),
-		...Array(3).fill('cpus=2 as=536870912/536870912')
+		'cpus=1 as=-1/-1 mmap=ok',
+		'cpus=1 as=4362076160/4362076160 mmap=ok',
+		...Array(5).fill('cpus=1 as=-1/-1 mmap=ok'),
+		...Array(3).fill('cpus=2 as=536870912/536870912 mmap=ENOMEM')
 	];
 	assert.equal(profiles.length, resources.length);
 	for (const [i, result] of profiles.entries()) {
@@ -560,6 +568,23 @@ int main() {
     struct rlimit limit;
     if (getrlimit(RLIMIT_AS, &limit)) return 1;
     printf("%lld\\n", (long long)limit.rlim_cur);
+    // Keep the reservations alive together. Destroy them all before the second pass.
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<unsigned char> blocks[9];
+        size_t held = 0;
+        for (auto &block : blocks) {
+            try {
+                block.reserve(64u << 20);
+            } catch (const std::bad_alloc&) {
+                break;
+            }
+            block.push_back(1);
+            held += block.front();
+        }
+        // The emulator also uses address space, so the exact cutoff can vary.
+        if (held < 2) return 2;
+        puts(held == std::size(blocks) ? "reserved" : "limited");
+    }
 }`);
 		await compile();
 		const cold = digest(await captureDownload());
@@ -605,7 +630,8 @@ int main() {
 				'1.3.1',
 				'1.5.7',
 				`/work/aonohako-run-${id}/box`,
-				mib ? '536870912' : '-1'
+				mib ? '536870912' : '-1',
+				...Array(2).fill(mib ? 'limited' : 'reserved')
 			]);
 			assert.equal(await page.locator('#download').getAttribute('href'), href);
 		}
