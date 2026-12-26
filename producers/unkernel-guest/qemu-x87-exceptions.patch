@@ -120,8 +120,29 @@ index c0f682fbf..115ad98ee 100644
      env->hflags |= HF_PE_MASK | HF_CPL_MASK;
      if (env->features[FEAT_1_EDX] & CPUID_SSE) {
          env->cr[4] |= CR4_OSFXSR_MASK;
+diff --git a/target/i386/helper.h b/target/i386/helper.h
+index 8161f1d19..dbcd54c85 100644
+--- a/target/i386/helper.h
++++ b/target/i386/helper.h
+@@ -109,14 +109,8 @@
+ DEF_HELPER_2(fldl_ST0, void, env, i64)
+ DEF_HELPER_2(fildl_ST0, void, env, s32)
+ DEF_HELPER_2(fildll_ST0, void, env, s64)
+-DEF_HELPER_1(fsts_ST0, i32, env)
+-DEF_HELPER_1(fstl_ST0, i64, env)
+-DEF_HELPER_1(fist_ST0, s32, env)
+-DEF_HELPER_1(fistl_ST0, s32, env)
+-DEF_HELPER_1(fistll_ST0, s64, env)
+-DEF_HELPER_1(fistt_ST0, s32, env)
+-DEF_HELPER_1(fisttl_ST0, s32, env)
+-DEF_HELPER_1(fisttll_ST0, s64, env)
++DEF_HELPER_4(fst_mem, void, env, tl, int, int)
++DEF_HELPER_5(fist_mem, void, env, tl, int, int, int)
+ DEF_HELPER_2(fldt_ST0, void, env, tl)
+ DEF_HELPER_2(fstt_ST0, void, env, tl)
+ DEF_HELPER_1(fpush, void, env)
 diff --git a/target/i386/tcg/fpu_helper.c b/target/i386/tcg/fpu_helper.c
-index 88f05200b..64abbc184 100644
+index 88f05200b..710915760 100644
 --- a/target/i386/tcg/fpu_helper.c
 +++ b/target/i386/tcg/fpu_helper.c
 @@ -60,6 +60,7 @@
@@ -140,11 +161,14 @@ index 88f05200b..64abbc184 100644
      env->fpstt = (env->fpstt - 1) & 7;
      env->fptags[env->fpstt] = 0; /* validate stack entry */
  }
-@@ -213,12 +215,31 @@
+@@ -213,12 +215,45 @@
                         (new_flags & float_flag_input_denormal_used ? FPUS_DE : 0)));
  }
 
 -static inline floatx80 helper_fdiv(CPUX86State *env, floatx80 a, floatx80 b)
+-{
+-    int old_flags = save_exception_flags(env);
+-    floatx80 ret = floatx80_div(a, b, &env->fp_status);
 +/* Invalid operation, denormal operand and division by zero stop before
 + * writing the result or popping the operand. Range and precision exceptions
 + * leave a rounded result for the handler to inspect. */
@@ -153,14 +177,9 @@ index 88f05200b..64abbc184 100644
 +    return env->fpus & ~env->fpuc & (FPUS_IE | FPUS_DE | FPUS_ZE);
 +}
 +
-+static inline void x87_arithmetic(CPUX86State *env, floatx80 *dest,
-+                                  floatx80 a, floatx80 b,
-+                                  floatx80 (*op)(floatx80, floatx80,
-+                                                 float_status *))
- {
-     int old_flags = save_exception_flags(env);
--    floatx80 ret = floatx80_div(a, b, &env->fp_status);
-+    floatx80 result = op(a, b, &env->fp_status);
++static void x87_result(CPUX86State *env, floatx80 *dest,
++                       floatx80 result, int old_flags)
++{
 +    int flags = get_float_exception_flags(&env->fp_status);
 +
      merge_exception_flags(env, old_flags);
@@ -172,10 +191,437 @@ index 88f05200b..64abbc184 100644
 +            env->fpus |= FPUS_C1;
 +        }
 +    }
++}
++
++static inline void x87_arithmetic(CPUX86State *env, floatx80 *dest,
++                                  floatx80 a, floatx80 b,
++                                  floatx80 (*op)(floatx80, floatx80,
++                                                 float_status *))
++{
++    int old_flags;
++    floatx80 result;
++
++    /* A memory operand can raise an exception before arithmetic starts. */
++    if (x87_defer_result(env)) {
++        env->fpus &= ~FPUS_C1;
++        return;
++    }
++    old_flags = save_exception_flags(env);
++    result = op(a, b, &env->fp_status);
++    x87_result(env, dest, result, old_flags);
  }
 
  static void fpu_raise_exception(CPUX86State *env, uintptr_t retaddr)
-@@ -465,7 +486,9 @@
+@@ -233,71 +268,8 @@
+ #endif
+ }
+
+-void helper_flds_FT0(CPUX86State *env, uint32_t val)
+-{
+-    int old_flags = save_exception_flags(env);
+-    union {
+-        float32 f;
+-        uint32_t i;
+-    } u;
+-
+-    u.i = val;
+-    FT0 = float32_to_floatx80(u.f, &env->fp_status);
+-    merge_exception_flags(env, old_flags);
+-}
+-
+-void helper_fldl_FT0(CPUX86State *env, uint64_t val)
+-{
+-    int old_flags = save_exception_flags(env);
+-    union {
+-        float64 f;
+-        uint64_t i;
+-    } u;
+-
+-    u.i = val;
+-    FT0 = float64_to_floatx80(u.f, &env->fp_status);
+-    merge_exception_flags(env, old_flags);
+-}
+-
+-void helper_fildl_FT0(CPUX86State *env, int32_t val)
+-{
+-    FT0 = int32_to_floatx80(val, &env->fp_status);
+-}
+-
+-void helper_flds_ST0(CPUX86State *env, uint32_t val)
+-{
+-    int old_flags = save_exception_flags(env);
+-    int new_fpstt;
+-    union {
+-        float32 f;
+-        uint32_t i;
+-    } u;
+-
+-    new_fpstt = (env->fpstt - 1) & 7;
+-    u.i = val;
+-    env->fpregs[new_fpstt].d = float32_to_floatx80(u.f, &env->fp_status);
+-    env->fpstt = new_fpstt;
+-    env->fptags[new_fpstt] = 0; /* validate stack entry */
+-    merge_exception_flags(env, old_flags);
+-}
+-
+-void helper_fldl_ST0(CPUX86State *env, uint64_t val)
+-{
+-    int old_flags = save_exception_flags(env);
+-    int new_fpstt;
+-    union {
+-        float64 f;
+-        uint64_t i;
+-    } u;
+-
+-    new_fpstt = (env->fpstt - 1) & 7;
+-    u.i = val;
+-    env->fpregs[new_fpstt].d = float64_to_floatx80(u.f, &env->fp_status);
+-    env->fpstt = new_fpstt;
+-    env->fptags[new_fpstt] = 0; /* validate stack entry */
+-    merge_exception_flags(env, old_flags);
+-}
+-
++/* Precision control applies to arithmetic results. Memory operands,
++ * including inputs to the integer arithmetic instructions, widen exactly. */
+ static FloatX80RoundPrec tmp_maximise_precision(float_status *st)
+ {
+     FloatX80RoundPrec old = get_floatx80_rounding_precision(st);
+@@ -305,149 +277,190 @@
+     return old;
+ }
+
++static floatx80 x87_load(CPUX86State *env, uint64_t value, int bytes)
++{
++    int old_flags = save_exception_flags(env);
++    FloatX80RoundPrec old = tmp_maximise_precision(&env->fp_status);
++    floatx80 result = bytes == 4 ? float32_to_floatx80(value, &env->fp_status)
++                                 : float64_to_floatx80(value, &env->fp_status);
++
++    set_floatx80_rounding_precision(old, &env->fp_status);
++    merge_exception_flags(env, old_flags);
++    return result;
++}
++
++void helper_flds_FT0(CPUX86State *env, uint32_t val)
++{
++    FT0 = x87_load(env, val, 4);
++}
++
++void helper_fldl_FT0(CPUX86State *env, uint64_t val)
++{
++    FT0 = x87_load(env, val, 8);
++}
++
++static floatx80 x87_from_int(CPUX86State *env, int64_t val)
++{
++    FloatX80RoundPrec old = tmp_maximise_precision(&env->fp_status);
++    floatx80 result = int64_to_floatx80(val, &env->fp_status);
++
++    set_floatx80_rounding_precision(old, &env->fp_status);
++    return result;
++}
++
++void helper_fildl_FT0(CPUX86State *env, int32_t val)
++{
++    FT0 = x87_from_int(env, val);
++}
++
++static void x87_push_float(CPUX86State *env, floatx80 value)
++{
++    env->fpus &= ~FPUS_C1;
++    if (!(env->fpus & ~env->fpuc & FPUS_IE)) {
++        fpush(env);
++        ST0 = value;
++    }
++}
++
++void helper_flds_ST0(CPUX86State *env, uint32_t val)
++{
++    x87_push_float(env, x87_load(env, val, 4));
++}
++
++void helper_fldl_ST0(CPUX86State *env, uint64_t val)
++{
++    x87_push_float(env, x87_load(env, val, 8));
++}
++
+ void helper_fildl_ST0(CPUX86State *env, int32_t val)
+ {
++    fpush(env);
++    ST0 = x87_from_int(env, val);
++}
++
++void helper_fildll_ST0(CPUX86State *env, int64_t val)
++{
++    fpush(env);
++    ST0 = x87_from_int(env, val);
++}
++
++/* Compare only the magnitudes of an inexact conversion and its input.
++ * Use a private status so widening the result cannot raise new exceptions
++ * or round it again under reduced precision. */
++static void x87_conversion_c1(CPUX86State *env, floatx80 result)
++{
++    float_status status = env->fp_status;
++
++    if (floatx80_compare_quiet(floatx80_abs(result), floatx80_abs(ST0),
++                               &status) == float_relation_greater) {
++        float_raise(float_flag_inexact_incremented, &env->fp_status);
++    }
++}
++
++static void x87_store(CPUX86State *env, target_ulong ptr, int bytes,
++                      uint64_t value, int pop, int old_flags, uintptr_t ra)
++{
++    X86Access ac;
++    int flags = get_float_exception_flags(&env->fp_status);
++
++    merge_exception_flags(env, old_flags);
++    env->fpus &= ~FPUS_C1;
++    /* Unlike register arithmetic, a range exception on a memory store
++     * suppresses both the write and the optional pop. Precision alone
++     * still commits the conversion. */
++    if (env->fpus & ~env->fpuc & (FPUS_IE | FPUS_OE | FPUS_UE)) {
++        return;
++    }
++    if (flags & float_flag_inexact_incremented) {
++        env->fpus |= FPUS_C1;
++    }
++    access_prepare(&ac, env, ptr, bytes, MMU_DATA_STORE, ra);
++    if (bytes == 2) {
++        access_stw(&ac, ptr, value);
++    } else if (bytes == 4) {
++        access_stl(&ac, ptr, value);
++    } else {
++        access_stq(&ac, ptr, value);
++    }
++    if (pop) {
++        fpop(env);
++    }
++}
++
++void helper_fst_mem(CPUX86State *env, target_ulong ptr, int bytes, int pop)
++{
++    int old_flags = save_exception_flags(env);
++    float_status status = env->fp_status;
++    uint64_t value;
++    int flags;
++
++    /* A store checks the rounded destination format. Only arithmetic
++     * returning a register result uses a wrapped exponent. */
++    status.rebias_overflow = false;
++    status.rebias_underflow = false;
++    value = bytes == 4 ? floatx80_to_float32(ST0, &status)
++                       : floatx80_to_float64(ST0, &status);
++    /* FST can underflow, but does not signal a denormal input. */
++    flags = get_float_exception_flags(&status) & ~float_flag_input_denormal_used;
++    if (!(env->fpuc & FPUS_UE) &&
++        (bytes == 4 ? float32_is_denormal(value) : float64_is_denormal(value))) {
++        /* Even an exact subnormal trips an unmasked underflow. */
++        flags |= float_flag_underflow;
++    }
++    if (((flags & float_flag_overflow) && !(env->fpuc & FPUS_OE)) ||
++        ((flags & float_flag_underflow) && !(env->fpuc & FPUS_UE))) {
++        flags &= ~float_flag_inexact;
++    }
++    set_float_exception_flags(flags, &env->fp_status);
++    if (flags & float_flag_inexact) {
++        tmp_maximise_precision(&status);
++        x87_conversion_c1(env, bytes == 4 ? float32_to_floatx80(value, &status)
++                                         : float64_to_floatx80(value, &status));
++    }
++    x87_store(env, ptr, bytes, value, pop, old_flags, GETPC());
++}
++
++void helper_fist_mem(CPUX86State *env, target_ulong ptr, int bytes,
++                     int pop, int truncate)
++{
++    int old_flags = save_exception_flags(env);
++    int64_t value;
++    int flags;
++
++    if (truncate) {
++        value = floatx80_to_int64_round_to_zero(ST0, &env->fp_status);
++    } else {
++        value = floatx80_to_int64(ST0, &env->fp_status);
++    }
++
++    if ((bytes == 2 && value != (int16_t)value) ||
++        (bytes == 4 && value != (int32_t)value)) {
++        set_float_exception_flags(float_flag_invalid, &env->fp_status);
++    }
++    flags = get_float_exception_flags(&env->fp_status);
++    if (flags & float_flag_invalid) {
++        /* Integer indefinite has just the sign bit set. */
++        value = 1ULL << (bytes * 8 - 1);
++    } else if (!truncate && (flags & float_flag_inexact)) {
++        float_status status = env->fp_status;
++        tmp_maximise_precision(&status);
++        x87_conversion_c1(env, int64_to_floatx80(value, &status));
++    }
++    x87_store(env, ptr, bytes, value, pop, old_flags, GETPC());
++}
++
++void helper_fldt_ST0(CPUX86State *env, target_ulong ptr)
++{
+     int new_fpstt;
+-    FloatX80RoundPrec old = tmp_maximise_precision(&env->fp_status);
++    X86Access ac;
++
++    access_prepare(&ac, env, ptr, 10, MMU_DATA_LOAD, GETPC());
+
+     new_fpstt = (env->fpstt - 1) & 7;
+-    env->fpregs[new_fpstt].d = int32_to_floatx80(val, &env->fp_status);
++    env->fpregs[new_fpstt].d = do_fldt(&ac, ptr);
++    env->fpus &= ~FPUS_C1;
+     env->fpstt = new_fpstt;
+     env->fptags[new_fpstt] = 0; /* validate stack entry */
+-
+-    set_floatx80_rounding_precision(old, &env->fp_status);
+-}
+-
+-void helper_fildll_ST0(CPUX86State *env, int64_t val)
+-{
+-    int new_fpstt;
+-    FloatX80RoundPrec old = tmp_maximise_precision(&env->fp_status);
+-
+-    new_fpstt = (env->fpstt - 1) & 7;
+-    env->fpregs[new_fpstt].d = int64_to_floatx80(val, &env->fp_status);
+-    env->fpstt = new_fpstt;
+-    env->fptags[new_fpstt] = 0; /* validate stack entry */
+-
+-    set_floatx80_rounding_precision(old, &env->fp_status);
+-}
+-
+-uint32_t helper_fsts_ST0(CPUX86State *env)
+-{
+-    int old_flags = save_exception_flags(env);
+-    union {
+-        float32 f;
+-        uint32_t i;
+-    } u;
+-
+-    u.f = floatx80_to_float32(ST0, &env->fp_status);
+-    merge_exception_flags(env, old_flags);
+-    return u.i;
+-}
+-
+-uint64_t helper_fstl_ST0(CPUX86State *env)
+-{
+-    int old_flags = save_exception_flags(env);
+-    union {
+-        float64 f;
+-        uint64_t i;
+-    } u;
+-
+-    u.f = floatx80_to_float64(ST0, &env->fp_status);
+-    merge_exception_flags(env, old_flags);
+-    return u.i;
+-}
+-
+-int32_t helper_fist_ST0(CPUX86State *env)
+-{
+-    int old_flags = save_exception_flags(env);
+-    int32_t val;
+-
+-    val = floatx80_to_int32(ST0, &env->fp_status);
+-    if (val != (int16_t)val) {
+-        set_float_exception_flags(float_flag_invalid, &env->fp_status);
+-        val = -32768;
+-    }
+-    merge_exception_flags(env, old_flags);
+-    return val;
+-}
+-
+-int32_t helper_fistl_ST0(CPUX86State *env)
+-{
+-    int old_flags = save_exception_flags(env);
+-    int32_t val;
+-
+-    val = floatx80_to_int32(ST0, &env->fp_status);
+-    if (get_float_exception_flags(&env->fp_status) & float_flag_invalid) {
+-        val = 0x80000000;
+-    }
+-    merge_exception_flags(env, old_flags);
+-    return val;
+-}
+-
+-int64_t helper_fistll_ST0(CPUX86State *env)
+-{
+-    int old_flags = save_exception_flags(env);
+-    int64_t val;
+-
+-    val = floatx80_to_int64(ST0, &env->fp_status);
+-    if (get_float_exception_flags(&env->fp_status) & float_flag_invalid) {
+-        val = 0x8000000000000000ULL;
+-    }
+-    merge_exception_flags(env, old_flags);
+-    return val;
+-}
+-
+-int32_t helper_fistt_ST0(CPUX86State *env)
+-{
+-    int old_flags = save_exception_flags(env);
+-    int32_t val;
+-
+-    val = floatx80_to_int32_round_to_zero(ST0, &env->fp_status);
+-    if (val != (int16_t)val) {
+-        set_float_exception_flags(float_flag_invalid, &env->fp_status);
+-        val = -32768;
+-    }
+-    merge_exception_flags(env, old_flags);
+-    return val;
+-}
+-
+-int32_t helper_fisttl_ST0(CPUX86State *env)
+-{
+-    int old_flags = save_exception_flags(env);
+-    int32_t val;
+-
+-    val = floatx80_to_int32_round_to_zero(ST0, &env->fp_status);
+-    if (get_float_exception_flags(&env->fp_status) & float_flag_invalid) {
+-        val = 0x80000000;
+-    }
+-    merge_exception_flags(env, old_flags);
+-    return val;
+-}
+-
+-int64_t helper_fisttll_ST0(CPUX86State *env)
+-{
+-    int old_flags = save_exception_flags(env);
+-    int64_t val;
+-
+-    val = floatx80_to_int64_round_to_zero(ST0, &env->fp_status);
+-    if (get_float_exception_flags(&env->fp_status) & float_flag_invalid) {
+-        val = 0x8000000000000000ULL;
+-    }
+-    merge_exception_flags(env, old_flags);
+-    return val;
+-}
+-
+-void helper_fldt_ST0(CPUX86State *env, target_ulong ptr)
+-{
+-    int new_fpstt;
+-    X86Access ac;
+-
+-    access_prepare(&ac, env, ptr, 10, MMU_DATA_LOAD, GETPC());
+-
+-    new_fpstt = (env->fpstt - 1) & 7;
+-    env->fpregs[new_fpstt].d = do_fldt(&ac, ptr);
+-    env->fpstt = new_fpstt;
+-    env->fptags[new_fpstt] = 0; /* validate stack entry */
+ }
+
+ void helper_fstt_ST0(CPUX86State *env, target_ulong ptr)
+@@ -456,6 +469,7 @@
+
+     access_prepare(&ac, env, ptr, 10, MMU_DATA_STORE, GETPC());
+     do_fstt(&ac, ptr, ST0);
++    env->fpus &= ~FPUS_C1;
+ }
+
+ void helper_fpush(CPUX86State *env)
+@@ -465,7 +479,9 @@
 
  void helper_fpop(CPUX86State *env)
  {
@@ -186,7 +632,7 @@ index 88f05200b..64abbc184 100644
  }
 
  void helper_fdecstp(CPUX86State *env)
-@@ -575,86 +598,64 @@
+@@ -575,97 +591,77 @@
 
  void helper_fadd_ST0_FT0(CPUX86State *env)
  {
@@ -285,7 +731,20 @@ index 88f05200b..64abbc184 100644
  }
 
  /* misc FPU operations */
-@@ -791,6 +792,12 @@
+ void helper_fchs_ST0(CPUX86State *env)
+ {
+     ST0 = floatx80_chs(ST0);
++    env->fpus &= ~FPUS_C1;
+ }
+
+ void helper_fabs_ST0(CPUX86State *env)
+ {
+     ST0 = floatx80_abs(ST0);
++    env->fpus &= ~FPUS_C1;
+ }
+
+ void helper_fld1_ST0(CPUX86State *env)
+@@ -791,6 +787,12 @@
          break;
      }
      set_floatx80_rounding_precision(rnd_prec, &env->fp_status);
@@ -298,7 +757,44 @@ index 88f05200b..64abbc184 100644
  }
 
  void helper_fldcw(CPUX86State *env, uint32_t val)
-@@ -2502,6 +2509,10 @@
+@@ -2310,8 +2312,7 @@
+         env->fpus &= ~0x4700;  /* (C3,C2,C1,C0) <-- 0000 */
+         env->fpus |= 0x400;
+     }
+-    ST0 = floatx80_sqrt(ST0, &env->fp_status);
+-    merge_exception_flags(env, old_flags);
++    x87_result(env, &ST0, floatx80_sqrt(ST0, &env->fp_status), old_flags);
+ }
+
+ void helper_fsincos(CPUX86State *env)
+@@ -2332,8 +2333,24 @@
+ void helper_frndint(CPUX86State *env)
+ {
+     int old_flags = save_exception_flags(env);
+-    ST0 = floatx80_round_to_int(ST0, &env->fp_status);
+-    merge_exception_flags(env, old_flags);
++    FloatX80RoundPrec old;
++    floatx80 result;
++
++    if (floatx80_is_zero_or_denormal(ST0) && !floatx80_is_zero(ST0)) {
++        float_raise(float_flag_input_denormal_used, &env->fp_status);
++        if (!(env->fpuc & FPUS_DE)) {
++            merge_exception_flags(env, old_flags);
++            env->fpus &= ~FPUS_C1;
++            return;
++        }
++    }
++    old = tmp_maximise_precision(&env->fp_status);
++    result = floatx80_round_to_int(ST0, &env->fp_status);
++    set_floatx80_rounding_precision(old, &env->fp_status);
++    if (get_float_exception_flags(&env->fp_status) & float_flag_inexact) {
++        x87_conversion_c1(env, result);
++    }
++    x87_result(env, &ST0, result, old_flags);
+ }
+
+ void helper_fscale(CPUX86State *env)
+@@ -2502,6 +2519,10 @@
 
      access_prepare(&ac, env, ptr, 14 << data32, MMU_DATA_STORE, GETPC());
      do_fstenv(&ac, ptr, data32);
@@ -309,7 +805,7 @@ index 88f05200b..64abbc184 100644
  }
 
  static void cpu_set_fpus(CPUX86State *env, uint16_t fpus)
-@@ -2509,6 +2520,11 @@
+@@ -2509,6 +2530,11 @@
      env->fpstt = (fpus >> 11) & 7;
      env->fpus = fpus & ~0x3800 & ~FPUS_B;
      env->fpus |= env->fpus & FPUS_SE ? FPUS_B : 0;
@@ -321,7 +817,7 @@ index 88f05200b..64abbc184 100644
  #if !defined(CONFIG_USER_ONLY)
      if (!(env->fpus & FPUS_SE)) {
          /*
-@@ -2610,11 +2626,15 @@
+@@ -2610,11 +2636,15 @@
      access_stw(ac, ptr + XO(legacy.fsw), fpus);
      access_stw(ac, ptr + XO(legacy.ftw), fptag ^ 0xff);
 
@@ -342,7 +838,7 @@ index 88f05200b..64abbc184 100644
 
      addr = ptr + XO(legacy.fpregs);
 
-@@ -2829,6 +2849,10 @@
+@@ -2829,6 +2859,10 @@
      fptag = access_ldw(ac, ptr + XO(legacy.ftw));
      cpu_set_fpuc(env, fpuc);
      cpu_set_fpus(env, fpus);
@@ -354,7 +850,7 @@ index 88f05200b..64abbc184 100644
      fptag ^= 0xff;
      for (i = 0; i < 8; i++) {
 diff --git a/target/i386/tcg/translate.c b/target/i386/tcg/translate.c
-index 94216a527..c7c0a2fc2 100644
+index 94216a527..3f2179617 100644
 --- a/target/i386/tcg/translate.c
 +++ b/target/i386/tcg/translate.c
 @@ -2282,6 +2282,14 @@
@@ -372,7 +868,103 @@ index 94216a527..c7c0a2fc2 100644
      if (mod != 3) {
          /* memory op */
          TCGv ea = gen_lea_modrm_1(s, decode->mem, false);
-@@ -2761,6 +2769,7 @@
+@@ -2351,65 +2359,27 @@
+             gen_helper_fildl_ST0(tcg_env, t32);
+             break;
+
++        case 0x0a: case 0x0b: /* fsts, fstps */
++        case 0x2a: case 0x2b: /* fstl, fstpl */
++            gen_helper_fst_mem(tcg_env, s->A0,
++                               tcg_constant_i32(op & 0x20 ? 8 : 4),
++                               tcg_constant_i32(op & 1));
++            break;
+         case 0x19: /* fisttpl */
+-            t32 = tcg_temp_new_i32();
+-            gen_helper_fisttl_ST0(t32, tcg_env);
+-            tcg_gen_qemu_st_i32(t32, s->A0,
+-                                s->mem_index, MO_LEUL);
+-            gen_helper_fpop(tcg_env);
+-            break;
+         case 0x29: /* fisttpll */
+-            t64 = tcg_temp_new_i64();
+-            gen_helper_fisttll_ST0(t64, tcg_env);
+-            tcg_gen_qemu_st_i64(t64, s->A0,
+-                                s->mem_index, MO_LEUQ);
+-            gen_helper_fpop(tcg_env);
+-            break;
+         case 0x39: /* fisttps */
+-            t32 = tcg_temp_new_i32();
+-            gen_helper_fistt_ST0(t32, tcg_env);
+-            tcg_gen_qemu_st_i32(t32, s->A0,
+-                                s->mem_index, MO_LEUW);
+-            gen_helper_fpop(tcg_env);
+-            break;
+-
+-        case 0x0a: case 0x0b: /* fsts, fstps */
+-            t32 = tcg_temp_new_i32();
+-            gen_helper_fsts_ST0(t32, tcg_env);
+-            tcg_gen_qemu_st_i32(t32, s->A0,
+-                                s->mem_index, MO_LEUL);
+-            if ((op & 7) == 3) {
+-                gen_helper_fpop(tcg_env);
+-            }
+-            break;
+         case 0x1a: case 0x1b: /* fistl, fistpl */
+-            t32 = tcg_temp_new_i32();
+-            gen_helper_fistl_ST0(t32, tcg_env);
+-            tcg_gen_qemu_st_i32(t32, s->A0,
+-                                s->mem_index, MO_LEUL);
+-            if ((op & 7) == 3) {
+-                gen_helper_fpop(tcg_env);
+-            }
+-            break;
+-        case 0x2a: case 0x2b: /* fstl, fstpl */
+-            t64 = tcg_temp_new_i64();
+-            gen_helper_fstl_ST0(t64, tcg_env);
+-            tcg_gen_qemu_st_i64(t64, s->A0,
+-                                s->mem_index, MO_LEUQ);
+-            if ((op & 7) == 3) {
+-                gen_helper_fpop(tcg_env);
+-            }
+-            break;
+-
+         case 0x3a: case 0x3b: /* fists, fistps */
+-            t32 = tcg_temp_new_i32();
+-            gen_helper_fist_ST0(t32, tcg_env);
+-            tcg_gen_qemu_st_i32(t32, s->A0,
+-                                s->mem_index, MO_LEUW);
+-            if ((op & 7) == 3) {
+-                gen_helper_fpop(tcg_env);
+-            }
+-            break;
++        case 0x3f: /* fistpll */
++        {
++            int bytes = (op == 0x29 || op == 0x3f) ? 8 :
++                        (op & 0x20) ? 2 : 4;
++            gen_helper_fist_mem(tcg_env, s->A0, tcg_constant_i32(bytes),
++                                tcg_constant_i32(op & 1),
++                                tcg_constant_i32((op & 7) == 1));
++            break;
++        }
++
+         case 0x0c: /* fldenv mem */
+             gen_helper_fldenv(tcg_env, s->A0,
+                               tcg_constant_i32(s->dflag - 1));
+@@ -2470,13 +2440,6 @@
+             tcg_gen_qemu_ld_i64(t64, s->A0,
+                                 s->mem_index, MO_LEUQ);
+             gen_helper_fildll_ST0(tcg_env, t64);
+-            break;
+-        case 0x3f: /* fistpll */
+-            t64 = tcg_temp_new_i64();
+-            gen_helper_fistll_ST0(t64, tcg_env);
+-            tcg_gen_qemu_st_i64(t64, s->A0,
+-                                s->mem_index, MO_LEUQ);
+-            gen_helper_fpop(tcg_env);
+             break;
+         default:
+             goto illegal_op;
+@@ -2761,6 +2724,7 @@
                  gen_helper_fnstsw(t32, tcg_env);
                  tcg_gen_extu_i32_tl(s->T0, t32);
                  gen_op_mov_reg_v(s, MO_16, R_EAX, s->T0);

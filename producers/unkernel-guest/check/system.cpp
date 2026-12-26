@@ -523,6 +523,59 @@ static void x87_exceptions() {
 	if (sigaction(SIGFPE, &old, nullptr)) exit(2);
 }
 
+static void x87_conversions() {
+	uint16_t original, status;
+	asm volatile("fnstcw %0" : "=m"(original));
+
+	// With 24-bit precision the operands still load exactly, so cancellation leaves 2^-30.
+	const uint16_t single = 0x007f;
+	const double input = 1 + 0x1p-30;
+	double loaded, difference;
+	asm volatile("fninit; fldcw %3; fldl %4; fstpl %0; fld1; fchs; faddl %4; fstpl %1; "
+				 "fnstsw %2; fninit; fldcw %5"
+		: "=m"(loaded), "=m"(difference), "=m"(status)
+		: "m"(single), "m"(input), "m"(original) : "st", "memory");
+	printf("x87 load %a difference %a sw %x\n", loaded, difference, status & 0xbaffu);
+
+	// Capture C1, TOP and the pending exceptions before another waiting instruction.
+	// An unmasked invalid or range exception must leave the destination and TOP intact.
+	static constexpr struct {
+		long double input;
+		unsigned unmask;
+	} cases[] = {
+		{1.75L, 32}, {-1.75L, 0}, {0x1p40L, 1}, {0x1p200L, 8}, {0x1p-200L, 16},
+		{0x1.ffffffp-127L, 16}, {0x1.0000018p0L, 0}
+	};
+	for (const auto &test : cases) {
+		const uint16_t control = 0x037f & ~test.unmask;
+		uint32_t result;
+#define X87_STORE(op) \
+		result = 0x12345678; \
+		asm volatile("fninit; fldcw %2; fldt %3; " #op " %0; fnstsw %1; fninit; fldcw %4" \
+			: "+m"(result), "=m"(status) : "m"(control), "m"(test.input), "m"(original) \
+			: "st", "memory"); \
+		printf("x87 " #op " result %08x sw %x\n", result, status & 0xbaffu)
+		X87_STORE(fistpl);
+		X87_STORE(fisttpl);
+		X87_STORE(fstps);
+#undef X87_STORE
+	}
+
+	for (const long double value : {-1.L, 1.75L, 2.L, 16777217.L}) {
+		const uint16_t control = single & ~1;
+		long double result;
+#define X87_UNARY(op) \
+		asm volatile("fninit; fldcw %2; fldt %3; " #op "; fnstsw %1; fnclex; fstpt %0; " \
+					 "fninit; fldcw %4" \
+			: "=m"(result), "=m"(status) : "m"(control), "m"(value), "m"(original) \
+			: "st", "memory"); \
+		printf("x87 " #op " result %La sw %x\n", result, status & 0xbaffu)
+		X87_UNARY(fsqrt);
+		X87_UNARY(frndint);
+#undef X87_UNARY
+	}
+}
+
 // Signals come at any time and must not change what the program has in registers.
 static void timer_signals() {
 	static std::atomic<int> ticks;
@@ -605,6 +658,7 @@ int main() {
 	signal_fp_state();
 	simd_exceptions();
 	x87_exceptions();
+	x87_conversions();
 	timer_signals();
 	threads();
 	int caught = 0;
