@@ -22,6 +22,7 @@ export interface GuestSnapshot {
 }
 
 export interface GuestMachine {
+	vsock: { listen(port: number): { close(): void } };
 	module: WebAssembly.Module;
 	exec(
 		file: string,
