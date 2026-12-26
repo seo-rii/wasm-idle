@@ -268,11 +268,24 @@ async function readBlocks() {
 }
 
 async function warm(blocks: Bytes) {
-	const { exitCode } = await vm.exec(launcher, ['warm', control], {
-		user: 'root',
-		input: blocks
-	});
-	return exitCode === 0 ? capture() : undefined;
+	// The pinned SDK starts allocating host ports at 49152 after each restore.
+	// On SMP a guest may still be closing the previous kwtty session. Skip the ports
+	// used by setup and start on a restored base, leaving the first free for resume.
+	const reserved = [];
+	try {
+		if ((vm.stats().cpus ?? 1) > 1) {
+			reserved.push(vm.vsock.listen(49152));
+			reserved.push(vm.vsock.listen(49153));
+		}
+		const { exitCode } = await vm.exec(launcher, ['warm', control], {
+			user: 'root',
+			input: blocks
+		});
+		if (exitCode !== 0) return;
+	} finally {
+		for (const listener of reserved) listener.close();
+	}
+	return capture();
 }
 
 function perform(request: Exclude<GuestRequest, { type: 'prepare' | 'input' }>) {
