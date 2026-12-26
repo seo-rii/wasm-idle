@@ -28,6 +28,12 @@ export const zoneinfo = {
 	integrity: 'sha256-+br5DYNLHjQwes65XlrXS03e1JdY50AY9lqechzCn2s='
 } as const;
 
+/** Debian amd64 glibc modules for programs built with the Aonohako GCC bundle. */
+export const gconv = {
+	path: 'gconv.18c38d62.tar.gz.bin',
+	integrity: 'sha256-GMONYicM+0+ekercEmX5ljLz+eGwUIPeQf0cF4rkRvs='
+} as const;
+
 export const localeFiles = {
 	LC_ADDRESS: 'sha256-JuKACv+rgByzbU/5YlqVw6vO7aK2VTp67NDPzzTJgJk=',
 	LC_COLLATE: 'sha256-R6X1NZqPMkq8Odaaf2JBoqwOL7vq5bnDp1bmgrddCHs=',

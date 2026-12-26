@@ -1,4 +1,4 @@
-import { localeFiles, unkernelAssets, zoneinfo } from './asset-lock.js';
+import { gconv, localeFiles, unkernelAssets, zoneinfo } from './asset-lock.js';
 import type { GuestFiles } from './protocol.js';
 import type { UnkernelRunnerOptions } from './types.js';
 
@@ -21,7 +21,8 @@ export async function requestAsset(url: string, integrity: string, signal?: Abor
 export async function loadGuestFiles({
 	assetBaseUrl,
 	signal,
-	timeZones
+	timeZones,
+	iconv
 }: UnkernelRunnerOptions): Promise<GuestFiles> {
 	const load = async ({ path, integrity }: { path: string; integrity: string }) => {
 		const response = await requestAsset(new URL(path, assetBaseUrl).href, integrity, signal);
@@ -32,7 +33,7 @@ export async function loadGuestFiles({
 		const stream = archive.stream().pipeThrough(new DecompressionStream('gzip'), { signal });
 		return new Response(stream).blob();
 	};
-	const [distro, emulator, launcher, locale, zones] = await Promise.all([
+	const [distro, emulator, launcher, locale, zones, modules] = await Promise.all([
 		load(unkernelAssets.distro),
 		load(unkernelAssets.emulator),
 		load(unkernelAssets.launcher),
@@ -42,8 +43,17 @@ export async function loadGuestFiles({
 				await load({ path: `C.utf8/${name}`, integrity })
 			])
 		),
-		timeZones ? loadArchive(zoneinfo) : undefined
+		timeZones ? loadArchive(zoneinfo) : undefined,
+		iconv ? loadArchive(gconv) : undefined
 	]);
 	const sdkUrl = new URL(unkernelAssets.sdk.path, assetBaseUrl).href;
-	return { sdkUrl, distro, emulator, launcher, locale: new Map(locale), zoneinfo: zones };
+	return {
+		sdkUrl,
+		distro,
+		emulator,
+		launcher,
+		locale: new Map(locale),
+		zoneinfo: zones,
+		gconv: modules
+	};
 }

@@ -12,12 +12,16 @@ import { addBrowserTestCookies } from './browser-test-cookies.mjs';
 import { resolveChromiumExecutable } from './rust-browser-probe-lib.mjs';
 
 const { values, positionals: args } = parseArgs({
-	options: { help: { type: 'boolean' }, 'time-zones': { type: 'boolean' } },
+	options: {
+		help: { type: 'boolean' },
+		'time-zones': { type: 'boolean' },
+		iconv: { type: 'boolean' }
+	},
 	allowPositionals: true
 });
 if (values.help || args.length !== 1) {
 	console.log(
-		'Usage: node scripts/verify-gcc-cross-unkernel.mjs /path/to/gcc-toolchain.v1.json [--time-zones]'
+		'Usage: node scripts/verify-gcc-cross-unkernel.mjs /path/to/gcc-toolchain.v1.json [--time-zones] [--iconv]'
 	);
 	process.exit(values.help ? 0 : 1);
 }
@@ -26,7 +30,7 @@ const manifestFile = await fs.realpath(args[0]);
 const manifestBytes = await fs.readFile(manifestFile);
 const manifest = JSON.parse(manifestBytes);
 assert.equal(manifest.kind, 'gcc-x86_64-linux-gnu');
-if (values['time-zones'])
+if (values['time-zones'] || values.iconv)
 	assert(
 		manifest.provenance?.aonohakoHeaders,
 		'Use the Aonohako GCC bundle for guest data checks.'
@@ -759,13 +763,13 @@ int main(void) {
 		await page.locator('#source').fill(many);
 		await compile(); // The captured C++ driver pipes assembly and has one more fd.
 		assert.deepEqual(packRequests, []); // The new C/C++ worker required no deferred reads.
-		if (values['time-zones']) {
-			const file = path.join(root, 'producers/unkernel-guest/check/time-zones.cpp');
+		async function checkData(name, options, expected) {
+			const file = path.join(root, 'producers/unkernel-guest/check', name + '.cpp');
 			await page.locator('#source').fill(await fs.readFile(file, 'utf8'));
 			await compile();
 			const result = await page.evaluate(
-				async (encoded) => {
-					const runner = await startUnkernel({ timeZones: true });
+				async ({ encoded, options }) => {
+					const runner = await startUnkernel(options);
 					try {
 						return await runner.run(Uint8Array.fromBase64(encoded), {
 							aonohako: { runId: 42 },
@@ -775,10 +779,13 @@ int main(void) {
 						runner.dispose();
 					}
 				},
-				(await captureDownload()).toString('base64')
+				{ encoded: (await captureDownload()).toString('base64'), options }
 			);
 			assert.equal(result.exitCode, 0, result.stderr);
-			assert.deepEqual(result.stdout.trimEnd().split('\n'), [
+			assert.deepEqual(result.stdout.trimEnd().split('\n'), expected);
+		}
+		if (values['time-zones']) {
+			await checkData('time-zones', { timeZones: true }, [
 				'Asia/Seoul 1970-01-01 09:00:00 +0900 KST 0',
 				'Asia/Tokyo 2024-01-01 09:00:00 +0900 JST 0',
 				'Europe/London 2024-07-01 01:00:00 +0100 BST 1',
@@ -788,6 +795,19 @@ int main(void) {
 				'KST-9 1970-01-01 09:00:00 +0900 KST 0'
 			]);
 			console.log('Passed named time zones and daylight saving transitions.');
+		}
+		if (values.iconv) {
+			await checkData('iconv', { iconv: true }, [
+				'ed959ceab880',
+				'8141',
+				'errno=84 left=3',
+				'41003dd800de5cd5',
+				'00f60100',
+				'c3b8',
+				'errno=22 left=1',
+				'errno=7 left=6'
+			]);
+			console.log('Passed glibc character conversions, invalid input and short buffers.');
 		}
 
 		await page.locator('#compiler').selectOption('gcc');

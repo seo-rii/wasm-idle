@@ -57,6 +57,20 @@ async function readBlob(blob: Blob) {
 	return new Uint8Array(await blob.arrayBuffer());
 }
 
+/** Only pinned files and directories are present. The gconv modules need executable mappings. */
+async function mountArchive(archive: Blob): Promise<GuestMount> {
+	const fs = new sdk.MemoryFs();
+	untar(await readBlob(archive), {
+		addDirectory(path) {
+			fs.mkdir('/' + path.replace(/\/$/u, ''), 0o755);
+		},
+		addFile(path, bytes) {
+			fs.writeFile('/' + path, bytes, { mode: path.includes('.so') ? 0o555 : 0o444 });
+		}
+	});
+	return { fs, readOnly: true };
+}
+
 /** Everything that does not depend on the guest. A thread does this before it is needed. */
 async function prepare(files: GuestFiles) {
 	const { sdkUrl } = files;
@@ -86,18 +100,8 @@ async function prepare(files: GuestFiles) {
 		'/input': { fs: input, readOnly: true },
 		'/usr/lib/locale': { fs: locales, readOnly: true }
 	};
-	if (files.zoneinfo) {
-		const fs = new sdk.MemoryFs();
-		untar(await readBlob(files.zoneinfo), {
-			addDirectory(path) {
-				fs.mkdir('/' + path.replace(/\/$/u, ''), 0o755);
-			},
-			addFile(path, bytes) {
-				fs.writeFile('/' + path, bytes, { mode: 0o444 });
-			}
-		});
-		mounts['/usr/share/zoneinfo'] = { fs, readOnly: true };
-	}
+	if (files.zoneinfo) mounts['/usr/share/zoneinfo'] = await mountArchive(files.zoneinfo);
+	if (files.gconv) mounts['/usr/lib/x86_64-linux-gnu'] = await mountArchive(files.gconv);
 	return { distro, mounts };
 }
 

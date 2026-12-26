@@ -17,6 +17,8 @@ export interface GuestFiles {
 	locale: Map<string, Blob>;
 	/** Uncompressed tar for /usr/share/zoneinfo, shared across this runner's Workers. */
 	zoneinfo?: Blob;
+	/** Uncompressed tar for /usr/lib/x86_64-linux-gnu, including gconv dependencies. */
+	gconv?: Blob;
 }
 
 /** What a guest starts from. */
