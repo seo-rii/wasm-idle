@@ -26,6 +26,40 @@ function inputBytes(value: unknown, limit: number, remaining = limit) {
 	return bytes;
 }
 
+/** Hold only a trailing high surrogate. Complete text must reach interactive programs at once. */
+async function* streamInput(reader: ReadableStreamDefaultReader<string | Uint8Array>) {
+	let remaining = maxStdinBytes;
+	let pending = '';
+	function take(value: string | Uint8Array, reserve = 0) {
+		const bytes = inputBytes(value, maxStdinBytes, remaining - reserve);
+		remaining -= bytes.byteLength;
+		return bytes;
+	}
+
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		if (typeof value !== 'string') {
+			// Copy the caller's bytes before yielding any pending text.
+			const bytes = take(value);
+			if (pending && bytes.length) {
+				yield take(pending);
+				pending = '';
+			}
+			yield bytes;
+			continue;
+		}
+		if (value.length > remaining) throw new Error('Standard input exceeds 64 KiB.');
+		const text = pending + value;
+		const last = text.charCodeAt(text.length - 1);
+		pending = last >= 0xd800 && last <= 0xdbff ? text.slice(-1) : '';
+		// The pending character will need four bytes as a pair or three as U+FFFD.
+		yield pending ? take(text.slice(0, -1), 3) : take(text);
+	}
+	if (pending) yield take(pending);
+	return null;
+}
+
 function isStream(input: UnkernelInput): input is ReadableStream<string | Uint8Array> {
 	return typeof (input as { getReader?: unknown })?.getReader === 'function';
 }
@@ -155,7 +189,7 @@ class Runner implements UnkernelRunner {
 	) {
 		const { signal } = controller;
 		const reader = input instanceof Uint8Array ? undefined : input.getReader();
-		let remaining = maxStdinBytes;
+		const chunks = reader && streamInput(reader);
 		try {
 			return await this.#guests!.run(
 				program,
@@ -165,12 +199,7 @@ class Runner implements UnkernelRunner {
 						if (event.type === 'started') onStarted?.();
 						else if (event.type === 'stdout') onStdout?.(event.text);
 						else if (event.type === 'stderr') onStderr?.(event.text);
-						else {
-							const { done, value } = await reader!.read();
-							const bytes = done ? null : inputBytes(value, maxStdinBytes, remaining);
-							remaining -= bytes?.byteLength ?? 0;
-							thread.sendInput(bytes);
-						}
+						else thread.sendInput((await chunks!.next()).value);
 					} catch (error) {
 						// A callback threw or the input stream failed.
 						controller.abort(error);
