@@ -51,13 +51,16 @@ for (const path of paths) {
 	);
 	if (path === 'package.json') continue;
 	const references = [
-		...source.matchAll(/\b(?:from\s*|import\s*\(\s*)['"]([^'"]+)['"]/gu),
+		...source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?)['"]([^'"]+)['"]/gu),
 		...source.matchAll(/\bnew URL\(\s*['"]([^'"]+)['"]\s*,\s*import\.meta\.url\s*\)/gu)
 	];
+	// A module Worker cannot use the page's import map. Its entry is bundled at build time.
+	if (path === 'dist/guest-worker.js')
+		assert.deepEqual(references, [], 'The guest Worker must be self-contained.');
 	for (const [, reference] of references) {
 		if (!reference.startsWith('.')) {
 			assert.ok(
-				reference === '@wasm-idle/core' || reference === '@wasm-idle/core/runtime-tar',
+				reference === '@wasm-idle/core',
 				`Unexpected unkernel dependency in ${path}: ${reference}`
 			);
 			continue;
