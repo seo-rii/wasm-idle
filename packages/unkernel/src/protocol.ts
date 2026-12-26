@@ -23,6 +23,8 @@ export interface GuestFiles {
 export interface GuestSource {
 	kernelUrl: string;
 	cpus: number;
+	/** Explicit RAM request for every guest owned by this runner. */
+	memoryMiB?: number;
 	/** The kernel for this number of CPUs, once a guest compiled it. */
 	module?: WebAssembly.Module;
 	/** Restore this instead of booting. The thread sends it back with `returned`. */

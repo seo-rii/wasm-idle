@@ -136,7 +136,11 @@ const result = await program.run({ stdin });
   input for unlimited address space. The range of 512 to 4,160 MiB follows the
   Aonohako batch C/C++ rule `max(512, memoryMB + 64)`. The limit includes QEMU's
   mappings and its 128 MiB stack, so a large allocation can fail earlier in the
-  browser. Guest RAM remains 384 MiB. Use the judge for resource measurements and verdicts.
+  browser. Guest RAM defaults to 384 MiB. Use the judge for resource measurements and verdicts.
+
+The package API also accepts a fixed RAM size for the whole runner. For example,
+`createUnkernelRunner({ assetBaseUrl, memoryMiB: 640 })` asks for 640 MiB per Linux
+guest. This leaves the job's virtual address limit unchanged.
 
 Preloaded input is a seekable read-only file, including for empty input. Programs
 can use `mmap`, `pread` and `fseek`. Interactive input uses a pipe with a total limit of

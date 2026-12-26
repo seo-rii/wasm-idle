@@ -128,6 +128,17 @@ int main(int argc, char **argv) {
         fputs("\\xef\\xbb\\xbfOK\\xef\\xbf\\xbd\\xff" "ignored", stderr);
         return 0;
     }
+    if (n == -8) {
+        // Reserve a region larger than the default guest RAM. Touch only two pages.
+        const size_t size = 448u << 20;
+        volatile unsigned char *bytes = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (bytes == MAP_FAILED) return 26;
+        bytes[0] = 10;
+        bytes[size - 1] = 32;
+        printf("mapped=%d\\n", bytes[0] + bytes[size - 1]);
+        return munmap((void *)bytes, size) != 0;
+    }
     if (getenv("ONLINE_JUDGE") || strcmp(argv[0], "/input/program.elf")) return 8;
     FILE *marker = fopen("/tmp/gcc-qualification-marker", "wx");
     if (!marker) return 3;
@@ -251,6 +262,24 @@ try {
 	assert.equal(elf.readUInt16LE(18), 62);
 	await run(17);
 	await run(23); // The second guest must be able to create the same exclusive file.
+
+	// Guest RAM is a runner setting. Restores must still have room for the large mapping.
+	const mapped = await page.evaluate(async (encoded) => {
+		const runner = await startUnkernel({ memoryMiB: 640 });
+		try {
+			const program = await runner.load(Uint8Array.fromBase64(encoded), {
+				aonohako: { addressSpaceMiB: 1088 }
+			});
+			const run = () => program.run({ stdin: '-8\n' });
+			return [await run(), await run()];
+		} finally {
+			runner.dispose();
+		}
+	}, elf.toString('base64'));
+	for (const result of mapped) {
+		assert.equal(result.exitCode, 0, result.stderr);
+		assert.equal(result.stdout, 'number? mapped=42\n');
+	}
 
 	const profiles = await page.evaluate(async () => {
 		const runner = await startUnkernel();

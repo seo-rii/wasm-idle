@@ -60,6 +60,7 @@ export interface UnkernelSdk {
 		worker: false;
 		cpus: number;
 		memoryMiB: number;
+		memoryFallbackMiB?: number[];
 		distro: object;
 		mounts: Record<string, GuestMount>;
 		kernel: WebAssembly.Module | Response;
