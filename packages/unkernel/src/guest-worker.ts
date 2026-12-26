@@ -190,6 +190,7 @@ async function startJob(job: JudgeJob) {
 	const script = `
 		unset USER LOGNAME PWD SHELL OLDPWD SHLVL TERM _
 		ulimit -S -s unlimited
+		ulimit -c 0
 		ulimit -n 64
 		ulimit -f 262144
 		if [ -n "$1" ]; then ulimit -v "$1"; fi

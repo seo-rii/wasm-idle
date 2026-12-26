@@ -75,6 +75,8 @@ The patch also corrects several differences between QEMU 11.0.5 and x86-64 Linux
 
 - A signal handler starts with the direction flag clear and the initial x87, SSE and AVX
   state. The signal frame retains the interrupted state for the handler and for return.
+- The emulator logs an uncaught signal only with `-d guest_errors`. The program's
+  standard error and its output limit cover only the bytes the program writes.
 - Faults on 16-byte stores are reported as stores.
 - When both operands of an SSE add, subtract, multiply or divide are NaNs, the first
   operand supplies the result's sign and payload. The x87 rules stay unchanged.
