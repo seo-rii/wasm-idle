@@ -11,6 +11,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <thread>
@@ -338,6 +339,53 @@ static void traced_steps() {
 	sigaction(SIGTRAP, &old, nullptr);
 }
 
+struct SignalFP {
+	sig_atomic_t mxcsr, cwd, xmm3;
+};
+static volatile SignalFP saved_fp, handler_fp;
+
+// Keep the compiler from using XMM registers before we see the handler's initial state.
+__attribute__((target("general-regs-only")))
+static void on_fp_signal(int, siginfo_t *, void *context) {
+	uint16_t cwd;
+	asm volatile("stmxcsr %0; fnstcw %1; movd %%xmm3, %2"
+		: "=m"(handler_fp.mxcsr), "=m"(cwd), "=m"(handler_fp.xmm3));
+	handler_fp.cwd = cwd;
+	auto fp = static_cast<ucontext_t *>(context)->uc_mcontext.fpregs;
+	saved_fp.mxcsr = fp->mxcsr;
+	saved_fp.cwd = fp->cwd;
+	saved_fp.xmm3 = fp->_xmm[3].element[0];
+}
+
+static void signal_fp_state() {
+	struct sigaction action = {}, old;
+	action.sa_sigaction = on_fp_signal;
+	action.sa_flags = SA_SIGINFO;
+	if (sigaction(SIGUSR1, &action, &old)) exit(2);
+
+	// Send the signal directly so no library call can change XMM3 on either side of it.
+	pid_t pid = getpid();
+	long tid = syscall(SYS_gettid);
+	const uint32_t mxcsr = 0xdfa0;
+	const uint16_t cwd = 0x077f;
+	uint32_t old_mxcsr, returned_mxcsr, returned_xmm3;
+	uint16_t old_cwd, returned_cwd;
+	long call = SYS_tgkill;
+	asm volatile("stmxcsr %0; fnstcw %1" : "=m"(old_mxcsr), "=m"(old_cwd));
+	asm volatile("ldmxcsr %4; fldcw %5; movd %6, %%xmm3\n"
+				 "syscall\n"
+				 "stmxcsr %1; fnstcw %2; movd %%xmm3, %3"
+		: "+a"(call), "=m"(returned_mxcsr), "=m"(returned_cwd), "=m"(returned_xmm3)
+		: "m"(mxcsr), "m"(cwd), "r"(0x12345678), "D"(pid), "S"(tid), "d"(SIGUSR1)
+		: "rcx", "r11", "xmm3", "cc", "memory");
+	asm volatile("ldmxcsr %0; fldcw %1" : : "m"(old_mxcsr), "m"(old_cwd));
+	if (sigaction(SIGUSR1, &old, nullptr) || call) exit(2);
+	printf("signal fp saved %x/%x/%x handler %x/%x/%x returned %x/%x/%x\n",
+		unsigned(saved_fp.mxcsr), unsigned(saved_fp.cwd), unsigned(saved_fp.xmm3),
+		unsigned(handler_fp.mxcsr), unsigned(handler_fp.cwd), unsigned(handler_fp.xmm3),
+		returned_mxcsr, unsigned(returned_cwd), returned_xmm3);
+}
+
 // Signals come at any time and must not change what the program has in registers.
 static void timer_signals() {
 	static std::atomic<int> ticks;
@@ -417,6 +465,7 @@ int main() {
 	strings();
 	changing_code();
 	traced_steps();
+	signal_fp_state();
 	timer_signals();
 	threads();
 	int caught = 0;
