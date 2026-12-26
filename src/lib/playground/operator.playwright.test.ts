@@ -36,7 +36,10 @@ function sourceFor(language: string) {
 					'    int& operator[](int) { return n; }',
 					'    Box operator+(const Box& b) const { return Box(n+b.n); }',
 					'};',
-					'Box make(int n) { return Box(n); }'
+					'Box make(int n) { return Box(n); }',
+					'template<class T> struct Position { T x=2; };',
+					'struct Model { Position<int> p; };',
+					'template<class T> T addOne(T v){return v+1;}'
 				]
 			: []),
 		'int main() {',
@@ -45,6 +48,7 @@ function sourceFor(language: string) {
 		'    int x = fact(n);',
 		...(cpp ? ['    Box a=make(x); Box b(1); Box c=a+b; c[0]=4;'] : []),
 		'    int old = x++;',
+		...(cpp ? ['    Model model; Model copy=model; copy.p.x=addOne(x);'] : []),
 		'    int ok = 0 && ++old;',
 		cpp ? '    std::cout << x << " " << old << "\\n";' : '    printf("%d %d\\n", x, old);',
 		'    return 0;',
@@ -98,13 +102,28 @@ describe('playground operator mode', () => {
 					const expression = page.getByLabel('Current expression');
 					const observed: string[] = [];
 					let depth = 0;
-					while ((await button('Next Operator').isEnabled()) && observed.length < 50) {
+					while ((await button('Next Operator').isEnabled()) && observed.length < 75) {
 						observed.push(await expression.innerText());
+						if (observed.at(-1) === 'copy.p.x=addOne(x) → 26') {
+							await button('Load children for copy').click({ timeout: 4000 });
+							await button('Load children for p').click({ timeout: 4000 });
+							await page
+								.locator(
+									'.debug-variable-children .debug-variable-children .debug-value'
+								)
+								.filter({ hasText: /^26$/ })
+								.first()
+								.waitFor({ timeout: 4000 });
+						}
 						depth = Math.max(depth, await page.locator('.debug-frame-select').count());
 						await button('Next Operator').click();
 					}
 					expect(depth).toBe(5);
 					if (language === 'CPP') {
+						expect(observed).toContain('copy.p.x=addOne(x) → 26');
+						expect(
+							observed.some((label) => label.includes('implicit copy constructor'))
+						).toBe(true);
 						expect(observed).toContain('Box → Box#1 {n=24}');
 						expect(observed).toContain('make(x) → Box#1 {n=24}');
 						expect(observed).toContain('a+b → Box#3 {n=25}');

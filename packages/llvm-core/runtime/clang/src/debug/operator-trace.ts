@@ -1,4 +1,28 @@
-import type { OperatorFrame, OperatorStep } from './operator-steps.js';
+export interface OperatorMember {
+	name: string;
+	value: number | string;
+	children?: OperatorMember[];
+}
+export interface OperatorFrame {
+	id: number;
+	functionName: string;
+	start: number;
+	locals: Record<string, number | string>;
+	members?: Record<string, OperatorMember[]>;
+}
+
+export interface OperatorStep {
+	/** Offsets are UTF-16, with an exclusive end. */
+	start: number;
+	end: number;
+	operator: string;
+	value: number | string;
+	/** Innermost first. Each invocation has its own id, including recursive calls. */
+	frames: OperatorFrame[];
+	locals: Record<string, number | string>;
+}
+
+export type Field = { name: string; slot: number; type?: string; children?: Field[] };
 
 export type Scope = Map<string, string>;
 export type Site = Pick<OperatorStep, 'start' | 'end' | 'operator'> & {
@@ -14,13 +38,15 @@ export type Site = Pick<OperatorStep, 'start' | 'end' | 'operator'> & {
 	bindings?: Map<string, Site>;
 	objectType?: string;
 	objectInputs?: Map<string, string>;
-	fields?: string[];
+	fields?: Field[];
+	construction?: 'default' | 'copy' | 'move';
+	copyFrom?: string;
 	write?: { base: string; field: string };
 };
 
 interface ObjectValue {
 	label: string;
-	fields: Map<string, number>;
+	fields: Map<string, number | ObjectValue | undefined>;
 	alive: boolean;
 }
 interface Invocation {
@@ -33,19 +59,35 @@ interface Invocation {
 	destroy?: ObjectValue;
 }
 
-function show(object: ObjectValue) {
-	const fields = Array.from(object.fields, ([name, v]) => name + '=' + v).join(', ');
-	return object.label + (fields ? ' {' + fields + '}' : '');
+function inspect(object: ObjectValue, depth = 0): { value: string; children?: OperatorMember[] } {
+	if (depth >= 8 || !object.fields.size) return { value: object.label };
+	const children: OperatorMember[] = Array.from(object.fields, ([name, v]) =>
+		typeof v === 'object' ? { name, ...inspect(v, depth + 1) } : { name, value: v ?? '?' }
+	);
+	const summary = children.map((m) => m.name + '=' + m.value).join(', ');
+	return {
+		value:
+			object.label +
+			' {' +
+			(summary.length > 180 ? summary.slice(0, 179) + '…' : summary) +
+			'}',
+		children
+	};
 }
 
 function snapshot(active: Invocation) {
 	const locals: OperatorFrame['locals'] = Object.create(null);
+	const members: Record<string, OperatorMember[]> = Object.create(null);
 	for (const [name, key] of active.scope) {
 		const v = active.values.get(key);
 		if (typeof v === 'number') locals[name] = v;
-		else if (v?.alive) locals[name] = show(v);
+		else if (v?.alive) {
+			const preview = inspect(v);
+			locals[name] = preview.value;
+			if (preview.children) members[name] = preview.children;
+		}
 	}
-	active.frame = { ...active.frame, locals };
+	active.frame = { ...active.frame, locals, members };
 }
 
 // Negative ids carry auxiliary samples immediately before the corresponding site.
@@ -76,6 +118,38 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 			objects.set(key, object);
 		}
 		return object;
+	}
+	function populate(
+		obj: ObjectValue,
+		fields: Field[],
+		offset: number,
+		source?: ObjectValue,
+		fresh = false
+	) {
+		for (const { slot, name, type, children } of fields) {
+			const address = pending.get(fieldAddress(slot));
+			if (address === undefined) continue;
+			const original = source?.fields.get(name);
+			if (type) {
+				const child = objectAt(type, address, fresh && typeof original === 'object');
+				obj.fields.set(name, child);
+				populate(
+					child,
+					children ?? [],
+					offset,
+					typeof original === 'object' ? original : undefined,
+					fresh
+				);
+			} else {
+				members.set(address, { object: obj, field: name });
+				const sample = pending.get(-1 - offset - slot);
+				if (sample !== undefined || !obj.fields.has(name))
+					obj.fields.set(
+						name,
+						sample ?? (typeof original === 'number' ? original : undefined)
+					);
+			}
+		}
 	}
 	function save(active: Invocation, site: Site, operator: string, value: number | string) {
 		active.scope = site.scope;
@@ -144,16 +218,22 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 		const { values } = active;
 		let display: number | string = raw;
 		if (site.objectType) {
-			const obj = objectAt(site.objectType, raw, site.operator === 'construct');
-			site.fields?.forEach((field, i) => {
-				const sample = pending.get(-1 - (site.inputs?.length ?? 0) - i);
-				const address = pending.get(fieldAddress(i));
-				if (address !== undefined) members.set(address, { object: obj, field });
-				if (sample !== undefined) obj.fields.set(field, sample);
-			});
+			const obj = objectAt(
+				site.objectType,
+				raw,
+				site.operator === 'construct' || !!site.construction
+			);
+			const original = site.copyFrom && values.get(site.copyFrom);
+			populate(
+				obj,
+				site.fields ?? [],
+				site.inputs?.length ?? 0,
+				typeof original === 'object' ? original : undefined,
+				!!site.construction
+			);
 			if (site.target) values.set(site.target, obj);
 			if (site.operator === 'destroy') active.destroy = obj;
-			display = show(obj);
+			display = inspect(obj).value;
 		} else if (site.target) values.set(site.target, pending.get(-1) ?? raw);
 		// A reference result such as a[i] can alias a member even when there is no
 		// MemberExpr on the left. Use the address of the completed store, never
@@ -185,11 +265,21 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 			binding?.bindings?.forEach((from, key) => {
 				const object = values.get(key);
 				const result = source?.results.get(from);
-				if (result && object && typeof object !== 'number') result.value = show(object);
+				if (result && object && typeof object !== 'number')
+					result.value = inspect(object).value;
 				source?.results.delete(from);
 			});
 		}
 		pending.clear();
+		if (site.construction) {
+			// A synthesized constructor has no source body. Stop at the declarator
+			// once the destination exists, before the normal binding event.
+			save(active, site, 'implicit ' + site.construction, display);
+			if (events.length >= maxSteps) {
+				truncated = true;
+				return;
+			}
+		}
 		save(active, site, site.operator, display);
 	}
 	return {

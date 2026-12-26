@@ -99,3 +99,45 @@ describe('operator replay', () => {
 		).toThrow('No supported expressions');
 	});
 });
+it('loads nested members from the selected snapshot and invalidates stale handles', () => {
+	const events = [2, 6].map((value) => ({
+		start: call,
+		end: call + 1,
+		operator: 'init',
+		value,
+		frames: [
+			{
+				...caller,
+				locals: { s: 'Shape#1' },
+				members: {
+					s: [
+						{
+							name: 'center',
+							value: 'Point#2',
+							children: [
+								{ name: 'x', value },
+								{ name: 'y', value: 0 }
+							]
+						}
+					]
+				}
+			}
+		]
+	}));
+	const session = createOperatorReplay(
+		{ ...recording, events },
+		source,
+		path,
+		vi.fn(),
+		vi.fn(),
+		vi.fn()
+	);
+	const expand = () =>
+		session.variables(session.locals()[0].variablesReference!)[0].variablesReference!;
+	session.seek(1);
+	const handle = expand();
+	expect(session.variables(handle, 0, 1)).toEqual([{ name: 'x', value: '6' }]);
+	session.seek(0);
+	expect(session.variables(handle)).toEqual([]);
+	expect(session.variables(expand())[0].value).toBe('2');
+});

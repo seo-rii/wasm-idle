@@ -1,11 +1,13 @@
-import type { DebugCommand, DebugScope, DebugSessionEvent } from '@wasm-idle/core';
+import type { DebugCommand, DebugScope, DebugSessionEvent, DebugVariable } from '@wasm-idle/core';
 
 export type OperatorLanguage = 'C' | 'CPP' | 'PYTHON';
+type Member = { name: string; value: string | number; children?: Member[] };
 type Frame = {
 	id: number;
 	functionName: string;
 	start: number;
 	locals: Record<string, number | string>;
+	members?: Record<string, Member[]>;
 };
 export type RecordedStep = {
 	start: number;
@@ -63,13 +65,34 @@ export function createOperatorReplay(
 	let stopId = 0;
 	let selected = 0;
 	let breaks = new Set<number>();
+	// References belong to one pause. A late expansion must never read the next step.
+	let serial = 0;
+	const references = new Map<number, Member[]>();
+	const ids = new WeakMap<Member[], number>();
+	function variable({ name, value, children }: Member): DebugVariable {
+		const item: DebugVariable = { name, value: String(value) };
+		if (children?.length) {
+			let id = ids.get(children);
+			if (id === undefined || !references.has(id)) {
+				id = ++serial;
+				ids.set(children, id);
+				references.set(id, children);
+			}
+			item.variablesReference = id;
+			item.namedVariables = children.length;
+		}
+		return item;
+	}
+	function variables(reference: number, start = 0, count?: number) {
+		const fields = references.get(reference) ?? [];
+		return fields.slice(start, count === undefined ? undefined : start + count).map(variable);
+	}
 	function scopes(id: number): DebugScope[] {
 		const frame = events[index]?.frames.find((f) => f.id === id);
 		if (!frame) return [];
-		const variables = Object.entries(frame.locals).map(([name, value]) => ({
-			name,
-			value: String(value)
-		}));
+		const variables = Object.entries(frame.locals).map(([name, value]) =>
+			variable({ name, value, children: frame.members?.[name] })
+		);
 		return [
 			{
 				name: 'Locals',
@@ -86,6 +109,7 @@ export function createOperatorReplay(
 		reason: Extract<DebugSessionEvent, { type: 'pause' }>['reason'] = 'step'
 	) {
 		if (!Number.isInteger(next) || !events[next] || index === next) return;
+		references.clear();
 		index = next;
 		const { frames, start, end, value, operator } = events[index];
 		const frame = frames[0];
@@ -107,7 +131,13 @@ export function createOperatorReplay(
 			frameId: selected,
 			expression: source.slice(start, end),
 			value:
-				operator === 'enter' ? 'entry' : operator === 'void call' ? 'void' : String(value),
+				operator === 'enter'
+					? 'entry'
+					: operator === 'void call'
+						? 'void'
+						: operator.startsWith('implicit ')
+							? operator + ' constructor · ' + value
+							: String(value),
 			changes
 		});
 		const locals = scopes(selected);
@@ -155,6 +185,7 @@ export function createOperatorReplay(
 		seek,
 		command,
 		scopes,
+		variables,
 		setBreakpoints(lines: number[], path?: string) {
 			if (!path || path === sourcePath) breaks = new Set(lines);
 		},

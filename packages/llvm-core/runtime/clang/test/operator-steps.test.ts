@@ -254,3 +254,55 @@ it.skipIf(!available)(
 	},
 	60000
 );
+it.skipIf(!available)(
+	'selects template specializations and snapshots implicit object lifetimes',
+	async () => {
+		const { events, at } =
+			await compareWithOriginal(`template<class T> T twice(T v) { return v*2; }
+template<class T> struct Pair {
+  T a,b;
+  Pair(T first, T second): a(first),b(second) {}
+  Pair operator+(const Pair& rhs) const {return {a+rhs.a,b+rhs.b};}
+  T sum() const {return a+b;}
+};
+struct Point { int x=2,y=3; };
+struct Center { Point p; int z=1; };
+struct Shape { Center center; int tag=5; };
+int main(){
+ Shape s;
+ Shape t=s;
+ t.center.p.x+=4;
+ int old=t.center.p.x++;
+ Shape moved=static_cast<Shape&&>(t);
+ Pair<int> a(1,2), b(3,4);
+ auto c=a+b;
+ Pair<double> d(1.25,3.5);
+ int i=twice(c.sum());
+ double n=twice(d.sum());
+ return i==20 && n==9.5 && s.center.p.x==2 && moved.center.p.x==7 && old==6 ? 0:1;
+}`);
+		expect(
+			events.filter((e) => e.operator.startsWith('implicit ')).map((e) => e.operator)
+		).toEqual(['implicit default', 'implicit copy', 'implicit move']);
+		const calculations = events.filter((e) => e.operator === '*');
+		expect(calculations.map((e) => [e.frames[0].functionName, e.value])).toEqual([
+			['twice<int>', 20],
+			['twice<double>', 9.5]
+		]);
+		expect(at('d.sum()')?.value).toBe(4.75);
+		expect(at('a+b')?.value).toContain('Pair<int>#');
+		const pointX = (event: (typeof events)[number], key: string) =>
+			event.frames[0].members?.[key]?.[0].children?.[0].children?.[0];
+		const copy = at('t=s')!,
+			changed = at('t.center.p.x+=4')!;
+		expect(pointX(copy, 't')).toEqual({ name: 'x', value: 2 });
+		expect(pointX(changed, 't')).toEqual({ name: 'x', value: 6 });
+		expect(pointX(changed, 's')).toEqual({ name: 'x', value: 2 });
+		expect(at('t.center.p.x++')?.value).toBe(6);
+		expect(pointX(at('moved=static_cast<Shape&&>(t)')!, 'moved')).toEqual({
+			name: 'x',
+			value: 7
+		});
+	},
+	60000
+);

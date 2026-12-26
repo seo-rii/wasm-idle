@@ -81,15 +81,48 @@ int main() {
 Clang selects the overload. The recorder follows its declaration to the definition,
 including member functions, out-of-class definitions and non-member friends.
 Constructors stop at body entry, after member initialization. Destructor stops mark
-body entry, including for temporaries. Implicit or defaulted special members without
-a source body have no separate step.
+body entry, including for temporaries. Implicit constructors use declaration
+stops as described below.
 
 A class result never goes through a by-value logging helper. The recorder links a
 function's return to an observed destination, such as a local, receiver or argument.
 This preserves C++17 copy elision in the example. A result with no observed destination
 may show only its type. Previews include known scalar member initializers, observed
-stores and simple aggregate initializers. They omit unobserved fields and nested
-objects. A reference used as an assignment target shows its type until the store.
+stores and simple aggregate initializers. Expand objects in Variables to inspect their recorded members. A reference used as an assignment target shows its type until the store.
+
+## Templates and nested objects
+
+```cpp
+template<class T> T twice(T value) { return value * 2; }
+template<class T> struct Point { T x = 2, y = 3; };
+struct Shape { Point<int> center; };
+
+int main() {
+    Shape a;
+    Shape b = a;
+    b.center.x += twice(2);
+    double result = twice(1.25);
+}
+```
+
+Select C++17 or later. At `b.center.x += twice(2)`, expand **b**, then **center**
+in Variables. Compare its `x` with `a.center.x`. Only the copy changes from 2 to 6.
+Move back to inspect the earlier snapshot. The two calls have distinct frames
+named `twice<int>` and `twice<double>`, with results 4 and 2.5.
+
+The recorder uses Clang's instantiated function and class definitions. Shared
+source ranges use compile-time selection when the type or integral arguments
+distinguish the instantiations. Parameter packs, dependent contexts, partial
+specializations, indistinguishable instantiations and library internals can be
+skipped. Code with several instantiations needs C++17 or newer.
+
+Clang-generated default, copy and move constructors for named block locals stop
+at the declaration once construction completes. These steps have no invented
+callee frame. Aggregate initialization is a separate operation. Compiler-generated
+subobject and argument construction may have no separate stop. Reference members,
+pointers, bit-fields and unions are omitted. The tree records up to eight levels
+and 128 sampled fields per observation. A question mark means no initialized
+value was observed. Expansion reads immutable snapshots, including after a seek.
 
 ## Implementation and limits
 
@@ -105,7 +138,7 @@ objects. A reference used as an assignment target shows its type until the store
 - C and C++ support ordinary function definitions in the active file, recursion,
   common scalar parameters and locals, integer input via `scanf` and `std::cin`,
   built-in operators and ordinary user-defined C++ classes. No project linking or
-  cross-file stepping is performed. Templates, macros, constant evaluation, implicit
+  cross-file stepping is performed. Complex templates, macros, constant evaluation, implicit
   conversions, indirect calls and writes through aliases can be missed. Instrumentation
   can affect overload resolution, evaluation order or compilation. The C-family recorder
   limits source to 48,000 bytes, compiler output to 4 MiB, sites to 1,024 and

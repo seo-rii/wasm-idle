@@ -153,6 +153,9 @@ export function createOperatorDebug(
 				setBreakpoints(lines, path) {
 					replay?.setBreakpoints(lines, path);
 				},
+				async debugVariables(reference, start, count) {
+					return replay?.variables(reference, start, count) ?? [];
+				},
 				async debugScopes(id) {
 					return replay?.select(id) ?? [];
 				},
