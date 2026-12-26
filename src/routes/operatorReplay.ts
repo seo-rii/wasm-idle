@@ -15,6 +15,7 @@ export type RecordedStep = {
 	operator: string;
 	value: string | number;
 	frames: Frame[];
+	elementChanges?: string[];
 };
 export type Recording = {
 	events: RecordedStep[];
@@ -115,11 +116,13 @@ export function createOperatorReplay(
 		const frame = frames[0];
 		selected = frame.id;
 		const before = events[index - 1]?.frames.find((f) => f.id === selected)?.locals;
-		const changes = Object.entries(frame.locals).flatMap(([name, v]) =>
-			before && Object.hasOwn(before, name) && before[name] !== v
-				? [name + ' ' + before[name] + ' → ' + v]
-				: []
-		);
+		const changes =
+			events[index].elementChanges ??
+			Object.entries(frame.locals).flatMap(([name, v]) =>
+				before && Object.hasOwn(before, name) && before[name] !== v
+					? [name + ' ' + before[name] + ' → ' + v]
+					: []
+			);
 		display({
 			index,
 			total: events.length,

@@ -306,3 +306,71 @@ int main(){
 	},
 	60000
 );
+it.skipIf(!available)(
+	'records bounded STL snapshots and key-based edits without re-evaluating indices',
+	async () => {
+		const { events, stdout, at } = await compareWithOriginal(`#include <vector>
+#include <map>
+#include <string>
+#include <iostream>
+using namespace std;
+
+void bump(vector<int>& xs) { xs[1]++; }
+int main() {
+    vector<int> v{1, 2};
+    v[0] += 4;
+    v.push_back(7);
+    bump(v);
+    v.erase(v.begin());
+    map<string, int> scores{{"a", 10}};
+    scores["b"] = 42;
+    scores["a"]++;
+    scores.erase("b");
+    string s = "cat";
+    s[0] = 'b';
+    s += "!";
+    s.pop_back();
+    vector<vector<int>> grid{{1,2},{3,4}};
+    grid[1][0] = 99;
+    map<string, vector<int>> groups;
+    groups["g"].push_back(8);
+    vector<int> many(100,7);
+    int index=0;
+    many[index++] = 5;
+    vector<bool> bits{false,true};
+    bits[0]=true;
+    string utf="한";
+    map<int,string> labels{{9,"nine"}};
+    labels[9]="changed";
+    vector<long long> ids{9007199254740993LL};
+    if(index!=1 || many[0]!=5) return 1;
+    std::cout << v[0] << ' ' << scores.at("a") << ' ' << s << ' ' << grid[1][0] << ' ' << groups["g"][0];
+}`);
+		expect(stdout).toBe('3 11 bat 99 8');
+		const fields = (expr: string, name: string) => at(expr)!.frames[0].members![name];
+		expect(at('v[0] += 4')?.elementChanges).toEqual(['v[0] 1 → 5']);
+		expect(at('v.push_back(7)')?.elementChanges).toEqual(['v[2] ∅ → 7']);
+		expect(at('xs[1]++')?.value).toBe(2);
+		expect(at('xs[1]++')?.frames[1].members?.v[2].value).toBe(3);
+		expect(fields('v.erase(v.begin())', 'v').map((m) => m.value)).toEqual([2, 3, 7]);
+		expect(fields('scores["b"]', 'scores').at(-1)).toEqual({ name: '["b"]', value: 0 });
+		expect(at('scores["b"] = 42')?.elementChanges).toEqual(['scores["b"] 0 → 42']);
+		expect(at('scores.erase("b")')?.elementChanges).toEqual(['scores["b"] 42 → ∅']);
+		expect(at("s[0] = 'b'")?.elementChanges).toEqual(["s[0] 'c' → 'b'"]);
+		expect(at('s += "!"')?.locals.s).toContain('"bat!"');
+		expect(fields('s.pop_back()', 's').at(-1)?.value).toBe("'t'");
+		expect(at('grid[1]')?.value).toBe('[3, 4]');
+		expect(at('grid[1][0] = 99')?.elementChanges).toEqual(['grid[1][0] 3 → 99']);
+		expect(at('groups["g"].push_back(8)')?.elementChanges).toEqual(['groups["g"][0] ∅ → 8']);
+		expect(fields('many[index++] = 5', 'many').at(-1)).toEqual({ name: '…', value: '+36' });
+		expect(events.filter((e) => e.operator === 'post++' && e.locals.index === 1)).toHaveLength(
+			1
+		);
+		const last = events.at(-1)!.frames[0];
+		expect(last.members?.bits[1].value).toBe('true');
+		expect(last.locals.utf).toContain('(size=3) "한"');
+		expect(last.members?.labels[1].value).toBe('"changed"');
+		expect(last.members?.ids[1].value).toBe('9007199254740993');
+	},
+	120000
+);

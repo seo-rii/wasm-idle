@@ -1,3 +1,4 @@
+import { collectionHelpers, collectionType } from './operator-stl.js';
 import {
 	type Field,
 	fieldAddress,
@@ -174,7 +175,7 @@ function objectType(n: Ast, records: Map<string, Ast>) {
 		.replace(/^(?:const |struct |class )+/u, '')
 		.replace(/\s*&&?$/u, '')
 		.replace(/^(?:\w+::)+/u, '');
-	return records.has(name) ? name : undefined;
+	return records.has(name) ? name : collectionType(raw);
 }
 
 function stripWrappers(n: Ast | undefined): Ast | undefined {
@@ -274,6 +275,12 @@ export function prepare(
 			'__attribute__((import_module("wasm_idle_step"), import_name("value")));\n';
 	header += 'static inline void __wi_leave(int *frame){__wi_emit(' + leaveFrame + ',0);}\n';
 	const { found, byId, records } = functions;
+	let usesCollections = false;
+	function capture(type: string, expression: string) {
+		if (!type.startsWith('std::')) return '';
+		usesCollections = true;
+		return '__wi_capture(' + expression + ');';
+	}
 	const resultSites = new Map<Ast, Site>();
 	function bindResult(site: Site, key: string, expression: Ast | undefined) {
 		const init = stripWrappers(expression);
@@ -364,6 +371,7 @@ export function prepare(
 					path +
 					'));';
 				if (nested) {
+					emitted += capture(nested, path);
 					let child = stripWrappers(
 						initializer?.inner?.[0] ?? (aggregate ? expr?.inner?.[i] : undefined)
 					);
@@ -471,6 +479,156 @@ export function prepare(
 			')' +
 			at(arg.end).close;
 	}
+	// Capture the owning container, not the result of an indexing expression.
+	// Repeating a subscript could insert a key or evaluate i++ twice.
+	function collectionRoot(input: Ast | undefined, scope: Scope): string | undefined {
+		const n = stripWrappers(input);
+		if (!n) return;
+		const args = n.inner ?? [];
+		if (n.kind === 'CXXOperatorCallExpr') return collectionRoot(args[1], scope);
+		if (n.kind === 'CXXMemberCallExpr') return collectionRoot(args[0]?.inner?.[0], scope);
+		if (n.kind === 'UnaryOperator' && n.opcode === '*') return collectionRoot(args[0], scope);
+		if (!objectType(n, records)?.startsWith('std::')) return;
+		if (
+			n.kind === 'DeclRefExpr' &&
+			n.referencedDecl?.name &&
+			scope.get(n.referencedDecl.name) === n.referencedDecl.id
+		)
+			return n.referencedDecl.name;
+		const member = fieldTarget(n);
+		if (!member) return;
+		const receiver = [...scope].find(([, key]) => key === member.base)?.[0];
+		if (receiver) return receiver + (member.base === thisKey ? '->' : '.') + member.field;
+	}
+	const methods = new Set([
+		'push_back',
+		'pop_back',
+		'emplace_back',
+		'assign',
+		'insert',
+		'insert_or_assign',
+		'try_emplace',
+		'emplace',
+		'emplace_hint',
+		'erase',
+		'clear',
+		'resize',
+		'swap',
+		'append',
+		'replace',
+		'merge',
+		'at',
+		'front',
+		'back',
+		'size',
+		'empty',
+		'count',
+		'contains',
+		'reserve',
+		'shrink_to_fit'
+	]);
+	const operators = new Set([
+		'operator[]',
+		'operator=',
+		'operator+=',
+		'operator++',
+		'operator--'
+	]);
+	const algorithms = new Set([
+		'sort',
+		'stable_sort',
+		'reverse',
+		'fill',
+		'iota',
+		'swap',
+		'getline',
+		'erase',
+		'erase_if'
+	]);
+	function observeCollection(n: Ast, scope: Scope, callee?: Ast) {
+		const args = n.inner ?? [];
+		let operation = n.opcode;
+		let operands: (Ast | undefined)[];
+		if (n.kind === 'CXXMemberCallExpr' && callee?.name && methods.has(callee.name)) {
+			operation = callee.name;
+			operands = [callee.inner?.[0]];
+			if (operation === 'swap' || operation === 'merge') operands.push(args[1]);
+		} else if (n.kind === 'CXXOperatorCallExpr') {
+			operation = callee?.referencedDecl?.name;
+			if (!operation) return false;
+			if (operation === 'operator>>') operands = [args[2]];
+			else if (operators.has(operation)) operands = [args[1]];
+			else return false;
+		} else if (
+			n.kind === 'CallExpr' &&
+			callee?.referencedDecl?.name &&
+			algorithms.has(callee.referencedDecl.name)
+		) {
+			operation = callee.referencedDecl.name;
+			operands =
+				operation === 'getline'
+					? [args[2]]
+					: operation === 'swap'
+						? [args[1], args[2]]
+						: [args[1]];
+		} else if (operation && assignments.has(operation)) operands = [args[0]];
+		else if (operation === '++' || operation === '--') {
+			operation = (n.isPostfix ? 'post' : 'pre') + operation;
+			operands = [args[0]];
+		} else return false;
+		const roots = [
+			...new Set(
+				operands.map((arg) => collectionRoot(arg, scope)).filter((x): x is string => !!x)
+			)
+		];
+		const pos = span(n);
+		if (!roots.length || !pos) return false;
+		const type = (n.type?.desugaredQualType ?? n.type?.qualType ?? '').replace(/^const /u, '');
+		const ref = n.valueCategory === 'lvalue';
+		const numeric = scalar.test(type) || /^(?:unsigned )?long long$/u.test(type);
+		const isVoid = type === 'void';
+		if (n.valueCategory === 'xvalue') return false;
+		// Only use the by-value observer for arithmetic results or standard iterators.
+		if (
+			!ref &&
+			!isVoid &&
+			!numeric &&
+			![
+				'erase',
+				'insert',
+				'emplace',
+				'emplace_hint',
+				'try_emplace',
+				'insert_or_assign'
+			].includes(operation)
+		)
+			return false;
+		usesCollections = true;
+		const id =
+			sites.push({
+				...pos,
+				operator: operation,
+				scope: new Map(scope),
+				collectionResult: isVoid
+					? 'void'
+					: type === 'char'
+						? 'char'
+						: numeric
+							? undefined
+							: 'preview'
+			}) - 1;
+		const list = roots.join(',');
+		const start = at(pos.start),
+			end = at(pos.end);
+		if (isVoid) {
+			start.open += '((void)(';
+			end.close = '),__wi_changed(' + id + ',' + list + '))' + end.close;
+		} else {
+			start.open += (ref ? '__wi_changed_ref' : '__wi_changed_value') + '(' + id + ',(';
+			end.close = '),' + list + ')' + end.close;
+		}
+		return true;
+	}
 	function visit(n: Ast, scope: Scope, parent?: Ast) {
 		const children = n.inner ?? [],
 			k = n.kind ?? '';
@@ -522,6 +680,7 @@ export function prepare(
 				bindResult(sites[id], key, init);
 				at(statement.end).open +=
 					emitted +
+					capture(type, name) +
 					'__wi_emit(' +
 					id +
 					',(__UINTPTR_TYPE__)__builtin_addressof(' +
@@ -561,6 +720,10 @@ export function prepare(
 		const call = k === 'CallExpr' || k === 'CXXOperatorCallExpr' || member;
 		const callee = call ? stripWrappers(children[0]) : undefined;
 		const fn = byId.get(callee?.referencedMemberDecl ?? callee?.referencedDecl?.id ?? '');
+		if (cpp && !fn && observeCollection(n, scope, callee)) {
+			for (const child of children) visit(child, scope, n);
+			return;
+		}
 		const overloaded = fn?.name.startsWith('operator') ? fn.name : undefined;
 		const resultOp = overloaded ?? 'call';
 		// Match compiler-selected declarations, not spelling. No by-value helper may
@@ -687,7 +850,10 @@ export function prepare(
 			const type = objectType(param, records);
 			if (!type && !scalar.test(param.type?.qualType ?? '')) continue;
 			scope.set(param.name, param.id);
-			if (type) objectInputs.set(param.id, type);
+			if (type) {
+				objectInputs.set(param.id, type);
+				entry += capture(type, param.name);
+			}
 			const value = type
 				? '(__UINTPTR_TYPE__)__builtin_addressof(' + param.name + ')'
 				: param.name;
@@ -777,5 +943,6 @@ export function prepare(
 		else at(end - 1).close += '}';
 	}
 	if (sites.length > 1024) throw new Error('Too many operator sites');
+	if (usesCollections) header += collectionHelpers();
 	return { sites, code: header + '#line 1\n' + render(0, code.length) };
 }

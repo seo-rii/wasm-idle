@@ -23,6 +23,7 @@ function sourceFor(language: string) {
 	return [
 		'// 계산 🧮',
 		cpp ? '#include <iostream>' : '#include <stdio.h>',
+		...(cpp ? ['#include <vector>', '#include <map>', '#include <string>'] : []),
 		'int fact(int n) {',
 		'    if (n<=1) return 1;',
 		'    return n * fact(n-1);',
@@ -49,6 +50,13 @@ function sourceFor(language: string) {
 		...(cpp ? ['    Box a=make(x); Box b(1); Box c=a+b; c[0]=4;'] : []),
 		'    int old = x++;',
 		...(cpp ? ['    Model model; Model copy=model; copy.p.x=addOne(x);'] : []),
+		...(cpp
+			? [
+					'    std::vector<int> numbers{2,4}; numbers[1]+=3;',
+					'    std::map<std::string,int> scores; scores["lee"]=4;',
+					'    std::string word="cat"; word[0]=\'b\';'
+				]
+			: []),
 		'    int ok = 0 && ++old;',
 		cpp ? '    std::cout << x << " " << old << "\\n";' : '    printf("%d %d\\n", x, old);',
 		'    return 0;',
@@ -101,9 +109,41 @@ describe('playground operator mode', () => {
 						.waitFor({ state: 'attached' });
 					const expression = page.getByLabel('Current expression');
 					const observed: string[] = [];
+					const edits = new Map([
+						['numbers[1]+=3 → 7', ['numbers', '[1]', '4', '7']],
+						['scores["lee"]=4 → 4', ['scores', '["lee"]', '0', '4']],
+						["word[0]='b' → 'b'", ['word', '[0]', "'c'", "'b'"]]
+					]);
 					let depth = 0;
 					while ((await button('Next Operator').isEnabled()) && observed.length < 75) {
 						observed.push(await expression.innerText());
+						const edit = edits.get(observed.at(-1)!);
+						if (edit) {
+							const [name, key, before, after] = edit;
+							const delta = name + key + ' ' + before + ' → ' + after;
+							await page
+								.getByText(delta, { exact: true })
+								.first()
+								.waitFor({ timeout: 5000 });
+							const checkElement = async (value: string) => {
+								const toggle = button('Load children for ' + name);
+								if (await toggle.isVisible()) await toggle.click();
+								const item = page
+									.locator('.debug-variable-children .debug-entry')
+									.filter({
+										has: page.getByText(key, { exact: true })
+									})
+									.locator('.debug-value')
+									.filter({ hasText: value });
+								await item.first().waitFor({ timeout: 5000 });
+							};
+							await checkElement(after);
+							await button('Previous Operator').click();
+							await checkElement(before);
+							await button('Next Operator').click();
+							await checkElement(after);
+							edits.delete(observed.at(-1)!);
+						}
 						if (observed.at(-1) === 'copy.p.x=addOne(x) → 26') {
 							await button('Load children for copy').click({ timeout: 4000 });
 							await button('Load children for p').click({ timeout: 4000 });
@@ -120,6 +160,7 @@ describe('playground operator mode', () => {
 					}
 					expect(depth).toBe(5);
 					if (language === 'CPP') {
+						expect(edits.size).toBe(0);
 						expect(observed).toContain('copy.p.x=addOne(x) → 26');
 						expect(
 							observed.some((label) => label.includes('implicit copy constructor'))

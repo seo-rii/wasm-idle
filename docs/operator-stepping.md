@@ -124,6 +124,55 @@ pointers, bit-fields and unions are omitted. The tree records up to eight levels
 and 128 sampled fields per observation. A question mark means no initialized
 value was observed. Expansion reads immutable snapshots, including after a seek.
 
+## STL containers
+
+In C++17 or later, expand **numbers**, **scores** and **word** in Variables.
+Each tree has a size and rows identified by index or map key. Use Previous
+Operator to cross a change in either direction without running the program again.
+
+```cpp
+#include <vector>
+#include <map>
+#include <string>
+#include <iostream>
+
+int main() {
+    std::vector<int> numbers{2, 4};
+    numbers[1] += 3;
+    numbers.push_back(9);
+
+    std::map<std::string, int> scores{{"kim", 3}};
+    scores["kim"] += 2;
+    scores["lee"] = 4;
+    scores.erase("kim");
+
+    std::string word = "cat";
+    word[0] = 'b';
+    word += "!";
+    std::cout << numbers[1] << " " << scores.at("lee") << " " << word << '\n';
+}
+```
+
+- `numbers[1] += 3` changes index 1 from 4 to 7. `push_back` creates index 2.
+- `scores["lee"]` inserts a missing key with value 0 before the assignment sets it
+  to 4. `erase` removes **kim**. The inspector uses const iteration, so expanding
+  the tree never inserts a key. A missing entry is shown as **∅** in the change list.
+- `word[0]` changes from `'c'` to `'b'`. The string preview decodes UTF-8.
+  Indexed rows follow C++ byte offsets and escape non-ASCII or control bytes.
+
+The recorder follows named locals, parameters and accessible fields of type
+`std::vector`, `std::map` and `std::string`. It records initialization, direct
+element edits, common mutators and nested containers such as
+`std::map<std::string, std::vector<int>>`. It observes the root container after
+the original expression, preserving side effects such as `i++` in a subscript.
+It does not depend on libc++ or MSVC object layout.
+
+Previews include at most 64 entries per container, six nested container levels
+and a shared budget of 192 sampled items per walk. **…** indicates a shorter
+preview. The change list shows up to eight changed paths. Unsupported element
+types such as arbitrary user objects show **?**. Writes through detached
+iterators, pointers or aliases may only appear on a subsequent observation.
+
 ## Implementation and limits
 
 - The operator binding uses the existing terminal and debug controller. It forwards

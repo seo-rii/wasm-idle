@@ -1,3 +1,4 @@
+import { collectionReader, collectionStart, elementChanges, showByte } from './operator-stl.js';
 export interface OperatorMember {
 	name: string;
 	value: number | string;
@@ -19,6 +20,7 @@ export interface OperatorStep {
 	value: number | string;
 	/** Innermost first. Each invocation has its own id, including recursive calls. */
 	frames: OperatorFrame[];
+	elementChanges?: string[];
 	locals: Record<string, number | string>;
 }
 
@@ -41,11 +43,13 @@ export type Site = Pick<OperatorStep, 'start' | 'end' | 'operator'> & {
 	fields?: Field[];
 	construction?: 'default' | 'copy' | 'move';
 	copyFrom?: string;
+	collectionResult?: 'preview' | 'char' | 'void';
 	write?: { base: string; field: string };
 };
 
 interface ObjectValue {
 	label: string;
+	collection?: { value: string; children?: OperatorMember[] };
 	fields: Map<string, number | ObjectValue | undefined>;
 	alive: boolean;
 }
@@ -60,6 +64,7 @@ interface Invocation {
 }
 
 function inspect(object: ObjectValue, depth = 0): { value: string; children?: OperatorMember[] } {
+	if (object.collection) return object.collection;
 	if (depth >= 8 || !object.fields.size) return { value: object.label };
 	const children: OperatorMember[] = Array.from(object.fields, ([name, v]) =>
 		typeof v === 'object' ? { name, ...inspect(v, depth + 1) } : { name, value: v ?? '?' }
@@ -102,6 +107,9 @@ export function fieldAddress(index: number) {
 export function createOperatorTrace(sites: Site[], maxSteps: number) {
 	const events: OperatorStep[] = [];
 	const pending = new Map<number, number>();
+	const readCollection = collectionReader();
+	let updated: ObjectValue | undefined;
+	let nestedResult: string | undefined;
 	const stack: Invocation[] = [];
 	const objects = new Map<string, ObjectValue>();
 	const members = new Map<number, { object: ObjectValue; field: string }>();
@@ -152,6 +160,7 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 		}
 	}
 	function save(active: Invocation, site: Site, operator: string, value: number | string) {
+		const previous = active.frame;
 		active.scope = site.scope;
 		active.frame = { ...active.frame, start: site.start };
 		snapshot(active);
@@ -162,6 +171,7 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 			operator,
 			value,
 			locals: active.frame.locals,
+			elementChanges: elementChanges(previous, active.frame),
 			frames: stack.map((s) => s.frame).reverse()
 		};
 		events.push(step);
@@ -183,6 +193,24 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 	function value(id: number, raw: number) {
 		if (events.length >= maxSteps) {
 			truncated = true;
+			return;
+		}
+		if (id <= collectionStart) {
+			const result = readCollection(id, raw);
+			if (result?.address === -1) {
+				nestedResult = String(result.view.value);
+				return;
+			}
+			if (result) {
+				const object = objectAt(result.type, result.address);
+				const children = result.view.children;
+				const size = children?.[0].value;
+				object.collection = {
+					value: object.label + ' (size=' + size + ') ' + result.view.value,
+					children
+				};
+				updated ??= object;
+			}
 			return;
 		}
 		if (id === leaveFrame) {
@@ -269,6 +297,16 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 					result.value = inspect(object).value;
 				source?.results.delete(from);
 			});
+		}
+		if (updated) {
+			// A reference parameter and the caller's variable can share one object.
+			for (const caller of stack) if (caller !== active) snapshot(caller);
+			if (site.collectionResult === 'preview')
+				display = nestedResult ?? inspect(updated).value;
+			if (site.collectionResult === 'char') display = showByte(raw);
+			if (site.collectionResult === 'void') display = 'void';
+			updated = undefined;
+			nestedResult = undefined;
 		}
 		pending.clear();
 		if (site.construction) {
