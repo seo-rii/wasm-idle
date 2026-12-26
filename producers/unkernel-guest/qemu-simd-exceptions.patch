@@ -1,8 +1,8 @@
 diff --git a/linux-user/i386/cpu_loop.c b/linux-user/i386/cpu_loop.c
-index 8dbf5e08a..5270e4541 100644
+index 8dbf5e08a..c0f682fbf 100644
 --- a/linux-user/i386/cpu_loop.c
 +++ b/linux-user/i386/cpu_loop.c
-@@ -210,6 +210,24 @@
+@@ -210,6 +210,36 @@
      return false;
  }
 
@@ -24,22 +24,32 @@ index 8dbf5e08a..5270e4541 100644
 +    return TARGET_FPE_FLTRES;
 +}
 +
++static void deliver_fpe(CPUX86State *env, int trapnr, int code)
++{
++    CPUState *cs = env_cpu(env);
++
++    force_sig_fault(TARGET_SIGFPE, code, env->eip);
++    /* cpu_exec has already cleared the trap number that setup_sigcontext
++     * needs for the synchronous signal frame. */
++    cs->exception_index = trapnr;
++    process_pending_signals(env);
++    cs->exception_index = -1;
++}
++
  void cpu_loop(CPUX86State *env)
  {
      CPUState *cs = env_cpu(env);
-@@ -290,6 +308,16 @@
+@@ -288,8 +318,12 @@
+             if (maybe_handle_vm86_trap(env, trapnr)) {
+                 break;
              }
-             force_sig_fault(TARGET_SIGFPE, TARGET_FPE_INTDIV, env->eip);
-             break;
+-            force_sig_fault(TARGET_SIGFPE, TARGET_FPE_INTDIV, env->eip);
+-            break;
++            deliver_fpe(env, trapnr, TARGET_FPE_INTDIV);
++            continue;
 +        case EXCP13_XM:
-+            force_sig_fault(TARGET_SIGFPE,
-+                            x86_fpe_code(env->mxcsr & ~(env->mxcsr >> 7)),
-+                            env->eip);
-+            /* cpu_exec has already cleared the trap number that
-+             * setup_sigcontext needs for the synchronous signal frame. */
-+            cs->exception_index = trapnr;
-+            process_pending_signals(env);
-+            cs->exception_index = -1;
++            deliver_fpe(env, trapnr,
++                        x86_fpe_code(env->mxcsr & ~(env->mxcsr >> 7)));
 +            continue;
          case EXCP01_DB:
              if (maybe_handle_vm86_trap(env, trapnr)) {

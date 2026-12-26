@@ -98,6 +98,10 @@ When a SIMD operation raises one of those exceptions, Linux reports `SIGFPE` at 
 faulting instruction. The signal frame contains the original operands and the updated
 exception flags. A handler can mask the exception in that frame to retry the instruction.
 
+Integer divide errors and floating-point exceptions share signal delivery. The handler
+sees the x86 trap number in `REG_TRAPNO` (0 for integer division, 16 for x87 and 19 for
+SIMD) and can correct the saved operands before returning.
+
 Only translation blocks with an exception unmasked check for traps. Each instruction
 collects its own exceptions separately from the sticky flags. This also handles a second
 fault of the same kind. Restoring MXCSR with `ldmxcsr`, `fxrstor` or `xrstor` ends the
