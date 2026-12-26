@@ -386,6 +386,62 @@ static void signal_fp_state() {
 		returned_mxcsr, unsigned(returned_cwd), returned_xmm3);
 }
 
+static void simd_exceptions() {
+	// MXCSR bits 0 to 5 identify the exceptions. Their masks are seven bits higher.
+	static constexpr struct {
+		const char *name;
+		double left, right;
+		unsigned unmask, sticky = 0;
+	} cases[] = {
+		{"divide by zero", 1, 0, 4}, {"invalid", 0, 0, 1},
+		{"overflow", 0x1p1023, 0.5, 8}, {"underflow", 0x1p-1022, 3, 16},
+		{"inexact", 1, 3, 32}, {"exact", 1, 2, 32}, {"masked", 1, 0, 0},
+		{"sticky exact", 1, 2, 4, 4}, {"sticky divide by zero", 1, 0, 4, 4}
+	};
+	static volatile sig_atomic_t current = -1;
+	static struct {
+		volatile sig_atomic_t code, trap, at_ip, operands, mxcsr;
+	} fault;
+	struct sigaction action = {}, old;
+	action.sa_flags = SA_SIGINFO;
+	action.sa_sigaction = [](int, siginfo_t *what, void *context) {
+		if (current < 0) _exit(2); // The retry must complete.
+		const auto &test = cases[current];
+		current = -1;
+		auto &machine = static_cast<ucontext_t *>(context)->uc_mcontext;
+		auto fp = machine.fpregs;
+		fault.code = what->si_code;
+		fault.trap = machine.gregs[REG_TRAPNO];
+		fault.at_ip = what->si_addr == reinterpret_cast<void *>(machine.gregs[REG_RIP]);
+		fault.operands = !memcmp(&fp->_xmm[0], &test.left, 8) &&
+						 !memcmp(&fp->_xmm[1], &test.right, 8);
+		fault.mxcsr = fp->mxcsr;
+		fp->mxcsr |= 0x1f80; // Retry the same instruction with all exceptions masked.
+	};
+	if (sigaction(SIGFPE, &action, &old)) exit(2);
+	uint32_t original;
+	asm volatile("stmxcsr %0" : "=m"(original));
+	for (size_t i = 0; i < std::size(cases); i++) {
+		const auto &test = cases[i];
+		const uint32_t mode = (0x1f80 & ~(test.unmask << 7)) | test.sticky;
+		uint32_t after;
+		uint64_t result;
+		fault = {};
+		current = i;
+		asm volatile("ldmxcsr %2; movsd %3, %%xmm0; movsd %4, %%xmm1\n"
+					 "divsd %%xmm1, %%xmm0\n"
+					 "movq %%xmm0, %0; stmxcsr %1; ldmxcsr %5"
+			: "=m"(result), "=m"(after)
+			: "m"(mode), "m"(test.left), "m"(test.right), "m"(original)
+			: "xmm0", "xmm1", "memory");
+		current = -1;
+		printf("divsd %s code %d trap %d at ip %d operands %d mxcsr %x -> %x result %016lx\n",
+			test.name, fault.code, fault.trap, fault.at_ip, fault.operands, unsigned(fault.mxcsr),
+			after, result);
+	}
+	if (sigaction(SIGFPE, &old, nullptr)) exit(2);
+}
+
 // Signals come at any time and must not change what the program has in registers.
 static void timer_signals() {
 	static std::atomic<int> ticks;
@@ -466,6 +522,7 @@ int main() {
 	changing_code();
 	traced_steps();
 	signal_fp_state();
+	simd_exceptions();
 	timer_signals();
 	threads();
 	int caught = 0;
