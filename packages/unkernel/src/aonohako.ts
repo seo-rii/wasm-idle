@@ -8,6 +8,7 @@ export interface JudgeJob {
 	cpus: number;
 	addressSpaceMiB?: number;
 	stackReserveMiB: number;
+	translationCacheMiB?: number;
 	allowThreadSignals: boolean;
 	stdinBytes: number;
 	stdoutBytes: number;
@@ -22,6 +23,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		'cpus',
 		'addressSpaceMiB',
 		'stackReserveMiB',
+		'translationCacheMiB',
 		'allowThreadSignals',
 		'stdinBytes',
 		'stdoutBytes',
@@ -39,6 +41,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		cpus = 1,
 		addressSpaceMiB,
 		stackReserveMiB = 128,
+		translationCacheMiB,
 		allowThreadSignals = false,
 		stdinBytes = 8 * MiB,
 		stdoutBytes = 8 * MiB,
@@ -58,6 +61,13 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		throw new TypeError('Aonohako addressSpaceMiB must be an integer from 512 to 4160.');
 	if (!Number.isInteger(stackReserveMiB) || stackReserveMiB < 16 || stackReserveMiB > 128)
 		throw new TypeError('Aonohako stackReserveMiB must be an integer from 16 to 128.');
+	if (
+		translationCacheMiB !== undefined &&
+		(!Number.isInteger(translationCacheMiB) ||
+			translationCacheMiB < 1 ||
+			translationCacheMiB > 128)
+	)
+		throw new TypeError('Aonohako translationCacheMiB must be an integer from 1 to 128.');
 	if (typeof allowThreadSignals !== 'boolean')
 		throw new TypeError('Aonohako allowThreadSignals must be a boolean.');
 	const limits = { stdinBytes, stdoutBytes, stderrBytes };
@@ -72,6 +82,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		cpus,
 		addressSpaceMiB,
 		stackReserveMiB,
+		translationCacheMiB,
 		allowThreadSignals,
 		...limits
 	};
@@ -80,6 +91,9 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 export function judgeEmulatorArgs(job: JudgeJob) {
 	// QEMU maps a fixed main stack even with an unlimited stack rlimit.
 	const args = ['-s', String(job.stackReserveMiB * MiB)];
+	// QEMU takes the stack in bytes and the code cache in MiB.
+	if (job.translationCacheMiB !== undefined)
+		args.push('-tb-size', String(job.translationCacheMiB));
 	if (!job.allowThreadSignals) args.push('-deny-thread-signals');
 	args.push(`${job.root}/box/Main`);
 	return args;

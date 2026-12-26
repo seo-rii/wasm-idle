@@ -10,6 +10,8 @@ export interface AonohakoOptions {
 	addressSpaceMiB?: number;
 	/** Main stack reserved by QEMU, 16 to 128 MiB. Default 128. */
 	stackReserveMiB?: number;
+	/** QEMU's translated code cache, 1 to 128 MiB. Omit for automatic sizing. */
+	translationCacheMiB?: number;
 	/** Allow thread-directed signals in the emulator. Default false, as in binary jobs. */
 	allowThreadSignals?: boolean;
 	/** Limit of preloaded standard input. Default 8 MiB. */

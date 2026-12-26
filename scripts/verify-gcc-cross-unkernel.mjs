@@ -270,6 +270,8 @@ try {
 			{ addressSpaceMiB: 4161 },
 			{ stackReserveMiB: 15 },
 			{ stackReserveMiB: 129 },
+			{ translationCacheMiB: 0 },
+			{ translationCacheMiB: 129 },
 			{ stdinBytes: 0 },
 			{ stdoutBytes: 1.5 },
 			{ stderrBytes: 64 * 1024 * 1024 + 1 }
@@ -279,7 +281,7 @@ try {
 				throw new Error('Invalid workspace accepted');
 			} catch (error) {
 				if (
-					!/^(Expected Aonohako options|Aonohako (runId|workRoot|cpus|addressSpaceMiB|stackReserveMiB|std\w+Bytes))/.test(
+					!/^(Expected Aonohako options|Aonohako (runId|workRoot|cpus|addressSpaceMiB|stackReserveMiB|translationCacheMiB|std\w+Bytes))/.test(
 						error.message
 					)
 				)
@@ -397,6 +399,11 @@ try {
 			stream: await probe(interactive),
 			clipped: await probe('-4', { stderrBytes: 9 }),
 			shortStack: await probe('-9', { addressSpaceMiB: 512, stackReserveMiB: 16 }),
+			smallCache: await probe('-9', {
+				addressSpaceMiB: 512,
+				stackReserveMiB: 80,
+				translationCacheMiB: 16
+			}),
 			invalid: await probe('-7')
 		};
 	});
@@ -411,8 +418,10 @@ try {
 	assert.equal(streams.clipped.exitCode, 0);
 	assert.equal(streams.clipped.stderr, 'x'.repeat(9));
 	assert.equal(streams.clipped.stderrTruncated, true);
-	assert.equal(streams.shortStack.exitCode, 0, streams.shortStack.stderr);
-	assert.equal(streams.shortStack.stdout, 'number? stack=1\n');
+	for (const run of [streams.shortStack, streams.smallCache]) {
+		assert.equal(run.exitCode, 0, run.stderr);
+		assert.equal(run.stdout, 'number? stack=1\n');
+	}
 	assert.equal(streams.invalid.stderr, '\ufeffOK\ufffd');
 	assert.equal(streams.invalid.stderrTruncated, true);
 
