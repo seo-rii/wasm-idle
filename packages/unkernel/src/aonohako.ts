@@ -7,6 +7,7 @@ export interface JudgeJob {
 	root: string;
 	cpus: number;
 	addressSpaceMiB?: number;
+	stackReserveMiB: number;
 	allowThreadSignals: boolean;
 	stdinBytes: number;
 	stdoutBytes: number;
@@ -20,6 +21,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		'runId',
 		'cpus',
 		'addressSpaceMiB',
+		'stackReserveMiB',
 		'allowThreadSignals',
 		'stdinBytes',
 		'stdoutBytes',
@@ -36,6 +38,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		runId = crypto.getRandomValues(new Uint32Array(1))[0],
 		cpus = 1,
 		addressSpaceMiB,
+		stackReserveMiB = 128,
 		allowThreadSignals = false,
 		stdinBytes = 8 * MiB,
 		stdoutBytes = 8 * MiB,
@@ -53,6 +56,8 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		(!Number.isInteger(addressSpaceMiB) || addressSpaceMiB < 512 || addressSpaceMiB > 4160)
 	)
 		throw new TypeError('Aonohako addressSpaceMiB must be an integer from 512 to 4160.');
+	if (!Number.isInteger(stackReserveMiB) || stackReserveMiB < 16 || stackReserveMiB > 128)
+		throw new TypeError('Aonohako stackReserveMiB must be an integer from 16 to 128.');
 	if (typeof allowThreadSignals !== 'boolean')
 		throw new TypeError('Aonohako allowThreadSignals must be a boolean.');
 	const limits = { stdinBytes, stdoutBytes, stderrBytes };
@@ -66,14 +71,15 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		root: `${workRoot}/aonohako-run-${runId}`,
 		cpus,
 		addressSpaceMiB,
+		stackReserveMiB,
 		allowThreadSignals,
 		...limits
 	};
 }
 
 export function judgeEmulatorArgs(job: JudgeJob) {
-	// QEMU maps a fixed stack even with an unlimited stack rlimit. Reserve 128 MiB.
-	const args = ['-s', '134217728'];
+	// QEMU maps a fixed main stack even with an unlimited stack rlimit.
+	const args = ['-s', String(job.stackReserveMiB * MiB)];
 	if (!job.allowThreadSignals) args.push('-deny-thread-signals');
 	args.push(`${job.root}/box/Main`);
 	return args;
