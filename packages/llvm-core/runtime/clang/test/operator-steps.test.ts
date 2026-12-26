@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
+import Runtime from '../src/artifact-runtime.js';
+import { executeBrowserClangArtifact } from '../src/browser-execution.js';
 import { recordClangOperators } from '../src/debug/operator-steps.js';
 
 const base = new URL('../../../../../static/clang/', import.meta.url);
@@ -72,3 +74,183 @@ for (const language of ['C', 'CPP'] as const) {
 		60000
 	);
 }
+
+async function compareWithOriginal(code: string, cppVersion = '17') {
+	const manifest = JSON.parse(await readFile(new URL('runtime-manifest.v1.json', base), 'utf8'));
+	const options = { runtimeBaseUrl, manifest, fetchImpl };
+	const settings = { language: 'CPP' as const, cppVersion, fileName: 'main.cpp' };
+	const runtime = new Runtime(options);
+	await runtime.ready;
+	const artifact = await runtime.compileArtifact(code, { ...settings, compileArgs: ['-O0'] });
+	const original = await executeBrowserClangArtifact(artifact, {});
+	const recorded = await recordClangOperators(options, { ...settings, code });
+	expect(recorded).toMatchObject({ ...original, truncated: false });
+	expect(recorded.exitCode).toBe(0);
+	const events = recorded.events;
+	return {
+		events,
+		stdout: recorded.stdout,
+		at: (text: string) => events.find((e) => code.slice(e.start, e.end) === text)
+	};
+}
+
+it.skipIf(!available)(
+	'records noncopyable results, overloaded stores and destruction in execution order',
+	async () => {
+		const { events, stdout, at } = await compareWithOriginal(
+			[
+				'#include <stdio.h>',
+				'class Box {',
+				'  int x;',
+				'public:',
+				'  Box(int v): x(v) { printf("+%d ", x); }',
+				'  Box(const Box&) = delete;',
+				'  Box(Box&&) = delete;',
+				'  ~Box() { printf("-%d ", x); }',
+				'  Box operator+(const Box& b) const { return Box(x+b.x); }',
+				'  Box& operator+=(const Box& b) { x+=b.x; return *this; }',
+				'  int& operator[](int i) { return x; }',
+				'  friend bool operator==(const Box& a, const Box& b) { return a.x==b.x; }',
+				'  Box* operator&() = delete;',
+				'};',
+				'Box make(int n) { return Box(n); }',
+				'int main() {',
+				'  Box a(2); auto b=make(3); Box c=a+b;',
+				'  c+=b; bool same=c==b; c[0]=4;',
+				'  return same;',
+				'}'
+			].join('\n')
+		);
+		expect(stdout).toBe('+2 +3 +5 -4 -3 -2 ');
+		const created = events.filter((e) => e.operator === 'construct');
+		expect(created.map((e) => e.value)).toEqual(['Box#1 {x=2}', 'Box#2 {x=3}', 'Box#3 {x=5}']);
+		expect(created[2].frames.map((f) => f.functionName)).toEqual(['Box', 'operator+', 'main']);
+		expect(at('make(3)')).toMatchObject({ operator: 'call', value: created[1].value });
+		expect(at('b=make(3)')?.locals.b).toBe(created[1].value);
+		expect(at('a+b')).toMatchObject({ operator: 'operator+', value: created[2].value });
+		expect(at('x+b.x')?.locals).toMatchObject({ this: created[0].value, b: created[1].value });
+		expect(at('c+=b')).toMatchObject({ operator: 'operator+=', value: 'Box#3 {x=8}' });
+		expect(at('c==b')).toMatchObject({ operator: 'operator==', value: 0 });
+		expect(at('c[0]')).toMatchObject({
+			operator: 'operator[]',
+			value: 'int&',
+			locals: { c: 'Box#3 {x=8}' }
+		});
+		expect(at('c[0]=4')?.locals.c).toBe('Box#3 {x=4}');
+		const destroyed = events.filter((e) => e.operator === 'destroy');
+		expect(destroyed[0].frames[1].locals.c).toBe('Box#3 {x=4}');
+		expect(destroyed[1].frames[1].locals).not.toHaveProperty('c');
+		expect(destroyed.map((e) => e.locals.this)).toEqual([
+			'Box#3 {x=4}',
+			created[1].value,
+			created[0].value
+		]);
+	},
+	60000
+);
+
+it.skipIf(!available)(
+	'preserves named return elision, explicit copy and move operations and aggregate values',
+	async () => {
+		const { events, stdout, at } = await compareWithOriginal(
+			[
+				'#include <stdio.h>',
+				'struct Value {',
+				'  int n;',
+				'  Value(int x);',
+				'  Value(const Value& v): n(v.n) { printf("copy "); }',
+				'  Value(Value&& v): n(v.n) { printf("move "); v.n=0; }',
+				'  ~Value();',
+				'  static Value make(int x);',
+				'  int operator()(int y) const { return n*y; }',
+				'};',
+				'Value::Value(int x): n(x) {}',
+				'Value::~Value() { printf("end%d ", n); }',
+				'Value Value::make(int x) { Value result(x); return result; }',
+				'struct Point { int x, y; };',
+				'Point pairOf(int v) { return {v,v+1}; }',
+				'int main() {',
+				'  auto a=Value::make(3);',
+				'  Value b(a); Value c(static_cast<Value&&>(b));',
+				'  Point p=pairOf(c(2));',
+				'  printf("%d ",p.y);',
+				'}'
+			].join('\n')
+		);
+		expect(stdout).toBe('copy move 7 end3 end0 end3 ');
+		expect(events.filter((e) => e.operator === 'construct')).toHaveLength(3);
+		expect(at('Value::make(3)')?.value).toBe('Value#1 {n=3}');
+		expect(at('c(2)')).toMatchObject({
+			operator: 'operator()',
+			value: 6,
+			locals: { b: 'Value#2 {n=0}' }
+		});
+		expect(at('pairOf(c(2))')).toMatchObject({ operator: 'call', value: 'Point#4 {x=6, y=7}' });
+		expect(at('p=pairOf(c(2))')?.locals.p).toBe('Point#4 {x=6, y=7}');
+	},
+	60000
+);
+
+it.skipIf(!available)(
+	'matches overloaded calls by declaration and keeps temporaries alive until the full expression ends',
+	async () => {
+		const { events, at, stdout } = await compareWithOriginal(
+			[
+				'#include <stdio.h>',
+				'struct V {',
+				'  int x;',
+				'  V(int n): x(n) {}',
+				'  V(const V&) = delete;',
+				'  V operator+(const V& rhs) const { return {x+rhs.x}; }',
+				'  V operator+(int n) const { return V(x+n); }',
+				'  V& operator++() { x++; return *this; }',
+				'  int& operator[](int) { return x; }',
+				'  ~V() { printf("%d ",x); }',
+				'};',
+				'V make(int n) { return V(n); }',
+				'int main() {',
+				'  V a=make(2)+make(3);',
+				'  V b=a+4; ++b; int result=b[0];',
+				'  return result!=10;',
+				'}'
+			].join('\n')
+		);
+		// C++ leaves the evaluation order of the operands of + unspecified.
+		expect(stdout).toMatch(/^(2 3|3 2) 10 5 $/);
+		expect(at('make(2)')?.value).toMatch(/^V#\d+ \{x=2\}$/);
+		expect(at('make(3)')?.value).toMatch(/^V#\d+ \{x=3\}$/);
+		expect(at('x+rhs.x')?.locals).toMatchObject({
+			this: at('make(2)')?.value,
+			rhs: at('make(3)')?.value
+		});
+		expect(events.filter((e) => e.operator === 'operator+').map((e) => e.value)).toEqual([
+			'V#3 {x=5}',
+			'V#4 {x=9}'
+		]);
+		expect(at('++b')).toMatchObject({ operator: 'operator++', value: 'V#4 {x=10}' });
+		expect(at('b[0]')).toMatchObject({ operator: 'operator[]', value: 10 });
+	},
+	60000
+);
+it.skipIf(!available)(
+	'keeps C++20 synthesized comparisons intact and observes stream overloads',
+	async () => {
+		const { at, stdout, events } = await compareWithOriginal(
+			[
+				'#include <iostream>',
+				'struct Item {',
+				'  int x;',
+				'  bool operator==(const Item& b) const { return x==b.x; }',
+				'  friend std::ostream& operator<<(std::ostream& os, const Item& a) { return os<<a.x; }',
+				'};',
+				'int main() { Item a{2}, b{3}; if (a!=b) std::cout<<a<<b; }'
+			].join('\n'),
+			'20'
+		);
+		expect(stdout).toBe('23');
+		expect(at('a!=b')).toMatchObject({ operator: '!=', value: 1 });
+		expect(at('x==b.x')?.frames[0].functionName).toBe('operator==');
+		expect(events.filter((e) => e.operator === 'operator<<')).toHaveLength(2);
+	},
+	60000
+);

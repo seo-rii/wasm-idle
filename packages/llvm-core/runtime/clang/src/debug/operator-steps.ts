@@ -1,3 +1,11 @@
+import {
+	createOperatorTrace,
+	fieldAddress,
+	leaveFrame,
+	writeAddress,
+	type Scope,
+	type Site
+} from './operator-trace.js';
 import Runtime from '../artifact-runtime.js';
 import { executeBrowserClangArtifact } from '../browser-execution.js';
 import type { BrowserClangRuntimeOptions } from '../types.js';
@@ -6,7 +14,7 @@ export interface OperatorFrame {
 	id: number;
 	functionName: string;
 	start: number;
-	locals: Record<string, number>;
+	locals: Record<string, number | string>;
 }
 
 export interface OperatorStep {
@@ -14,10 +22,10 @@ export interface OperatorStep {
 	start: number;
 	end: number;
 	operator: string;
-	value: number;
+	value: number | string;
 	/** Innermost first. Each invocation has its own id, including recursive calls. */
 	frames: OperatorFrame[];
-	locals: Record<string, number>;
+	locals: Record<string, number | string>;
 }
 
 export interface OperatorStepRequest {
@@ -36,14 +44,24 @@ interface Ast {
 	name?: string;
 	id?: string;
 	loc?: { file?: string; offset?: number; tokLen?: number; includedFrom?: unknown };
+	previousDecl?: string;
+	parentDeclContextId?: string;
+	referencedMemberDecl?: string;
+	isImplicit?: boolean;
+	completeDefinition?: boolean;
+	definitionData?: { isAggregate?: boolean };
+	isBitfield?: boolean;
+	tagUsed?: string;
+	anyInit?: { id?: string; name?: string; type?: { qualType: string } };
 	storageClass?: string;
 	constexpr?: boolean;
 	inner?: Ast[];
 	range?: { begin: { offset?: number }; end: { offset?: number; tokLen?: number } };
 	opcode?: string;
-	type?: { qualType: string };
+	type?: { qualType: string; desugaredQualType?: string };
 	isPostfix?: boolean;
 	valueCategory?: string;
+	castKind?: string;
 	referencedDecl?: { id?: string; name?: string };
 }
 
@@ -76,34 +94,122 @@ function splitPreamble(code: string) {
 	return { prefix, unit: new TextDecoder().decode(masked) + code.slice(prefix.length) };
 }
 
+interface Definition {
+	name: string;
+	node: Ast;
+	body: Ast;
+	owner?: string;
+}
+const callable = new Set([
+	'FunctionDecl',
+	'CXXMethodDecl',
+	'CXXConstructorDecl',
+	'CXXDestructorDecl',
+	'CXXConversionDecl'
+]);
 function definitions(unit: Ast, path: string) {
-	const found: { name: string; node: Ast; body: Ast }[] = [];
-	// File names are elided by Clang when the file has not changed since the last location.
-	function scan(node: Ast) {
+	const found: Definition[] = [];
+	const previous = new Map<string, string>();
+	const staticMethods = new Set<string>();
+	const owners = new Map<string, string>();
+	const records = new Map<string, Ast>();
+	function scan(node: Ast, owner?: string) {
+		if (node.isImplicit || node.loc?.includedFrom || (node.loc?.file && node.loc.file !== path))
+			return;
 		if (
-			['TranslationUnitDecl', 'NamespaceDecl', 'LinkageSpecDecl', 'CXXRecordDecl'].includes(
-				node.kind ?? ''
-			)
+			[
+				'TranslationUnitDecl',
+				'NamespaceDecl',
+				'LinkageSpecDecl',
+				'CXXRecordDecl',
+				'FriendDecl'
+			].includes(node.kind ?? '')
 		) {
-			for (const child of node.inner ?? []) scan(child);
+			if (node.kind === 'CXXRecordDecl' && node.name && node.completeDefinition) {
+				owner = node.name;
+				if (node.id) owners.set(node.id, owner);
+				records.set(owner, node);
+			}
+			for (const child of node.inner ?? []) scan(child, owner);
 			return;
 		}
-		if (
-			(node.kind !== 'FunctionDecl' && node.kind !== 'CXXMethodDecl') ||
-			!node.name ||
-			node.name.startsWith('operator') ||
-			node.constexpr ||
-			node.loc?.includedFrom ||
-			(node.loc?.file && node.loc.file !== path)
-		)
-			return;
+		if (!callable.has(node.kind ?? '') || !node.id || !node.name || node.constexpr) return;
+		if (node.previousDecl) previous.set(node.id, node.previousDecl);
+		if (node.storageClass === 'static' || staticMethods.has(node.previousDecl ?? ''))
+			staticMethods.add(node.id);
 		const body = node.inner?.find((c) => c.kind === 'CompoundStmt');
-		if (body) found.push({ name: node.name, node, body });
+		if (!body) return;
+		const receiver =
+			node.kind === 'FunctionDecl' || staticMethods.has(node.id)
+				? undefined
+				: (owners.get(node.parentDeclContextId ?? '') ?? owner);
+		found.push({ name: node.name, node, body, owner: receiver });
 	}
 	scan(unit);
 	if (!found.some((f) => f.name === 'main'))
 		throw new Error('No definition of main in the input file');
-	return found;
+	const byId = new Map<string, Definition>();
+	for (const fn of found) {
+		for (let id = fn.node.id; id && !byId.has(id); id = previous.get(id)) byId.set(id, fn);
+	}
+	return { found, byId, records };
+}
+
+function objectType(n: Ast, records: Map<string, Ast>) {
+	const raw = n.type?.desugaredQualType ?? n.type?.qualType ?? '';
+	const name = raw
+		.replace(/^(?:const |struct |class )+/u, '')
+		.replace(/\s*&&?$/u, '')
+		.split('::')
+		.at(-1)!;
+	return records.has(name) ? name : undefined;
+}
+
+function stripWrappers(n: Ast | undefined): Ast | undefined {
+	while (
+		n &&
+		[
+			'ExprWithCleanups',
+			'CXXBindTemporaryExpr',
+			'MaterializeTemporaryExpr',
+			'ParenExpr',
+			'ImplicitCastExpr',
+			'CXXFunctionalCastExpr'
+		].includes(n.kind ?? '') &&
+		n.inner?.length === 1
+	)
+		n = n.inner[0];
+	return n;
+}
+
+// Aggregate initialization initializes the omitted scalar members too. A bare
+// declaration or a return of unknown origin gives no such guarantee.
+function returnsAggregate(body: Ast) {
+	let found = false;
+	function check(node: Ast): boolean {
+		if (node.kind === 'ReturnStmt') {
+			found = true;
+			return stripWrappers(node.inner?.[0])?.kind === 'InitListExpr';
+		}
+		if (node.kind === 'LambdaExpr' || node.kind === 'CXXRecordDecl') return true;
+		return (node.inner ?? []).every(check);
+	}
+	return check(body) && found;
+}
+
+const thisKey = '@this';
+
+function fieldTarget(n: Ast | undefined) {
+	const field = stripWrappers(n);
+	if (field?.kind !== 'MemberExpr' || !field.name) return;
+	const obj = stripWrappers(field.inner?.[0]);
+	const base =
+		obj?.kind === 'CXXThisExpr'
+			? thisKey
+			: obj?.kind === 'DeclRefExpr'
+				? obj.referencedDecl?.id
+				: undefined;
+	if (base) return { base, field: field.name };
 }
 
 function variableId(n: Ast): string | undefined {
@@ -111,14 +217,6 @@ function variableId(n: Ast): string | undefined {
 	if (['ImplicitCastExpr', 'ParenExpr'].includes(n.kind ?? '') && n.inner?.length === 1)
 		return variableId(n.inner[0]);
 }
-
-type Scope = Map<string, string>;
-type Site = Pick<OperatorStep, 'start' | 'end' | 'operator'> & {
-	scope: Scope;
-	target?: string;
-	inputs?: string[];
-	fn?: string;
-};
 
 /** Only rewrite Clang-provided expressions. No re-parsing, no evaluation of source text in JS. */
 function prepare(code: string, functions: ReturnType<typeof definitions>, cpp: boolean) {
@@ -151,8 +249,56 @@ function prepare(code: string, functions: ReturnType<typeof definitions>, cpp: b
 		(cpp ? 'extern "C" ' : '') +
 		'void __wi_emit(int, double) ' +
 		'__attribute__((import_module("wasm_idle_step"), import_name("value")));\n';
-	header += 'static inline void __wi_leave(int *frame){__wi_emit(-2048,0);}\n';
-	const names = new Set(functions.map((f) => f.name));
+	header += 'static inline void __wi_leave(int *frame){__wi_emit(' + leaveFrame + ',0);}\n';
+	const { found, byId, records } = functions;
+	const resultSites = new Map<Ast, Site>();
+	function bindResult(site: Site, key: string, expression: Ast | undefined) {
+		const init = stripWrappers(expression);
+		const result = init && resultSites.get(init);
+		if (!result || !objectType(init, records)) return;
+		(site.bindings ??= new Map()).set(key, result);
+	}
+	const aggregateCalls = new Set<Ast>();
+	const aggregateFunctions = new Set(found.filter((f) => cpp && returnsAggregate(f.body)));
+	function fieldNames(type: string, constructor?: Ast) {
+		const record = records.get(type);
+		if (!record || record.tagUsed === 'union') return [];
+		if (!constructor && !record.definitionData?.isAggregate) return [];
+		const initialized = new Set(constructor?.inner?.map((n) => n.anyInit?.id));
+		return (record.inner ?? []).flatMap((field) =>
+			field.kind === 'FieldDecl' &&
+			field.name &&
+			!field.isBitfield &&
+			scalar.test(field.type?.qualType ?? '') &&
+			(!constructor || initialized.has(field.id))
+				? [field.name]
+				: []
+		);
+	}
+	function sampleFields(fields: string[], prefix: string, offset = 0) {
+		if (fields.length + offset > 1024) throw new Error('Too many operator samples');
+		return fields
+			.map((name, i) => {
+				const field = prefix + name;
+				return (
+					'__wi_emit(' +
+					fieldAddress(i) +
+					',(unsigned long)__builtin_addressof(' +
+					field +
+					'));' +
+					'__wi_emit(-' +
+					(offset + i + 1) +
+					',(double)' +
+					field +
+					');'
+				);
+			})
+			.join('');
+	}
+	// __builtin_addressof bypasses a user-defined operator&.
+	if (cpp)
+		header +=
+			'template<class T> static inline T& __wi_ref(int id,T& v){__wi_emit(id,(unsigned long)__builtin_addressof(v));return v;}\n';
 	function wrap(
 		n: Ast,
 		value: Ast,
@@ -171,7 +317,15 @@ function prepare(code: string, functions: ReturnType<typeof definitions>, cpp: b
 		const id = sites.length;
 		if (operator === 'init' && n.loc?.offset != null)
 			site.start = utf16.get(n.loc.offset) ?? site.start;
-		sites.push({ ...site, operator, scope: new Map(scope), target, inputs });
+		const write =
+			assignments.has(operator) || ['pre++', 'post++', 'pre--', 'post--'].includes(operator)
+				? fieldTarget(n.inner?.[0])
+				: undefined;
+		if (cpp && write && operator.startsWith('post')) {
+			const receiver = [...scope].find(([, id]) => id === write.base)?.[0];
+			if (receiver) postName = receiver + (write.base === thisKey ? '->' : '.') + write.field;
+		}
+		sites.push({ ...site, operator, scope: new Map(scope), target, inputs, write });
 		const f = '__wi_step_' + id;
 		const ref =
 			cpp && (assignments.has(operator) || operator === 'pre++' || operator === 'pre--');
@@ -184,6 +338,10 @@ function prepare(code: string, functions: ReturnType<typeof definitions>, cpp: b
 		for (let i = 0; i < params.length; i++) header += ',const int*p' + i;
 		header += '){';
 		// Auxiliary negative ids carry the actual value after a post-increment or input.
+		if (cpp && records.size && (ref || postName)) {
+			header +=
+				'__wi_emit(' + writeAddress + ',(unsigned long)' + (ref ? '&v' : 'after') + ');';
+		}
 		if (postName) header += '__wi_emit(-1,(double)*after);';
 		for (let i = 0; i < params.length; i++)
 			header +=
@@ -210,6 +368,56 @@ function prepare(code: string, functions: ReturnType<typeof definitions>, cpp: b
 		if (scopes.has(k)) scope = new Map(scope);
 		const t = n.type?.qualType ?? '';
 		const op = n.opcode;
+		// An implicit construction has no independent expression to wrap. Observe the
+		// destination only after the declaration, including for auto and deleted moves.
+		if (cpp && k === 'DeclStmt' && parent?.kind === 'CompoundStmt') {
+			const statement = span(n);
+			for (const decl of children) {
+				visit(decl, scope, n);
+				const name = decl.name,
+					key = decl.id,
+					type = objectType(decl, records);
+				const pos = span(decl);
+				if (
+					!type ||
+					!statement ||
+					code[statement.end - 1] !== ';' ||
+					!pos ||
+					!name ||
+					!key ||
+					decl.kind !== 'VarDecl' ||
+					decl.storageClass ||
+					decl.constexpr ||
+					decl.loc?.offset == null
+				)
+					continue;
+				const init = stripWrappers(decl.inner?.at(-1));
+				const fields =
+					init && (init.kind === 'InitListExpr' || aggregateCalls.has(init))
+						? fieldNames(type)
+						: [];
+				scope.set(name, key);
+				pos.start = utf16.get(decl.loc.offset) ?? pos.start;
+				const id =
+					sites.push({
+						...pos,
+						operator: 'init',
+						scope: new Map(scope),
+						target: key,
+						objectType: type,
+						fields
+					}) - 1;
+				bindResult(sites[id], key, init);
+				at(statement.end).open +=
+					sampleFields(fields, name + '.') +
+					'__wi_emit(' +
+					id +
+					',(unsigned long)__builtin_addressof(' +
+					name +
+					'));';
+			}
+			return;
+		}
 		if (k === 'VarDecl' && n.name && n.id) {
 			const init = children.at(-1);
 			scope.delete(n.name);
@@ -223,28 +431,68 @@ function prepare(code: string, functions: ReturnType<typeof definitions>, cpp: b
 			if (init) visit(init, inner, n);
 			return;
 		}
-		// Save the caller's scope at the call expression, before entering a child.
-		const member = k === 'CXXMemberCallExpr' && names.has(children[0]?.name ?? '');
-		if (
-			member ||
-			(k === 'CallExpr' && names.has(children[0]?.inner?.[0]?.referencedDecl?.name ?? ''))
-		) {
-			const pos = span(n);
-			if (pos) {
-				const id = sites.push({ ...pos, operator: 'invoke', scope: new Map(scope) }) - 1;
-				at(pos.start).open += '(__wi_emit(' + id + ',0),(';
-				// A void expression cannot be passed to a typed tap. Record the return in
-				// the caller using a sequenced comma expression that still has type void.
-				let after = '';
-				if (t === 'void') {
-					const done =
-						sites.push({ ...pos, operator: 'void call', scope: new Map(scope) }) - 1;
-					after = ',__wi_emit(' + done + ',0)';
-				}
-				at(pos.end).close = ')' + after + ')' + at(pos.end).close;
-			}
+
+		if (k === 'CXXRewrittenBinaryOperator') {
+			// C++20 can synthesize !(a == b) for a != b. The implicit ! starts
+			// at the token between the operands and cannot be wrapped as source.
+			const semantic = children[0];
+			const negated = semantic?.kind === 'UnaryOperator' && semantic.opcode === '!';
+			if (scalar.test(t) && n.valueCategory === 'prvalue')
+				wrap(n, n, negated ? '!=' : 'comparison', scope, t);
+			const comparison = negated ? semantic.inner?.[0] : semantic;
+			if (comparison?.kind === 'CXXOperatorCallExpr')
+				for (const operand of comparison.inner?.slice(1) ?? [])
+					visit(operand, scope, comparison);
+			return;
 		}
-		if ((k === 'CallExpr' || member) && scalar.test(t) && n.valueCategory === 'prvalue') {
+		const member = k === 'CXXMemberCallExpr';
+		const call = k === 'CallExpr' || k === 'CXXOperatorCallExpr' || member;
+		const callee = call ? stripWrappers(children[0]) : undefined;
+		const fn = byId.get(callee?.referencedMemberDecl ?? callee?.referencedDecl?.id ?? '');
+		const overloaded = fn?.name.startsWith('operator') ? fn.name : undefined;
+		const resultOp = overloaded ?? 'call';
+		// Match compiler-selected declarations, not spelling. No by-value helper may
+		// materialize a class prvalue or read through a scalar lvalue used as a target.
+		const pos = span(n);
+		const implicitConversion =
+			fn?.node.kind === 'CXXConversionDecl' && parent?.castKind === 'UserDefinedConversion';
+		const readValue = n.valueCategory === 'prvalue' || parent?.castKind === 'LValueToRValue';
+		let invocation: Site | undefined;
+		if (fn && pos && !implicitConversion && overloaded !== 'operator->') {
+			const site: Site = {
+				...pos,
+				operator: 'invoke',
+				definition: fn.node.id,
+				scope: new Map(scope)
+			};
+			invocation = site;
+			const id = sites.push(site) - 1;
+			at(pos.start).open += '(__wi_emit(' + id + ',0),(';
+			let after = '';
+			if (t === 'void') {
+				const done =
+					sites.push({ ...pos, operator: 'void call', scope: new Map(scope) }) - 1;
+				after = ',__wi_emit(' + done + ',0)';
+			} else if (n.valueCategory === 'lvalue' && objectType(n, records)) {
+				const done =
+					sites.push({
+						...pos,
+						operator: resultOp,
+						scope: new Map(scope),
+						objectType: objectType(n, records)
+					}) - 1;
+				at(pos.start).open += '__wi_ref(' + done + ',(';
+				after = '))';
+			} else if (!scalar.test(t) || !readValue) {
+				const suffix =
+					n.valueCategory === 'lvalue' ? '&' : n.valueCategory === 'xvalue' ? '&&' : '';
+				site.returns = { type: t + suffix, operator: resultOp };
+				resultSites.set(n, site);
+				if (aggregateFunctions.has(fn)) aggregateCalls.add(n);
+			}
+			at(pos.end).close = ')' + after + ')' + at(pos.end).close;
+		}
+		if ((k === 'CallExpr' || fn) && !implicitConversion && scalar.test(t) && readValue) {
 			const callee = children[0]?.inner?.[0]?.referencedDecl?.name;
 			const inputs: string[] = [];
 			if (callee === 'scanf') {
@@ -255,9 +503,10 @@ function prepare(code: string, functions: ReturnType<typeof definitions>, cpp: b
 					inputs.push(id);
 				}
 			}
-			wrap(n, n, 'call', scope, t, undefined, undefined, inputs);
+			wrap(n, n, resultOp, scope, t, undefined, undefined, inputs);
 		} else if (
 			k === 'CXXOperatorCallExpr' &&
+			!fn &&
 			children.length === 3 &&
 			children[0]?.inner?.[0]?.referencedDecl?.name === 'operator>>' &&
 			t.includes('istream') &&
@@ -298,34 +547,70 @@ function prepare(code: string, functions: ReturnType<typeof definitions>, cpp: b
 			wrap(n, n, '[]', scope, t);
 		}
 		for (const child of children) visit(child, scope, n);
+		if (invocation && fn) {
+			// For a member operator the implicit receiver is the first operand.
+			// For an explicit method call Clang puts it inside the MemberExpr.
+			let arg = 1;
+			if (fn.owner)
+				bindResult(invocation, thisKey, member ? callee?.inner?.[0] : children[arg++]);
+			for (const param of fn.node.inner ?? []) {
+				if (param.kind !== 'ParmVarDecl') continue;
+				const value = children[arg++];
+				if (param.id && param.name && objectType(param, records))
+					bindResult(invocation, param.id, value);
+			}
+		}
 	}
-	for (const { node, body, name } of functions) {
+	for (const { node, body, name, owner } of found) {
 		const start = span(body)?.start,
 			offset = node.loc?.offset;
 		if (start == null || code[start] !== '{' || offset == null || !utf16.has(offset)) continue;
 		const scope: Scope = new Map();
+		const objectInputs = new Map<string, string>();
+		const ctor = node.kind === 'CXXConstructorDecl';
+		const dtor = node.kind === 'CXXDestructorDecl';
 		let entry = 'int __wi_frame __attribute__((cleanup(__wi_leave)))=0;';
 		for (const param of node.inner ?? []) {
-			if (
-				param.kind !== 'ParmVarDecl' ||
-				!param.name ||
-				!param.id ||
-				!scalar.test(param.type?.qualType ?? '')
-			)
-				continue;
+			if (param.kind !== 'ParmVarDecl' || !param.name || !param.id) continue;
+			const type = objectType(param, records);
+			if (!type && !scalar.test(param.type?.qualType ?? '')) continue;
 			scope.set(param.name, param.id);
-			entry += '__wi_emit(-' + scope.size + ',(double)' + param.name + ');';
+			if (type) objectInputs.set(param.id, type);
+			const value = type
+				? '(unsigned long)__builtin_addressof(' + param.name + ')'
+				: param.name;
+			entry += '__wi_emit(-' + scope.size + ',(double)' + value + ');';
 		}
+		const inputs = [...scope.values()];
+		// Only sample scalar members known to have been initialized at body entry.
+		const fields = ctor && owner ? fieldNames(owner, node) : [];
+		entry += sampleFields(fields, 'this->', inputs.length);
+		if (owner) scope.set('this', thisKey);
+		const begin = utf16.get(offset)!;
+		const end = code.startsWith(name, begin)
+			? begin + name.length
+			: (utf16.get(offset + (node.loc?.tokLen ?? 0)) ?? start);
 		const id =
 			sites.push({
-				start: utf16.get(offset)!,
-				end: utf16.get(offset + (node.loc?.tokLen ?? 0)) ?? start,
-				operator: 'enter',
+				start: begin,
+				end,
+				operator: ctor ? 'construct' : dtor ? 'destroy' : 'enter',
 				fn: name,
+				definition: node.id,
 				scope,
-				inputs: [...scope.values()]
+				inputs,
+				objectInputs,
+				fields,
+				objectType: owner,
+				target: owner ? thisKey : undefined
 			}) - 1;
-		at(start + 1).open += entry + '__wi_emit(' + id + ',' + scope.size + ');';
+		at(start + 1).open +=
+			entry +
+			'__wi_emit(' +
+			id +
+			',' +
+			(owner ? '(unsigned long)this' : inputs.length) +
+			');';
 		visit(body, scope);
 	}
 	if (sites.length > 1024) throw new Error('Too many operator sites');
@@ -403,12 +688,8 @@ export async function recordClangOperators(
 		throw new Error(output.slice(-2000) || String(cause), { cause });
 	}
 	const { sites, artifact } = compiled;
-	const events: OperatorStep[] = [];
-	const pending = new Map<number, number>();
-	const stack: { values: Map<string, number>; frame: OperatorFrame }[] = [];
-	let nextId = 0;
-	let truncated = false,
-		input: string | null = stdin;
+	const trace = createOperatorTrace(sites, maxSteps);
+	let input: string | null = stdin;
 	const result = await executeBrowserClangArtifact(artifact, {
 		signal: options.signal,
 		maxOutputBytes: 65536,
@@ -418,58 +699,7 @@ export async function recordClangOperators(
 			input = null;
 			return chunk || null;
 		},
-		extraImports: {
-			wasm_idle_step: {
-				value(id: number, value: number) {
-					if (events.length >= maxSteps) {
-						truncated = true;
-						return;
-					}
-					if (id === -2048) {
-						stack.pop();
-						return;
-					}
-					if (id < 0) {
-						if (id >= -1024) pending.set(-id - 1, value);
-						return;
-					}
-					const site = sites[id];
-					if (!site) throw new Error('Unknown operator id');
-					const { start, end, operator, scope, target, inputs } = site;
-					if (site.fn) {
-						if (stack.length >= 128)
-							throw new Error('Operator recording exceeded 128 nested calls');
-						stack.push({
-							values: new Map(),
-							frame: { id: ++nextId, functionName: site.fn, start, locals: {} }
-						});
-					}
-					const active = stack.at(-1);
-					if (!active) throw new Error('Missing operator frame');
-					const { values } = active;
-					if (target) values.set(target, pending.get(0) ?? value);
-					inputs?.forEach((key, i) => {
-						if (pending.has(i)) values.set(key, pending.get(i)!);
-					});
-					pending.clear();
-					const locals = Object.fromEntries(
-						[...scope]
-							.filter(([, key]) => values.has(key))
-							.map(([k, key]) => [k, values.get(key)!])
-					);
-					active.frame = { ...active.frame, start, locals };
-					if (operator !== 'invoke')
-						events.push({
-							start,
-							end,
-							operator,
-							value,
-							locals,
-							frames: stack.map((s) => s.frame).reverse()
-						});
-				}
-			}
-		}
+		extraImports: { wasm_idle_step: { value: trace.value } }
 	});
-	return { ...result, events, truncated };
+	return { ...result, events: trace.events, truncated: trace.truncated };
 }

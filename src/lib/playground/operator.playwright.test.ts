@@ -27,10 +27,23 @@ function sourceFor(language: string) {
 		'    if (n<=1) return 1;',
 		'    return n * fact(n-1);',
 		'}',
+		...(cpp
+			? [
+					'struct Box {',
+					'    int n;',
+					'    Box(int v): n(v) {}',
+					'    ~Box() {}',
+					'    int& operator[](int) { return n; }',
+					'    Box operator+(const Box& b) const { return Box(n+b.n); }',
+					'};',
+					'Box make(int n) { return Box(n); }'
+				]
+			: []),
 		'int main() {',
 		'    int n;',
 		cpp ? '    std::cin >> n;' : '    scanf("%d", &n);',
 		'    int x = fact(n);',
+		...(cpp ? ['    Box a=make(x); Box b(1); Box c=a+b; c[0]=4;'] : []),
 		'    int old = x++;',
 		'    int ok = 0 && ++old;',
 		cpp ? '    std::cout << x << " " << old << "\\n";' : '    printf("%d %d\\n", x, old);',
@@ -91,6 +104,12 @@ describe('playground operator mode', () => {
 						await button('Next Operator').click();
 					}
 					expect(depth).toBe(5);
+					if (language === 'CPP') {
+						expect(observed).toContain('Box → Box#1 {n=24}');
+						expect(observed).toContain('make(x) → Box#1 {n=24}');
+						expect(observed).toContain('a+b → Box#3 {n=25}');
+						expect(observed).toContain('~Box → Box#3 {n=4}');
+					}
 					expect(observed).toContain('n * fact(n-1) → 24');
 					expect(observed).not.toContainEqual(
 						expect.stringMatching(/^(?:1\/0|\+\+old) →/)
@@ -109,6 +128,22 @@ describe('playground operator mode', () => {
 							.allTextContents()
 							.then((parts) => parts.join('').replaceAll('\u00a0', ' '))
 					).toBe(inc.split(' → ')[0]);
+					if (language === 'CPP') {
+						await button('Previous Operator').click();
+						expect(await expression.innerText()).toBe('c[0]=4 → 4');
+						expect(
+							await page
+								.getByText('c Box#3 {n=25} → Box#3 {n=4}', { exact: true })
+								.isVisible()
+						).toBe(true);
+						const inside = observed.indexOf('n+b.n → 25');
+						expect(inside).toBeGreaterThan(0);
+						for (let i = observed.indexOf(inc) - 1; i > inside; i--)
+							await button('Previous Operator').click();
+						expect(await expression.innerText()).toBe('n+b.n → 25');
+						await button('Step Out').click();
+						expect(await expression.innerText()).toBe('a+b → Box#3 {n=25}');
+					}
 					await button('Stop Debug').click();
 					await mode.selectOption('line');
 					expect(await page.getByLabel('Operator step', { exact: true }).count()).toBe(0);

@@ -43,6 +43,54 @@ Inspect the stack inside the deepest call to see four different values of `n`.
 The result of `x++` is 24 and the variable changes from 24 to 25. Stepping back
 restores the recorded 24 without calling the program again.
 
+## C++ objects
+
+Try this program in C++17 or later. It deliberately disallows copying and moving.
+
+```cpp
+struct Box {
+    int x;
+    Box(int n) : x(n) {}
+    Box(const Box&) = delete;
+    Box(Box&&) = delete;
+    ~Box() {}
+    Box operator+(const Box& b) const { return Box(x + b.x); }
+    Box& operator+=(const Box& b) { x += b.x; return *this; }
+    int& operator[](int) { return x; }
+};
+
+Box make(int n) { return Box(n); }
+
+int main() {
+    Box a(2);
+    Box b = make(3);
+    Box c = a + b;
+    c += b;
+    c[0] = 4;
+}
+```
+
+- Follow `make(3)` into the constructor. Its `this`, the call result and `b` show
+  the same object, `Box#2 {x=3}`. The number identifies an object within this recording.
+- Inside `operator+`, inspect `this`, `b` and the caller. Step out to see the result
+  `Box#3 {x=5}`. The reference returned by `c += b` still names `Box#3`, now with `x=8`.
+- Step across `c[0] = 4` and back to see the member change. The explicit destructor
+  runs for `c`, `b` and `a` in that order. Stepping back replays snapshots without
+  invoking a constructor or destructor again.
+
+Clang selects the overload. The recorder follows its declaration to the definition,
+including member functions, out-of-class definitions and non-member friends.
+Constructors stop at body entry, after member initialization. Destructor stops mark
+body entry, including for temporaries. Implicit or defaulted special members without
+a source body have no separate step.
+
+A class result never goes through a by-value logging helper. The recorder links a
+function's return to an observed destination, such as a local, receiver or argument.
+This preserves C++17 copy elision in the example. A result with no observed destination
+may show only its type. Previews include known scalar member initializers, observed
+stores and simple aggregate initializers. They omit unobserved fields and nested
+objects. A reference used as an assignment target shows its type until the store.
+
 ## Implementation and limits
 
 - The operator binding uses the existing terminal and debug controller. It forwards
@@ -55,11 +103,11 @@ restores the recorded 24 without calling the program again.
   pops each invocation on return, including early returns. The unmodified compiler
   handles short-circuiting. UTF-8 byte offsets are converted to editor UTF-16 offsets.
 - C and C++ support ordinary function definitions in the active file, recursion,
-  simple C++ methods, common scalar parameters and locals, integer input via
-  `scanf` and `std::cin`, and common built-in operators. No project linking or
-  cross-file stepping is performed. Indirect writes, objects, macros, templates,
-  constants and overloaded operators can be missed. Instrumentation can affect
-  overload resolution, evaluation order or compilation. The C-family recorder
+  common scalar parameters and locals, integer input via `scanf` and `std::cin`,
+  built-in operators and ordinary user-defined C++ classes. No project linking or
+  cross-file stepping is performed. Templates, macros, constant evaluation, implicit
+  conversions, indirect calls and writes through aliases can be missed. Instrumentation
+  can affect overload resolution, evaluation order or compilation. The C-family recorder
   limits source to 48,000 bytes, compiler output to 4 MiB, sites to 1,024 and
   nested calls to 128.
 - Python uses the existing Pyodide loader and Python AST. Simple assignments,
