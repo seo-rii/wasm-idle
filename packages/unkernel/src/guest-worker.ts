@@ -172,9 +172,11 @@ async function startJob(job: JudgeJob) {
 	// All writable paths live on the guest's disposable overlay, inside its memory limit.
 	// Match Aonohako: the program can traverse the job root but cannot replace box, and it
 	// can write to the box but cannot replace its root-owned Main.
+	// guest-run opens the output FIFOs as root before changing users. Match the judge's pipes.
 	await setup(
 		`root=$1
 		shift
+		chmod 600 ${control}/stdout ${control}/stderr
 		mkdir -p -m 710 "$root"
 		chown root:judge "$root"
 		mkdir -m 700 "$@"
