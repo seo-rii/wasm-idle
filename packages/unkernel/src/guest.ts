@@ -3,7 +3,7 @@ import { unkernelAssets } from './asset-lock.js';
 import { loadGuestFiles } from './assets.js';
 import { GuestThread } from './guest-thread.js';
 import type { Bytes, GuestEvent, GuestFiles } from './protocol.js';
-import type { UnkernelRunResult } from './types.js';
+import type { UnkernelRunnerOptions, UnkernelRunResult } from './types.js';
 
 /** Above this, keeping a copy costs more memory than starting the program again costs time. */
 const maxSnapshotBytes = 128 * 1024 * 1024;
@@ -57,8 +57,11 @@ export class Guests {
 		this.#files = files;
 	}
 
-	static async create(assetBaseUrl: string, signal: AbortSignal) {
-		const guests = new Guests(assetBaseUrl, await loadGuestFiles(assetBaseUrl, signal));
+	static async create(options: UnkernelRunnerOptions, signal: AbortSignal) {
+		const guests = new Guests(
+			String(options.assetBaseUrl),
+			await loadGuestFiles({ ...options, signal })
+		);
 		try {
 			await guests.#use(guests.#createThread(), signal, async (thread) => {
 				await guests.#open(thread, 1);

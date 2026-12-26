@@ -2,6 +2,7 @@ import { judgeEnvironment, type JudgeJob } from './aonohako.js';
 import { unkernelAssets } from './asset-lock.js';
 import { requestAsset } from './assets.js';
 import { forwardOutput } from './output.js';
+import untar from '@wasm-idle/core/runtime-tar';
 import type {
 	Bytes,
 	GuestFiles,
@@ -81,13 +82,23 @@ async function prepare(files: GuestFiles) {
 	locales.mkdir('/C.utf8', 0o755);
 	locales.mkdir('/C.utf8/LC_MESSAGES', 0o755);
 	for (const [path, bytes] of locale) locales.writeFile(path, bytes, { mode: 0o444 });
-	return {
-		distro,
-		mounts: {
-			'/input': { fs: input, readOnly: true },
-			'/usr/lib/locale': { fs: locales, readOnly: true }
-		}
+	const mounts: Record<string, GuestMount> = {
+		'/input': { fs: input, readOnly: true },
+		'/usr/lib/locale': { fs: locales, readOnly: true }
 	};
+	if (files.zoneinfo) {
+		const fs = new sdk.MemoryFs();
+		untar(await readBlob(files.zoneinfo), {
+			addDirectory(path) {
+				fs.mkdir('/' + path.replace(/\/$/u, ''), 0o755);
+			},
+			addFile(path, bytes) {
+				fs.writeFile('/' + path, bytes, { mode: 0o444 });
+			}
+		});
+		mounts['/usr/share/zoneinfo'] = { fs, readOnly: true };
+	}
+	return { distro, mounts };
 }
 
 async function open({ kernelUrl, cpus, module, snapshot, elf }: GuestSource): Promise<OpenedGuest> {

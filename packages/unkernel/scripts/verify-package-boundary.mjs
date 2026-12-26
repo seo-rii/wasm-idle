@@ -57,7 +57,7 @@ for (const path of paths) {
 	for (const [, reference] of references) {
 		if (!reference.startsWith('.')) {
 			assert.ok(
-				reference === '@wasm-idle/core',
+				reference === '@wasm-idle/core' || reference === '@wasm-idle/core/runtime-tar',
 				`Unexpected unkernel dependency in ${path}: ${reference}`
 			);
 			continue;
@@ -70,11 +70,12 @@ for (const path of paths) {
 const thread = readFileSync(new URL('dist/guest-thread.js', root), 'utf8');
 assert.match(thread, /new URL\(['"]\.\/guest-worker\.js['"],\s*import\.meta\.url\)/u);
 // An asset without a digest would load unchecked.
-const { localeFiles, unkernelAssets } = await import(new URL('dist/asset-lock.js', root));
+const { localeFiles, unkernelAssets, zoneinfo } = await import(new URL('dist/asset-lock.js', root));
 const { sdk, ...pinned } = unkernelAssets;
 assert.ok(sdk.path);
 for (const integrity of [
 	...Object.values(pinned).map((asset) => asset.integrity),
+	zoneinfo.integrity,
 	...Object.values(localeFiles)
 ])
 	assert.match(integrity, /^sha256-[A-Za-z0-9+/]{43}=$/u);

@@ -19,6 +19,8 @@ export interface AonohakoOptions {
 export interface UnkernelRunnerOptions {
 	/** The directory that `scripts/prepare-unkernel-assets.mjs` writes, as a URL. */
 	assetBaseUrl: string | URL;
+	/** Mount Debian's named time zones. Requires assets prepared with `--time-zones`. Default off. */
+	timeZones?: boolean;
 	/** Cancels the start. */
 	signal?: AbortSignal;
 }
