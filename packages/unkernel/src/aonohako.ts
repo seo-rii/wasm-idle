@@ -1,6 +1,7 @@
 import type { AonohakoOptions } from './types.js';
 
 const MiB = 1024 * 1024;
+export const defaultFileSizeBytes = 128 * MiB;
 
 export interface JudgeJob {
 	/** The job directory. The program runs in its `box`. */
@@ -11,6 +12,7 @@ export interface JudgeJob {
 	translationCacheMiB?: number;
 	allowProcesses: boolean;
 	allowThreadSignals: boolean;
+	fileSizeBytes: number;
 	stdinBytes: number;
 	stdoutBytes: number;
 	stdoutCaptureBytes?: number;
@@ -28,6 +30,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		'translationCacheMiB',
 		'allowProcesses',
 		'allowThreadSignals',
+		'fileSizeBytes',
 		'stdinBytes',
 		'stdoutBytes',
 		'stdoutCaptureBytes',
@@ -48,6 +51,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		translationCacheMiB,
 		allowProcesses = false,
 		allowThreadSignals = false,
+		fileSizeBytes = 0,
 		stdinBytes = 64 * MiB,
 		stdoutBytes = 8 * MiB,
 		stdoutCaptureBytes,
@@ -78,6 +82,8 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		throw new TypeError('Aonohako allowProcesses must be a boolean.');
 	if (typeof allowThreadSignals !== 'boolean')
 		throw new TypeError('Aonohako allowThreadSignals must be a boolean.');
+	if (!Number.isInteger(fileSizeBytes) || fileSizeBytes < 0 || fileSizeBytes > 1024 * MiB)
+		throw new TypeError('Aonohako fileSizeBytes must be an integer from 0 to 1073741824.');
 	const limits = { stdinBytes, stdoutBytes, stderrBytes };
 	for (const [name, value] of Object.entries(limits)) {
 		const min = name === 'stderrBytes' ? 0 : 1;
@@ -103,6 +109,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		translationCacheMiB,
 		allowProcesses,
 		allowThreadSignals,
+		fileSizeBytes: fileSizeBytes || defaultFileSizeBytes,
 		stdoutCaptureBytes,
 		...limits
 	};

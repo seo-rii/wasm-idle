@@ -94,6 +94,7 @@ The emulator and its reserved stack count toward `addressSpaceMiB`. A large
 | `translationCacheMiB` | auto    | 1 to 128 MiB for QEMU's translated code                            |
 | `allowProcesses`      | `false` | Allow the program to create child processes                        |
 | `allowThreadSignals`  | `false` | Allow the program to send signals to individual threads            |
+| `fileSizeBytes`       | 128 MiB | `RLIMIT_FSIZE` for each file, up to 1 GiB. Zero uses the default   |
 | `stdinBytes`          | 64 MiB  | Larger preloaded input is rejected before the program starts       |
 | `stdoutBytes`         | 8 MiB   | The run is rejected when the program writes more                   |
 | `stdoutCaptureBytes`  | all     | Limit the stdout sent to callbacks and returned by the run         |
@@ -113,6 +114,11 @@ QEMU reserves the main stack up front. For a program with a small stack and larg
 arrays, a smaller `stackReserveMiB` leaves more room within the same `addressSpaceMiB`.
 Deep recursion or large local arrays may overflow a smaller stack. The setting leaves
 `RLIMIT_STACK`, other threads' stacks and guest RAM unchanged.
+
+Use Aonohako's `limits.workspace_bytes` for `fileSizeBytes` to match the soft and hard
+limits on a single file. The server also checks the total workspace size separately.
+Below 128 MiB the guest skips recording translated blocks so that writing the record
+cannot trigger `SIGXFSZ`. Loaded programs still reuse their initial snapshot.
 
 Set `stdoutCaptureBytes` to return a shorter prefix of stdout, from 0 to 8 MiB.
 For example, `{ stdoutBytes: 8 << 20, stdoutCaptureBytes: 64 << 10 }` allows 8 MiB

@@ -45,6 +45,7 @@ const source = `#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <locale.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,7 +104,7 @@ int main(int argc, char **argv) {
             scanf("%d", &n) != 1 || n != -5) return 16;
         struct rlimit limit;
         if (getrlimit(RLIMIT_NOFILE, &limit) || limit.rlim_cur != 64 ||
-            getrlimit(RLIMIT_FSIZE, &limit) || limit.rlim_cur != 134217728 ||
+            getrlimit(RLIMIT_FSIZE, &limit) || limit.rlim_cur != 134217728 || limit.rlim_max != 134217728 ||
             getrlimit(RLIMIT_MEMLOCK, &limit) || limit.rlim_cur || limit.rlim_max ||
             getrlimit(RLIMIT_MSGQUEUE, &limit) || limit.rlim_cur || limit.rlim_max) return 18;
         if (strcmp(getenv("GOMAXPROCS"), "1") || strcmp(getenv("OPENBLAS_NUM_THREADS"), "1") ||
@@ -136,6 +137,17 @@ int main(int argc, char **argv) {
         FILE *file = fopen("marker", "wx");
         if (!file) return 7;
         return fclose(file);
+    }
+    if (n == -11) {
+        struct rlimit limit;
+        if (argc != 1 || getrlimit(RLIMIT_FSIZE, &limit) || limit.rlim_cur != 7 || limit.rlim_max != 7)
+            return 28;
+        int fd = open("tiny", O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd < 0 || signal(SIGXFSZ, SIG_IGN) == SIG_ERR || write(fd, "12345678", 8) != 7 ||
+            write(fd, "x", 1) != -1 || errno != EFBIG || close(fd)) return 29;
+        if (signal(SIGXFSZ, SIG_DFL) == SIG_ERR) return 30;
+        puts("limited");
+        return 0;
     }
     if (n == -9 || n == -10) {
         // Leave space for the emulator, its stack and the translation cache within 512 MiB.
@@ -334,6 +346,8 @@ try {
 			{ stackReserveMiB: 129 },
 			{ translationCacheMiB: 0 },
 			{ translationCacheMiB: 129 },
+			{ fileSizeBytes: -1 },
+			{ fileSizeBytes: (1 << 30) + 1 },
 			{ stdinBytes: 0 },
 			{ stdoutBytes: 1.5 },
 			{ stderrBytes: 64 * 1024 * 1024 + 1 }
@@ -343,7 +357,7 @@ try {
 				throw new Error('Invalid workspace accepted');
 			} catch (error) {
 				if (
-					!/^(Expected Aonohako options|Aonohako (runId|workRoot|cpus|addressSpaceMiB|stackReserveMiB|translationCacheMiB|std\w+Bytes))/.test(
+					!/^(Expected Aonohako options|Aonohako (runId|workRoot|cpus|addressSpaceMiB|stackReserveMiB|translationCacheMiB|fileSizeBytes|std\w+Bytes))/.test(
 						error.message
 					)
 				)
@@ -465,7 +479,13 @@ try {
 			aonohako: { stdoutCaptureBytes: 9 },
 			onStdout: (text) => (forwarded += text)
 		});
+		// Even the emulator's optional record of translated blocks exceeds this limit.
+		const tiny = await runner.load(program, { aonohako: { fileSizeBytes: 7 } });
+		// The input writer must still be able to preload more than seven bytes.
+		const files = [await tiny.run({ stdin: '-11' }), await tiny.run({ stdin: '       -11' })];
+		tiny.dispose();
 		return {
+			files,
 			failures,
 			prefix,
 			captured,
@@ -495,6 +515,10 @@ try {
 		'Guest stdout exceeds 3 bytes.'
 	]);
 	assert.equal(streams.prefix, 'num');
+	for (const run of streams.files) {
+		assert.equal(run.exitCode, 0, run.stderr);
+		assert.equal(run.stdout, 'number? limited\n');
+	}
 	assert.equal(streams.captured.exitCode, 0, streams.captured.stderr);
 	assert.equal(streams.captured.stdout, 'number? x');
 	assert.equal(streams.captured.stdoutTruncated, true);

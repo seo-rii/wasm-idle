@@ -1,4 +1,9 @@
-import { judgeEmulatorArgs, judgeEnvironment, type JudgeJob } from './aonohako.js';
+import {
+	defaultFileSizeBytes,
+	judgeEmulatorArgs,
+	judgeEnvironment,
+	type JudgeJob
+} from './aonohako.js';
 import { unkernelAssets } from './asset-lock.js';
 import { requestAsset } from './assets.js';
 import { forwardOutput } from './output.js';
@@ -187,6 +192,9 @@ async function load(elf: Bytes, job: JudgeJob | undefined, once: boolean) {
 
 async function startJob(job: JudgeJob) {
 	const { directories, environment } = judgeEnvironment(job.root);
+	// QEMU records translated blocks on exit under the program's file size limit. Keep
+	// that optional file owned and accessible only by root under a smaller limit.
+	const skipRecord = job.fileSizeBytes < defaultFileSizeBytes;
 	// All writable paths live on the guest's disposable overlay, inside its memory limit.
 	// Match Aonohako: the program can traverse the job root but cannot replace box, and it
 	// can write to the box but cannot replace its root-owned Main.
@@ -194,7 +202,7 @@ async function startJob(job: JudgeJob) {
 	await setup(
 		`root=$1
 		shift
-		chmod 600 ${control}/stdout ${control}/stderr
+		chmod 600 ${control}/stdout ${control}/stderr ${skipRecord ? `${control}/blocks` : ''}
 		mkdir -p -m 710 "$root"
 		chown root:judge "$root"
 		mkdir -m 700 "$@"
@@ -205,8 +213,8 @@ async function startJob(job: JudgeJob) {
 		[job.root, ...directories]
 	);
 	input.rm('/program.elf');
-	// Keep QEMU arguments separate from the script. ash counts file size in 512-byte
-	// blocks. Its -v limit uses KiB and includes QEMU's own mappings.
+	// ash counts file size in 512-byte blocks, so let guest-run set the exact byte limit.
+	// The shell's -v limit uses KiB and includes QEMU's own mappings.
 	const script = `
 		unset USER LOGNAME PWD SHELL OLDPWD SHLVL TERM _
 		ulimit -S -s unlimited
@@ -214,16 +222,23 @@ async function startJob(job: JudgeJob) {
 		ulimit -n 64
 		ulimit -l 0
 		ulimit -q 0
-		ulimit -f 262144
 		if [ -n "$1" ]; then ulimit -v "$1"; fi
-		shift
-		exec ${launcher} start ${control} judge ${emulator} -checkpoint ${control} "$@"
+		fileSize=$2
+		shift 2
+		exec ${launcher} start ${control} judge --fsize "$fileSize" ${emulator} -checkpoint ${control} "$@"
 	`;
 	const addressSpaceKiB =
 		job.addressSpaceMiB === undefined ? '' : String(job.addressSpaceMiB * 1024);
 	return vm.exec(
 		'/bin/sh',
-		['-ec', script, 'aonohako', addressSpaceKiB, ...judgeEmulatorArgs(job)],
+		[
+			'-ec',
+			script,
+			'aonohako',
+			addressSpaceKiB,
+			String(job.fileSizeBytes),
+			...judgeEmulatorArgs(job)
+		],
 		{ user: 'root', cwd: `${job.root}/box`, env: environment }
 	);
 }

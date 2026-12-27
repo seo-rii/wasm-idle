@@ -77,8 +77,8 @@
 			"sha256": "678340f881232e774a3dc8b67a570dbc542325dc1d62de870f1912e73ca2e200"
 		},
 		"guest-run": {
-			"bytes": 72552,
-			"sha256": "119fbb4b2e312210bf298c72bac0769b7f80f6ed1e1a673cea0ab4a976fe481e"
+			"bytes": 73568,
+			"sha256": "edfcd4769f462578a512969dca3c7462b7e0eb41be92b03cf8951d749b297c3f"
 		}
 	}
 }
