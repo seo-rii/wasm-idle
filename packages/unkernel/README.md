@@ -96,6 +96,7 @@ The emulator and its reserved stack count toward `addressSpaceMiB`. A large
 | `allowThreadSignals`  | `false` | Allow the program to send signals to individual threads            |
 | `stdinBytes`          | 64 MiB  | Larger preloaded input is rejected before the program starts       |
 | `stdoutBytes`         | 8 MiB   | The run is rejected when the program writes more                   |
+| `stdoutCaptureBytes`  | all     | Limit the stdout sent to callbacks and returned by the run         |
 | `stderrBytes`         | 1 MiB   | The rest is dropped and `stderrTruncated` is set                   |
 
 Judge jobs set both limits on core dumps to zero, as in Aonohako. On an unhandled signal,
@@ -112,6 +113,11 @@ QEMU reserves the main stack up front. For a program with a small stack and larg
 arrays, a smaller `stackReserveMiB` leaves more room within the same `addressSpaceMiB`.
 Deep recursion or large local arrays may overflow a smaller stack. The setting leaves
 `RLIMIT_STACK`, other threads' stacks and guest RAM unchanged.
+
+Set `stdoutCaptureBytes` to return a shorter prefix of stdout, from 0 to 8 MiB.
+For example, `{ stdoutBytes: 8 << 20, stdoutCaptureBytes: 64 << 10 }` allows 8 MiB
+of output and returns up to 64 KiB of complete UTF-8 characters. When output is
+dropped, `stdoutTruncated` is true. Exceeding `stdoutBytes` still fails the run.
 
 QEMU also reserves address space for translated code. By default it sizes this cache
 from guest RAM. Setting `translationCacheMiB` to 16, for example, can leave more room

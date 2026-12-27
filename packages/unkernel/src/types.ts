@@ -20,6 +20,8 @@ export interface AonohakoOptions {
 	stdinBytes?: number;
 	/** Limit of standard output. A run that exceeds it fails. Default 8 MiB. */
 	stdoutBytes?: number;
+	/** Bytes to return and forward from stdout, 0 to 8 MiB. Defaults to stdoutBytes. */
+	stdoutCaptureBytes?: number;
 	/** Limit of standard error. The excess is dropped. Default 1 MiB. */
 	stderrBytes?: number;
 }

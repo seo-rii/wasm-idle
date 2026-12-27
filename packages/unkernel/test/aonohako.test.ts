@@ -48,6 +48,11 @@ describe('judge jobs', () => {
 		{ allowThreadSignals: 1 },
 		{ allowThreadSignals: null },
 		{ stdinBytes: 0 },
+		{ stdoutCaptureBytes: -1 },
+		{ stdoutCaptureBytes: 1.5 },
+		{ stdoutCaptureBytes: null },
+		{ stdoutCaptureBytes: '0' },
+		{ stdoutCaptureBytes: (8 << 20) + 1 },
 		{ stderrBytes: 64 * 1024 * 1024 + 1 }
 	])('rejects %j', (options) => {
 		expect(() => judgeJob(options as AonohakoOptions)).toThrow(TypeError);
@@ -125,6 +130,12 @@ describe('judge jobs', () => {
 		expect(() => judgeJob({ cpus: 2 })).toThrow('cross-origin isolation');
 		vi.stubGlobal('crossOriginIsolated', true);
 		expect(judgeJob({ cpus: 2 })?.cpus).toBe(2);
+	});
+
+	it.each([0, 65536, 8 << 20])('keeps a %i byte stdout capture limit', (stdoutCaptureBytes) => {
+		const job = judgeJob({ stdoutCaptureBytes, stdoutBytes: 16 << 20 })!;
+		expect(job.stdoutCaptureBytes).toBe(stdoutCaptureBytes);
+		expect(job.stdoutBytes).toBe(16 << 20);
 	});
 
 	it('keeps every writable path inside the job', () => {
