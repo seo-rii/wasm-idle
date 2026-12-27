@@ -96,6 +96,20 @@ describe('guest output', () => {
 		}
 	});
 
+	it('drains stderr without callbacks when its capture is disabled', async () => {
+		expect(await forward([], 'stderr', 0)).toEqual({ text: '', truncated: false });
+		let drained = false;
+		async function* stream() {
+			yield new Uint8Array([1]);
+			yield new Uint8Array([2]);
+			drained = true;
+		}
+		const sent: string[] = [];
+		expect(await forwardOutput(stream(), 'stderr', 0, (s) => sent.push(s))).toBe(true);
+		expect(drained).toBe(true);
+		expect(sent).toEqual([]);
+	});
+
 	it('cuts judge stderr and rejects oversized ordinary output without forwarding the chunk', async () => {
 		expect(await forward(['ab', 'cd', 'ef'], 'stderr', 3)).toEqual({
 			text: 'abc',
