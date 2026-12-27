@@ -262,7 +262,7 @@ export function prepare(
 		return { start: utf16.get(a)!, end: utf16.get(end)! };
 	}
 	const sites: Site[] = [];
-	type Edits = Map<number, { open: string; close: string }>;
+	type Edits = Map<number, { open: string; close: string; skip?: number }>;
 	let changes: Edits = new Map();
 	function at(index: number) {
 		if (!changes.has(index)) changes.set(index, { open: '', close: '' });
@@ -278,11 +278,12 @@ export function prepare(
 	let aliasBinders = '';
 	const helperOffset = header.length;
 	let traceStores = false;
-	let usesCollections = false;
-	function capture(type: string, expression: string) {
+	let usesCollections = false,
+		external = false;
+	function capture(type: string, expression: string, borrow = false) {
 		if (!type.startsWith('std::')) return '';
 		usesCollections = true;
-		return '__wi_capture(' + expression + ');';
+		return (borrow ? '__wi_capture<__wi_query>(' : '__wi_capture(') + expression + ');';
 	}
 	const resultSites = new Map<Ast, Site>();
 	function bindResult(site: Site, key: string, expression: Ast | undefined) {
@@ -595,8 +596,90 @@ export function prepare(
 		'erase',
 		'erase_if'
 	]);
-	// Direct alias stores are observed by their evaluated lvalue. Uninstrumented
-	// code can still mutate a container, so retain fallback observations there.
+	// Clang has already applied conversions at the call site. A mutable
+	// scalar lvalue is a reference argument, unlike an lvalue-to-rvalue
+	// conversion for a by-value parameter. Preserve each evaluation once.
+	function outputs(n: Ast) {
+		if (n.kind !== 'CallExpr' && n.kind !== 'CXXMemberCallExpr') return;
+		const args = n.inner ?? [];
+		const callee = stripWrappers(args[0]);
+		const fn = callee?.referencedDecl;
+		if (byId.has(fn?.id ?? callee?.referencedMemberDecl ?? '')) return;
+		if (n.kind === 'CXXMemberCallExpr' && (methods.has(callee?.name ?? '') || !callee?.name))
+			return;
+		const name = fn?.name ?? '';
+		const bytes = ['memset', 'memmove', 'memcpy', 'wmemset'].includes(name);
+		const counted = bytes || name === 'fill_n' || name === 'copy_n';
+		if (algorithms.has(name) && name !== 'swap') return;
+		const destinations: Ast[] = [];
+		const count = counted ? args[bytes ? 3 : 2] : undefined;
+		if (counted && (!count || !span(count))) return;
+		for (const [i, arg] of args.entries()) {
+			if (!i || !span(arg) || arg.kind === 'CXXDefaultArgExpr' || arg === count) continue;
+			if (counted && i !== (name === 'copy_n' ? 3 : 1)) continue;
+			const type = arg.type?.desugaredQualType ?? arg.type?.qualType ?? '';
+			if (type.includes('const') || type.includes('volatile')) continue;
+			const pointee = type.replace(/\s*\*$/u, '');
+			const pointer =
+				pointee !== type &&
+				(counted ||
+					scalar.test(pointee) ||
+					pointee === 'void' ||
+					pointee === 'value_type' ||
+					pointee === 'mapped_type' ||
+					/^(?:unsigned )?long long$/u.test(pointee));
+			const reference =
+				arg.valueCategory === 'lvalue' &&
+				(scalar.test(type) || /^(?:unsigned )?long long$/u.test(type));
+			if (pointer || reference) destinations.push(arg);
+		}
+		if (destinations.length) return { destinations, count, bytes: bytes && name !== 'wmemset' };
+	}
+	function observeOutputs(n: Ast, scope: Scope, readValue: boolean) {
+		if (!usesCollections) return false;
+		const output = outputs(n);
+		const pos = span(n);
+		if (!output || !pos) return false;
+		const { destinations, count, bytes } = output;
+		const type = n.type?.qualType ?? '';
+		const hasResult = scalar.test(type) && readValue;
+		const id = hasResult
+			? -1
+			: sites.push({
+					...pos,
+					operator: 'call',
+					scope: new Map(scope),
+					collectionResult: type === 'void' ? 'void' : 'preview'
+				}) - 1;
+		if (hasResult) {
+			const args = n.inner ?? [];
+			const inputs: string[] = [];
+			if (stripWrappers(args[0])?.referencedDecl?.name === 'scanf') {
+				for (const arg of args.slice(2)) {
+					const key = arg.opcode === '&' && arg.inner?.[0] && variableId(arg.inner[0]);
+					if (key && [...scope.values()].includes(key)) inputs.push(key);
+				}
+			}
+			wrap(n, n, 'call', scope, type, undefined, undefined, inputs);
+		}
+		const local = '__wi_args_' + sites.length;
+		for (const arg of destinations) argumentHooks.set(arg, local + '.arg((');
+		if (count) argumentHooks.set(count, local + '.count((');
+		at(pos.start).open +=
+			'([&]()->decltype(auto){__wi_external ' +
+			local +
+			'(' +
+			id +
+			',' +
+			(destinations.length + Number(!!count)) +
+			',' +
+			bytes +
+			');return (';
+		at(pos.end).close = ');}())' + at(pos.end).close;
+		external = true;
+		return true;
+	}
+	// Retain conservative observation for opaque container and iterator arguments.
 	const escaped = new Set<string>();
 	function escape(input: Ast | undefined) {
 		if (input?.kind === 'DeclRefExpr' && input.referencedDecl?.id)
@@ -616,10 +699,13 @@ export function prepare(
 		if (n.kind === 'CallExpr') {
 			const fn = stripWrappers(args[0])?.referencedDecl;
 			if (!byId.has(fn?.id ?? '') && !algorithms.has(fn?.name ?? '')) {
+				const tracked = outputs(n);
 				for (const arg of args.slice(1))
 					if (
-						arg.valueCategory === 'lvalue' ||
-						/iterator|[*]/u.test(arg.type?.qualType ?? '')
+						!tracked?.destinations.includes(arg) &&
+						!arg.type?.qualType.startsWith('const ') &&
+						(arg.valueCategory === 'lvalue' ||
+							/iterator|[*]/u.test(arg.type?.qualType ?? ''))
 					)
 						escape(arg);
 			}
@@ -632,7 +718,7 @@ export function prepare(
 	const selectors = new Map<Ast, number>();
 	const indexArguments = new Map<Ast, number>();
 	const argumentHooks = new Map<Ast, string>();
-	function route(input: Ast | undefined, scope: Scope): number[] | undefined {
+	function route(input: Ast | undefined, scope: Scope, local?: string): number[] | undefined {
 		const n = stripWrappers(input);
 		if (!n) return;
 		if (n.kind === 'DeclRefExpr' || n.kind === 'MemberExpr') {
@@ -647,7 +733,7 @@ export function prepare(
 		const owner = member ? callee?.inner?.[0] : args[1];
 		const receiver = stripWrappers(owner);
 		const type = receiver && objectType(receiver, records);
-		const path = route(owner, scope);
+		const path = local ? [] : route(owner, scope);
 		if (!path || !type?.startsWith('std::')) return;
 		if (name === 'front' || name === 'back') return [...path, name === 'front' ? -1 : -2];
 		if (name !== 'operator[]' && name !== 'at') return;
@@ -665,7 +751,7 @@ export function prepare(
 			else if (name === 'operator[]')
 				argumentHooks.set(
 					arg,
-					'__wi_key<' + slot + '>(' + collectionRoot(owner, scope) + ',('
+					'__wi_key<' + slot + '>(' + (local ?? collectionRoot(owner, scope)) + ',('
 				);
 		}
 		return [...path, slot];
@@ -696,14 +782,15 @@ export function prepare(
 	}))
 		for (const name of names) actions.set(name, action);
 
-	function editHint(n: Ast, op: string, operand: Ast | undefined, scope: Scope) {
+	function editHint(n: Ast, op: string, operand: Ast | undefined, scope: Scope, local?: string) {
 		let mode = actions.get(op);
 		const owner = stripWrappers(operand);
 		if (op === 'reserve' && owner && objectType(owner, records)?.startsWith('std::unordered_'))
 			mode = 'rehash';
 		if (mode === 'sort' && n.kind === 'CallExpr') return '<__wi_sort>';
 		if (!mode) return '';
-		const path = route(mode === 'read' ? n : operand, scope);
+		const path =
+			local && mode !== 'read' ? [] : route(mode === 'read' ? n : operand, scope, local);
 		if (
 			!path ||
 			(mode === 'put' && !path.length) ||
@@ -754,6 +841,23 @@ export function prepare(
 			)
 				return false;
 		}
+		// A scalar element below an indexed parent is most directly identified
+		// by the scalar lvalue returned from operator[] or at().
+		if (n.opcode) {
+			const target = stripWrappers(operands[0]);
+			const base = stripWrappers(
+				target?.kind === 'CXXOperatorCallExpr'
+					? target.inner?.[1]
+					: target?.inner?.[0]?.inner?.[0]
+			);
+			if (
+				base &&
+				objectType(base, records)?.startsWith('std::') &&
+				(base.kind === 'CXXOperatorCallExpr' || base.kind === 'CXXMemberCallExpr') &&
+				scalar.test(n.type?.desugaredQualType ?? n.type?.qualType ?? '')
+			)
+				return false;
+		}
 		const roots = [
 			...new Set(
 				operands.map((arg) => collectionRoot(arg, scope)).filter((x): x is string => !!x)
@@ -798,9 +902,33 @@ export function prepare(
 							? undefined
 							: 'preview'
 			}) - 1;
-		const list = roots.join(',');
-		let hint = roots.length === 1 ? editHint(n, operation, operands[0], scope) : '';
-		const receiver = stripWrappers(operands[0]);
+		// Bind the evaluated child once. Its read event associates its address
+		// with the parent's current row before a mutator can invalidate iterators.
+		const freeSort = n.kind === 'CallExpr' && actions.get(operation) === 'sort';
+		const first = stripWrappers(operands[0]);
+		const receiver =
+			freeSort && first?.kind === 'CXXMemberCallExpr'
+				? stripWrappers(first.inner?.[0]?.inner?.[0])
+				: first;
+		const receiverPos = receiver && span(receiver);
+		const nested =
+			receiver &&
+			receiverPos &&
+			receiver.valueCategory === 'lvalue' &&
+			collectionType(receiver.type?.desugaredQualType ?? receiver.type?.qualType ?? '') &&
+			((receiver.kind === 'CXXOperatorCallExpr' &&
+				stripWrappers(receiver.inner?.[0])?.referencedDecl?.name === 'operator[]') ||
+				(receiver.kind === 'CXXMemberCallExpr' &&
+					['at', 'front', 'back'].includes(receiver.inner?.[0]?.name ?? ''))) &&
+			roots.length === 1 &&
+			((freeSort && args[1] && span(args[1])?.start === receiverPos.start) ||
+				(!freeSort &&
+					!n.opcode &&
+					receiverPos.start === pos.start &&
+					(n.kind === 'CXXMemberCallExpr' || operation === 'operator[]')));
+		const local = nested ? '__wi_self_' + id : undefined;
+		const list = local ?? roots.join(',');
+		let hint = roots.length === 1 ? editHint(n, operation, operands[0], scope, local) : '';
 		const rootType = receiver && objectType(receiver, records);
 		if (
 			operation === 'insert_after' &&
@@ -834,10 +962,14 @@ export function prepare(
 			span(args[1]) &&
 			span(args[2])
 		) {
-			for (const it of args.slice(1, 3)) argumentHooks.set(it, '__wi_iter(' + list + ',(');
+			for (const it of args.slice(local ? 2 : 1, 3))
+				argumentHooks.set(it, '__wi_iter(' + list + ',(');
 		}
 		const start = at(pos.start),
 			end = at(pos.end);
+		const saved = start.open,
+			savedClose = end.close;
+		if (local) start.open = '';
 		if (
 			(operation === 'pop_front' || operation === 'pop_back') &&
 			(rootType === 'std::list' || rootType === 'std::forward_list')
@@ -856,6 +988,22 @@ export function prepare(
 			start.open +=
 				(ref ? '__wi_changed_ref' : '__wi_changed_value') + hint + '(' + id + ',(';
 			end.close = '),' + list + ')' + end.close;
+		}
+		if (local && receiverPos) {
+			// Move only the free algorithm's callee before the iterator adapter.
+			// Nested selector expressions stay in their original Clang spans.
+			let head = start.open;
+			if (freeSort) {
+				start.skip = receiverPos.start - pos.start;
+				head += code.slice(pos.start, receiverPos.start) + '__wi_iter(' + local + ',(';
+				const endIt = at(span(args[1])!.end);
+				endIt.close = '))' + endIt.close;
+			}
+			start.open = saved + '([&]()->decltype(auto){auto& ' + local + '=(';
+			const after = at(receiverPos.end);
+			after.close = ');return ' + head + local + after.close;
+			const outer = end.close.slice(0, end.close.length - savedClose.length);
+			end.close = outer + ';}())' + savedClose;
 		}
 		return true;
 	}
@@ -881,7 +1029,10 @@ export function prepare(
 		}
 		if (skipped.has(k)) return;
 		if (scopes.has(k)) scope = new Map(scope);
-		const t = n.type?.qualType ?? '';
+		const t =
+			n.opcode && scalar.test(n.type?.desugaredQualType ?? '')
+				? n.type!.desugaredQualType!
+				: (n.type?.qualType ?? '');
 		const op = n.opcode;
 		// An implicit construction has no independent expression to wrap. Observe the
 		// destination only after the declaration, including for auto and deleted moves.
@@ -891,7 +1042,11 @@ export function prepare(
 				visit(decl, scope, n);
 				const name = decl.name,
 					key = decl.id,
-					type = objectType(decl, records);
+					type =
+						objectType(decl, records) ??
+						(decl.type?.qualType.includes('&') && decl.inner?.length
+							? objectType(stripWrappers(decl.inner.at(-1))!, records)
+							: undefined);
 				const pos = span(decl);
 				if (
 					!type ||
@@ -927,7 +1082,7 @@ export function prepare(
 				bindResult(sites[id], key, init);
 				at(statement.end).open +=
 					emitted +
-					capture(type, name) +
+					capture(type, name, decl.type?.qualType.includes('&')) +
 					'__wi_emit(' +
 					id +
 					',(__UINTPTR_TYPE__)__builtin_addressof(' +
@@ -967,7 +1122,17 @@ export function prepare(
 		const call = k === 'CallExpr' || k === 'CXXOperatorCallExpr' || member;
 		const callee = call ? stripWrappers(children[0]) : undefined;
 		const fn = byId.get(callee?.referencedMemberDecl ?? callee?.referencedDecl?.id ?? '');
-		if (cpp && !fn && observeCollection(n, scope, callee)) {
+		if (
+			cpp &&
+			!fn &&
+			((call &&
+				observeOutputs(
+					n,
+					scope,
+					n.valueCategory === 'prvalue' || parent?.castKind === 'LValueToRValue'
+				)) ||
+				observeCollection(n, scope, callee))
+		) {
 			for (const child of children) visit(child, scope, n);
 			return;
 		}
@@ -1100,7 +1265,7 @@ export function prepare(
 			scope.set(param.name, param.id);
 			if (type) {
 				objectInputs.set(param.id, type);
-				entry += capture(type, param.name);
+				entry += capture(type, param.name, param.type?.qualType.includes('&'));
 			}
 			const value = type
 				? '(__UINTPTR_TYPE__)__builtin_addressof(' + param.name + ')'
@@ -1145,10 +1310,10 @@ export function prepare(
 	function render(start: number, end: number) {
 		let result = '',
 			last = start;
-		for (const [i, { open, close }] of [...changes].sort(([a], [b]) => a - b)) {
+		for (const [i, { open, close, skip = 0 }] of [...changes].sort(([a], [b]) => a - b)) {
 			if (i < start || i > end) continue;
 			result += code.slice(last, i) + close + open;
-			last = i;
+			last = i + skip;
 		}
 		return result + code.slice(last, end);
 	}
@@ -1192,7 +1357,10 @@ export function prepare(
 	}
 	if (sites.length > 1024) throw new Error('Too many operator sites');
 	if (usesCollections)
-		header = header.slice(0, helperOffset) + collectionHelpers() + header.slice(helperOffset);
+		header =
+			header.slice(0, helperOffset) +
+			collectionHelpers(external) +
+			header.slice(helperOffset);
 	else if (cpp) header = 'template<class T> static void __wi_store(const T&){}\n' + header;
 	return {
 		sites,

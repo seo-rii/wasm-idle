@@ -629,3 +629,78 @@ int main(){
 	},
 	180000
 );
+it.skipIf(!available)(
+	'patches nested structural edits and external output arguments without rescanning',
+	async () => {
+		const { pages, at, stdout } = await compareWithOriginal(`#include <vector>
+#include <utility>
+#include <cstring>
+#include <cstdio>
+#include <map>
+#include <unordered_map>
+#include <algorithm>
+#include <iostream>
+int main(){
+    std::vector<std::vector<int>> grid(24,std::vector<int>(101,3));
+    grid[17].insert(grid[17].begin()+49,2,6);
+    grid[17].erase(grid[17].begin()+9);
+    std::sort(grid[17].begin(),grid[17].end());
+    grid[17].resize(105,9);
+    int row=17;
+    grid[row++].push_back(42);
+    std::map<int,std::vector<int>> m;
+    m[5].push_back(4);
+    m[5].insert(m[5].begin(),12);
+    std::vector<std::unordered_map<int,int>> u(20);
+    u[10][20]=3;
+    u[10][21]=4;
+    u[10].rehash(97);
+    auto& borrowed=grid[17];
+    borrowed.erase(borrowed.begin()+1);
+    std::vector<int> v(4097,7);
+    int i=1400;
+    int* p=v.data()+2200;
+    std::memset(v.data()+i++,0,3*sizeof(int));
+    std::fill_n(v.data()+1401,2,0);
+    std::sscanf("51","%d",p);
+    int& r=v[38];
+    int old=std::exchange(r,66);
+    std::swap(v[2200],v[38]);
+    std::memmove(grid[12].data()+48,v.data()+1399,5*sizeof(int));
+    std::exchange(u[10].at(21),31);
+    std::cout<<i<<' '<<v[1400]<<' '<<v[2200]<<' '<<v[38]<<' '<<old<<' '<<grid[12][49]<<' ';
+    std::cout<<grid[17][100]<<" "<<grid[17].size()<<" "<<row<<" "<<m[5][0]<<" "<<u[10][21];
+}`);
+		expect(stdout).toBe('1401 0 66 51 7 0 6 105 18 12 31');
+		expect(pages.stats).toMatchObject({
+			walks: 4,
+			visited: 6565,
+			splices: 5,
+			probed: 15,
+			stores: 16
+		});
+		const row = (expr: string, i = 17) => {
+			const page = at(expr)!.frames[0].members!.grid[0].page!;
+			return pages.read(page, i, 1)[0].children![0].page!;
+		};
+		const insert = row('grid[17].insert(grid[17].begin()+49,2,6)');
+		const sorted = row('std::sort(grid[17].begin(),grid[17].end())');
+		expect(pages.read(insert, 48, 4).map((m) => m.value)).toEqual([3, 6, 6, 3]);
+		expect(pages.read(sorted, 99, 3).map((m) => m.value)).toEqual([3, 6, 6]);
+		expect(pages.read(row('borrowed.erase(borrowed.begin()+1)'), 104, 2)).toEqual([
+			{ name: '[104]', value: 42 }
+		]);
+		const moved = 'std::memmove(grid[12].data()+48,v.data()+1399,5*sizeof(int))';
+		expect(pages.read(row(moved, 12), 48, 5).map((m) => m.value)).toEqual([7, 0, 0, 0, 7]);
+		expect(row(moved)).toBe(row('borrowed.erase(borrowed.begin()+1)'));
+		expect(at('std::fill_n(v.data()+1401,2,0)')!.elementChanges).toBeUndefined();
+		expect(at('std::sscanf("51","%d",p)')!.elementChanges).toEqual(['v[2200] 7 → 51']);
+		expect(at('std::exchange(r,66)')!.elementChanges).toEqual(['v[38] 7 → 66']);
+		expect(at('std::swap(v[2200],v[38])')!.elementChanges).toEqual([
+			'v[38] 66 → 51',
+			'v[2200] 51 → 66'
+		]);
+		expect(at('std::exchange(u[10].at(21),31)')!.elementChanges).toEqual(['u[10][21] 4 → 31']);
+	},
+	180000
+);

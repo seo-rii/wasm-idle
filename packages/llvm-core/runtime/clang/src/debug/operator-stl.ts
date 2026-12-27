@@ -50,7 +50,11 @@ const tag = {
 	data: -4027,
 	stride: -4028,
 	alias: -4029,
-	byId: -4030
+	byId: -4030,
+	child: -4031,
+	owner: -4032,
+	nestedId: -4033,
+	probed: -4034
 } as const;
 export const collectionStart = tag.root;
 export function collectionType(spelling: string): Collection | undefined {
@@ -100,9 +104,10 @@ template<${params}> struct __wi_view<${type}> {
         flat=${['vector', 'string', 'array'].includes(name)} && !bits;
     static void read(const ${type}& v,__wi_writer& out) {
         out.begin(${kind},(double)${length});
+        out.prepare(v);
         for(auto it=v.begin();it!=v.end();++it) {
             const auto& item=*it;
-            ${['vector', 'string', 'array'].includes(name) ? '' : name === 'deque' ? 'out.locate(__builtin_addressof(item));' : 'out.node(v,it);'}
+            ${['vector', 'string', 'array'].includes(name) ? '' : name === 'deque' ? 'out.locate(v,__builtin_addressof(item));' : 'out.node(v,it);'}
             ${visit}
             out.next();
         }
@@ -111,7 +116,7 @@ template<${params}> struct __wi_view<${type}> {
 };`;
 }
 
-export function collectionHelpers() {
+export function collectionHelpers(external = false) {
 	return `
 #include <vector>
 #include <string>
@@ -129,10 +134,14 @@ struct __wi_word { double value; int kind; int padding; };
 using __wi_block=std::vector<__wi_word>;
 ${observer}
 struct __wi_history:__wi_tracking {
+    __wi_addr registered=0;
     std::vector<__wi_block> blocks;
     __wi_block addedWords;
 };
 template<class C> static std::map<__UINTPTR_TYPE__,__wi_history> __wi_histories;
+template<class C> static auto& __wi_state(const C& v) {
+    return __wi_histories<C>[(__wi_addr)__builtin_addressof(v)];
+}
 struct __wi_writer {
     __wi_history *history;
     __wi_block scratch;
@@ -140,7 +149,22 @@ struct __wi_writer {
     int depth=0, count=0;
     template<class T> void read(const T& value){__wi_view<T>::read(value,*this);}
     void put(int kind,double value) {scratch.push_back({value,kind,0});}
-    void locate(const void* p) {
+    // While the initial walk is in progress, index nested node addresses too.
+    // Bind contiguous storage lazily when a subscript exposes a child.
+    template<class C> void prepare(const C& v) {
+        using V=__wi_view<C>;
+        if constexpr(!V::flat && !V::bits){
+            if(depth>1){
+                auto& h=__wi_state(v);
+                h.links.clear(); h.positions.clear(); h.usable=true;
+                h.low=~__wi_addr(0);h.high=0;
+                h.ready=true;
+                if constexpr(V::forward)h.size=(__wi_size)scratch.back().value;
+            }
+        }
+    }
+    template<class C> void locate(const C&,const void* p) {
+        if(depth>1)put(${tag.nestedId},(__wi_addr)p);
         if(history && depth==1){
             history->include((__wi_addr)p);
             history->positions.emplace((__wi_addr)p,block*${pageSize}+count);
@@ -149,6 +173,7 @@ struct __wi_writer {
     }
     template<class C,class It> void node(const C& v,It it){
         if(history && depth==1)__wi_emit(${tag.identity},__wi_register(*history,v,it));
+        else if(depth>1)put(${tag.nestedId},__wi_register(__wi_state(v),v,it));
     }
     void begin(int kind,double size) {
         if(depth++==0){
@@ -195,6 +220,7 @@ template<class T> struct __wi_view {
 };
 ${names.map(specialization).join('\n')}
 ${observation}
+${external ? externalObservers() : ''}
 // The selector slots hold already evaluated arguments. A separate slot per
 // AST node keeps v[v[i]] and v[i++] = v[j] independent.
 enum __wi_action { __wi_full, __wi_read, __wi_put, __wi_push, __wi_pop,
@@ -458,9 +484,10 @@ static inline bool __wi_capture(const C& v,const void* result=nullptr) {
     auto& prior=__wi_state(v);
     if(__wi_active==&prior)__wi_active=nullptr;
     __wi_storage(v,prior);
+    ${external ? '__wi_track_buffer(v,prior);' : ''}
     __wi_emit(${tag.root},address);
     __wi_emit(${tag.history},(__UINTPTR_TYPE__)__builtin_addressof(prior));
-    if(prior.base) {
+    if(prior.base && prior.stride) {
         __wi_emit(${tag.data},prior.base);
         __wi_emit(${tag.stride},sizeof(typename C::value_type));
     }
@@ -541,6 +568,25 @@ template<__wi_action A=__wi_full,int... Steps,class T,class... C>
 static inline T& __wi_changed_ref(int id,T& value,const C&... roots) {
     bool incremental=true;
     ((incremental=__wi_capture<A,Steps...>(roots,__wi_observed<A>(roots,value)) && incremental),...);
+    ${external ? 'if constexpr(A==__wi_read && __is_arithmetic(T))(__wi_track_element(roots,value),...);' : ''}
+    if constexpr (A==__wi_read && __wi_view<std::remove_cv_t<T>>::collection) {
+        if(incremental){
+            // This is the reference returned by the real accessor. No selector
+            // is evaluated twice, including map subscripts that insert a row.
+            auto& h=__wi_state(value);
+            __wi_storage(value,h);
+            ${external ? '__wi_track_buffer(value,h);' : ''}
+            if constexpr(!__wi_view<std::remove_cv_t<T>>::forward)h.size=value.size();
+            h.ready=true;
+            ((__wi_state(roots).valid=0),...);
+            __wi_emit(${tag.owner},(__wi_addr)__builtin_addressof(value));
+            if(h.base && h.stride){
+                __wi_emit(${tag.data},h.base);
+                __wi_emit(${tag.stride},sizeof(typename T::value_type));
+            }
+            __wi_emit(${tag.child},(__wi_addr)__builtin_addressof(h));
+        }
+    }
     if constexpr (__is_arithmetic(T)) __wi_emit(id,(double)value);
     else { if(!incremental)__wi_nested(value,roots...); __wi_emit(id,0); }
     return value;
@@ -553,6 +599,120 @@ static inline T __wi_changed_value(int id,T value,const C&... roots) {
 `;
 }
 
+function externalObservers() {
+	return `
+// At an opaque call boundary inspect only registered mutable destinations.
+// The owner supplies the element type even if the function accepts void*.
+// Never probe a buffer's capacity, a neighbouring allocation or an arbitrary
+// pointer merely because its type looks like a possible output argument.
+struct __wi_region {
+    __wi_history* history;
+    __wi_addr owner,begin,end;
+    __wi_size stride;
+    bool flat;
+    void (*read)(__wi_writer&,__wi_addr);
+};
+static std::map<__wi_addr,__wi_region> __wi_regions;
+template<class T> static void __wi_region_for(__wi_history& h,__wi_addr owner,__wi_addr p,__wi_size n,bool flat){
+    if constexpr(__is_arithmetic(T) && sizeof(T)<=8){
+        if(!p || !n)return;
+        __wi_regions.insert_or_assign(p,__wi_region{&h,owner,p,p+n*sizeof(T),sizeof(T),flat,
+          [](__wi_writer& out,__wi_addr a){out.read(*reinterpret_cast<const T*>(a));}});
+    }
+}
+template<class C> static void __wi_track_buffer(const C& v,__wi_history& h){
+    if constexpr(__wi_view<C>::flat){
+        if(h.registered && h.registered!=h.base){
+            auto it=__wi_regions.find(h.registered);
+            if(it!=__wi_regions.end() && it->second.history==&h)__wi_regions.erase(it);
+        }
+        __wi_region_for<typename C::value_type>(h,(__wi_addr)__builtin_addressof(v),h.base,v.size(),true);
+        h.registered=h.base;
+    }
+}
+template<class C,class T> static void __wi_track_element(const C& v,T& element){
+    if constexpr(!__wi_view<C>::flat && __is_arithmetic(T)){
+        auto& h=__wi_state(v);
+        __wi_region_for<T>(h,(__wi_addr)__builtin_addressof(v),(__wi_addr)__builtin_addressof(element),1,false);
+    }
+}
+struct __wi_external {
+    struct snapshot {
+        __wi_region region;
+        __wi_addr first;
+        std::vector<unsigned char> bytes;
+    };
+    int site,remaining;
+    __wi_size length=1;
+    bool bytes;
+    std::vector<__wi_addr> pointers;
+    std::vector<snapshot> saved;
+    __wi_external(int id,int args,bool byteCount):site(id),remaining(args),bytes(byteCount){}
+    void ready(){
+        // Function arguments can be evaluated in either order.
+        if(--remaining || !length)return;
+        for(auto addr:pointers){
+            auto it=__wi_regions.upper_bound(addr);
+            if(it==__wi_regions.begin())continue;
+            auto r=(--it)->second;
+            if(addr>=r.end)continue;
+            if(r.flat && (r.begin!=r.history->base || r.end!=r.history->limit))continue;
+            auto first=addr-(addr-r.begin)%r.stride;
+            const auto available=r.end-addr;
+            const auto n=bytes?std::min(length,available):std::min(length,available/r.stride)*r.stride;
+            if(!n)continue;
+            auto size=((addr-first+n+r.stride-1)/r.stride)*r.stride;
+            __wi_emit(${tag.probed},size/r.stride);
+            saved.push_back({r,first,std::vector<unsigned char>(size)});
+            __builtin_memcpy(saved.back().bytes.data(),(const void*)first,size);
+        }
+    }
+    template<class T> decltype(auto) arg(T&& value){
+        using U=std::remove_reference_t<T>;
+        if constexpr(std::is_pointer_v<U> || std::is_array_v<U>)pointers.push_back((__wi_addr)value);
+        else if constexpr(__is_arithmetic(U))pointers.push_back((__wi_addr)__builtin_addressof(value));
+        ready();
+        return static_cast<T&&>(value);
+    }
+    template<class T> decltype(auto) count(T&& n){
+        if constexpr(__is_integral(std::remove_reference_t<T>))length=n>0?(__wi_size)n:0;
+        else length=0;
+        ready();
+        return static_cast<T&&>(n);
+    }
+    ~__wi_external(){
+        for(auto& entry:saved){
+            const auto& r=entry.region;
+            if(r.flat && (r.history->base!=r.begin || r.history->limit!=r.end))continue;
+            __wi_writer out{nullptr};
+            out.depth=1;
+            for(__wi_size i=0;i<entry.bytes.size();i+=r.stride){
+                auto a=entry.first+i;
+                if(!__builtin_memcmp(entry.bytes.data()+i,(const void*)a,r.stride))continue;
+                if(out.scratch.empty()){
+                    r.history->valid=0;
+                    __wi_emit(${tag.root},r.owner);
+                    __wi_emit(${tag.history},(__wi_addr)r.history);
+                    if(r.flat){
+                        __wi_emit(${tag.data},r.begin);
+                        __wi_emit(${tag.stride},r.stride);
+                    }
+                }
+                if(r.flat)__wi_emit(${tag.index},(a-r.begin)/r.stride);
+                else __wi_emit(${tag.byId},a);
+                r.read(out,a);
+            }
+            if(!out.scratch.empty()){
+                __wi_emit(r.flat?${tag.scatter}:${tag.put},0);
+                for(auto& word:out.scratch)__wi_emit(word.kind,word.value);
+                __wi_emit(${tag.finish},0);
+            }
+        }
+        if(site>=0)__wi_emit(site,0);
+    }
+};
+`;
+}
 export function showByte(n: number) {
 	const byte = n & 255;
 	if (byte === 39) return "'\\''";
@@ -585,6 +745,7 @@ type Node = {
 	rows: Row[];
 	key?: string;
 	bytes: number[];
+	ids?: number[];
 };
 function unwrap(atom: Atom) {
 	return typeof atom === 'object' ? atom.value : atom;
@@ -615,7 +776,8 @@ export class CollectionPages extends Sequence<Row> {
 		transmitted: 0,
 		links: 0,
 		splices: 0,
-		stores: 0
+		stores: 0,
+		probed: 0
 	};
 	hasPages = false;
 	create(name: Container, size: number, blocks: number[], keys: number[] = []) {
@@ -624,7 +786,7 @@ export class CollectionPages extends Sequence<Row> {
 	blockAt(ref: number, block: number) {
 		return this.locate(this.versions[ref].root, block * pageSize).block;
 	}
-	private row(ref: number, index: number) {
+	row(ref: number, index: number) {
 		const { block, offset } = this.locate(this.versions[ref].root, index);
 		return this.blocks[block][offset];
 	}
@@ -805,6 +967,26 @@ export class CollectionPages extends Sequence<Row> {
 				after: this.read(newRef, start, count)
 			};
 		}
+		// One opaque call can write several disjoint arguments. Fold those
+		// replacement paths before diffing so e.g. swap never scans all pages.
+		const dirty = new Set<number>();
+		let cursor = newRef;
+		while (cursor !== oldRef) {
+			const edit = this.versions[cursor];
+			if (edit.base === undefined || edit.shift !== undefined || edit.size !== a.size) break;
+			if (edit.indices) for (const index of edit.indices) dirty.add(index);
+			else if (edit.first !== undefined && edit.last === edit.first + 1)
+				dirty.add(edit.first);
+			else break;
+			cursor = edit.base;
+		}
+		if (cursor === oldRef) {
+			const indices = [...dirty].sort((x, y) => x - y).slice(0, 8);
+			return {
+				before: indices.map((i) => item(this.row(oldRef, i), i)),
+				after: indices.map((i) => item(this.row(newRef, i), i))
+			};
+		}
 		const before: OperatorMember[] = [],
 			after: OperatorMember[] = [];
 		for (let n = 0; n < Math.ceil(Math.max(a.size, b.size) / pageSize); n++) {
@@ -829,6 +1011,9 @@ export function collectionReader(pages: CollectionPages) {
 	const path: number[] = [];
 	let delta = 0;
 	const locations = new Map<number, { address: number; data: number; stride: number }>();
+	// Each child handle identifies one live accessor, independently of the
+	// immutable version stored in earlier frames. Node keys survive reordering.
+	const parents = new Map<number, { parent: number; index: number; key?: number }>();
 	const ids: number[] = [],
 		edges = new Map<number, number>();
 	let head = 0,
@@ -843,16 +1028,51 @@ export function collectionReader(pages: CollectionPages) {
 				address: number;
 				type: Collection;
 				selected?: string;
+				ancestors: ReturnType<typeof viewOf>[];
 				view: { value: string; children: OperatorMember[] };
 		  }
 		| undefined;
 	const byTag = new Map<number, Container>(names.map((n) => [containers[n].tag, n]));
 	function publish(ref: number, selected?: string) {
-		const { name, size } = pages.versions[ref];
+		// Propagate a changed child up just its ancestor chain. Never mutate
+		// the rows used by previous steps or walk the child's siblings.
+		let current = history;
+		let next = ref;
+		let target = address;
+		const ancestors: {
+			address: number;
+			type: Collection;
+			view: { value: string; children: OperatorMember[] };
+		}[] = [];
+		// An outer std::array and its first child may have the same
+		// address and display type. Publish the outer view last even on reads.
+		while (address !== -1 && parents.has(current)) {
+			const { parent, index, key } = parents.get(current)!;
+			const root = latest.get(parent)!;
+			const v = pages.versions[root];
+			const i = key === undefined ? index : pages.rank(v.root, key);
+			if (i < 0 || i >= v.size) break;
+			const row = pages.row(root, i);
+			const child = Array.isArray(row) ? row[1] : row;
+			if (typeof child !== 'object' || child.ref !== latest.get(current)) break;
+			const atom = { ref: next, size: pages.versions[next].size, value: pages.preview(next) };
+			const updated =
+				next === child.ref ? root : pages.patch(root, [i], tag.put, 0, [atom]).ref;
+			latest.set(current, next);
+			ancestors.push(viewOf(next, target));
+			next = updated;
+			current = parent;
+			target = locations.get(parent)!.address;
+		}
 		if (address !== -1) {
-			latest.set(history, ref);
+			latest.set(current, next);
 			if (!alias) locations.set(history, location);
 		}
+		result = { ...viewOf(next, target), selected, ancestors };
+	}
+	function viewOf(ref: number, address: number) {
+		const { name, size } = pages.versions[ref];
+
 		const children: OperatorMember[] =
 			size > inlineSize
 				? [{ name: 'size', value: size, page: ref }]
@@ -860,10 +1080,9 @@ export function collectionReader(pages: CollectionPages) {
 		if (size <= inlineSize) pages.inline.set(children, ref);
 		if (address !== -1 && (size > inlineSize || children.some((row) => row.children)))
 			pages.hasPages = true;
-		result = {
+		return {
 			address,
 			type: ('std::' + name) as Collection,
-			selected,
 			view: { value: pages.preview(ref), children }
 		};
 	}
@@ -906,7 +1125,7 @@ export function collectionReader(pages: CollectionPages) {
 			old !== undefined &&
 			pages.versions[old].size === size &&
 			blocks.every((b, i) => b === pages.blockAt(old, i));
-		const ref = same ? old : pages.create(name, size, blocks, parent ? [] : ids);
+		const ref = same ? old : pages.create(name, size, blocks, parent ? node.ids : ids);
 		if (parent) {
 			const key = name === 'string' && containers[parent.name].mode === 'set';
 			append(parent, {
@@ -949,6 +1168,10 @@ export function collectionReader(pages: CollectionPages) {
 			}
 			return;
 		}
+		if (kind === tag.probed) {
+			pages.stats.probed += value;
+			return;
+		}
 		if (alias && !path.length) return;
 		if (kind === tag.data) {
 			location.data = value;
@@ -956,6 +1179,37 @@ export function collectionReader(pages: CollectionPages) {
 		}
 		if (kind === tag.stride) {
 			location.stride = value;
+			return;
+		}
+		if (kind === tag.nestedId) {
+			const current = stack.at(-1)!;
+			(current.ids ??= []).push(value);
+			return;
+		}
+		if (kind === tag.owner) {
+			location = { address: value, data: 0, stride: 0 };
+			return;
+		}
+		if (kind === tag.child) {
+			const base = latest.get(history)!;
+			const v = pages.versions[base];
+			const keyed =
+				containers[v.name].mode === 'map' ||
+				['list', 'forward_list', 'deque'].includes(v.name);
+			const index = keyed ? pages.rank(v.root, location.address) : path[0];
+			if (index >= 0 && index < v.size && value !== history) {
+				const row = pages.row(base, index);
+				const atom = Array.isArray(row) ? row[1] : row;
+				if (typeof atom === 'object') {
+					parents.set(value, {
+						parent: history,
+						index,
+						key: keyed ? location.address : undefined
+					});
+					latest.set(value, atom.ref);
+					locations.set(value, location);
+				}
+			}
 			return;
 		}
 		if (kind === tag.identity) {

@@ -212,14 +212,16 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 			}
 			if (result) {
 				nestedResult = result.selected;
-				const object = objectAt(result.type, result.address);
-				const children = result.view.children;
-				const size = children?.[0].value;
-				object.collection = {
-					value: object.label + ' (size=' + size + ') ' + result.view.value,
-					children
-				};
-				updated ??= object;
+				for (const item of [...result.ancestors, result]) {
+					const object = objectAt(item.type, item.address);
+					const children = item.view.children;
+					const size = children?.[0].value;
+					object.collection = {
+						value: object.label + ' (size=' + size + ') ' + item.view.value,
+						children
+					};
+					updated ??= object;
+				}
 			}
 			return;
 		}

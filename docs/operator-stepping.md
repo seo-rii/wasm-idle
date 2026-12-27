@@ -193,7 +193,17 @@ and then uses the operation selected by Clang to identify changes.
   recorder compares the successor links touched by the operation. Replay joins
   the unchanged runs in their new order. This fast path checks the bundled
   libc++ node layout against actual iteration. A different layout, unsupported
-  overload or nested structural change may require a full observation.
+  overload or unrecognized access path may require a full observation.
+- A nested subscript, `at`, `front` or `back` returning a container binds the
+  evaluated child to its current parent row. Supported inserts, erases, resizes,
+  sorts and rehashes update that child and copy only its ancestor paths.
+  A named reference can reuse the child's existing snapshot.
+- For a call without an instrumented body, the caller observes registered
+  mutable arithmetic destinations. Each pointer or reference contributes one
+  element. For `memcpy`, `memmove`, `memset`, `fill_n` and `copy_n` with a
+  raw destination pointer, the recorder compares the declared output range,
+  bounded by the live elements of the buffer. It transmits only differences.
+  A call that writes several outputs produces one step after it returns.
 
 Each version uses a balanced tree of slices into 50-element blocks. An
 individual write copies the affected slice and its index path. Previous
@@ -206,6 +216,10 @@ forward list and an empty hash map. It checks three initial walks, ten changed
 values after sorting, and the exact hash iteration order against program output
 after rehashing and erasing an entry.
 
+The nested test also calls `sscanf`, `exchange`, `swap` and bulk memory
+operations. It checks four initial walks, 15 candidate output elements,
+unchanged subtrees and values before and after an edit across a page boundary.
+
 A collapsed value shows a short preview. **…** only shortens that preview.
 Top-level collections with up to 16 elements include their rows inline. Other
 rows are requested from the recording worker as you expand them. Use **Load more**
@@ -215,8 +229,10 @@ or nesting cutoff. The general Variables tree guards (64 levels and 5,000
 visible nodes), compiler limits, memory and recording timeout still apply.
 
 The change list shows up to eight changed paths. Unsupported element types
-such as arbitrary user objects show **?**. Writes outside instrumented
-expressions, including indirect writes in precompiled libraries, can be missed.
+such as arbitrary user objects show **?**. An opaque function can change memory
+outside its visible outputs. A stored pointer used by a later call, an unknown
+offset from an argument, an invalidated reference or an asynchronous write may
+go undetected. There is no step inside precompiled code.
 
 ## Implementation and limits
 

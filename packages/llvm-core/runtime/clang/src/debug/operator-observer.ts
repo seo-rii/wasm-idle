@@ -152,9 +152,6 @@ template<class C,class I> static auto __wi_iter(C& root,I it) {
     }
     else return it;
 }
-template<class C> static auto& __wi_state(const C& v) {
-    return __wi_histories<C>[(__wi_addr)__builtin_addressof(v)];
-}
 template<class C> static void __wi_storage(const C& v,__wi_tracking& h) {
     using V=__wi_view<C>;
     using T=typename C::value_type;
