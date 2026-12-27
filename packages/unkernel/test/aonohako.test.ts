@@ -14,7 +14,7 @@ describe('judge jobs', () => {
 			stackReserveMiB: 128,
 			translationCacheMiB: undefined,
 			allowThreadSignals: false,
-			stdinBytes: 8 << 20,
+			stdinBytes: 64 << 20,
 			stdoutBytes: 8 << 20,
 			stderrBytes: 1 << 20
 		});

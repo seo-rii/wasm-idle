@@ -75,7 +75,7 @@ of input and 1 MiB per output stream.
 | `stackReserveMiB`     | 128     | 16 to 128 MiB for QEMU's main stack                                |
 | `translationCacheMiB` | auto    | 1 to 128 MiB for QEMU's translated code                            |
 | `allowThreadSignals`  | `false` | Allow the program to send signals to individual threads            |
-| `stdinBytes`          | 8 MiB   | Larger preloaded input is rejected before the program starts       |
+| `stdinBytes`          | 64 MiB  | Larger preloaded input is rejected before the program starts       |
 | `stdoutBytes`         | 8 MiB   | The run is rejected when the program writes more                   |
 | `stderrBytes`         | 1 MiB   | The rest is dropped and `stderrTruncated` is set                   |
 
@@ -92,6 +92,11 @@ QEMU also reserves address space for translated code. By default it sizes this c
 from guest RAM. Setting `translationCacheMiB` to 16, for example, can leave more room
 for large arrays without changing either the stack or the job's address limit.
 A small cache may slow down programs that need to translate the same code again.
+
+The default for preloaded input matches Aonohako's 64 MiB text field limit. A full
+JSON request to the judge must also fit within 64 MiB, including the program and any
+JSON escaping. Each queued run holds its own input. Set `stdinBytes: 8 << 20` to keep
+the previous 8 MiB limit.
 
 Preloaded input is a seekable read-only file, as in the judge. A stream is a pipe with a
 total limit of 64 KiB. Output ends at the first invalid UTF-8, with `stdoutTruncated` or

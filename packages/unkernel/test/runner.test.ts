@@ -255,6 +255,23 @@ describe('guest reuse', () => {
 });
 
 describe('operations', () => {
+	it('accepts preloaded judge input beyond 8 MiB unless the caller sets a lower limit', async () => {
+		const runner = await start();
+		try {
+			const stdin = new Uint8Array((8 << 20) + 1);
+			await expect(runner.run(elf, { aonohako: {}, stdin })).resolves.toEqual(result);
+			await expect(
+				runner.run(elf, { aonohako: { stdinBytes: 8 << 20 }, stdin })
+			).rejects.toThrow('exceeds 8388608 bytes');
+			await expect(
+				runner.run(elf, { aonohako: {}, stdin: new Uint8Array((64 << 20) + 1) })
+			).rejects.toThrow('exceeds 67108864 bytes');
+			expect(histories()).toEqual(['boot: load run']);
+		} finally {
+			runner.dispose();
+		}
+	});
+
 	it('checks programs, options and input before it uses a guest', async () => {
 		const runner = await start();
 		await expect(runner.load(elf.subarray(0, 20))).rejects.toThrow('Expected an ELF');
