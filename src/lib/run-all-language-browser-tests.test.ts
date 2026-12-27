@@ -285,9 +285,11 @@ describe('all-language browser test runner', () => {
 				WASM_IDLE_RUN_REAL_BROWSER_OBJECTIVECXX: '1',
 				WASM_IDLE_RUN_REAL_BROWSER_FORTRAN: '1',
 				WASM_IDLE_RUN_REAL_BROWSER_COBOL: '1',
-				WASM_IDLE_RUN_REAL_BROWSER_V: '1'
+				WASM_IDLE_RUN_REAL_BROWSER_V: '1',
+				WASM_IDLE_RUN_REAL_BROWSER_BLOOD: '1'
 			},
 			testFiles: [
+				'src/lib/playground/blood.playwright.test.ts',
 				'src/lib/playground/stdin.playwright.test.ts',
 				'src/lib/playground/objectivecxx.playwright.test.ts',
 				'src/lib/playground/cpp-standards.playwright.test.ts',

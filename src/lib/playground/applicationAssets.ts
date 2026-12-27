@@ -400,6 +400,7 @@ export function createApplicationRuntimeAssets(rootUrl: string): PlaygroundRunti
 		commonlisp: { baseUrl: asset('wasm-commonlisp/') },
 		picat: { baseUrl: asset('wasm-picat/') },
 		rattle: { baseUrl: asset('wasm-rattle/') },
+		blood: { baseUrl: asset('wasm-blood/') },
 		minizinc: { baseUrl: asset('wasm-minizinc/') },
 		parigp: { baseUrl: asset('wasm-parigp/') },
 		fortran: {

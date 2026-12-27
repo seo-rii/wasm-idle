@@ -6,6 +6,7 @@ export type EditorDefaultLanguage =
 	| 'smalltalk'
 	| 'picat'
 	| 'rattle'
+	| 'blood'
 	| 'minizinc'
 	| 'wren'
 	| 'squirrel'
@@ -104,6 +105,7 @@ export const editorDefaults: Record<
 	| 'smalltalk'
 	| 'picat'
 	| 'rattle'
+	| 'blood'
 	| 'minizinc'
 	| 'wren'
 	| 'squirrel'
@@ -202,6 +204,29 @@ export const editorDefaults: Record<
 	smalltalk: '| line |\nline := Stdin nextLine.\nline ifNotNil: [Stdout nextPutAll: line; cr]!\n',
 	picat: 'main =>\n    print("Name? "),\n    flush(),\n    Name = read_line(),\n    println("Hello, " ++ Name).\n',
 	parigp: 'n = input();\nprint(sum(i = 1, n, i));\n',
+	blood: `namespace main
+
+fn read_all() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    input.to_str()?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        let sum: i64 = 0
+        for token in read_all()?.split_whitespace() {
+            sum = sum + std.num.parse_i64(token)?
+        }
+        std.sys.Stdio.write_out("$sum\\n")?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 1,
+        std.Overflow {} => 1,
+    }
+}
+`,
 	rattle: `use std::io::{self, Read};
 
 #[unconfined]
@@ -1767,6 +1792,7 @@ export function isEditorDefaultSource(source: string) {
 		source === editorDefaults.smalltalk ||
 		source === editorDefaults.picat ||
 		source === editorDefaults.rattle ||
+		source === editorDefaults.blood ||
 		source === editorDefaults.minizinc ||
 		source === editorDefaults.parigp ||
 		source === editorDefaults.wren ||

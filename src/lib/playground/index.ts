@@ -106,6 +106,13 @@ const sandboxRoutes = [
 		}
 	},
 	{
+		languageId: 'BLOOD',
+		load: async () => {
+			const { default: Blood } = await import('$lib/playground/blood');
+			return new Blood();
+		}
+	},
+	{
 		languageId: 'MINIZINC',
 		load: async () => {
 			const { default: MiniZinc } = await import('$lib/playground/minizinc');

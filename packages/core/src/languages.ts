@@ -6,6 +6,7 @@ const canonicalLanguageIds = [
 	'PICAT',
 	'MINIZINC',
 	'RATTLE',
+	'BLOOD',
 	'WREN',
 	'SQUIRREL',
 	'C',

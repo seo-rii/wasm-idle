@@ -9,6 +9,7 @@ import { StaticStdinRingHost } from './staticStdinRing';
 const readers = [
 	{ language: 'picat', factory: 'createSharedStdinReader', eof: null },
 	{ language: 'j', factory: 'createSharedInputReader', eof: null },
+	{ language: 'blood', factory: 'createSharedStdinReader', eof: null },
 	{ language: 'bqn', factory: 'createSharedInputReader', eof: null },
 	{ language: 'forth', factory: 'createSharedKeyReader', eof: -1 },
 	{ language: 'tcl', factory: 'createSharedStdinReader', eof: null },
@@ -32,13 +33,15 @@ describe.each(readers)('$language shared stdin wakeup races', ({ language, facto
 			Atomics.store(control, 1, start);
 			host.enqueue('68\n');
 			const gate = new Int32Array(new SharedArrayBuffer(4));
-			const source = await readFile(
-				new URL(
-					`../../../scripts/runtime-workers/wasm-${language}-runner-worker.js`,
-					import.meta.url
-				),
-				'utf8'
-			);
+			const source = (
+				await readFile(
+					new URL(
+						`../../../scripts/runtime-workers/wasm-${language}-runner-worker.js`,
+						import.meta.url
+					),
+					'utf8'
+				)
+			).replace(/^import .*;$/gmu, ''); // The readers use no imported helpers.
 			const worker = new Worker(
 				`
 const { parentPort, workerData } = require('node:worker_threads');

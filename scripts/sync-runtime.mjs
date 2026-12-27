@@ -268,6 +268,14 @@ export const RUNTIMES = [
 		manual: true
 	},
 	{
+		name: 'wasm-blood',
+		module: './sync-wasm-blood.mjs',
+		exportName: 'syncWasmBloodAssets',
+		sourceArg: 'sourceDir',
+		targetArg: 'targetDir',
+		manual: true
+	},
+	{
 		name: 'wasm-minizinc',
 		module: './sync-wasm-minizinc.mjs',
 		exportName: 'syncWasmMiniZincAssets',
