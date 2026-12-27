@@ -204,11 +204,23 @@ and then uses the operation selected by Clang to identify changes.
 - For other calls without an instrumented body, the recorder remembers live
   arithmetic buffers exposed by mutable pointers or references. WABT decodes
   and reassembles the linked Wasm program with store observers. They report
-  writes inside these buffers during the call, including bulk copies and
-  fills. An interior pointer can reach either end of its buffer. A later call
-  can reuse a retained pointer even if the call has no arguments. Replay
-  compares the affected elements with the previous version on return.
-  Rewriting the linked module and observing its stores adds recording overhead.
+  scalar stores, bulk copies and fills to these buffers. Tracking starts
+  when the pointer escapes and continues between calls until the buffer is
+  retired. The next operator samples the overlapping elements and compares
+  them with the previous version. Multiple writes in one interval collapse
+  to the final value. The instrumented build takes extra time and memory.
+- The same address tracking works for small buffers, local `std::array`
+  objects and contiguous containers with a custom allocator. It requires
+  neither a particular allocation function nor a minimum buffer size.
+- WASI `fd_read` reports only the bytes actually transferred, including
+  reads that suspend via JSPI. In-process embedders can pass
+  `hostImports(write)` to `recordClangOperators` and call
+  `write(address, bytes)` from an asynchronous import. The callback writes
+  a Uint8Array into a live registered range and records its span together.
+  Complete the operation before the last step, for example during a JSPI
+  wait. Late writes after execution and out-of-range writes are rejected.
+  The playground uses preloaded stdin and does not accept host functions
+  from editor text.
 
 Each version uses a balanced tree of slices into 50-element blocks. An
 individual write copies the affected slice and its index path. Previous
@@ -230,6 +242,12 @@ element vector. It writes on both sides of that pointer and uses it again in
 a later call. Replay checks seven changed values, one initial walk, no change
 after a redundant write and shared storage for an untouched page.
 
+The delayed-write test uses a 23-element vector, a 20,000-element local
+array and 25,000 integers allocated with a custom allocator. The host
+completes a queued write during a wait. A separate short read requests
+16 bytes and returns four. Only seven candidate elements are inspected
+after the three initial snapshots.
+
 A collapsed value shows a short preview. **…** only shortens that preview.
 Top-level collections with up to 16 elements include their rows inline. Other
 rows are requested from the recording worker as you expand them. Use **Load more**
@@ -241,9 +259,10 @@ visible nodes), compiler limits, memory and recording timeout still apply.
 The change list shows up to eight changed paths. Unsupported element types
 such as arbitrary user objects show **?**. Offset tracking requires a live
 registered contiguous buffer. Node-based containers expose individual values.
-Unobserved pointers, host-side writes outside Wasm instructions, asynchronous
-writes and invalidated references are outside this model. There is no step
-inside precompiled code.
+Unregistered pointers, raw host writes that bypass the write callback and
+tracked WASI imports, invalidated references and other Wasm instances are
+outside this model. The recorder does not start additional Wasm threads.
+There is no step inside precompiled code.
 
 ## Implementation and limits
 

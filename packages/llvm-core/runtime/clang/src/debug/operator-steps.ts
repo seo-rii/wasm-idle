@@ -1,3 +1,4 @@
+import type { ReadExecutionInput } from '../execution-input.js';
 import { observeLinkedWrites, writeJournal } from './operator-writes.js';
 import { createOperatorTrace } from './operator-trace.js';
 import { definitions, prepare, splitPreamble } from './operator-plan.js';
@@ -10,7 +11,7 @@ import type { BrowserClangWorkspaceFile, BrowserClangRuntimeOptions } from '../t
 export interface OperatorStepRequest {
 	language: 'C' | 'CPP';
 	code: string;
-	stdin?: string;
+	stdin?: string | ReadExecutionInput;
 	maxSteps?: number;
 	cppVersion?: string;
 	cVersion?: string;
@@ -18,6 +19,9 @@ export interface OperatorStepRequest {
 	compileArgs?: string[];
 	activePath?: string;
 	workspaceFiles?: BrowserClangWorkspaceFile[];
+	/** In-process host integration. Async completions must write before the
+	 * last operator, for example during a JSPI wait. Never sent over postMessage. */
+	hostImports?: (write: (address: number, bytes: Uint8Array) => void) => WebAssembly.Imports;
 }
 
 /**
@@ -104,19 +108,31 @@ export async function recordClangOperators(
 	}
 	const { sites, artifact } = compiled;
 	const trace = createOperatorTrace(sites, maxSteps);
-	let input: string | null = stdin;
-	const result = await executeBrowserClangArtifact(artifact, {
-		signal: options.signal,
-		maxOutputBytes: 65536,
-		args: request.programArgs,
-		stdin: () => {
-			const chunk = input;
-			input = null;
-			return chunk || null;
-		},
-		extraImports: ({ instance }) => ({
-			wasm_idle_step: { value: trace.value, writes: writeJournal(instance) }
-		})
-	});
-	return { ...result, events: trace.events, pages: trace.pages, truncated: trace.truncated };
+	let input: string | null = typeof stdin === 'string' ? stdin : null;
+	let journal: ReturnType<typeof writeJournal> | undefined;
+	try {
+		const result = await executeBrowserClangArtifact(artifact, {
+			signal: options.signal,
+			maxOutputBytes: 65536,
+			args: request.programArgs,
+			stdin:
+				typeof stdin === 'function'
+					? stdin
+					: () => {
+							const chunk = input;
+							input = null;
+							return chunk || null;
+						},
+			extraImports: ({ instance }) => {
+				journal = writeJournal(instance);
+				return {
+					...request.hostImports?.(journal.write),
+					wasm_idle_step: { value: trace.value, writes: journal.writes }
+				};
+			}
+		});
+		return { ...result, events: trace.events, pages: trace.pages, truncated: trace.truncated };
+	} finally {
+		journal?.close();
+	}
 }

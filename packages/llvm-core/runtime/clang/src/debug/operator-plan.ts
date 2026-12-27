@@ -673,9 +673,20 @@ export function prepare(
 			(!skipped.has(n.kind ?? '') && !!n.inner?.some((c) => hasNode(c, predicate)))
 		);
 	}
+	// A thread constructor can copy a pointer into a closure without
+	// passing it through a separate opaque call site.
+	const threaded =
+		cpp &&
+		found.some((f) =>
+			hasNode(f.node, (n) =>
+				/^(?:class )?std::(?:__\w+::)?(?:j?thread|(?:shared_)?future<.*>)$/u.test(
+					n.type?.desugaredQualType ?? n.type?.qualType ?? ''
+				)
+			)
+		);
 	const watchWrites =
 		cpp &&
-		found.some((f) => hasNode(f.node, (n) => !!outputs(n)?.opaque)) &&
+		(threaded || found.some((f) => hasNode(f.node, (n) => !!outputs(n)?.opaque))) &&
 		found.some((f) => hasNode(f.node, (n) => !!objectType(n, records)?.startsWith('std::')));
 	function observeOutputs(n: Ast, scope: Scope, readValue: boolean) {
 		if (!usesCollections && !watchWrites) return false;
@@ -1403,16 +1414,25 @@ export function prepare(
 		else at(end - 1).close += '}';
 	}
 	if (sites.length > 1024) throw new Error('Too many operator sites');
-	if (usesCollections)
+	if (usesCollections && watchWrites) {
+		// Poll at operator boundaries, including ordinary arithmetic between
+		// calls. Never interleave new deltas with a partial collection record.
+		const raw = header.slice(0, helperOffset).replaceAll('__wi_emit', '__wi_raw');
+		header =
+			raw +
+			'static void __wi_poll();\n' +
+			'static inline void __wi_emit(int id,double value){if(id>=0)__wi_poll();__wi_raw(id,value);}\n' +
+			collectionHelpers(true, true, threaded) +
+			header.slice(helperOffset);
+	} else if (usesCollections)
 		header =
 			header.slice(0, helperOffset) +
-			collectionHelpers(external || watchWrites, watchWrites) +
+			collectionHelpers(external) +
 			header.slice(helperOffset);
 	else if (cpp) header = 'template<class T> static void __wi_store(const T&){}\n' + header;
 	return {
 		sites,
 		watchWrites: usesCollections && watchWrites,
-		customAllocation: found.some((f) => !f.owner && /^operator (new|delete)/u.test(f.name)),
 		traceStores,
 		code: aliasBinders + header + '#line 1\n' + render(0, code.length)
 	};

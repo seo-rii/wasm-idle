@@ -117,7 +117,7 @@ template<${params}> struct __wi_view<${type}> {
 };`;
 }
 
-export function collectionHelpers(external = false, watch = false) {
+export function collectionHelpers(external = false, watch = false, threaded = false) {
 	return `
 #include <vector>
 #include <string>
@@ -222,7 +222,7 @@ template<class T> struct __wi_view {
 };
 ${names.map(specialization).join('\n')}
 ${observation}
-${external ? externalObservers(watch) : ''}
+${external ? externalObservers(watch, threaded) : ''}
 // The selector slots hold already evaluated arguments. A separate slot per
 // AST node keeps v[v[i]] and v[i++] = v[j] independent.
 enum __wi_action { __wi_full, __wi_read, __wi_put, __wi_push, __wi_pop,
@@ -608,7 +608,7 @@ static inline T __wi_changed_value(int id,T value,const C&... roots) {
 `;
 }
 
-function externalObservers(watch: boolean) {
+function externalObservers(watch: boolean, threaded: boolean) {
 	return `
 #define __WI_WATCH_WRITES ${watch ? 1 : 0}
 // At an opaque call boundary inspect only registered mutable destinations.
@@ -621,11 +621,23 @@ struct __wi_region {
     __wi_size stride;
     bool flat;
     void (*read)(__wi_writer&,__wi_addr);
-    __wi_addr exposed=0;
 };
 static std::map<__wi_addr,__wi_region> __wi_regions;
 #if __WI_WATCH_WRITES
 static std::map<__wi_addr,__wi_region> __wi_retained;
+#if defined(__wasm__)
+extern "C" __wi_addr __wi_writes(int,__wi_addr,__wi_size)
+    __attribute__((import_module("wasm_idle_step"),import_name("writes")));
+#elif defined(_WIN32)
+static __wi_addr __wi_writes(int,__wi_addr,__wi_size);
+#endif
+// Protocol shared by the linked Wasm collector and the Windows lesson.
+// 2 installs/resizes a range (zero removes it). 3 freezes a batch and
+// 4/5 read the address/length of each span, leaving new writes for next time.
+static void __wi_resize_watch(const __wi_region& r,__wi_size size){
+    if(r.flat)__wi_writes(2,r.begin,size);
+}
+
 // Retire handles before any later opaque call can inspect a destroyed
 // object, removed node, or a child whose position has been invalidated.
 static void __wi_expire(__wi_history& h, bool keepBuffer){
@@ -635,6 +647,7 @@ static void __wi_expire(__wi_history& h, bool keepBuffer){
         while(node && node!=&h)node=node->parent;
         if(!node){++it;continue;}
         __wi_regions.erase(it->first);
+        __wi_resize_watch(it->second,0);
         it=__wi_retained.erase(it);
     }
 }
@@ -656,14 +669,6 @@ struct __wi_lifetime {
         h.ready=false;
     }
 };
-
-#if defined(__wasm__)
-extern "C" __wi_addr __wi_writes(int,__wi_addr,__wi_size)
-    __attribute__((import_module("wasm_idle_step"),import_name("writes")));
-#elif defined(_WIN32)
-static unsigned long long __wi_reset_pages(__wi_addr,__wi_size);
-static void __wi_read_pages(__wi_addr,__wi_size,unsigned long long);
-#endif
 
 static void __wi_dirty_span(__wi_addr address,__wi_size length) {
     auto it=__wi_retained.upper_bound(address);
@@ -690,6 +695,25 @@ static void __wi_dirty_span(__wi_addr address,__wi_size length) {
     __wi_emit(${tag.finish},0);
 }
 
+static void __wi_poll(){
+    if(__wi_retained.empty())return;
+    __wi_writes(3,0,0);
+    std::map<__wi_addr,__wi_addr> spans;
+    while(auto p=__wi_writes(4,0,0)){
+        const auto end=p+__wi_writes(5,0,0);
+        auto& limit=spans[p];
+        limit=std::max(limit,end);
+    }
+    for(auto it=spans.begin();it!=spans.end();){
+        auto begin=it->first,end=it->second;
+        ++it;
+        while(it!=spans.end() && it->first<end){
+            end=std::max(end,it->second);
+            ++it;
+        }
+        __wi_dirty_span(begin,end-begin);
+    }
+}
 #endif
 template<class T> static void __wi_region_for(__wi_history& h,__wi_addr owner,__wi_addr p,__wi_size n,bool flat){
     if constexpr(__is_arithmetic(T) && sizeof(T)<=8){
@@ -702,7 +726,11 @@ template<class C> static void __wi_track_buffer(const C& v,__wi_history& h){
     if constexpr(__wi_view<C>::flat){
         if(h.registered && (h.registered!=h.base || v.empty())){
 #if __WI_WATCH_WRITES
-            __wi_retained.erase(h.registered);
+            auto old=__wi_retained.find(h.registered);
+            if(old!=__wi_retained.end() && old->second.history==&h){
+                __wi_resize_watch(old->second,0);
+                __wi_retained.erase(old);
+            }
 #endif
             auto it=__wi_regions.find(h.registered);
             if(it!=__wi_regions.end() && it->second.history==&h)__wi_regions.erase(it);
@@ -710,8 +738,21 @@ template<class C> static void __wi_track_buffer(const C& v,__wi_history& h){
         __wi_region_for<typename C::value_type>(h,(__wi_addr)__builtin_addressof(v),h.base,v.size(),true);
         h.registered=h.base;
 #if __WI_WATCH_WRITES
+        ${
+			threaded
+				? `if(h.base && !v.empty()){
+            auto live=__wi_regions.find(h.base);
+            if(live!=__wi_regions.end() && live->second.history==&h &&
+               __wi_retained.emplace(h.base,live->second).second)
+                __wi_resize_watch(live->second,h.limit-h.base);
+        }`
+				: ''
+		}
         auto retained=__wi_retained.find(h.base);
-        if(retained!=__wi_retained.end() && retained->second.history==&h)retained->second.end=h.limit;
+        if(retained!=__wi_retained.end() && retained->second.history==&h && retained->second.end!=h.limit){
+            retained->second.end=h.limit;
+            __wi_resize_watch(retained->second,h.limit-h.base);
+        }
 #endif
     }
 }
@@ -741,38 +782,6 @@ struct __wi_external {
         saved.push_back({r,first,std::vector<unsigned char>(size)});
         __builtin_memcpy(saved.back().bytes.data(),(const void*)first,size);
     }
-#if __WI_WATCH_WRITES
-    struct watch {__wi_addr base;__wi_size bytes;unsigned long long generation;};
-    std::vector<watch> pages;
-    void arm(){
-#if defined(__wasm__)
-        __wi_writes(1,0,0);
-#endif
-        for(auto& item:__wi_retained){
-            auto& r=item.second;
-            if(!r.flat){save(r,r.begin,r.stride);continue;}
-            if(r.begin!=r.history->base || r.end!=r.history->limit)continue;
-            const auto n=r.end-r.begin;
-#if defined(__wasm__)
-            __wi_writes(2,r.begin,n);
-#elif defined(_WIN32)
-            auto gen=__wi_reset_pages(r.begin,n);
-            if(gen)pages.push_back({r.begin,n,gen});
-            else if(n<=4096)save(r,r.begin,n);
-            else if(r.exposed>=r.begin && r.exposed<r.end)save(r,r.exposed,r.stride);
-#endif
-        }
-    }
-    void drain(){
-#if defined(__wasm__)
-        __wi_writes(3,0,0);
-        while(auto p=__wi_writes(4,0,0))__wi_dirty_span(p,__wi_writes(5,0,0));
-#elif defined(_WIN32)
-        for(auto& p:pages)__wi_read_pages(p.base,p.bytes,p.generation);
-#endif
-    }
-
-#endif
     void ready(){
         // Function arguments can be evaluated in either order.
         if((remaining && --remaining) || !length)return;
@@ -784,8 +793,8 @@ struct __wi_external {
             if(r.flat && (r.begin!=r.history->base || r.end!=r.history->limit))continue;
 #if __WI_WATCH_WRITES
             if(opaque){
-                r.exposed=addr-(addr-r.begin)%r.stride;
-                __wi_retained.insert_or_assign(r.begin,r);
+                if(__wi_retained.insert_or_assign(r.begin,r).second)
+                    __wi_resize_watch(r,r.end-r.begin);
                 continue;
             }
 #endif
@@ -797,7 +806,10 @@ struct __wi_external {
             save(r,first,size);
         }
 #if __WI_WATCH_WRITES
-        if(opaque)arm();
+        if(opaque)for(auto& item:__wi_retained){
+            const auto& r=item.second;
+            if(!r.flat)save(r,r.begin,r.stride);
+        }
 #endif
     }
     template<class T> decltype(auto) arg(T&& value){
@@ -814,9 +826,6 @@ struct __wi_external {
         return static_cast<T&&>(n);
     }
     ~__wi_external(){
-#if __WI_WATCH_WRITES
-        if(opaque)drain();
-#endif
         for(auto& entry:saved){
             const auto& r=entry.region;
             if(r.flat && (r.history->base!=r.begin || r.history->limit!=r.end))continue;

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
+import { getJspi } from '../src/jspi.js';
 import Runtime from '../src/artifact-runtime.js';
 import { executeBrowserClangArtifact } from '../src/browser-execution.js';
 import { recordClangOperators } from '../src/debug/operator-steps.js';
@@ -765,6 +766,110 @@ void noop(){ saved[45100]=12; }`
 		expect(pages.blockAt(initial, 700)).toBe(pages.blockAt(last, 700));
 		expect(pages.stats).toMatchObject({ walks: 1, visited: 100000, transmitted: 7 });
 		expect(pages.stats.candidates).toBeLessThan(20);
+	},
+	180000
+);
+
+it.skipIf(!available || !getJspi())(
+	'keeps small, stack and custom buffers live through a delayed host write',
+	async () => {
+		const code = `#include <array>
+#include <vector>
+#include <cstdio>
+#include "pool.h"
+#include <unistd.h>
+int main(){
+    std::vector<int> tiny(23,2);
+    std::array<int,20000> stack{};
+    std::vector<int,Pool<int>> custom(25000,3);
+    launch(tiny.data()+1,stack.data()+2,custom.data()+3);
+    int checkpoint=9;
+    finish();
+    read(0,tiny.data()+5,16);
+    checkpoint++;
+    std::printf("%d %d %d %d",tiny[17],stack[17777],custom[22999],checkpoint);
+}`;
+		const workspaceFiles = [
+			{
+				path: 'pool.h',
+				content: `#include <cstdlib>
+template<class T> struct Pool {
+    using value_type=T;
+    T* allocate(size_t n){return static_cast<T*>(std::malloc(n*sizeof(T)));}
+    void deallocate(T* p,size_t){std::free(p);}
+};
+void launch(int*,int*,int*);
+void finish();`
+			},
+			{
+				path: 'pool.cpp',
+				content: `static int *a,*b,*c;
+extern "C" __attribute__((import_module("host"),import_name("queue"))) void queue(int*);
+extern "C" __attribute__((import_module("host"),import_name("wait"))) void wait_for_host();
+void launch(int* x,int* y,int* z){
+  a=x;b=y;c=z;
+  a[16]=10;
+  b[17775]=11;
+  c[22996]=12;
+  queue(z+22996);
+}
+void finish(){wait_for_host();a[16]+=10;b[17775]+=10;}`
+			}
+		];
+		const manifest = JSON.parse(
+			await readFile(new URL('runtime-manifest.v1.json', base), 'utf8')
+		);
+		let complete: Promise<void> | undefined;
+		let stale: (() => void) | undefined;
+		const jspi = getJspi()!;
+		const { pages, events, stdout, exitCode } = await recordClangOperators(
+			{ runtimeBaseUrl, manifest, fetchImpl },
+			{
+				code,
+				language: 'CPP',
+				workspaceFiles,
+				stdin: async () => new Uint8Array([77, 0, 0, 0]),
+				hostImports(write) {
+					return {
+						host: {
+							queue(address: number) {
+								const store = () => write(address, new Uint8Array([22, 0, 0, 0]));
+								stale = store;
+								complete = new Promise<void>((resolve) =>
+									setTimeout(resolve, 3)
+								).then(store);
+							},
+							wait: new jspi.Suspending(async () => {
+								await complete;
+								return 0;
+							})
+						}
+					};
+				}
+			}
+		);
+		expect(exitCode).toBe(0);
+		expect(stdout).toBe('20 21 22 10');
+		expect(stale).toThrow(/live operator buffer/);
+		const at = (expr: string) => events.find((e) => code.slice(e.start, e.end) === expr)!;
+		for (const [name, index, value] of [
+			['tiny', 17, 10],
+			['stack', 17777, 11],
+			['custom', 22999, 12]
+		] as const) {
+			const read = (expr: string) =>
+				pages.read(at(expr).frames[0].members![name][0].page!, index, 1)[0].value;
+			expect(read('finish()')).toBe(value + 10);
+			expect(read('launch(tiny.data()+1,stack.data()+2,custom.data()+3)')).toBe(value);
+		}
+		expect(at('read(0,tiny.data()+5,16)').elementChanges).toEqual(['tiny[5] 2 → 77']);
+		expect(pages.stats).toMatchObject({
+			walks: 3,
+			visited: 45023,
+			transmitted: 7,
+			candidates: 7,
+			probed: 0
+		});
 	},
 	180000
 );
