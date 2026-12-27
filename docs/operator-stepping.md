@@ -179,19 +179,32 @@ and then uses the operation selected by Clang to identify changes.
   size queries can reuse the existing version.
 - Common back insertions, removals and string appends record the new length and
   any new elements. Shrinking a sequence needs no payload for removed elements.
-- Maps use the address of the mapped value to locate an existing row without
-  a second lookup. Ordered maps and sets can record just the last entry when
-  insertion at the end is confirmed.
-- Reordering, middle insertion or erasure, changes in hash iteration order and
-  detected escapes through pointers or references can require another full
-  observation. That path compares blocks with the last known state. Writes
-  outside the instrumented operations can still be missed.
+- Middle insertions and erasures record a position, a removal count and any
+  inserted rows. A returned iterator or the adjacent node identifies the edit.
+  The index splits shared blocks at the boundaries, so a shifted suffix keeps
+  its original storage. Writes through observed scalar references and pointers
+  use a data address and stride or a node's element address to find the row.
+- For supported arithmetic ranges, Clang store callbacks remember the original
+  bytes at locations written during `std::sort`, `std::stable_sort` and
+  `std::reverse`. Only final differences are sent. The iterator adapter keeps
+  the algorithm in the instrumented translation unit. Store callbacks add
+  overhead when enabled. Sorting can still touch every element.
+- For hash table growth, `rehash`, `reserve` and linked list ordering, the
+  recorder compares the successor links touched by the operation. Replay joins
+  the unchanged runs in their new order. This fast path checks the bundled
+  libc++ node layout against actual iteration. A different layout, unsupported
+  overload or nested structural change may require a full observation.
 
-Each version uses a shared tree of 50-element blocks. An individual write copies
-the affected block and its index path. Previous Operator can still reach the old
-version. In the 100,000-element vector test, 100 compound assignments, one plain
+Each version uses a balanced tree of slices into 50-element blocks. An
+individual write copies the affected slice and its index path. Previous
+Operator can still reach the old version. In the 100,000-element vector test, 100 compound assignments, one plain
 assignment, one increment and a push followed by a pop require one initial walk
 and 103 additional element values. The test checks counts, independent of CPU speed.
+
+The structural edit test starts with a 2,049-element vector, a three-element
+forward list and an empty hash map. It checks three initial walks, ten changed
+values after sorting, and the exact hash iteration order against program output
+after rehashing and erasing an entry.
 
 A collapsed value shows a short preview. **…** only shortens that preview.
 Top-level collections with up to 16 elements include their rows inline. Other
@@ -202,8 +215,8 @@ or nesting cutoff. The general Variables tree guards (64 levels and 5,000
 visible nodes), compiler limits, memory and recording timeout still apply.
 
 The change list shows up to eight changed paths. Unsupported element types
-such as arbitrary user objects show **?**. Writes through detached iterators,
-pointers or aliases may only appear on a subsequent observation.
+such as arbitrary user objects show **?**. Writes outside instrumented
+expressions, including indirect writes in precompiled libraries, can be missed.
 
 ## Implementation and limits
 

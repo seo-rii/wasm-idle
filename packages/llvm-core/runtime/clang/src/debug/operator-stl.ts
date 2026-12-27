@@ -1,8 +1,10 @@
+import { observer, observation } from './operator-observer.js';
+import { Sequence, pageSize } from './operator-sequence.js';
 import type { OperatorFrame, OperatorMember } from './operator-trace.js';
 
 // The compiler and both replay transports share this block size. It is a
 // storage unit, not a limit on the number of elements a user can inspect.
-export const pageSize = 50;
+export { pageSize };
 const inlineSize = 16;
 const containers = {
 	vector: { tag: -4100, mode: 'sequence' },
@@ -36,7 +38,19 @@ const tag = {
 	index: -4015,
 	access: -4016,
 	put: -4017,
-	tail: -4018
+	tail: -4018,
+	identity: -4019,
+	before: -4020,
+	splice: -4021,
+	scatter: -4022,
+	order: -4023,
+	head: -4024,
+	from: -4025,
+	to: -4026,
+	data: -4027,
+	stride: -4028,
+	alias: -4029,
+	byId: -4030
 } as const;
 export const collectionStart = tag.root;
 export function collectionType(spelling: string): Collection | undefined {
@@ -49,7 +63,7 @@ export function collectionType(spelling: string): Collection | undefined {
 	if (t.endsWith('>') && Object.hasOwn(containers, name)) return `std::${name}`;
 }
 
-// Only use const public interfaces. Each complete outer block is compared
+// During a full capture each complete outer block is compared
 // bit-for-bit with the preceding capture at the same address. Unchanged blocks
 // cost one import call and one history reference regardless of element count.
 function specialization(name: Container) {
@@ -81,10 +95,15 @@ template<${params}> struct __wi_view<${type}> {
     static constexpr bool random=${['vector', 'string', 'array', 'deque'].includes(name)}, mapped=${mode === 'map'},
                           linked=${name === 'list'}, forward=${name === 'forward_list'},
                           ordered=${['map', 'set', 'multiset'].includes(name)};
+    static constexpr bool hashed=${name.startsWith('unordered')}, chain=hashed||linked||forward,
+        bits=${name === 'vector' ? '__is_same(T,bool)' : 'false'},
+        flat=${['vector', 'string', 'array'].includes(name)} && !bits;
     static void read(const ${type}& v,__wi_writer& out) {
         out.begin(${kind},(double)${length});
-        for (const auto& item:v) {
-            ${mode === 'map' ? 'out.locate(__builtin_addressof(item.second)); ' : ''}${visit}
+        for(auto it=v.begin();it!=v.end();++it) {
+            const auto& item=*it;
+            ${['vector', 'string', 'array'].includes(name) ? '' : name === 'deque' ? 'out.locate(__builtin_addressof(item));' : 'out.node(v,it);'}
+            ${visit}
             out.next();
         }
         out.end();
@@ -108,11 +127,10 @@ export function collectionHelpers() {
 template<class T> struct __wi_view;
 struct __wi_word { double value; int kind; int padding; };
 using __wi_block=std::vector<__wi_word>;
-struct __wi_history {
+${observer}
+struct __wi_history:__wi_tracking {
     std::vector<__wi_block> blocks;
-    std::unordered_map<const void*,__SIZE_TYPE__> positions;
-    __SIZE_TYPE__ size=0;
-    bool ready=false;
+    __wi_block addedWords;
 };
 template<class C> static std::map<__UINTPTR_TYPE__,__wi_history> __wi_histories;
 struct __wi_writer {
@@ -123,7 +141,14 @@ struct __wi_writer {
     template<class T> void read(const T& value){__wi_view<T>::read(value,*this);}
     void put(int kind,double value) {scratch.push_back({value,kind,0});}
     void locate(const void* p) {
-        if(history && depth==1)history->positions.emplace(p,block*${pageSize}+count);
+        if(history && depth==1){
+            history->include((__wi_addr)p);
+            history->positions.emplace((__wi_addr)p,block*${pageSize}+count);
+            __wi_emit(${tag.identity},(__wi_addr)p);
+        }
+    }
+    template<class C,class It> void node(const C& v,It it){
+        if(history && depth==1)__wi_emit(${tag.identity},__wi_register(*history,v,it));
     }
     void begin(int kind,double size) {
         if(depth++==0){
@@ -137,7 +162,7 @@ struct __wi_writer {
         if(!count)return;
         if(history && history->blocks.size()<=block)history->blocks.resize(block+1);
         auto *prior=history ? &history->blocks[block]:nullptr;
-        if(prior && prior->size()==scratch.size() &&
+        if(prior && block<history->valid && prior->size()==scratch.size() &&
            __builtin_memcmp(prior->data(),scratch.data(),scratch.size()*sizeof(__wi_word))==0)
             __wi_emit(${tag.reuse},count);
         else {
@@ -151,7 +176,7 @@ struct __wi_writer {
     void end() {
         if(--depth==0){
             flush();
-            if(history) history->blocks.resize(block);
+            if(history){history->blocks.resize(block);history->valid=block;}
             __wi_emit(${tag.end},0);
         } else put(${tag.end},0);
     }
@@ -169,10 +194,11 @@ template<class T> struct __wi_view {
     }
 };
 ${names.map(specialization).join('\n')}
+${observation}
 // The selector slots hold already evaluated arguments. A separate slot per
 // AST node keeps v[v[i]] and v[i++] = v[j] independent.
 enum __wi_action { __wi_full, __wi_read, __wi_put, __wi_push, __wi_pop,
-                   __wi_tail, __wi_clear, __wi_query, __wi_insert };
+                   __wi_tail, __wi_clear, __wi_query, __wi_insert, __wi_erase, __wi_front_add, __wi_front_remove, __wi_sort, __wi_rehash };
 struct __wi_selection { __SIZE_TYPE__ index=0; const void *mapped=nullptr; };
 template<int I> static __wi_selection __wi_slot;
 template<int I> static inline __SIZE_TYPE__ __wi_index(__SIZE_TYPE__ i) {
@@ -182,6 +208,7 @@ template<int I> static inline __SIZE_TYPE__ __wi_index(__SIZE_TYPE__ i) {
 struct __wi_edit {
     __wi_history& prior;
     const void* result;
+    bool keyed=false;
     std::vector<__SIZE_TYPE__> path;
     __wi_writer out{nullptr};
     int kind=${tag.access};
@@ -192,24 +219,137 @@ struct __wi_edit {
         out.depth=1;
         out.read(x);
     }
-    template<class C> bool appendOrdered(const C& v) {
-        if constexpr (__wi_view<C>::ordered) {
-            if(!path.empty() || !result || v.size()!=prior.size+1)return false;
-            const auto& last=*v.rbegin();
-            if constexpr (__wi_view<C>::mapped) {
-                if(__builtin_addressof(last.second)!=result)return false;
-                prior.positions.emplace(result,prior.size);
-                atom(last.first);
-                atom(last.second);
-            } else {
-                if(__builtin_addressof(last)!=result)return false;
-                atom(last);
-            }
-            kind=${tag.tail};
-            size=v.size();
+    // Structural changes identify a cut by iterator rank or by a stable node.
+    template<class C> bool insertNode(const C& v) {
+        using V=__wi_view<C>;
+        if(!prior.located || v.size()!=prior.size+1)return false;
+        if constexpr(V::hashed){
+            if(!relink(v))return false;
+        }else {
+            kind=${tag.splice};
+            __wi_emit(${tag.before},prior.before);
+        }
+        size=v.size();
+        __wi_emit(${tag.identity},prior.added);
+        return true;
+    }
+    template<class C,class It> bool inserted(const C& v,It it) {
+        if(it==v.end())return false;
+        __wi_added(v,it);
+        if(!insertNode(v))return false;
+        if constexpr(__wi_view<C>::mapped){
+            atom(it->first);
+            atom(it->second);
+        }else atom(*it);
+        return true;
+    }
+    template<class C> bool relink(const C& v){
+        if(!prior.usable || !prior.armed)return false;
+        // Erasure never uses this path. All watched nodes still exist.
+        auto end=__wi_node(v.end());
+        for(auto& change:prior.dirty){
+            auto link=__wi_next(change.first+prior.linkOffset);
+            if(link!=end && !prior.links.count(link))return false;
+        }
+        kind=${tag.order};
+        if constexpr(__wi_view<C>::forward)size=prior.size;
+        else size=v.size();
+        __wi_emit(${tag.head},__wi_id(v,v.begin()));
+        for(auto& change:prior.dirty){
+            auto& edge=prior.links.at(change.first);
+            const auto next=__wi_next(change.first+prior.linkOffset);
+            if(next==change.second)continue;
+            edge.next=next;
+            __wi_emit(${tag.from},edge.id);
+            __wi_emit(${tag.to},next==end?0:prior.links.at(next).id);
+        }
+        if(size>prior.size){
+            __wi_emit(${tag.from},prior.added);
+            __wi_emit(${tag.to},prior.before);
+        }
+        return true;
+    }
+    template<__wi_action A,class C> bool structure(const C& v) {
+        using V=__wi_view<C>;
+        if constexpr(V::forward) {
+            if constexpr(A==__wi_sort)return relink(v);
+            if constexpr(A==__wi_front_add || A==__wi_front_remove){
+                path.push_back(0);
+                if constexpr(A==__wi_front_add){
+                    __wi_emit(${tag.identity},__wi_register(prior,v,v.begin()));
+                    atom(v.front());
+                }
+            }else if constexpr(A==__wi_insert || A==__wi_erase){
+                if(!prior.located)return false;
+                __wi_emit(${tag.before},prior.before);
+                if constexpr(A==__wi_insert){
+                    __wi_emit(${tag.identity},prior.added);
+                    out.scratch.swap(prior.addedWords);
+                }
+            }else return false;
+            kind=${tag.splice};
+            size=(A==__wi_front_add || A==__wi_insert)?prior.size+1:prior.size-1;
             return true;
         }
-        return false;
+        else {
+            size=v.size();
+            if constexpr(A==__wi_sort || A==__wi_rehash) {
+                if constexpr(V::chain)return relink(v);
+                if constexpr(V::random){
+                    if(!prior.armed || !prior.stride || size!=prior.size)return false;
+                    kind=${tag.scatter};
+                    for(const auto& saved:prior.dirty) {
+                        auto index=prior.base?(saved.first-prior.base)/prior.stride:prior.positions.at(saved.first);
+                        if(index>=size)return false;
+                        if(__builtin_memcmp(&saved.second,(const void*)saved.first,prior.stride)==0)continue;
+                        path.push_back(index);
+                        atom(v[index]);
+                    }
+                    return true;
+                }
+                return false;
+            }else if constexpr(A==__wi_front_add || A==__wi_front_remove) {
+                kind=${tag.splice};
+                path.push_back(0);
+                if constexpr(A==__wi_front_add){
+                    if(size!=prior.size+1)return false;
+                    if constexpr(V::linked)__wi_emit(${tag.identity},__wi_register(prior,v,v.begin()));
+                    atom(v.front());
+                }
+                return A==__wi_front_add || size+1==prior.size;
+            }else if constexpr(A==__wi_erase){
+                if(size==prior.size)return true;
+                if(size>prior.size || !prior.located)return false;
+                kind=${tag.splice};
+                if constexpr(V::random)path.push_back(prior.pos);
+                else __wi_emit(${tag.before},prior.before);
+                return true;
+            }else if constexpr(A==__wi_insert){
+                if constexpr(V::random){
+                    if(size==prior.size)return true;
+                    if(!prior.located || size<prior.size || prior.pos>prior.size)return false;
+                    kind=${tag.splice};
+                    path.push_back(prior.pos);
+                    for(auto i=prior.pos;i<prior.pos+size-prior.size;i++)atom(v[i]);
+                    return true;
+                }else {
+                    if(size==prior.size){
+                        if constexpr(V::mapped){
+                            if(!result)return false;
+                            keyed=true;
+                            path.push_back((__wi_addr)result);
+                            kind=${tag.put};
+                            atom(*static_cast<const typename C::mapped_type*>(result));
+                        }
+                        return true;
+                    }
+                    if(!insertNode(v))return false;
+                    out.scratch.swap(prior.addedWords);
+                    return true;
+                }
+            }
+            return false;
+        }
     }
     template<__wi_action A,class T> bool select(const T& x) {
         if constexpr (A==__wi_read || A==__wi_query) {
@@ -223,24 +363,16 @@ struct __wi_edit {
         } else if constexpr (__wi_view<T>::collection) {
             using V=__wi_view<T>;
             kind=${tag.tail};
-            if constexpr (A==__wi_insert) {
-                if constexpr (V::ordered || V::mapped) {
-                    if(x.size()!=prior.size)return appendOrdered(x);
-                    if constexpr (V::mapped) {
-                        auto it=prior.positions.find(result);
-                        if(it==prior.positions.end())return false;
-                        path.push_back(it->second);
-                        kind=${tag.put};
-                        atom(*static_cast<const typename T::mapped_type*>(result));
-                    } else kind=${tag.access};
-                    return true;
-                }
-            }
-            else if constexpr (A==__wi_clear) return true;
+            if constexpr (A==__wi_clear) return true;
             else if constexpr (V::random || V::linked) {
                 size=x.size();
                 if constexpr (A==__wi_push) {
                     if(!size || (path.empty() && size!=prior.size+1))return false;
+                    if constexpr (V::linked) {
+                        if(!path.empty())return false;
+                        auto it=x.end();--it;
+                        __wi_emit(${tag.identity},__wi_register(prior,x,it));
+                    }
                     atom(x.back());
                     return true;
                 } else if constexpr (A==__wi_pop) {
@@ -269,12 +401,15 @@ struct __wi_edit {
                 auto& slot=__wi_slot<I>;
                 if constexpr (A==__wi_read && sizeof...(Rest)==0)slot.mapped=result;
                 if(v.size()!=prior.size){
-                    if constexpr(A==__wi_read && sizeof...(Rest)==0)return appendOrdered(v);
+                    if constexpr(A==__wi_read && sizeof...(Rest)==0){
+                        auto& key=__wi_key_slot<I,C>;
+                        if constexpr(__wi_builtin_key<C>())if(key)return inserted(v,v.find(*key));
+                    }
                     return false;
                 }
-                auto it=prior.positions.find(slot.mapped);
-                if(it==prior.positions.end())return false;
-                path.push_back(it->second);
+                if(!slot.mapped)return false;
+                keyed=true;
+                path.push_back((__wi_addr)slot.mapped);
                 return select<A,Rest...>(*static_cast<const typename C::mapped_type*>(slot.mapped));
             } else if constexpr (V::linked && (I==-1 || I==-2)) {
                 if(v.empty())return false;
@@ -294,17 +429,23 @@ struct __wi_edit {
                      (A==__wi_query || A==__wi_read || A==__wi_put || sizeof...(Steps)>0)) {
             if(v.size()!=prior.size)return false;
         }
-        if(!select<A,Steps...>(v))return false;
+        if constexpr(A==__wi_insert || A==__wi_erase || A==__wi_front_add || A==__wi_front_remove || A==__wi_sort || A==__wi_rehash) {
+            if(!structure<A>(v))return false;
+        } else if(!select<A,Steps...>(v))return false;
         if(kind!=${tag.access}) {
             // A later full observation must never reuse pre-edit words.
-            const auto first=path.empty()?(size<prior.size?size:prior.size):path.front();
-            if(kind==${tag.tail} && path.empty()) {
-                if(prior.blocks.size()>first/${pageSize})prior.blocks.resize(first/${pageSize});
+            if(kind==${tag.splice} || kind==${tag.order} || kind==${tag.scatter} || keyed){
+                prior.valid=0;
+                if(kind!=${tag.put})prior.size=size;
+            }else if(kind==${tag.tail} && path.empty()){
+                const auto first=size<prior.size?size:prior.size;
+                if(prior.valid>first/${pageSize})prior.valid=first/${pageSize};
                 prior.size=size;
-                if constexpr (A==__wi_clear && __wi_view<C>::mapped)prior.positions.clear();
-            } else if(first/${pageSize}<prior.blocks.size())prior.blocks[first/${pageSize}].clear();
+                if constexpr(A==__wi_clear)prior.links.clear();
+            }else if(!path.empty() && path.front()/${pageSize}<prior.valid)
+                prior.blocks[path.front()/${pageSize}].clear();
         }
-        for(auto i:path)__wi_emit(${tag.index},i);
+        for(auto i:path){__wi_emit(keyed?${tag.byId}:${tag.index},i);keyed=false;}
         __wi_emit(kind,size);
         for(const auto& word:out.scratch)__wi_emit(word.kind,word.value);
         return true;
@@ -314,22 +455,41 @@ template<__wi_action A=__wi_full,int... Steps,class C>
 static inline bool __wi_capture(const C& v,const void* result=nullptr) {
     static_assert(__wi_view<C>::collection);
     auto address=(__UINTPTR_TYPE__)__builtin_addressof(v);
-    auto& prior=__wi_histories<C>[address];
+    auto& prior=__wi_state(v);
+    if(__wi_active==&prior)__wi_active=nullptr;
+    __wi_storage(v,prior);
     __wi_emit(${tag.root},address);
     __wi_emit(${tag.history},(__UINTPTR_TYPE__)__builtin_addressof(prior));
+    if(prior.base) {
+        __wi_emit(${tag.data},prior.base);
+        __wi_emit(${tag.stride},sizeof(typename C::value_type));
+    }
     if constexpr (A!=__wi_full) {
         __wi_edit edit{prior,result};
-        if(edit.apply<A,Steps...>(v)){
+        const bool applied=edit.apply<A,Steps...>(v);
+        prior.armed=false;
+        prior.located=false;
+        if(applied){
             __wi_emit(${tag.finish},0);
             return true;
         }
     }
-    prior.positions.clear();
+    prior.positions.clear();prior.links.clear();prior.usable=true;
+    prior.low=~__wi_addr(0);prior.high=0;
     __wi_writer out{&prior};
     out.read(v);
     prior.ready=true;
     __wi_emit(${tag.finish},0);
     return false;
+}
+template<class T> static inline void __wi_store(const T& value) {
+    __wi_emit(${tag.alias},(__wi_addr)__builtin_addressof(value));
+    __wi_emit(${tag.put},0);
+    __wi_writer out{nullptr};
+    out.depth=1;
+    out.read(value);
+    for(const auto& w:out.scratch)__wi_emit(w.kind,w.value);
+    __wi_emit(${tag.finish},0);
 }
 template<class T,class... C> static inline void __wi_nested(const T& v,const C&... roots) {
     if constexpr (__wi_view<T>::collection) {
@@ -349,18 +509,33 @@ static inline void __wi_changed(int id,const C&... roots) {
 }
 template<__wi_action A,class C,class T>
 static inline const void* __wi_observed(const C& v,const T& x) {
-    if constexpr(A==__wi_insert && (__wi_view<C>::ordered || __wi_view<C>::mapped)) {
-        using It=typename C::iterator;
-        if constexpr(__is_same(T,std::pair<It,bool>)) {
-            if constexpr(__wi_view<C>::mapped)return __builtin_addressof(x.first->second);
-            else return __builtin_addressof(*x.first);
-        } else if constexpr(__is_same(T,It)) {
-            if(x==v.end())return nullptr;
-            if constexpr(__wi_view<C>::mapped)return __builtin_addressof(x->second);
-            else return __builtin_addressof(*x);
-        }
+    using V=__wi_view<C>;
+    using It=typename C::iterator;
+    if constexpr((A==__wi_insert || A==__wi_erase) && V::random && __is_same(T,It)){
+        auto& h=__wi_state(v);
+        h.pos=x-v.begin();
+        h.located=true;
         return nullptr;
-    } else return __builtin_addressof(x);
+    }else if constexpr(A==__wi_insert && (V::ordered || V::mapped || V::linked || V::hashed || V::forward)){
+        auto observe=[&](It it)->const void*{
+            if(it==v.end())return nullptr;
+            auto& h=__wi_state(v);
+            bool added=true;
+            if constexpr(!V::forward)added=v.size()==h.size+1;
+            if(added){
+                __wi_added(v,it);
+                __wi_writer out{nullptr};
+                out.depth=1;
+                if constexpr(V::mapped){out.read(it->first);out.read(it->second);}
+                else out.read(*it);
+                h.addedWords.swap(out.scratch);
+            }
+            return (const void*)__wi_id(v,it);
+        };
+        if constexpr(__is_same(T,std::pair<It,bool>))return observe(x.first);
+        else if constexpr(__is_same(T,It))return observe(x);
+        return nullptr;
+    }else return __builtin_addressof(x);
 }
 template<__wi_action A=__wi_full,int... Steps,class T,class... C>
 static inline T& __wi_changed_ref(int id,T& value,const C&... roots) {
@@ -391,14 +566,14 @@ const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 // frame contains a size and an opaque handle, never a large descendant tree.
 type Atom = string | number | { value: string; size: number; ref: number };
 type Row = Atom | [string, Atom];
-// Pages are addressed through a persistent radix tree. A one-element edit
-// copies one block and its ancestors, even for a million-element sequence.
-export const fanout = 32;
+// Each version is a root into the shared sequence. Only the direct edit
+// metadata below is needed for comparing adjacent stops.
 type Version = {
 	name: Container;
 	size: number;
 	root: number;
-	depth: number;
+	indices?: number[];
+	shift?: number;
 	base?: number;
 	first?: number;
 	last?: number;
@@ -430,36 +605,28 @@ function byteValue(row: Row) {
 	if (s.startsWith("'\\x")) return parseInt(s.slice(3, 5), 16);
 	return s.charCodeAt(s.length === 4 ? 2 : 1);
 }
-export class CollectionPages {
-	readonly blocks: Row[][] = [];
-	readonly tables: number[][] = [];
-	readonly inline = new WeakMap<OperatorMember[], number>();
+export class CollectionPages extends Sequence<Row> {
 	readonly versions: Version[] = [];
-	/** Counts actual payload rows, independent of machine speed. */
-	readonly stats = { walks: 0, visited: 0, edits: 0, transmitted: 0 };
+	readonly inline = new WeakMap<OperatorMember[], number>();
+	readonly stats = {
+		walks: 0,
+		visited: 0,
+		edits: 0,
+		transmitted: 0,
+		links: 0,
+		splices: 0,
+		stores: 0
+	};
 	hasPages = false;
-	create(name: Container, size: number, blocks: number[]) {
-		let depth = 0;
-		while (blocks.length > fanout) {
-			const next: number[] = [];
-			for (let i = 0; i < blocks.length; i += fanout)
-				next.push(this.tables.push(blocks.slice(i, i + fanout)) - 1);
-			blocks = next;
-			depth++;
-		}
-		return this.versions.push({ name, size, depth, root: this.tables.push(blocks) - 1 }) - 1;
+	create(name: Container, size: number, blocks: number[], keys: number[] = []) {
+		return this.versions.push({ name, size, root: this.fromBlocks(blocks, keys) }) - 1;
 	}
-	blockAt(ref: number, block: number): number {
-		const node = this.versions[ref];
-		let table = node.root;
-		for (let i = node.depth; i > 0; i--)
-			table = this.tables[table][Math.floor(block / fanout ** i) % fanout];
-		return this.tables[table][block % fanout];
+	blockAt(ref: number, block: number) {
+		return this.locate(this.versions[ref].root, block * pageSize).block;
 	}
 	private row(ref: number, index: number) {
-		if (index < 0 || index >= this.versions[ref].size)
-			throw new Error('Invalid collection index');
-		return this.blocks[this.blockAt(ref, Math.floor(index / pageSize))][index % pageSize];
+		const { block, offset } = this.locate(this.versions[ref].root, index);
+		return this.blocks[block][offset];
 	}
 	read(ref: number, start: number, count: number): OperatorMember[] {
 		const node = this.versions[ref];
@@ -484,7 +651,7 @@ export class CollectionPages {
 			return JSON.stringify(decoder.decode(bytes) + (size > bytes.length ? '…' : ''));
 		}
 		const map = containers[name].mode === 'map';
-		const head = size ? this.blocks[this.blockAt(ref, 0)].slice(0, Math.min(size, 6)) : [];
+		const head = Array.from({ length: Math.min(size, 6) }, (_, i) => this.row(ref, i));
 		const entries = head.map((row) =>
 			Array.isArray(row)
 				? (map ? row[0].slice(1, -1) + ': ' : '') + unwrap(row[1])
@@ -498,55 +665,72 @@ export class CollectionPages {
 			(map ? '}' : ']')
 		);
 	}
-	// Replace a contiguous range. Unchanged portions of a shortened sequence
-	// remain shared. Appending overwrites slots outside the old logical size.
-	private replace(ref: number, start: number, size: number, values: Row[]) {
+	private version(base: number, root: number, meta: Partial<Version>) {
+		const old = this.versions[base];
+		if (root === old.root) return base;
+		return (
+			this.versions.push({ name: old.name, size: this.length(root), root, base, ...meta }) - 1
+		);
+	}
+	private replace(ref: number, start: number, size: number, values: Row[], ids: number[] = []) {
 		const old = this.versions[ref];
 		if (size === old.size && values.length === 0) return ref;
-		const node: Version = {
-			...old,
-			size,
-			base: ref,
+		const root =
+			size === old.size
+				? this.change(old.root, new Map([[start, values[0]]]))
+				: this.join(this.split(old.root, start)[0], this.insert(values, ids));
+		return this.version(ref, root, {
 			first: start,
 			last: Math.max(start + values.length, size < old.size ? old.size : 0)
-		};
-		const mark = this.tables.length;
-		while (size > pageSize * fanout ** (node.depth + 1)) {
-			node.root = this.tables.push([node.root]) - 1;
-			node.depth++;
-		}
-		// Clone each table touched by this edit at most once.
-		const copy = (id: number | undefined) =>
-			id !== undefined && id >= mark
-				? id
-				: this.tables.push(id === undefined ? [] : this.tables[id].slice()) - 1;
-		const limit = Math.max(
-			start + values.length,
-			size < old.size && size % pageSize ? size + 1 : 0
-		);
-		for (let i = start; i < limit;) {
-			const block = Math.floor(i / pageSize);
-			const base = block * pageSize;
-			const rows =
-				base < old.size
-					? this.blocks[this.blockAt(ref, block)].slice(
-							0,
-							Math.min(pageSize, size - base)
-						)
-					: [];
-			const end = Math.min(base + pageSize, start + values.length);
-			for (; i < end; i++) rows[i - base] = values[i - start];
-			let table = (node.root = copy(node.root));
-			for (let j = node.depth; j > 0; j--) {
-				const k = Math.floor(block / fanout ** j) % fanout;
-				table = this.tables[table][k] = copy(this.tables[table][k]);
-			}
-			this.tables[table][block % fanout] = this.blocks.push(rows) - 1;
-			i = base + pageSize;
-		}
-		return this.versions.push(node) - 1;
+		});
 	}
-	patch(ref: number, path: number[], kind: number, size: number, values: Row[]) {
+	splice(ref: number, at: number, size: number, values: Row[], ids: number[]) {
+		const old = this.versions[ref];
+		const removed = old.size + values.length - size;
+		if (removed < 0 || at < 0 || at + removed > old.size) throw new Error('Invalid splice');
+		const [left, rest] = this.split(old.root, at);
+		const right = this.split(rest, removed)[1];
+		const root = this.join(this.join(left, this.insert(values, ids)), right);
+		this.stats.splices++;
+		return this.version(ref, root, {
+			first: at,
+			last: Math.max(old.size, size),
+			shift: size - old.size
+		});
+	}
+	scatter(ref: number, path: number[], values: Row[]) {
+		if (path.length !== values.length) throw new Error('Invalid store log');
+		this.stats.stores += values.length;
+		if (!values.length) return ref;
+		const edits = new Map<number, Row>();
+		path.forEach((index, i) => edits.set(index, values[i]));
+		return this.version(ref, this.change(this.versions[ref].root, edits), {
+			indices: path
+				.slice()
+				.sort((a, b) => a - b)
+				.slice(0, 8)
+		});
+	}
+	relink(ref: number, head: number, edges: Map<number, number>, values: Row[], ids: number[]) {
+		if (!edges.size && !ids.length) return ref;
+		const old = this.versions[ref];
+		const root = this.reorder(old.root, head, edges, this.insert(values, ids), ids[0] ?? 0);
+		this.stats.links += edges.size;
+		const first = ids.length ? this.rank(root, ids[0]) : 0;
+		return this.version(ref, root, {
+			first,
+			last: first + 8,
+			shift: ids.length
+		});
+	}
+	patch(
+		ref: number,
+		path: number[],
+		kind: number,
+		size: number,
+		values: Row[],
+		ids: number[] = []
+	) {
 		const parents: { ref: number; index: number; row: Row }[] = [];
 		let selected: string | undefined;
 		for (const index of path) {
@@ -563,7 +747,7 @@ export class CollectionPages {
 		if (kind === tag.tail) {
 			const start = Math.min(this.versions[ref].size, size);
 			if (size - start !== values.length) throw new Error('Invalid collection suffix');
-			ref = this.replace(ref, start, size, values);
+			ref = this.replace(ref, start, size, values, ids);
 			const preview = this.preview(ref);
 			const entry = values.at(-1);
 			selected =
@@ -598,6 +782,20 @@ export class CollectionPages {
 		const a = this.versions[oldRef],
 			b = this.versions[newRef];
 		if (b.base === oldRef) {
+			if (b.indices)
+				return {
+					before: b.indices.map((i) => item(this.row(oldRef, i), i)),
+					after: b.indices.map((i) => item(this.row(newRef, i), i))
+				};
+			// Keyed rows keep their labels when shifted. Positional rows show
+			// the before/after values of the first eight affected indices.
+			if (b.shift !== undefined && ['map', 'set'].includes(containers[b.name].mode)) {
+				const shift = b.shift;
+				return {
+					before: this.read(oldRef, b.first!, Math.max(0, Math.min(8, -shift))),
+					after: this.read(newRef, b.first!, Math.max(0, Math.min(8, shift)))
+				};
+			}
 			// A suffix is all additions or removals. Only the first eight
 			// paths can appear in the change list, even after clear().
 			const start = b.first!,
@@ -630,6 +828,14 @@ export function collectionReader(pages: CollectionPages) {
 	const stack: Node[] = [];
 	const path: number[] = [];
 	let delta = 0;
+	const locations = new Map<number, { address: number; data: number; stride: number }>();
+	const ids: number[] = [],
+		edges = new Map<number, number>();
+	let head = 0,
+		from = 0,
+		before: number | undefined,
+		alias = false;
+	let location = { address: 0, data: 0, stride: 0 };
 	let address = 0,
 		low = 0;
 	let result:
@@ -643,7 +849,10 @@ export function collectionReader(pages: CollectionPages) {
 	const byTag = new Map<number, Container>(names.map((n) => [containers[n].tag, n]));
 	function publish(ref: number, selected?: string) {
 		const { name, size } = pages.versions[ref];
-		if (address !== -1) latest.set(history, ref);
+		if (address !== -1) {
+			latest.set(history, ref);
+			if (!alias) locations.set(history, location);
+		}
 		const children: OperatorMember[] =
 			size > inlineSize
 				? [{ name: 'size', value: size, page: ref }]
@@ -697,7 +906,7 @@ export function collectionReader(pages: CollectionPages) {
 			old !== undefined &&
 			pages.versions[old].size === size &&
 			blocks.every((b, i) => b === pages.blockAt(old, i));
-		const ref = same ? old : pages.create(name, size, blocks);
+		const ref = same ? old : pages.create(name, size, blocks, parent ? [] : ids);
 		if (parent) {
 			const key = name === 'string' && containers[parent.name].mode === 'set';
 			append(parent, {
@@ -710,7 +919,13 @@ export function collectionReader(pages: CollectionPages) {
 		} else publish(ref);
 	}
 	return function accept(kind: number, value: number) {
-		if (kind === tag.root || kind === tag.result) {
+		if (kind === tag.root || kind === tag.result || kind === tag.alias) {
+			ids.length = 0;
+			edges.clear();
+			before = undefined;
+			head = 0;
+			alias = kind === tag.alias;
+			location = { address: value, data: 0, stride: 0 };
 			address = kind === tag.root ? value : -1;
 			savedBlocks = pages.blocks.length;
 			savedVersions = pages.versions.length;
@@ -718,6 +933,55 @@ export function collectionReader(pages: CollectionPages) {
 			delta = 0;
 			path.length = stack.length = 0;
 			result = undefined;
+			if (alias) {
+				for (const [key, loc] of locations) {
+					const base = latest.get(key)!;
+					const v = pages.versions[base];
+					const index = loc.stride
+						? (value - loc.data) / loc.stride
+						: pages.rank(v.root, value);
+					if (!Number.isInteger(index) || index < 0 || index >= v.size) continue;
+					history = key;
+					address = loc.address;
+					path.push(index);
+					break;
+				}
+			}
+			return;
+		}
+		if (alias && !path.length) return;
+		if (kind === tag.data) {
+			location.data = value;
+			return;
+		}
+		if (kind === tag.stride) {
+			location.stride = value;
+			return;
+		}
+		if (kind === tag.identity) {
+			ids.push(value);
+			return;
+		}
+		if (kind === tag.before) {
+			before = value;
+			return;
+		}
+		if (kind === tag.head) {
+			head = value;
+			return;
+		}
+		if (kind === tag.from) {
+			from = value;
+			return;
+		}
+		if (kind === tag.to) {
+			edges.set(from, value);
+			return;
+		}
+		if (kind === tag.byId) {
+			const index = pages.rank(pages.versions[latest.get(history)!].root, value);
+			if (index < 0) throw new Error('Unknown collection element');
+			path.push(index);
 			return;
 		}
 		if (kind === tag.history) {
@@ -728,13 +992,22 @@ export function collectionReader(pages: CollectionPages) {
 			path.push(value);
 			return;
 		}
-		if (kind === tag.access || kind === tag.put || kind === tag.tail) {
+		if (
+			kind === tag.access ||
+			kind === tag.put ||
+			kind === tag.tail ||
+			kind === tag.splice ||
+			kind === tag.scatter ||
+			kind === tag.order
+		) {
 			delta = kind;
 			// Synthetic parent lets the ordinary token decoder handle a nested
 			// replacement or multiple appended values without a second parser.
 			const base = latest.get(history);
 			const mode =
-				kind === tag.tail && !path.length && base !== undefined
+				(kind === tag.splice || kind === tag.order || kind === tag.tail) &&
+				!path.length &&
+				base !== undefined
 					? pages.versions[base].name
 					: 'vector';
 			stack.push({ name: mode, size: value, blocks: [], rows: [], bytes: [] });
@@ -745,7 +1018,32 @@ export function collectionReader(pages: CollectionPages) {
 				const base = latest.get(history);
 				const payload = stack.pop();
 				if (base === undefined || !payload) throw new Error('Missing collection baseline');
-				const patch = pages.patch(base, path, delta, payload.size, payload.rows);
+				let patch: { ref: number; selected?: string };
+				const old = pages.versions[base];
+				if (delta === tag.splice || delta === tag.order) {
+					const at =
+						before === undefined
+							? path[0]
+							: before === 0
+								? old.size
+								: pages.rank(old.root, before);
+					const ref =
+						delta === tag.splice
+							? pages.splice(base, at, payload.size, payload.rows, ids)
+							: pages.relink(base, head, edges, payload.rows, ids);
+					if (pages.versions[ref].size !== payload.size)
+						throw new Error('Mismatched collection size');
+					const entry = payload.rows[0];
+					patch = {
+						ref,
+						selected:
+							Array.isArray(entry) && typeof entry[1] === 'object'
+								? entry[1].value
+								: undefined
+					};
+				} else if (delta === tag.scatter)
+					patch = { ref: pages.scatter(base, path, payload.rows) };
+				else patch = pages.patch(base, path, delta, payload.size, payload.rows, ids);
 				pages.stats.edits++;
 				pages.stats.transmitted += payload.rows.length;
 				publish(patch.ref, patch.selected);

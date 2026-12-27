@@ -37,7 +37,7 @@ interface Ast {
 	isPostfix?: boolean;
 	valueCategory?: string;
 	castKind?: string;
-	referencedDecl?: { id?: string; name?: string };
+	referencedDecl?: { id?: string; name?: string; type?: { qualType?: string } };
 }
 
 const scalar = /^(?:bool|_Bool|(?:(?:unsigned|signed) )?(?:char|short|int|long)|float|double)$/;
@@ -275,6 +275,9 @@ export function prepare(
 			'__attribute__((import_module("wasm_idle_step"), import_name("value")));\n';
 	header += 'static inline void __wi_leave(int *frame){__wi_emit(' + leaveFrame + ',0);}\n';
 	const { found, byId, records } = functions;
+	let aliasBinders = '';
+	const helperOffset = header.length;
+	let traceStores = false;
 	let usesCollections = false;
 	function capture(type: string, expression: string) {
 		if (!type.startsWith('std::')) return '';
@@ -410,6 +413,7 @@ export function prepare(
 	if (cpp)
 		header +=
 			'template<class T> static inline T& __wi_ref(int id,T& v){__wi_emit(id,(__UINTPTR_TYPE__)__builtin_addressof(v));return v;}\n';
+	const postBindings = new Map<Ast, string>();
 	function wrap(
 		n: Ast,
 		value: Ast,
@@ -460,6 +464,32 @@ export function prepare(
 			header +=
 				'__wi_emit(' + writeAddress + ',(__UINTPTR_TYPE__)' + (ref ? '&v' : 'after') + ');';
 		}
+		const dest = stripWrappers(n.inner?.[0]);
+		const indirect =
+			dest &&
+			(dest.kind !== 'DeclRefExpr' || dest.referencedDecl?.type?.qualType?.includes('&'));
+		const post =
+			cpp && indirect && operator.startsWith('post') && !postName && dest && span(dest);
+		if (post) {
+			const name = '__wi_target_' + id;
+			aliasBinders +=
+				'static ' +
+				type +
+				'* ' +
+				name +
+				'; static inline ' +
+				type +
+				'& ' +
+				name +
+				'_bind(' +
+				type +
+				'& x){' +
+				name +
+				'=&x;return x;}\n';
+			postBindings.set(dest!, name + '_bind');
+			header += '__wi_store(*' + name + ');';
+		} else if (cpp && indirect && (ref || postName))
+			header += '__wi_store(' + (ref ? 'v' : '*after') + ');';
 		if (postName) header += '__wi_emit(-1,(double)*after);';
 		for (let i = 0; i < params.length; i++)
 			header +=
@@ -486,6 +516,11 @@ export function prepare(
 		if (!n) return;
 		const args = n.inner ?? [];
 		if (n.kind === 'CXXOperatorCallExpr') return collectionRoot(args[1], scope);
+		if (
+			n.kind === 'CallExpr' &&
+			['begin', 'end'].includes(stripWrappers(args[0])?.referencedDecl?.name ?? '')
+		)
+			return collectionRoot(args[1], scope);
 		if (n.kind === 'CXXMemberCallExpr') return collectionRoot(args[0]?.inner?.[0], scope);
 		if (n.kind === 'UnaryOperator' && n.opcode === '*') return collectionRoot(args[0], scope);
 		if (!objectType(n, records)?.startsWith('std::')) return;
@@ -539,6 +574,7 @@ export function prepare(
 		'count',
 		'contains',
 		'reserve',
+		'rehash',
 		'shrink_to_fit'
 	]);
 	const operators = new Set([
@@ -559,52 +595,43 @@ export function prepare(
 		'erase',
 		'erase_if'
 	]);
-	// An element reference, pointer or iterator can outlive its expression.
-	// Scan the AST before planning sites so a write late in a loop also
-	// invalidates the next iteration's earlier observations.
+	// Direct alias stores are observed by their evaluated lvalue. Uninstrumented
+	// code can still mutate a container, so retain fallback observations there.
 	const escaped = new Set<string>();
 	function escape(input: Ast | undefined) {
-		const n = stripWrappers(input);
-		if (!n) return;
-		if (n.kind === 'DeclRefExpr' && n.referencedDecl?.id) escaped.add(n.referencedDecl.id);
-		if (n.kind === 'CXXThisExpr') escaped.add(thisKey);
-		for (const c of n.inner ?? []) escape(c);
+		if (input?.kind === 'DeclRefExpr' && input.referencedDecl?.id)
+			escaped.add(input.referencedDecl.id);
+		for (const child of input?.inner ?? []) escape(child);
 	}
 	function scanEscapes(n: Ast) {
 		const args = n.inner ?? [];
-		const type = n.type?.qualType ?? '';
-		if (
-			n.kind === 'CXXForRangeStmt' ||
-			n.kind === 'LambdaExpr' ||
-			(n.kind === 'UnaryOperator' && n.opcode === '&')
-		) {
+		if (n.kind === 'LambdaExpr') {
 			escape(n);
 			return;
 		}
-		if (n.kind === 'VarDecl' && /[&*]$|iterator|::reference/u.test(type)) escape(args.at(-1));
+		if (n.kind === 'CXXForRangeStmt') {
+			if (args.length) scanEscapes(args.at(-1)!);
+			return;
+		}
 		if (n.kind === 'CallExpr') {
 			const fn = stripWrappers(args[0])?.referencedDecl;
-			if (!fn?.name || !algorithms.has(fn.name)) {
-				const params = byId
-					.get(fn?.id ?? '')
-					?.node.inner?.filter((p) => p.kind === 'ParmVarDecl');
-				for (const [i, arg] of args.slice(1).entries()) {
-					if (params && !/[&*]/u.test(params[i]?.type?.qualType ?? '')) continue;
+			if (!byId.has(fn?.id ?? '') && !algorithms.has(fn?.name ?? '')) {
+				for (const arg of args.slice(1))
 					if (
 						arg.valueCategory === 'lvalue' ||
 						/iterator|[*]/u.test(arg.type?.qualType ?? '')
 					)
 						escape(arg);
-				}
 			}
 		}
-		for (const child of args) scanEscapes(child);
+		for (const arg of args) scanEscapes(arg);
 	}
 	// Only follow a chain of Clang-resolved accessors. The argument wrapper
 	// takes the same size_type conversion as operator[]/at and returns that
 	// value to the original expression. Never copy the index source into a log.
 	const selectors = new Map<Ast, number>();
 	const indexArguments = new Map<Ast, number>();
+	const argumentHooks = new Map<Ast, string>();
 	function route(input: Ast | undefined, scope: Scope): number[] | undefined {
 		const n = stripWrappers(input);
 		if (!n) return;
@@ -635,6 +662,11 @@ export function prepare(
 			slot = selectors.size;
 			selectors.set(n, slot);
 			if (!keyed) indexArguments.set(arg, slot);
+			else if (name === 'operator[]')
+				argumentHooks.set(
+					arg,
+					'__wi_key<' + slot + '>(' + collectionRoot(owner, scope) + ',('
+				);
 		}
 		return [...path, slot];
 	}
@@ -645,17 +677,39 @@ export function prepare(
 		push: ['push_back', 'emplace_back'],
 		pop: ['pop_back'],
 		tail: ['resize', 'append', 'operator+='],
-		insert: ['insert', 'emplace', 'emplace_hint', 'try_emplace', 'insert_or_assign'],
+		insert: [
+			'insert',
+			'emplace',
+			'emplace_hint',
+			'try_emplace',
+			'insert_or_assign',
+			'insert_after',
+			'emplace_after'
+		],
 		clear: ['clear'],
+		erase: ['erase', 'erase_after'],
+		front_add: ['push_front', 'emplace_front'],
+		front_remove: ['pop_front'],
+		sort: ['sort', 'stable_sort', 'reverse'],
+		rehash: ['rehash'],
 		put: [...assignments, 'pre++', 'pre--', 'post++', 'post--', 'operator=', 'operator>>']
 	}))
 		for (const name of names) actions.set(name, action);
 
 	function editHint(n: Ast, op: string, operand: Ast | undefined, scope: Scope) {
-		const mode = actions.get(op);
+		let mode = actions.get(op);
+		const owner = stripWrappers(operand);
+		if (op === 'reserve' && owner && objectType(owner, records)?.startsWith('std::unordered_'))
+			mode = 'rehash';
+		if (mode === 'sort' && n.kind === 'CallExpr') return '<__wi_sort>';
 		if (!mode) return '';
 		const path = route(mode === 'read' ? n : operand, scope);
-		if (!path || (mode === 'put' && !path.length) || (mode === 'insert' && path.length))
+		if (
+			!path ||
+			(mode === 'put' && !path.length) ||
+			(['sort', 'insert', 'erase', 'front_add', 'front_remove', 'rehash'].includes(mode) &&
+				path.length)
+		)
 			return '';
 		return '<' + ['__wi_' + mode, ...path].join(',') + '>';
 	}
@@ -691,6 +745,15 @@ export function prepare(
 			operation = (n.isPostfix ? 'post' : 'pre') + operation;
 			operands = [args[0]];
 		} else return false;
+		if (n.opcode && (assignments.has(n.opcode) || n.opcode === '++' || n.opcode === '--')) {
+			const lhs = stripWrappers(operands[0]);
+			if (lhs?.kind === 'UnaryOperator' && lhs.opcode === '*') return false;
+			if (
+				lhs?.kind === 'CXXOperatorCallExpr' &&
+				stripWrappers(lhs.inner?.[0])?.referencedDecl?.name === 'operator*'
+			)
+				return false;
+		}
 		const roots = [
 			...new Set(
 				operands.map((arg) => collectionRoot(arg, scope)).filter((x): x is string => !!x)
@@ -736,9 +799,56 @@ export function prepare(
 							: 'preview'
 			}) - 1;
 		const list = roots.join(',');
-		const hint = roots.length === 1 ? editHint(n, operation, operands[0], scope) : '';
+		let hint = roots.length === 1 ? editHint(n, operation, operands[0], scope) : '';
+		const receiver = stripWrappers(operands[0]);
+		const rootType = receiver && objectType(receiver, records);
+		if (
+			operation === 'insert_after' &&
+			(args.length !== 3 || args[2]?.type?.qualType?.includes('initializer_list'))
+		)
+			hint = '';
+		if (hint === '<__wi_erase>' || (hint === '<__wi_insert>' && rootType === 'std::string')) {
+			if (
+				n.kind !== 'CXXMemberCallExpr' ||
+				!args[1] ||
+				!span(args[1]) ||
+				((rootType?.startsWith('std::unordered_') ||
+					rootType === 'std::list' ||
+					rootType === 'std::forward_list') &&
+					args.length > 2)
+			)
+				hint = '';
+			else argumentHooks.set(args[1], '__wi_erase_at(' + list + ',(');
+		}
+		const watch =
+			hint === '<__wi_sort>' ||
+			hint === '<__wi_rehash>' ||
+			(rootType?.startsWith('std::unordered_') &&
+				(hint === '<__wi_insert>' || (operation === 'operator[]' && hint)));
+		if (watch) traceStores = true;
+		if (
+			hint === '<__wi_sort>' &&
+			n.kind === 'CallExpr' &&
+			args[1] &&
+			args[2] &&
+			span(args[1]) &&
+			span(args[2])
+		) {
+			for (const it of args.slice(1, 3)) argumentHooks.set(it, '__wi_iter(' + list + ',(');
+		}
 		const start = at(pos.start),
 			end = at(pos.end);
+		if (
+			(operation === 'pop_front' || operation === 'pop_back') &&
+			(rootType === 'std::list' || rootType === 'std::forward_list')
+		) {
+			start.open += '(__wi_unlink_end(' + list + ',' + (operation === 'pop_front') + '),';
+			end.close = ')' + end.close;
+		}
+		if (watch) {
+			start.open += '(__wi_watch(' + list + '),';
+			end.close = ')' + end.close;
+		}
 		if (isVoid) {
 			start.open += '((void)(';
 			end.close = '),__wi_changed' + hint + '(' + id + ',' + list + '))' + end.close;
@@ -752,11 +862,22 @@ export function prepare(
 	function visit(n: Ast, scope: Scope, parent?: Ast) {
 		const children = n.inner ?? [],
 			k = n.kind ?? '';
+		const binder = postBindings.get(n),
+			hook = argumentHooks.get(n);
+		if (binder || hook) {
+			const pos = span(n)!;
+			at(pos.start).open += hook ?? binder + '((';
+			at(pos.end).close = '))' + at(pos.end).close;
+		}
 		const slot = indexArguments.get(n);
 		if (slot !== undefined) {
 			const pos = span(n)!;
 			at(pos.start).open += '__wi_index<' + slot + '>((';
 			at(pos.end).close = '))' + at(pos.end).close;
+		}
+		if (cpp && k === 'CXXForRangeStmt' && children.length) {
+			visit(children.at(-1)!, new Map(scope), n);
+			return;
 		}
 		if (skipped.has(k)) return;
 		if (scopes.has(k)) scope = new Map(scope);
@@ -1070,6 +1191,12 @@ export function prepare(
 		else at(end - 1).close += '}';
 	}
 	if (sites.length > 1024) throw new Error('Too many operator sites');
-	if (usesCollections) header += collectionHelpers();
-	return { sites, code: header + '#line 1\n' + render(0, code.length) };
+	if (usesCollections)
+		header = header.slice(0, helperOffset) + collectionHelpers() + header.slice(helperOffset);
+	else if (cpp) header = 'template<class T> static void __wi_store(const T&){}\n' + header;
+	return {
+		sites,
+		traceStores,
+		code: aliasBinders + header + '#line 1\n' + render(0, code.length)
+	};
 }

@@ -524,7 +524,7 @@ int main(){
 	120000
 );
 it.skipIf(!available)(
-	'resynchronizes after alias writes, reorder, removal and middle insertion',
+	'tracks alias writes, sorting, erasure and ordered insertion without rescanning',
 	async () => {
 		const { stdout, at, pages } = await compareWithOriginal(`#include <algorithm>
 #include <map>
@@ -550,6 +550,8 @@ int main(){
     std::cout<<data[51]<<' '<<v.front()<<' '<<m[3]<<' '<<m[7];
 }`);
 		expect(stdout).toBe('15 11 7 9');
+		expect(pages.stats.walks).toBe(3);
+		expect(at('alias=15')!.elementChanges).toEqual(['data[51] 4 → 15']);
 		const item = (expr: string, name: string, index: number) =>
 			pages.read(at(expr)!.frames[0].members![name][0].page!, index, 1)[0].value;
 		expect(item('data.push_back(9)', 'data', 51)).toBe(15);
@@ -560,4 +562,70 @@ int main(){
 		expect(at('m.at(3)+=2')!.elementChanges).toEqual(['m[3] 5 → 7']);
 	},
 	120000
+);
+it.skipIf(!available)(
+	'replays shared slices, dirty stores and hash link changes without another walk',
+	async () => {
+		const { pages, events, at, stdout } = await compareWithOriginal(`#include <vector>
+#include <algorithm>
+#include <forward_list>
+#include <unordered_map>
+#include <iostream>
+int main(){
+    std::vector<int> v(2049,1);
+    int *p=v.data()+1001;
+    *p=12;
+    p[1]++;
+    v.insert(v.begin()+49,3,7);
+    v.erase(v.begin()+10,v.begin()+12);
+    std::stable_sort(v.begin(),v.end());
+    std::forward_list<int> l{5,1,3};
+    l.insert_after(l.begin(),4);
+    l.erase_after(l.begin());
+    l.sort();
+    std::unordered_map<int,int> h;
+    h.reserve(211);
+    for(int i=0;i<64;i++) h[i*97+i%3]=i;
+    h.rehash(97);
+    for(auto& entry:h) std::cout<<entry.second<<',';
+    std::cout<<'|';
+    h.erase(98);
+    h.reserve(997);
+    int& mapped=h.at(196);
+    mapped+=123;
+    for(auto& entry:h) std::cout<<entry.second<<',';
+}`);
+		expect(pages.stats.walks).toBe(3);
+		expect(pages.stats.visited).toBe(2052);
+		expect(pages.stats.stores).toBe(10);
+		const ref = (expr: string, key = 'v') => at(expr)!.frames[0].members![key][0].page!;
+		expect(at('*p=12')!.elementChanges).toEqual(['v[1001] 1 → 12']);
+		expect(at('p[1]++')!.elementChanges).toEqual(['v[1002] 1 → 2']);
+		const before = ref('p[1]++'),
+			insert = ref('v.insert(v.begin()+49,3,7)'),
+			erase = ref('v.erase(v.begin()+10,v.begin()+12)');
+		expect(pages.read(insert, 48, 5).map((r) => r.value)).toEqual([1, 7, 7, 7, 1]);
+		expect(pages.read(erase, 1002, 2).map((r) => r.value)).toEqual([12, 2]);
+		expect(pages.read(before, 1001, 2).map((r) => r.value)).toEqual([12, 2]);
+		expect(pages.locate(pages.versions[before].root, 1800)).toEqual(
+			pages.locate(pages.versions[erase].root, 1801)
+		);
+		expect(
+			pages.read(ref('std::stable_sort(v.begin(),v.end())'), 2044, 6).map((r) => r.value)
+		).toEqual([1, 2, 7, 7, 7, 12]);
+		expect(
+			at('l.sort()')!
+				.frames[0].members!.l.slice(1)
+				.map((r) => r.value)
+		).toEqual([1, 3, 5]);
+		const iteration = (page: number) =>
+			pages
+				.read(page, 0, 64)
+				.map((r) => r.value + ',')
+				.join('');
+		const last = events.at(-1)!.frames[0].members!.h[0].page!;
+		expect(iteration(ref('h.rehash(97)', 'h')) + '|' + iteration(last)).toBe(stdout);
+		expect(at('mapped+=123')!.elementChanges).toEqual(['h[196] 2 → 125']);
+	},
+	180000
 );

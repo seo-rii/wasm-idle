@@ -74,7 +74,14 @@ export async function recordClangOperators(
 			language,
 			...version,
 			fileName: path,
-			compileArgs: [...args, '-O0', '-Wno-unused-value']
+			compileArgs: [
+				...args,
+				'-O0',
+				'-Wno-unused-value',
+				...(plan.traceStores
+					? ['-fsanitize-coverage-type=3', '-fsanitize-coverage-trace-stores']
+					: [])
+			]
 		});
 		compiled = { artifact, sites: plan.sites };
 	} catch (cause) {
