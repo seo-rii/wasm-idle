@@ -20,10 +20,24 @@ function inputBytes(value: unknown, limit: number, remaining = limit) {
 		throw new TypeError('Standard input must contain text or Uint8Array chunks.');
 	const size = limit === maxStdinBytes ? '64 KiB' : `${limit} bytes`;
 	if (value.length > remaining) throw new Error(`Standard input exceeds ${size}.`);
-	const bytes =
-		typeof value === 'string' ? new TextEncoder().encode(value) : new Uint8Array(value);
-	if (bytes.byteLength > remaining) throw new Error(`Standard input exceeds ${size}.`);
-	return bytes;
+	if (typeof value !== 'string') return new Uint8Array(value);
+
+	const encoder = new TextEncoder();
+	// One UTF-16 code unit can take three bytes. If the input might overflow, check
+	// it in bounded pieces before allocating the exact buffer for the worker.
+	if (value.length * 3 > remaining) {
+		const scratch = new Uint8Array(Math.min(maxStdinBytes, remaining));
+		let offset = 0;
+		while (offset < value.length) {
+			// encodeInto stops before a character that would only partly fit.
+			const part = value.slice(offset, offset + scratch.length);
+			const { read, written } = encoder.encodeInto(part, scratch);
+			if (!read || written > remaining) throw new Error(`Standard input exceeds ${size}.`);
+			remaining -= written;
+			offset += read;
+		}
+	}
+	return encoder.encode(value);
 }
 
 /** Hold only a trailing high surrogate. Complete text must reach interactive programs at once. */
