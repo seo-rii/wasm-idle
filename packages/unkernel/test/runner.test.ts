@@ -239,6 +239,97 @@ describe('guest reuse', () => {
 		]);
 	});
 
+	it.each([2, 3, 4])('still runs when creating worker %i fails', async (failAt) => {
+		let attempts = 0;
+		vi.stubGlobal(
+			'Worker',
+			class extends FixtureWorker {
+				constructor() {
+					if (++attempts === failAt) throw new Error('worker limit');
+					super();
+				}
+			}
+		);
+		const runner = await start();
+		try {
+			const program = await runner.load(elf);
+			for (let i = 0; i < 3; i++) await expect(program.run()).resolves.toEqual(result);
+			expect(attempts).toBeGreaterThan(failAt);
+		} finally {
+			runner.dispose();
+		}
+		expect(FixtureWorker.guests.filter(({ alive }) => alive)).toEqual([]);
+	});
+
+	it('reports a worker limit only when the run needs another worker', async () => {
+		let blocked = true;
+		vi.stubGlobal(
+			'Worker',
+			class extends FixtureWorker {
+				constructor() {
+					if (blocked && FixtureWorker.guests.length) throw new Error('worker limit');
+					super();
+				}
+			}
+		);
+		const runner = await start();
+		try {
+			const program = await runner.load(elf);
+			await expect(program.run()).resolves.toEqual(result);
+			expect(parked()).toEqual([]);
+			await expect(program.run()).rejects.toThrow('worker limit');
+			blocked = false;
+			await expect(program.run()).resolves.toEqual(result);
+			expect(histories()).toContain('program: run blocks');
+		} finally {
+			runner.dispose();
+		}
+	});
+
+	it('terminates the worker if sending prepare throws', async () => {
+		vi.stubGlobal(
+			'Worker',
+			class extends FixtureWorker {
+				postMessage(request: GuestRequest, transfer?: ArrayBuffer[]) {
+					if (request.type === 'prepare') throw new Error('could not send');
+					return super.postMessage(request, transfer);
+				}
+			}
+		);
+		await expect(start()).rejects.toThrow('could not send');
+		expect(FixtureWorker.guests.filter(({ alive }) => alive)).toEqual([]);
+	});
+
+	it('can restore a snapshot after sending open throws', async () => {
+		let fail = false;
+		vi.stubGlobal(
+			'Worker',
+			class extends FixtureWorker {
+				postMessage(request: GuestRequest, transfer?: ArrayBuffer[]) {
+					if (fail && request.type === 'open') {
+						fail = false;
+						throw new Error('could not send');
+					}
+					return super.postMessage(request, transfer);
+				}
+			}
+		);
+		const runner = await start();
+		try {
+			const program = await runner.load(elf);
+			await runner.load(elf);
+			fail = true;
+			await expect(program.run()).rejects.toThrow('could not send');
+			vi.useFakeTimers();
+			const retry = expect(program.run({ timeoutMs: 500 })).resolves.toEqual(result);
+			await Promise.all([retry, vi.advanceTimersByTimeAsync(500)]);
+			expect(histories()).toContain('program: run blocks');
+		} finally {
+			runner.dispose();
+		}
+		expect(FixtureWorker.guests.filter(({ alive }) => alive)).toEqual([]);
+	});
+
 	it('starts a program again when its snapshot is too large to keep', async () => {
 		const large = new Uint8Array((128 << 20) + 1);
 		intercept((request, reply) => {
