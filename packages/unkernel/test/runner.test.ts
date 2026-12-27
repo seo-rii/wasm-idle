@@ -132,6 +132,77 @@ describe('runner options', () => {
 	});
 });
 
+describe('startup timeout', () => {
+	const assetBaseUrl = 'https://example.test/unkernel';
+
+	it('rejects an invalid timeout before requesting assets', async () => {
+		await expect(createUnkernelRunner({ assetBaseUrl, timeoutMs: 0 })).rejects.toThrow(
+			'timeoutMs'
+		);
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it('aborts pending downloads before creating a worker', async () => {
+		vi.useFakeTimers();
+		let pending: AbortSignal | undefined;
+		vi.stubGlobal('fetch', async (_url: string, { signal }: { signal: AbortSignal }) => {
+			if (pending) return new Response('asset');
+			pending = signal;
+			return new Promise((_, reject) => {
+				signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+			});
+		});
+		const boot = expect(createUnkernelRunner({ assetBaseUrl, timeoutMs: 500 })).rejects.toThrow(
+			'Execution timed out after 0.5 seconds.'
+		);
+		await vi.advanceTimersByTimeAsync(500);
+		await boot;
+		expect(pending?.aborted).toBe(true);
+		expect(FixtureWorker.guests).toHaveLength(0);
+	});
+
+	it.each(['prepare', 'open'])('ends all workers when %s times out', async (stage) => {
+		vi.useFakeTimers();
+		intercept((request) => request.type === stage);
+		const boot = expect(createUnkernelRunner({ assetBaseUrl, timeoutMs: 500 })).rejects.toThrow(
+			'Execution timed out after 0.5 seconds.'
+		);
+		await vi.advanceTimersByTimeAsync(499);
+		expect(FixtureWorker.guests.some(({ alive }) => alive)).toBe(true);
+		await vi.advanceTimersByTimeAsync(1);
+		await boot;
+		expect(FixtureWorker.guests.some(({ alive }) => alive)).toBe(false);
+	});
+
+	it('allows a slow boot without changing the load timeout', async () => {
+		vi.useFakeTimers();
+		class Options {
+			assetBaseUrl = assetBaseUrl;
+			get timeoutMs() {
+				return 90_000;
+			}
+		}
+		intercept((request, reply) => {
+			if (request.type !== 'prepare') return request.type === 'load';
+			setTimeout(() => reply({ type: 'prepared' }), 70_000);
+			return true;
+		});
+		const [runner] = await Promise.all([
+			createUnkernelRunner(new Options()),
+			vi.advanceTimersByTimeAsync(70_000)
+		]);
+		try {
+			const load = expect(runner.load(elf)).rejects.toThrow(
+				'Execution timed out after 60 seconds.'
+			);
+			await vi.advanceTimersByTimeAsync(60_000);
+			await load;
+		} finally {
+			runner.dispose();
+		}
+	});
+});
+
 describe('guest memory', () => {
 	it.each([null, '640', 0, 383, 384.5, 2049, NaN, Infinity])(
 		'rejects %j before downloading or starting a guest',

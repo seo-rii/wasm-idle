@@ -33,6 +33,8 @@ export interface UnkernelRunnerOptions {
 	iconv?: boolean;
 	/** Cancels the start. */
 	signal?: AbortSignal;
+	/** Time allowed for asset downloads and the initial boot only. Default 60 seconds. */
+	timeoutMs?: number;
 }
 
 export interface UnkernelOperationOptions {
