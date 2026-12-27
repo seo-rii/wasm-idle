@@ -35,7 +35,12 @@ export class GuestThread {
 	constructor(files: GuestFiles) {
 		// Whoever uses the thread hears of its end.
 		this.prepared.catch(() => {});
-		this.#worker.postMessage({ type: 'prepare', files } satisfies GuestRequest);
+		try {
+			this.#worker.postMessage({ type: 'prepare', files } satisfies GuestRequest);
+		} catch (error) {
+			this.#worker.terminate();
+			throw error;
+		}
 		this.#worker.onmessage = ({ data }: MessageEvent<GuestResponse>) => {
 			const pending = this.#pending;
 			if (data.type === 'prepared') return this.#markPrepared();
@@ -86,7 +91,17 @@ export class GuestThread {
 				reject,
 				onEvent
 			};
-			this.#worker.postMessage({ type, ...request } as GuestRequest, transfer);
+			const message = { type, ...request } as GuestRequest;
+			try {
+				this.#worker.postMessage(message, transfer);
+			} catch (error) {
+				// No reply will arrive. Keep a snapshot if the transfer never took it.
+				if (message.type === 'open') {
+					const { snapshot } = message.source;
+					this.#return(snapshot?.byteLength ? snapshot : undefined);
+				}
+				this.terminate(error);
+			}
 		});
 	}
 

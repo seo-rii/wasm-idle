@@ -140,7 +140,12 @@ export class Guests {
 			if (thread) this.#end(thread);
 			thread = this.#createBlank();
 		}
-		this.#blank = this.#createBlank();
+		try {
+			this.#blank = this.#createBlank();
+		} catch {
+			// The current thread is usable even when the browser refuses another one.
+			this.#blank = undefined;
+		}
 		return thread;
 	}
 
@@ -266,7 +271,14 @@ export class Guests {
 	#prepare(program: GuestProgram, finished?: GuestThread) {
 		if (!program.snapshot) return;
 		const cpus = program.job?.cpus ?? 1;
-		const thread = this.#createThread();
+		let thread: GuestThread;
+		try {
+			thread = this.#createThread();
+		} catch {
+			// Preparing the next run must not fail the current one.
+			if (finished) this.#end(finished);
+			return;
+		}
 		const prepare = async () => {
 			const [blocks] = await Promise.all([
 				finished?.request('blocks', {}),
