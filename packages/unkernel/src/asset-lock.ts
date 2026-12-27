@@ -13,13 +13,25 @@ export const unkernelAssets = {
 		integrity: 'sha256-t/XITTXby5mai1nleSj8NBHl8VPXy/hCLdjv7mDaFa8='
 	},
 	emulator: {
-		path: 'qemu-x86_64.1e0fde82',
-		integrity: 'sha256-Hg/egr9+p43nCiVodNB5Op/JHLHUFAxB0UkEStdYjJc='
+		path: 'qemu-x86_64.678340f8',
+		integrity: 'sha256-Z4NA+IEjLndKPci2elcNvFQjJdwdYt6HDxkS5zyi4gA='
 	},
 	launcher: {
 		path: 'guest-run.119fbb4b',
 		integrity: 'sha256-EZ+7Sy4xIhC/KYxyusB2m3+A9u0eGmc86gq0qXb+SB4='
 	}
+} as const;
+
+/** Optional Debian tzdata. The base guest does not fetch this archive. */
+export const zoneinfo = {
+	path: 'zoneinfo.f9baf90d.tar.gz.bin',
+	integrity: 'sha256-+br5DYNLHjQwes65XlrXS03e1JdY50AY9lqechzCn2s='
+} as const;
+
+/** Debian amd64 glibc modules for programs built with the Aonohako GCC bundle. */
+export const gconv = {
+	path: 'gconv.18c38d62.tar.gz.bin',
+	integrity: 'sha256-GMONYicM+0+ekercEmX5ljLz+eGwUIPeQf0cF4rkRvs='
 } as const;
 
 export const localeFiles = {

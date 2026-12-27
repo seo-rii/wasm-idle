@@ -29,7 +29,7 @@ index 000000000..df89b2316
 +#endif
 diff --git a/linux-user/checkpoint.c b/linux-user/checkpoint.c
 new file mode 100644
-index 000000000..c87710a69
+index 000000000..e4b0a7dad
 --- /dev/null
 +++ b/linux-user/checkpoint.c
 @@ -0,0 +1,229 @@

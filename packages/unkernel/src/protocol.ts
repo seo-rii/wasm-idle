@@ -15,12 +15,18 @@ export interface GuestFiles {
 	launcher: Blob;
 	/** Paths below /usr/lib/locale. */
 	locale: Map<string, Blob>;
+	/** Uncompressed tar for /usr/share/zoneinfo, shared across this runner's Workers. */
+	zoneinfo?: Blob;
+	/** Uncompressed tar for /usr/lib/x86_64-linux-gnu, including gconv dependencies. */
+	gconv?: Blob;
 }
 
 /** What a guest starts from. */
 export interface GuestSource {
 	kernelUrl: string;
 	cpus: number;
+	/** Explicit RAM request for every guest owned by this runner. */
+	memoryMiB?: number;
 	/** The kernel for this number of CPUs, once a guest compiled it. */
 	module?: WebAssembly.Module;
 	/** Restore this instead of booting. The thread sends it back with `returned`. */

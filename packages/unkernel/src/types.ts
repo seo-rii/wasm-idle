@@ -8,19 +8,37 @@ export interface AonohakoOptions {
 	cpus?: number;
 	/** Address space of the whole emulator process, 512 to 4160 MiB. Default: unlimited. */
 	addressSpaceMiB?: number;
-	/** Limit of preloaded standard input. Default 8 MiB. */
+	/** Main stack reserved by QEMU, 8 to 128 MiB. Default 128. */
+	stackReserveMiB?: number;
+	/** QEMU's translated code cache, 1 to 128 MiB. Omit for automatic sizing. */
+	translationCacheMiB?: number;
+	/** Allow child processes. Default false, as in binary jobs. Threads are still allowed. */
+	allowProcesses?: boolean;
+	/** Allow thread-directed signals in the emulator. Default false, as in binary jobs. */
+	allowThreadSignals?: boolean;
+	/** Limit of preloaded standard input. Default 64 MiB. */
 	stdinBytes?: number;
 	/** Limit of standard output. A run that exceeds it fails. Default 8 MiB. */
 	stdoutBytes?: number;
-	/** Limit of standard error. The excess is dropped. Default 1 MiB. */
+	/** Bytes to return and forward from stdout, 0 to 8 MiB. Defaults to stdoutBytes. */
+	stdoutCaptureBytes?: number;
+	/** Bytes of stderr to keep, capped by stdoutBytes. Use 0 to discard. Default 1 MiB. */
 	stderrBytes?: number;
 }
 
 export interface UnkernelRunnerOptions {
 	/** The directory that `scripts/prepare-unkernel-assets.mjs` writes, as a URL. */
 	assetBaseUrl: string | URL;
+	/** RAM per guest in MiB (384 to 2048). Omit to request 384 with SDK fallback. */
+	memoryMiB?: number;
+	/** Mount Debian's named time zones. Requires assets prepared with `--time-zones`. Default off. */
+	timeZones?: boolean;
+	/** Load glibc 2.41 iconv modules for the Aonohako GCC bundle. Requires `--iconv`. Default off. */
+	iconv?: boolean;
 	/** Cancels the start. */
 	signal?: AbortSignal;
+	/** Time allowed for asset downloads and the initial boot only. Default 60 seconds. */
+	timeoutMs?: number;
 }
 
 export interface UnkernelOperationOptions {

@@ -11,6 +11,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <thread>
@@ -85,12 +86,19 @@ leave_run:
 	cld
 	ret
 )");
+// Clang cannot emit a naked lambda. Keep each instruction sequence in a static function.
 #define RUN(text) \
-	[]() __attribute__((naked)) { asm("call enter_run\n" text "\njmp leave_run"); }()
+	do { \
+		struct Step { \
+			__attribute__((naked)) static void run() { asm("call enter_run\n" text "\njmp leave_run"); } \
+		}; \
+		Step::run(); \
+	} while (false)
 
 static sigjmp_buf escape;
 static siginfo_t info;
 static uint64_t fault_ip, fault_xmm3;
+static volatile sig_atomic_t fault_trap;
 static unsigned resume_after; // Length of the instruction to skip
 
 static void on_fault(int, siginfo_t *what, void *context) {
@@ -98,6 +106,7 @@ static void on_fault(int, siginfo_t *what, void *context) {
 	greg_t *regs = machine.gregs;
 	info = *what;
 	fault_ip = regs[REG_RIP];
+	fault_trap = regs[REG_TRAPNO];
 	memcpy(&fault_xmm3, &machine.fpregs->_xmm[3], 8);
 	out = {};
 	static const int order[] = {REG_RAX, REG_RBX, REG_RCX, REG_RDX, REG_RSI, REG_RDI, REG_RBP,
@@ -186,7 +195,10 @@ static void divisions() {
 				for (uint64_t high : {0ull, 1ull, 6ull, ~0ull, 1ull << 31}) {
 					set(divisor, 0, 0, low, high);
 					// Overflows, and divisions by 0
-					if (!completes(divide)) faults += info.si_signo == SIGFPE && fault_ip == start;
+					if (!completes(divide)) {
+						faults += info.si_signo == SIGFPE && info.si_code == FPE_INTDIV &&
+								fault_trap == 0 && fault_ip == start;
+					}
 					out.flags = 0;
 					hash = digest(&out, sizeof(out), hash);
 				}
@@ -338,6 +350,269 @@ static void traced_steps() {
 	sigaction(SIGTRAP, &old, nullptr);
 }
 
+struct SignalFP {
+	sig_atomic_t mxcsr, cwd, xmm3;
+};
+static volatile SignalFP saved_fp, handler_fp;
+
+// Keep the compiler from using XMM registers before we see the handler's initial state.
+__attribute__((target("general-regs-only")))
+static void on_fp_signal(int, siginfo_t *, void *context) {
+	uint16_t cwd;
+	asm volatile("stmxcsr %0; fnstcw %1; movd %%xmm3, %2"
+		: "=m"(handler_fp.mxcsr), "=m"(cwd), "=m"(handler_fp.xmm3));
+	handler_fp.cwd = cwd;
+	auto fp = static_cast<ucontext_t *>(context)->uc_mcontext.fpregs;
+	saved_fp.mxcsr = fp->mxcsr;
+	saved_fp.cwd = fp->cwd;
+	saved_fp.xmm3 = fp->_xmm[3].element[0];
+}
+
+static void signal_fp_state() {
+	struct sigaction action = {}, old;
+	action.sa_sigaction = on_fp_signal;
+	action.sa_flags = SA_SIGINFO;
+	if (sigaction(SIGUSR1, &action, &old)) exit(2);
+
+	// Send the signal directly so no library call can change XMM3 on either side of it.
+	pid_t pid = getpid();
+	long tid = syscall(SYS_gettid);
+	const uint32_t mxcsr = 0xdfa0;
+	const uint16_t cwd = 0x077f;
+	uint32_t old_mxcsr, returned_mxcsr, returned_xmm3;
+	uint16_t old_cwd, returned_cwd;
+	long call = SYS_tgkill;
+	asm volatile("stmxcsr %0; fnstcw %1" : "=m"(old_mxcsr), "=m"(old_cwd));
+	asm volatile("ldmxcsr %4; fldcw %5; movd %6, %%xmm3\n"
+				 "syscall\n"
+				 "stmxcsr %1; fnstcw %2; movd %%xmm3, %3"
+		: "+a"(call), "=m"(returned_mxcsr), "=m"(returned_cwd), "=m"(returned_xmm3)
+		: "m"(mxcsr), "m"(cwd), "r"(0x12345678), "D"(pid), "S"(tid), "d"(SIGUSR1)
+		: "rcx", "r11", "xmm3", "cc", "memory");
+	asm volatile("ldmxcsr %0; fldcw %1" : : "m"(old_mxcsr), "m"(old_cwd));
+	if (sigaction(SIGUSR1, &old, nullptr) || call) exit(2);
+	printf("signal fp saved %x/%x/%x handler %x/%x/%x returned %x/%x/%x\n",
+		unsigned(saved_fp.mxcsr), unsigned(saved_fp.cwd), unsigned(saved_fp.xmm3),
+		unsigned(handler_fp.mxcsr), unsigned(handler_fp.cwd), unsigned(handler_fp.xmm3),
+		returned_mxcsr, unsigned(returned_cwd), returned_xmm3);
+}
+
+static void simd_exceptions() {
+	// MXCSR bits 0 to 5 identify the exceptions. Their masks are seven bits higher.
+	static constexpr struct {
+		const char *name;
+		double left, right;
+		unsigned unmask, sticky = 0;
+	} cases[] = {
+		{"divide by zero", 1, 0, 4}, {"invalid", 0, 0, 1},
+		{"overflow", 0x1p1023, 0.5, 8}, {"underflow", 0x1p-1022, 3, 16},
+		{"inexact", 1, 3, 32}, {"exact", 1, 2, 32}, {"masked", 1, 0, 0},
+		{"sticky exact", 1, 2, 4, 4}, {"sticky divide by zero", 1, 0, 4, 4}
+	};
+	static volatile sig_atomic_t current = -1;
+	static struct {
+		volatile sig_atomic_t code, trap, at_ip, operands, mxcsr;
+	} fault;
+	struct sigaction action = {}, old;
+	action.sa_flags = SA_SIGINFO;
+	action.sa_sigaction = [](int, siginfo_t *what, void *context) {
+		if (current < 0) _exit(2); // The retry must complete.
+		const auto &test = cases[current];
+		current = -1;
+		auto &machine = static_cast<ucontext_t *>(context)->uc_mcontext;
+		auto fp = machine.fpregs;
+		fault.code = what->si_code;
+		fault.trap = machine.gregs[REG_TRAPNO];
+		fault.at_ip = what->si_addr == reinterpret_cast<void *>(machine.gregs[REG_RIP]);
+		fault.operands = !memcmp(&fp->_xmm[0], &test.left, 8) &&
+						 !memcmp(&fp->_xmm[1], &test.right, 8);
+		fault.mxcsr = fp->mxcsr;
+		fp->mxcsr |= 0x1f80; // Retry the same instruction with all exceptions masked.
+	};
+	if (sigaction(SIGFPE, &action, &old)) exit(2);
+	uint32_t original;
+	asm volatile("stmxcsr %0" : "=m"(original));
+	for (size_t i = 0; i < std::size(cases); i++) {
+		const auto &test = cases[i];
+		const uint32_t mode = (0x1f80 & ~(test.unmask << 7)) | test.sticky;
+		uint32_t after;
+		uint64_t result;
+		fault = {};
+		current = i;
+		asm volatile("ldmxcsr %2; movsd %3, %%xmm0; movsd %4, %%xmm1\n"
+					 "divsd %%xmm1, %%xmm0\n"
+					 "movq %%xmm0, %0; stmxcsr %1; ldmxcsr %5"
+			: "=m"(result), "=m"(after)
+			: "m"(mode), "m"(test.left), "m"(test.right), "m"(original)
+			: "xmm0", "xmm1", "memory");
+		current = -1;
+		printf("divsd %s code %d trap %d at ip %d operands %d mxcsr %x -> %x result %016lx\n",
+			test.name, fault.code, fault.trap, fault.at_ip, fault.operands, unsigned(fault.mxcsr),
+			after, result);
+	}
+	if (sigaction(SIGFPE, &old, nullptr)) exit(2);
+}
+
+static void x87_exceptions() {
+	static constexpr struct {
+		const char *name;
+		long double left, right;
+		unsigned unmask;
+	} cases[] = {
+		{"divide by zero", 1, 0, 4}, {"invalid", 0, 0, 1},
+		{"overflow", 0x1p16383L, 0.5L, 8}, {"underflow", 0x1p-16382L, 2, 16},
+		{"round up", 1, 3, 32}, {"round down", 1, 7, 32}, {"exact", 1, 2, 32}
+	};
+	static volatile sig_atomic_t current = -1;
+	static std::atomic<uint64_t> significand;
+	static struct {
+		volatile sig_atomic_t code, trap, at_ip, fip, operands, sw, tags, exponent;
+	} fault;
+	struct sigaction action = {}, old;
+	action.sa_flags = SA_SIGINFO;
+	action.sa_sigaction = [](int, siginfo_t *what, void *context) {
+		if (current < 0) _exit(2);
+		const auto &test = cases[current];
+		current = -1;
+		auto &machine = static_cast<ucontext_t *>(context)->uc_mcontext;
+		auto fp = machine.fpregs;
+		auto regs = machine.gregs;
+		fault.code = what->si_code;
+		fault.trap = regs[REG_TRAPNO];
+		// RIP points at the waiting instruction, the saved x87 IP at the division.
+		fault.at_ip = regs[REG_RIP] == regs[REG_R9] &&
+					  what->si_addr == reinterpret_cast<void *>(regs[REG_RIP]);
+		fault.fip = fp->rip == uint64_t(regs[REG_R8]);
+		fault.sw = fp->swd;
+		fault.tags = fp->ftw & 0xff;
+		fault.operands = fault.tags == 0xc0 && !memcmp(&fp->_st[0], &test.right, 10) &&
+						 !memcmp(&fp->_st[1], &test.left, 10);
+		fault.exponent = fp->_st[0].exponent;
+		uint64_t bits;
+		memcpy(&bits, fp->_st[0].significand, 8);
+		significand = bits;
+		fp->cwd |= 0x3f;
+		fp->swd &= ~0x80ff; // Clear the pending exception before resuming.
+	};
+	if (sigaction(SIGFPE, &action, &old)) exit(2);
+	uint16_t original;
+	asm volatile("fnstcw %0" : "=m"(original));
+	const char *triggers[] = {"fwait", "fld1", "fnclex", "fnstsw/fwait"};
+	for (size_t i = 0; i < std::size(cases); i++) {
+		const auto &test = cases[i];
+		const uint16_t control = 0x037f & ~test.unmask;
+		for (size_t mode = 0; mode < std::size(triggers); mode++) {
+			fault = {};
+			significand = 0;
+			current = i;
+			uint16_t after;
+#define X87_WAIT(before, op) \
+	asm volatile("fninit; fldcw %1; fldt %2; fldt %3\n" \
+				 "lea 1f(%%rip), %%r8; lea 2f(%%rip), %%r9\n" \
+				 "1: fdivrp\n" before "\n2: " op "\nfnstsw %0; fninit; fldcw %4" \
+		: "=m"(after) : "m"(control), "m"(test.left), "m"(test.right), "m"(original) \
+		: "rax", "r8", "r9", "st", "st(1)", "st(2)", "memory")
+			if (mode == 0) X87_WAIT("", "fwait");
+			else if (mode == 1) X87_WAIT("", "fld1");
+			else if (mode == 2) X87_WAIT("", "fnclex; fwait");
+			else X87_WAIT("fnstsw %%ax", "fwait");
+#undef X87_WAIT
+			current = -1;
+			// Only C1 is defined among the condition codes after division.
+			printf("x87 %s/%s code %d trap %d at ip %d fip %d operands %d sw %x tags %x "
+				   "st0 %04x:%016lx after %x\n",
+				test.name, triggers[mode], fault.code, fault.trap,
+				fault.at_ip, fault.fip, fault.operands, unsigned(fault.sw) & 0xbaff,
+				unsigned(fault.tags), unsigned(fault.exponent), significand.load(), after & 0xbaffu);
+		}
+	}
+	if (sigaction(SIGFPE, &old, nullptr)) exit(2);
+}
+
+static void x87_conversions() {
+	uint16_t original, status;
+	asm volatile("fnstcw %0" : "=m"(original));
+
+	// With 24-bit precision the operands still load exactly, so cancellation leaves 2^-30.
+	const uint16_t single = 0x007f;
+	const double input = 1 + 0x1p-30;
+	double loaded, difference;
+	asm volatile("fninit; fldcw %3; fldl %4; fstpl %0; fld1; fchs; faddl %4; fstpl %1; "
+				 "fnstsw %2; fninit; fldcw %5"
+		: "=m"(loaded), "=m"(difference), "=m"(status)
+		: "m"(single), "m"(input), "m"(original) : "st", "memory");
+	printf("x87 load %a difference %a sw %x\n", loaded, difference, status & 0xbaffu);
+
+	// Capture C1, TOP and the pending exceptions before another waiting instruction.
+	// An unmasked invalid or range exception must leave the destination and TOP intact.
+	static constexpr struct {
+		long double input;
+		unsigned unmask;
+	} cases[] = {
+		{1.75L, 32}, {-1.75L, 0}, {0x1p40L, 1}, {0x1p200L, 8}, {0x1p-200L, 16},
+		{0x1.ffffffp-127L, 16}, {0x1.0000018p0L, 0}
+	};
+	for (const auto &test : cases) {
+		const uint16_t control = 0x037f & ~test.unmask;
+		uint32_t result;
+#define X87_STORE(op) \
+		result = 0x12345678; \
+		asm volatile("fninit; fldcw %2; fldt %3; " #op " %0; fnstsw %1; fninit; fldcw %4" \
+			: "+m"(result), "=m"(status) : "m"(control), "m"(test.input), "m"(original) \
+			: "st", "memory"); \
+		printf("x87 " #op " result %08x sw %x\n", result, status & 0xbaffu)
+		X87_STORE(fistpl);
+		X87_STORE(fisttpl);
+		X87_STORE(fstps);
+#undef X87_STORE
+	}
+
+	for (const long double value : {-1.L, 1.75L, 2.L, 16777217.L}) {
+		const uint16_t control = single & ~1;
+		long double result;
+#define X87_UNARY(op) \
+		asm volatile("fninit; fldcw %2; fldt %3; " #op "; fnstsw %1; fnclex; fstpt %0; " \
+					 "fninit; fldcw %4" \
+			: "=m"(result), "=m"(status) : "m"(control), "m"(value), "m"(original) \
+			: "st", "memory"); \
+		printf("x87 " #op " result %La sw %x\n", result, status & 0xbaffu)
+		X87_UNARY(fsqrt);
+		X87_UNARY(frndint);
+#undef X87_UNARY
+	}
+}
+
+static void x87_remainders() {
+	uint16_t original;
+	asm volatile("fnstcw %0" : "=m"(original));
+	static constexpr struct {
+		long double dividend, divisor;
+		uint16_t control;
+	} cases[] = {
+		{5.L, 2.L, 0x037f}, {7.L, 2.L, 0x037f}, // Nearest even rounds in both directions.
+		{0.5L, 0.1L, 0x007f}, {-0.75L, 0.1L, 0x027f},
+		{0x1.0123456789abcdefp170L, 0.1L, 0x007f}, // Multiple partial remainders.
+		{7.L, 0.L, 0x037e}, {1.L, 0x1p-16400L, 0x037d}
+	};
+	for (const auto &test : cases) {
+		long double result;
+		uint16_t status;
+		// Stop on a pending exception or when C2 clears. Read the quotient bits
+		// before storing the result, since the store can change C1.
+#define X87_REMAINDER(op) \
+		asm volatile("fninit; fldt %2; fldt %3; fldcw %4; 1: " #op "; fnstsw %%ax; " \
+					 "test $0x80, %%ax; jnz 2f; test $0x400, %%ax; jnz 1b; " \
+					 "2: fnclex; fstpt %0; fninit; fldcw %5" \
+			: "=m"(result), "=a"(status) \
+			: "m"(test.divisor), "m"(test.dividend), "m"(test.control), "m"(original) \
+			: "st", "st(1)", "cc", "memory"); \
+		printf("x87 " #op " result %La sw %x\n", result, status & (status & 0x80 ? 0xb8ffu : 0xffffu))
+		X87_REMAINDER(fprem);
+		X87_REMAINDER(fprem1);
+#undef X87_REMAINDER
+	}
+}
+
 // Signals come at any time and must not change what the program has in registers.
 static void timer_signals() {
 	static std::atomic<int> ticks;
@@ -417,6 +692,11 @@ int main() {
 	strings();
 	changing_code();
 	traced_steps();
+	signal_fp_state();
+	simd_exceptions();
+	x87_exceptions();
+	x87_conversions();
+	x87_remainders();
 	timer_signals();
 	threads();
 	int caught = 0;

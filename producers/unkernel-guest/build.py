@@ -59,7 +59,9 @@ def build(lock, cache, work, jobs):
         directory.mkdir()
     subprocess.run(["tar", "-xJf", fetch(cache, lock["qemu"]), "-C", source,
                     "--strip-components=1"], check=True)
-    for name in ("qemu-checkpoint.patch", "qemu-fast-user.patch"):
+    for name in ("qemu-checkpoint.patch", "qemu-fast-user.patch", "qemu-judge-signals.patch",
+                 "qemu-simd-exceptions.patch", "qemu-x87-exceptions.patch",
+                 "qemu-judge-processes.patch"):
         subprocess.run(["patch", "-s", "-p1", "-i", HERE / name], cwd=source, check=True)
     for item in lock["sysroot"]:
         # An apk is a signed tar archive. Its metadata files start with a dot.

@@ -73,8 +73,8 @@
 	],
 	"outputs": {
 		"qemu-x86_64": {
-			"bytes": 3592600,
-			"sha256": "1e0fde82bf7ea78de70a256874d0793a9fc91cb1d4140c41d149044ad7588c97"
+			"bytes": 3595656,
+			"sha256": "678340f881232e774a3dc8b67a570dbc542325dc1d62de870f1912e73ca2e200"
 		},
 		"guest-run": {
 			"bytes": 72552,

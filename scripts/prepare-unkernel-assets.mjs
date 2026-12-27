@@ -19,14 +19,18 @@ import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 
 import {
+	gconv,
 	localeFiles,
 	unkernelAssets,
-	unkernelVersion as version
+	unkernelVersion as version,
+	zoneinfo
 } from '../packages/unkernel/src/asset-lock.ts';
 
 const { values } = parseArgs({
 	options: {
 		from: { type: 'string' },
+		'time-zones': { type: 'boolean' },
+		iconv: { type: 'boolean' },
 		out: { type: 'string' },
 		help: { type: 'boolean' }
 	}
@@ -52,9 +56,29 @@ const assets = [
 		sha256: 'dd40c7d860e114b554160c0c2834b91dd2d8f01d0ed20c7c429621aee15dd3b0'
 	}
 ];
+if (values['time-zones']) {
+	assets.push({
+		// Debian trixie tzdata_2026b-0+deb13u1_all.deb
+		name: 'tzdata.deb',
+		url: 'https://snapshot.debian.org/file/47cec4da0609fa1ba1b38b6705c07b8578027cb6',
+		size: 264316,
+		sha256: '306013b77311e875620e89f43c447765a6c72b7b398e0baa8e5721bcbbdf66cf',
+		archive: zoneinfo
+	});
+}
+if (values.iconv) {
+	assets.push({
+		// Debian trixie libc6_2.41-12+deb13u6_amd64.deb, from the same build as libc-bin.
+		name: 'libc6.deb',
+		url: 'https://snapshot.debian.org/file/3bcd5b6e7a6002bfd91c797b3e0403dbe9e13696',
+		size: 2852508,
+		sha256: 'e9bb3497fa0def62266ef6300d07ce830ef52d52922352723417d3719ef87f0e',
+		archive: gconv
+	});
+}
 if (values.help) {
 	console.log(
-		'Usage: node scripts/prepare-unkernel-assets.mjs [--from DIRECTORY] [--out DIRECTORY]'
+		'Usage: node scripts/prepare-unkernel-assets.mjs [--from DIRECTORY] [--out DIRECTORY] [--time-zones] [--iconv]'
 	);
 	console.log('Offline inputs:', assets.map(({ name }) => name).join(', '));
 	process.exit(0);
@@ -102,12 +126,28 @@ const destination = path.resolve(
 	values.out ?? fileURLToPath(new URL('../examples/gcc-cross/public/unkernel', import.meta.url))
 );
 
-async function extractLocale(bytes) {
-	// Extract only the verified Debian locale and its notice. No host glibc or dpkg required.
-	const deb = path.join(stage, 'libc-bin.deb');
+async function debArchive(name, bytes) {
+	const deb = path.join(stage, name);
 	await writeFile(deb, bytes);
 	const archive = execFileSync('ar', ['p', deb, 'data.tar.xz'], { maxBuffer: bytes.length });
 	await rm(deb);
+	return archive;
+}
+
+async function packData(asset, bytes) {
+	const { gzipSync } = await import('fflate');
+	const script = fileURLToPath(new URL('./pack-unkernel-data.py', import.meta.url));
+	const output = path.join(stage, asset.archive.path);
+	const tar = execFileSync('python3', ['-I', script, asset.name, output + '.copyright'], {
+		input: await debArchive(asset.name, bytes),
+		maxBuffer: 16 * 1024 * 1024
+	});
+	await writeFile(output, gzipSync(tar, { level: 9, mtime: 0 }));
+	await verifyLock(asset.archive);
+}
+
+async function extractLocale(archive) {
+	// Extract only the verified Debian locale and its notice. No host glibc or dpkg required.
 	execFileSync(
 		'tar',
 		[
@@ -143,7 +183,9 @@ async function verifyInstalled(name) {
 	}
 	const file = path.join(destination, name);
 	if (!(await readFile(file)).equals(await readFile(expected))) {
-		throw new Error(`Existing ${file} differs from the pinned asset. Remove ${destination}.`);
+		throw new Error(
+			`Existing ${file} differs from the pinned asset. Use --out with a fresh directory.`
+		);
 	}
 }
 
@@ -177,7 +219,9 @@ try {
 				{ input: bytes }
 			);
 		} else if (asset.name === 'libc-bin.deb') {
-			await extractLocale(bytes);
+			await extractLocale(await debArchive(asset.name, bytes));
+		} else if (asset.archive) {
+			await packData(asset, bytes);
 		} else {
 			await writeFile(path.join(stage, asset.name), bytes);
 		}
