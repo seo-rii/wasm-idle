@@ -86,8 +86,14 @@ leave_run:
 	cld
 	ret
 )");
+// Clang cannot emit a naked lambda. Keep each instruction sequence in a static function.
 #define RUN(text) \
-	[]() __attribute__((naked)) { asm("call enter_run\n" text "\njmp leave_run"); }()
+	do { \
+		struct Step { \
+			__attribute__((naked)) static void run() { asm("call enter_run\n" text "\njmp leave_run"); } \
+		}; \
+		Step::run(); \
+	} while (false)
 
 static sigjmp_buf escape;
 static siginfo_t info;
