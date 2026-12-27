@@ -222,13 +222,16 @@ class Runner implements UnkernelRunner {
  */
 export async function createUnkernelRunner({
 	assetBaseUrl,
-	...options
+	memoryMiB,
+	timeZones,
+	iconv,
+	signal
 }: UnkernelRunnerOptions): Promise<UnkernelRunner> {
 	const base = new URL(assetBaseUrl, globalThis.document?.baseURI ?? globalThis.location?.href);
 	if (!base.pathname.endsWith('/')) base.pathname += '/';
 	const runner = new Runner();
 	try {
-		await runner.start({ ...options, assetBaseUrl: base.href });
+		await runner.start({ assetBaseUrl: base.href, memoryMiB, timeZones, iconv, signal });
 		return runner;
 	} catch (error) {
 		runner.dispose();
