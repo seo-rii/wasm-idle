@@ -21,12 +21,14 @@ import { gunzipSync } from 'node:zlib';
 import {
 	localeFiles,
 	unkernelAssets,
-	unkernelVersion as version
+	unkernelVersion as version,
+	zoneinfo
 } from '../packages/unkernel/src/asset-lock.ts';
 
 const { values } = parseArgs({
 	options: {
 		from: { type: 'string' },
+		'time-zones': { type: 'boolean' },
 		out: { type: 'string' },
 		help: { type: 'boolean' }
 	}
@@ -52,9 +54,19 @@ const assets = [
 		sha256: 'dd40c7d860e114b554160c0c2834b91dd2d8f01d0ed20c7c429621aee15dd3b0'
 	}
 ];
+if (values['time-zones']) {
+	assets.push({
+		// Debian trixie tzdata_2026b-0+deb13u1_all.deb
+		name: 'tzdata.deb',
+		url: 'https://snapshot.debian.org/file/47cec4da0609fa1ba1b38b6705c07b8578027cb6',
+		size: 264316,
+		sha256: '306013b77311e875620e89f43c447765a6c72b7b398e0baa8e5721bcbbdf66cf',
+		archive: zoneinfo
+	});
+}
 if (values.help) {
 	console.log(
-		'Usage: node scripts/prepare-unkernel-assets.mjs [--from DIRECTORY] [--out DIRECTORY]'
+		'Usage: node scripts/prepare-unkernel-assets.mjs [--from DIRECTORY] [--out DIRECTORY] [--time-zones]'
 	);
 	console.log('Offline inputs:', assets.map(({ name }) => name).join(', '));
 	process.exit(0);
@@ -102,12 +114,28 @@ const destination = path.resolve(
 	values.out ?? fileURLToPath(new URL('../examples/gcc-cross/public/unkernel', import.meta.url))
 );
 
-async function extractLocale(bytes) {
-	// Extract only the verified Debian locale and its notice. No host glibc or dpkg required.
-	const deb = path.join(stage, 'libc-bin.deb');
+async function debArchive(name, bytes) {
+	const deb = path.join(stage, name);
 	await writeFile(deb, bytes);
 	const archive = execFileSync('ar', ['p', deb, 'data.tar.xz'], { maxBuffer: bytes.length });
 	await rm(deb);
+	return archive;
+}
+
+async function packData(asset, bytes) {
+	const { gzipSync } = await import('fflate');
+	const script = fileURLToPath(new URL('./pack-unkernel-data.py', import.meta.url));
+	const output = path.join(stage, asset.archive.path);
+	const tar = execFileSync('python3', ['-I', script, output + '.copyright'], {
+		input: await debArchive(asset.name, bytes),
+		maxBuffer: 16 * 1024 * 1024
+	});
+	await writeFile(output, gzipSync(tar, { level: 9, mtime: 0 }));
+	await verifyLock(asset.archive);
+}
+
+async function extractLocale(archive) {
+	// Extract only the verified Debian locale and its notice. No host glibc or dpkg required.
 	execFileSync(
 		'tar',
 		[
@@ -177,7 +205,9 @@ try {
 				{ input: bytes }
 			);
 		} else if (asset.name === 'libc-bin.deb') {
-			await extractLocale(bytes);
+			await extractLocale(await debArchive(asset.name, bytes));
+		} else if (asset.archive) {
+			await packData(asset, bytes);
 		} else {
 			await writeFile(path.join(stage, asset.name), bytes);
 		}

@@ -15,6 +15,8 @@ export interface GuestFiles {
 	launcher: Blob;
 	/** Paths below /usr/lib/locale. */
 	locale: Map<string, Blob>;
+	/** Uncompressed tar for /usr/share/zoneinfo, shared across this runner's Workers. */
+	zoneinfo?: Blob;
 }
 
 /** What a guest starts from. */

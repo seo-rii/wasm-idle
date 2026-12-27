@@ -93,9 +93,9 @@ class Runner implements UnkernelRunner {
 	#queue: Promise<unknown> = Promise.resolve();
 	#disposal = new AbortController();
 
-	start(assetBaseUrl: string, signal?: AbortSignal) {
-		return this.#enqueue({ signal }, async (controller) => {
-			this.#guests = await Guests.create(assetBaseUrl, controller.signal);
+	start(options: UnkernelRunnerOptions) {
+		return this.#enqueue({ signal: options.signal }, async (controller) => {
+			this.#guests = await Guests.create(options, controller.signal);
 		});
 	}
 
@@ -222,13 +222,13 @@ class Runner implements UnkernelRunner {
  */
 export async function createUnkernelRunner({
 	assetBaseUrl,
-	signal
+	...options
 }: UnkernelRunnerOptions): Promise<UnkernelRunner> {
 	const base = new URL(assetBaseUrl, globalThis.document?.baseURI ?? globalThis.location?.href);
 	if (!base.pathname.endsWith('/')) base.pathname += '/';
 	const runner = new Runner();
 	try {
-		await runner.start(base.href, signal);
+		await runner.start({ ...options, assetBaseUrl: base.href });
 		return runner;
 	} catch (error) {
 		runner.dispose();

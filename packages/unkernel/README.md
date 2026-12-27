@@ -106,3 +106,24 @@ origin must allow CORS.
 Alpine, glibc's locale data and QEMU keep their own licenses. See `NOTICE.txt` in the
 output directory and [`producers/unkernel-guest`](../../producers/unkernel-guest/README.md),
 which builds the guest programs from source.
+
+### Named time zones
+
+By default the guest uses UTC and supports POSIX rules such as `TZ=KST-9`. For names
+such as `Asia/Seoul` or `America/New_York`, add `--time-zones` to the preparation
+command and enable the archive when creating the runner.
+
+```ts
+const runner = await createUnkernelRunner({ assetBaseUrl: '/unkernel/', timeZones: true });
+```
+
+The runner fetches one additional 198 KiB archive, verifies its digest and mounts the
+data read-only at `/usr/share/zoneinfo` for every program. The default time zone stays
+UTC. A missing archive fails startup. Serve the `.bin` file as bytes without setting
+`Content-Encoding: gzip` for its internal compression.
+
+Preparation uses Python 3 and the workspace's pinned `fflate`. Offline installs with
+`--from` also need `tzdata.deb` (Debian trixie `2026b-0+deb13u1`). Its copyright
+notice is installed next to the archive. To check named zones and daylight saving
+transitions with the Aonohako GCC bundle, prepare the default asset directory and run
+`node scripts/verify-gcc-cross-unkernel.mjs <manifest> --time-zones`.

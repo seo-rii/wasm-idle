@@ -5,21 +5,32 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
 import { addBrowserTestCookies } from './browser-test-cookies.mjs';
 import { resolveChromiumExecutable } from './rust-browser-probe-lib.mjs';
 
-const args = process.argv.slice(2);
-if (args.includes('--help') || args.length !== 1) {
-	console.log('Usage: node scripts/verify-gcc-cross-unkernel.mjs /path/to/gcc-toolchain.v1.json');
-	process.exit(args.includes('--help') ? 0 : 1);
+const { values, positionals: args } = parseArgs({
+	options: { help: { type: 'boolean' }, 'time-zones': { type: 'boolean' } },
+	allowPositionals: true
+});
+if (values.help || args.length !== 1) {
+	console.log(
+		'Usage: node scripts/verify-gcc-cross-unkernel.mjs /path/to/gcc-toolchain.v1.json [--time-zones]'
+	);
+	process.exit(values.help ? 0 : 1);
 }
 
 const manifestFile = await fs.realpath(args[0]);
 const manifestBytes = await fs.readFile(manifestFile);
 const manifest = JSON.parse(manifestBytes);
 assert.equal(manifest.kind, 'gcc-x86_64-linux-gnu');
+if (values['time-zones'])
+	assert(
+		manifest.provenance?.aonohakoHeaders,
+		'Use the Aonohako GCC bundle for guest data checks.'
+	);
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const root = fileURLToPath(new URL('../', import.meta.url));
 const configFile = path.join(root, 'examples/gcc-cross/vite.config.mjs');
@@ -186,9 +197,12 @@ try {
 	const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'Asia/Seoul' });
 	await addBrowserTestCookies(context, origin + base);
 	await context.addInitScript(() => {
-		globalThis.startUnkernel = async () => {
+		globalThis.startUnkernel = async (options = {}) => {
 			const { createUnkernelRunner } = await import(new URL('../../unkernel.js', location));
-			return createUnkernelRunner({ assetBaseUrl: new URL('../../unkernel/', location) });
+			return createUnkernelRunner({
+				assetBaseUrl: new URL('../../unkernel/', location),
+				...options
+			});
 		};
 	});
 	const page = await context.newPage();
@@ -757,6 +771,37 @@ int main(void) {
 		await page.locator('#source').fill(many);
 		await compile(); // The captured C++ driver pipes assembly and has one more fd.
 		assert.deepEqual(packRequests, []); // The new C/C++ worker required no deferred reads.
+		if (values['time-zones']) {
+			const file = path.join(root, 'producers/unkernel-guest/check/time-zones.cpp');
+			await page.locator('#source').fill(await fs.readFile(file, 'utf8'));
+			await compile();
+			const result = await page.evaluate(
+				async (encoded) => {
+					const runner = await startUnkernel({ timeZones: true });
+					try {
+						return await runner.run(Uint8Array.fromBase64(encoded), {
+							aonohako: { runId: 42 },
+							timeoutMs: 120_000
+						});
+					} finally {
+						runner.dispose();
+					}
+				},
+				(await captureDownload()).toString('base64')
+			);
+			assert.equal(result.exitCode, 0, result.stderr);
+			assert.deepEqual(result.stdout.trimEnd().split('\n'), [
+				'Asia/Seoul 1970-01-01 09:00:00 +0900 KST 0',
+				'Asia/Tokyo 2024-01-01 09:00:00 +0900 JST 0',
+				'Europe/London 2024-07-01 01:00:00 +0100 BST 1',
+				'America/New_York 2024-03-10 01:59:59 -0500 EST 0',
+				'America/New_York 2024-03-10 03:00:00 -0400 EDT 1',
+				'Etc/UTC 1970-01-01 00:00:00 +0000 UTC 0',
+				'KST-9 1970-01-01 09:00:00 +0900 KST 0'
+			]);
+			console.log('Passed named time zones and daylight saving transitions.');
+		}
+
 		await page.locator('#compiler').selectOption('gcc');
 		assert(await page.locator('#emit').isVisible());
 		assert(await standard.isHidden());

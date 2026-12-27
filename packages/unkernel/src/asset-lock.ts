@@ -22,6 +22,12 @@ export const unkernelAssets = {
 	}
 } as const;
 
+/** Optional Debian tzdata. The base guest does not fetch this archive. */
+export const zoneinfo = {
+	path: 'zoneinfo.f9baf90d.tar.gz.bin',
+	integrity: 'sha256-+br5DYNLHjQwes65XlrXS03e1JdY50AY9lqechzCn2s='
+} as const;
+
 export const localeFiles = {
 	LC_ADDRESS: 'sha256-JuKACv+rgByzbU/5YlqVw6vO7aK2VTp67NDPzzTJgJk=',
 	LC_COLLATE: 'sha256-R6X1NZqPMkq8Odaaf2JBoqwOL7vq5bnDp1bmgrddCHs=',
