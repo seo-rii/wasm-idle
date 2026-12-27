@@ -269,7 +269,7 @@ describe('operations', () => {
 		expect(histories()).toEqual(['boot: load', 'base: load']);
 	});
 
-	it('reads a stream only when the guest asks, and limits its total', async () => {
+	function captureInput() {
 		const inputs: (Uint8Array | null)[] = [];
 		intercept((request, reply) => {
 			if (request.type === 'input') {
@@ -279,16 +279,22 @@ describe('operations', () => {
 			else return;
 			return true;
 		});
+		return inputs;
+	}
+
+	const stream = (...chunks: (string | Uint8Array)[]) =>
+		new ReadableStream<string | Uint8Array>({
+			pull(controller) {
+				const chunk = chunks.shift();
+				if (chunk === undefined) controller.close();
+				else controller.enqueue(chunk);
+			}
+		});
+
+	it('reads a stream only when the guest asks, and limits its total', async () => {
+		const inputs = captureInput();
 		const runner = await start();
 		const program = await runner.load(elf);
-		const stream = (...chunks: string[]) =>
-			new ReadableStream<string>({
-				pull(controller) {
-					const chunk = chunks.shift();
-					if (chunk === undefined) controller.close();
-					else controller.enqueue(chunk);
-				}
-			});
 		await expect(program.run({ stdin: stream('a\n', 'b\n') })).resolves.toEqual(result);
 		expect(inputs).toEqual([new Uint8Array([97, 10]), new Uint8Array([98, 10]), null]);
 		await expect(program.run({ stdin: stream('x'.repeat(65536), 'y') })).rejects.toThrow(
@@ -300,6 +306,44 @@ describe('operations', () => {
 			}
 		});
 		await expect(program.run({ stdin: failing })).rejects.toThrow('The terminal closed.');
+	});
+
+	it('encodes split surrogate pairs as one character and flushes unpaired ones', async () => {
+		const inputs = captureInput();
+		const runner = await start();
+		const program = await runner.load(elf, { aonohako: {} });
+		async function run(...parts: (string | Uint8Array)[]) {
+			inputs.length = 0;
+			await program.run({ stdin: stream(...parts) });
+			expect(inputs.at(-1)).toBeNull();
+			return Uint8Array.from(inputs.flatMap((part) => (part ? [...part] : [])));
+		}
+
+		expect(await run('A\ud83d', '', '\ude00B')).toEqual(bytes('A😀B'));
+		expect(inputs[0]).toEqual(bytes('A'));
+		expect(await run('\ud83c', '\udf3b\ud83d', '\ude03')).toEqual(bytes('🌻😃'));
+		expect(await run('\ud83d', new Uint8Array(), '\ude00')).toEqual(bytes('😀'));
+		expect(await run('한\ud83d')).toEqual(bytes('한�'));
+		expect(await run('\ud83d', '\ud83d', '\ude00')).toEqual(bytes('�😀'));
+		const raw = Uint8Array.of(0, 255);
+		expect(await run('\ud83d', raw, '\ude00')).toEqual(
+			Uint8Array.of(...bytes('�'), 0, 255, ...bytes('�'))
+		);
+		expect(raw.byteLength).toBe(2);
+
+		const nearLimit = 'a'.repeat(65532);
+		expect((await run(nearLimit + '\ud83d', '\ude00')).byteLength).toBe(65536);
+		await expect(run(nearLimit + 'a\ud83d', '\ude00')).rejects.toThrow('exceeds 64 KiB');
+		const oversized = new ReadableStream<string>({
+			start(controller) {
+				controller.enqueue('x'.repeat(65534) + '\ud83d');
+				// Even a replacement character would overflow. Do not wait for another chunk.
+			}
+		});
+		await expect(program.run({ stdin: oversized, timeoutMs: 1500 })).rejects.toThrow(
+			'exceeds 64 KiB'
+		);
+		expect(await run('ok')).toEqual(bytes('ok'));
 	});
 
 	it('forwards output and stops the run when a callback throws', async () => {
