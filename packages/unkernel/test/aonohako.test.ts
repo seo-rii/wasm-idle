@@ -135,6 +135,13 @@ describe('judge jobs', () => {
 		expect(judgeJob({ stderrBytes: 0 })?.stderrBytes).toBe(0);
 	});
 
+	it('accepts larger local stderr captures within the execution limit', () => {
+		const stdoutBytes = 64 << 20;
+		for (const stderrBytes of [8 << 20, (8 << 20) + 1, 64 << 20]) {
+			expect(judgeJob({ stdoutBytes, stderrBytes })?.stderrBytes).toBe(stderrBytes);
+		}
+	});
+
 	it('keeps every writable path inside the job', () => {
 		const { directories, environment } = judgeEnvironment('/tmp/aonohako-run-0');
 		expect(new Set(directories).size).toBe(directories.length);

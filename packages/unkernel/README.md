@@ -99,6 +99,18 @@ Standard error is captured independently up to the smaller of `stderrBytes` and
 `stderrTruncated` and do not count against stdout or fail the run.
 `stdoutCaptureBytes` only affects stdout.
 
+To match a specific Aonohako binary request, use its `limits.output_bytes` for
+`stdoutBytes` and its `capture_limits.stdout_bytes` and `capture_limits.stderr_bytes`
+for `stdoutCaptureBytes` and `stderrBytes`. For each omitted limit use 64 KiB.
+For example, to reproduce the default server limits, pass
+`{ stdoutBytes: 65536, stdoutCaptureBytes: 65536, stderrBytes: 65536 }`.
+The server accepts explicit captures up to 8 MiB per stream. Unkernel also
+accepts larger local `stderrBytes` settings up to 64 MiB.
+
+The runner returns the captured program output on any exit, as in the judge's
+execution logs. Aonohako only includes stderr in its verdict response when the
+program exits with a nonzero code.
+
 QEMU also reserves address space for translated code. By default it sizes this cache
 from guest RAM. Setting `translationCacheMiB` to 16, for example, can leave more room
 for large arrays without changing either the stack or the job's address limit.
