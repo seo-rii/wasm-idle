@@ -87,7 +87,7 @@ function createProgram(
 	{ aonohako }: UnkernelLoadOptions,
 	once: boolean
 ): GuestProgram {
-	assertProgram(elf);
+	assertProgram(elf, aonohako !== undefined);
 	const job = judgeJob(aonohako);
 	return {
 		// Later changes to the caller's bytes have no effect.
