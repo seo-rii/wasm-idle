@@ -14,7 +14,7 @@ export interface AonohakoOptions {
 	translationCacheMiB?: number;
 	/** Allow thread-directed signals in the emulator. Default false, as in binary jobs. */
 	allowThreadSignals?: boolean;
-	/** Limit of preloaded standard input. Default 8 MiB. */
+	/** Limit of preloaded standard input. Default 64 MiB. */
 	stdinBytes?: number;
 	/** Limit of standard output. A run that exceeds it fails. Default 8 MiB. */
 	stdoutBytes?: number;

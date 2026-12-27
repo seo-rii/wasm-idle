@@ -43,7 +43,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		stackReserveMiB = 128,
 		translationCacheMiB,
 		allowThreadSignals = false,
-		stdinBytes = 8 * MiB,
+		stdinBytes = 64 * MiB,
 		stdoutBytes = 8 * MiB,
 		stderrBytes = MiB
 	} = options;
