@@ -46,6 +46,9 @@ export class Guests {
 	#modules = new Map<'single' | 'smp', WebAssembly.Module>();
 	/** The clean guest for each number of CPUs. */
 	#bases = new Map<number, Saved>();
+	/** A transferred snapshot can still be on its way back after cancellation. */
+	#readers = new Map<Saved, GuestThread>();
+	#timedOut = new WeakSet<AbortSignal>();
 	#spare?: Spare;
 	/** Loads what every guest needs, so that the next one starts sooner. */
 	#blank?: GuestThread;
@@ -104,14 +107,21 @@ export class Guests {
 		});
 	}
 
+	/** A caller may abort with any reason, even an earlier timeout error. */
+	timeOut(signal: AbortSignal) {
+		this.#timedOut.add(signal);
+	}
+
 	dispose(program: GuestProgram) {
 		program.disposed = true;
+		this.#readers.get(program)?.discardSnapshot();
 		program.snapshot = undefined;
 		if (this.#spare?.program === program) this.#keep(undefined);
 	}
 
 	disposeAll() {
 		this.#disposed = true;
+		for (const reader of this.#readers.values()) reader.discardSnapshot();
 		for (const thread of this.#threads) this.#end(thread);
 	}
 
@@ -144,7 +154,10 @@ export class Guests {
 		signal: AbortSignal,
 		action: (thread: GuestThread) => Promise<T>
 	) {
-		const abort = () => this.#end(thread, signal.reason);
+		const abort = () => {
+			if (this.#timedOut.has(signal)) thread.discardSnapshot();
+			this.#end(thread, signal.reason);
+		};
 		signal.addEventListener('abort', abort, { once: true });
 		try {
 			signal.throwIfAborted();
@@ -180,7 +193,10 @@ export class Guests {
 			// A judge program runs from its copy in the box and must not find another one.
 			elf: program?.job ? undefined : program?.elf
 		});
-		if (snapshot) saved.snapshot = returned;
+		if (snapshot) {
+			this.#readers.set(saved, thread);
+			saved.snapshot = returned.finally(() => this.#readers.delete(saved));
+		}
 		const guest = await opened;
 		this.#modules.set(kind, guest.module);
 		if (guest.snapshot) base.snapshot = Promise.resolve(guest.snapshot);
@@ -189,8 +205,14 @@ export class Guests {
 	async #takeSpare(program: GuestProgram | undefined, signal: AbortSignal, cpus?: number) {
 		const spare = this.#spare;
 		if (!spare || spare.program !== program || (cpus && spare.cpus !== cpus)) return;
-		// Leave the guest alone if this caller gives up.
-		const usable = await abortable(spare.ready, signal);
+		const usable = await abortable(spare.ready, signal).catch((error) => {
+			// Do not make every subsequent run wait for the same stalled preparation.
+			if (this.#timedOut.has(signal) && this.#spare === spare) {
+				spare.thread.discardSnapshot();
+				this.#keep(undefined);
+			}
+			throw error;
+		});
 		if (this.#spare !== spare) return;
 		this.#spare = undefined;
 		if (usable && spare.thread.alive) return spare.thread;
@@ -200,17 +222,27 @@ export class Guests {
 	/** A guest with the program at its checkpoint. */
 	async #start(program: GuestProgram, signal: AbortSignal) {
 		const cpus = program.job?.cpus ?? 1;
-		const saved = await abortable(available(program), signal);
-		const clean = saved ? undefined : await this.#takeSpare(undefined, signal, cpus);
-		return this.#use(clean ?? this.#createThread(), signal, async (thread) => {
-			if (saved) await this.#open(thread, cpus, program);
-			else {
-				if (!clean) await this.#open(thread, cpus);
-				const { elf, job, once } = program;
-				this.#save(program, await thread.request('load', { elf, job, once }));
-			}
-			return thread;
-		});
+		let waitingFor: Saved | undefined = program;
+		try {
+			const saved = await abortable(available(program), signal);
+			if (!saved) waitingFor = this.#bases.get(cpus);
+			const clean = saved ? undefined : await this.#takeSpare(undefined, signal, cpus);
+			return await this.#use(clean ?? this.#createThread(), signal, async (thread) => {
+				if (saved) await this.#open(thread, cpus, program);
+				else {
+					if (!clean) await this.#open(thread, cpus);
+					const { elf, job, once } = program;
+					this.#save(program, await thread.request('load', { elf, job, once }));
+					program.warmed = false;
+				}
+				return thread;
+			});
+		} catch (error) {
+			// A previously cancelled thread may still own the snapshot we waited for.
+			if (waitingFor && this.#timedOut.has(signal))
+				this.#readers.get(waitingFor)?.discardSnapshot();
+			throw error;
+		}
 	}
 
 	#save(program: GuestProgram, snapshot: Bytes | undefined) {
@@ -240,7 +272,8 @@ export class Guests {
 			return true;
 		};
 		// The next run restores the last good snapshot itself and reports what fails then.
-		const ready = prepare().catch(() => {
+		// The spare may be discarded while the finished guest is still reading blocks.
+		const ready = Promise.race([prepare(), thread.ended]).catch(() => {
 			if (finished) this.#end(finished);
 			return false;
 		});

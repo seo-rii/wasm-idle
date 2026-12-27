@@ -60,8 +60,8 @@ export class GuestThread {
 
 	/**
 	 * Starts the guest. The thread must be prepared, so that it reads a snapshot at once. The
-	 * snapshot moves to the thread and back without a copy. `returned` gives it back even if
-	 * the guest is terminated meanwhile. Only a failed thread loses it.
+	 * snapshot moves to the thread and back without a copy. A lost snapshot is returned
+	 * as undefined so the next guest can start from scratch.
 	 */
 	open(source: GuestSource) {
 		const { snapshot } = source;
@@ -97,10 +97,12 @@ export class GuestThread {
 		);
 	}
 
-	/**
-	 * Ends the guest at once, whatever it does, and frees its memory. Only a guest that is
-	 * still reading a snapshot, and so runs nothing yet, ends right after that.
-	 */
+	/** Stop waiting for a lost snapshot, even if the caller has already cancelled. */
+	discardSnapshot() {
+		if (this.#returned) this.#return();
+	}
+
+	/** End the guest, allowing a healthy reader to return its snapshot first. */
 	terminate(reason: unknown = new Error('The guest was stopped.')) {
 		if (this.#end) return;
 		this.#end = { reason };
@@ -111,7 +113,7 @@ export class GuestThread {
 	}
 
 	#fail(message: string) {
-		this.#return();
+		this.discardSnapshot();
 		this.terminate(new Error(message));
 	}
 
