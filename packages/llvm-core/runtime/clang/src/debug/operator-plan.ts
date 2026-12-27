@@ -599,13 +599,25 @@ export function prepare(
 	// Clang has already applied conversions at the call site. A mutable
 	// scalar lvalue is a reference argument, unlike an lvalue-to-rvalue
 	// conversion for a by-value parameter. Preserve each evaluation once.
-	function outputs(n: Ast) {
-		if (n.kind !== 'CallExpr' && n.kind !== 'CXXMemberCallExpr') return;
+	function outputs(n: Ast, later = false) {
+		const functor =
+			n.kind === 'CXXOperatorCallExpr' &&
+			stripWrappers(n.inner?.[0])?.referencedDecl?.name === 'operator()';
+		if (!functor && n.kind !== 'CallExpr' && n.kind !== 'CXXMemberCallExpr') return;
 		const args = n.inner ?? [];
 		const callee = stripWrappers(args[0]);
 		const fn = callee?.referencedDecl;
 		if (byId.has(fn?.id ?? callee?.referencedMemberDecl ?? '')) return;
-		if (n.kind === 'CXXMemberCallExpr' && (methods.has(callee?.name ?? '') || !callee?.name))
+		if (
+			n.kind === 'CXXMemberCallExpr' &&
+			(methods.has(callee?.name ?? '') ||
+				!callee?.name ||
+				collectionType(
+					stripWrappers(callee.inner?.[0])?.type?.desugaredQualType ??
+						stripWrappers(callee.inner?.[0])?.type?.qualType ??
+						''
+				))
+		)
 			return;
 		const name = fn?.name ?? '';
 		const bytes = ['memset', 'memmove', 'memcpy', 'wmemset'].includes(name);
@@ -633,14 +645,44 @@ export function prepare(
 				(scalar.test(type) || /^(?:unsigned )?long long$/u.test(type));
 			if (pointer || reference) destinations.push(arg);
 		}
-		if (destinations.length) return { destinations, count, bytes: bytes && name !== 'wmemset' };
+		const opaque =
+			!counted &&
+			![
+				'swap',
+				'exchange',
+				'scanf',
+				'sscanf',
+				'fscanf',
+				'frexp',
+				'modf',
+				'begin',
+				'end',
+				'move',
+				'forward',
+				'addressof'
+			].includes(name);
+		if (destinations.length || (later && opaque))
+			return { destinations, count, bytes: bytes && name !== 'wmemset', opaque };
 	}
+	// A later call without any pointer arguments can still use an escaped
+	// pointer. Decide once across the translation unit, including helpers
+	// preceding the declaration of the watched container.
+	function hasNode(n: Ast, predicate: (x: Ast) => boolean): boolean {
+		return (
+			predicate(n) ||
+			(!skipped.has(n.kind ?? '') && !!n.inner?.some((c) => hasNode(c, predicate)))
+		);
+	}
+	const watchWrites =
+		cpp &&
+		found.some((f) => hasNode(f.node, (n) => !!outputs(n)?.opaque)) &&
+		found.some((f) => hasNode(f.node, (n) => !!objectType(n, records)?.startsWith('std::')));
 	function observeOutputs(n: Ast, scope: Scope, readValue: boolean) {
-		if (!usesCollections) return false;
-		const output = outputs(n);
+		if (!usesCollections && !watchWrites) return false;
+		const output = outputs(n, watchWrites);
 		const pos = span(n);
 		if (!output || !pos) return false;
-		const { destinations, count, bytes } = output;
+		const { destinations, count, bytes, opaque } = output;
 		const type = n.type?.qualType ?? '';
 		const hasResult = scalar.test(type) && readValue;
 		const id = hasResult
@@ -674,9 +716,11 @@ export function prepare(
 			(destinations.length + Number(!!count)) +
 			',' +
 			bytes +
+			',' +
+			(watchWrites && opaque) +
 			');return (';
 		at(pos.end).close = ');}())' + at(pos.end).close;
-		external = true;
+		external = usesCollections = true;
 		return true;
 	}
 	// Retain conservative observation for opaque container and iterator arguments.
@@ -1083,6 +1127,9 @@ export function prepare(
 				at(statement.end).open +=
 					emitted +
 					capture(type, name, decl.type?.qualType.includes('&')) +
+					(watchWrites && type.startsWith('std::') && !decl.type?.qualType.includes('&')
+						? '__wi_lifetime __wi_owner_' + id + '{__wi_state(' + name + ')};'
+						: '') +
 					'__wi_emit(' +
 					id +
 					',(__UINTPTR_TYPE__)__builtin_addressof(' +
@@ -1359,11 +1406,13 @@ export function prepare(
 	if (usesCollections)
 		header =
 			header.slice(0, helperOffset) +
-			collectionHelpers(external) +
+			collectionHelpers(external || watchWrites, watchWrites) +
 			header.slice(helperOffset);
 	else if (cpp) header = 'template<class T> static void __wi_store(const T&){}\n' + header;
 	return {
 		sites,
+		watchWrites: usesCollections && watchWrites,
+		customAllocation: found.some((f) => !f.owner && /^operator (new|delete)/u.test(f.name)),
 		traceStores,
 		code: aliasBinders + header + '#line 1\n' + render(0, code.length)
 	};

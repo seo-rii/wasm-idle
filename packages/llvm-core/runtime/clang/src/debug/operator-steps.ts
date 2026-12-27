@@ -1,9 +1,11 @@
+import { observeLinkedWrites, writeJournal } from './operator-writes.js';
 import { createOperatorTrace } from './operator-trace.js';
 import { definitions, prepare, splitPreamble } from './operator-plan.js';
 export type { OperatorFrame, OperatorStep, OperatorMember } from './operator-trace.js';
 import Runtime from '../artifact-runtime.js';
 import { executeBrowserClangArtifact } from '../browser-execution.js';
-import type { BrowserClangRuntimeOptions } from '../types.js';
+import { normalizeWorkspacePath } from '../workspace.js';
+import type { BrowserClangWorkspaceFile, BrowserClangRuntimeOptions } from '../types.js';
 
 export interface OperatorStepRequest {
 	language: 'C' | 'CPP';
@@ -14,10 +16,12 @@ export interface OperatorStepRequest {
 	cVersion?: string;
 	programArgs?: string[];
 	compileArgs?: string[];
+	activePath?: string;
+	workspaceFiles?: BrowserClangWorkspaceFile[];
 }
 
 /**
- * Opt-in, single-translation-unit teaching trace. Run in a disposable worker.
+ * Opt-in teaching trace. Sibling units link normally. Only the active file gets operator sites. Run in a disposable worker.
  * Existing trace and LLDB modes do not pay for an AST pass or record/replay state.
  */
 export async function recordClangOperators(
@@ -30,7 +34,12 @@ export async function recordClangOperators(
 		throw new RangeError('Source exceeds 48000 bytes');
 	if (!Number.isSafeInteger(maxSteps) || maxSteps < 1 || maxSteps > 10000)
 		throw new RangeError('maxSteps must be in [1, 10000]');
-	const path = language === 'C' ? 'main.c' : 'main.cpp';
+	const path =
+		normalizeWorkspacePath(request.activePath ?? '') ||
+		(language === 'C' ? 'main.c' : 'main.cpp');
+	const workspaceFiles = request.workspaceFiles?.filter(
+		(f) => normalizeWorkspacePath(f.path) !== path
+	);
 	const version = { cVersion: request.cVersion ?? '17', cppVersion: request.cppVersion ?? '17' };
 	const args = request.compileArgs ?? [];
 	let output = '';
@@ -50,7 +59,8 @@ export async function recordClangOperators(
 		if (prefix) {
 			await runtime.compile({
 				code: prefix,
-				input: 'operator.h',
+				input: path + '.operator.h',
+				workspaceFiles,
 				obj: 'operator.pch',
 				language,
 				...version,
@@ -62,6 +72,7 @@ export async function recordClangOperators(
 		await runtime.compile({
 			code: unit,
 			input: path,
+			workspaceFiles,
 			obj: 'operator-ast.o',
 			language,
 			...version,
@@ -74,6 +85,7 @@ export async function recordClangOperators(
 			language,
 			...version,
 			fileName: path,
+			workspaceFiles,
 			compileArgs: [
 				...args,
 				'-O0',
@@ -83,7 +95,10 @@ export async function recordClangOperators(
 					: [])
 			]
 		});
-		compiled = { artifact, sites: plan.sites };
+		compiled = {
+			artifact: plan.watchWrites ? await observeLinkedWrites(artifact) : artifact,
+			sites: plan.sites
+		};
 	} catch (cause) {
 		throw new Error(output.slice(-2000) || String(cause), { cause });
 	}
@@ -99,7 +114,9 @@ export async function recordClangOperators(
 			input = null;
 			return chunk || null;
 		},
-		extraImports: { wasm_idle_step: { value: trace.value } }
+		extraImports: ({ instance }) => ({
+			wasm_idle_step: { value: trace.value, writes: writeJournal(instance) }
+		})
 	});
 	return { ...result, events: trace.events, pages: trace.pages, truncated: trace.truncated };
 }

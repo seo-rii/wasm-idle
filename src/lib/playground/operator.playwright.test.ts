@@ -55,7 +55,11 @@ function sourceFor(language: string) {
 					'    std::vector<int> numbers{2,4}; numbers[1]+=3;',
 					'    std::map<std::string,int> scores; scores["lee"]=4;',
 					'    std::string word="cat"; word[0]=\'b\';',
-					'    std::vector<int> big(1205,7); big[1103]=42;'
+					'    std::vector<int> big(1205,7); big[1103]=42;',
+					'    static int* kept;',
+					'    auto hold=[](int* p){ kept=p; p[1100]=43; };',
+					'    auto later=[](){ kept[1100]=44; };',
+					'    hold(big.data()+3); later();'
 				]
 			: []),
 		'    int ok = 0 && ++old;',
@@ -114,7 +118,9 @@ describe('playground operator mode', () => {
 						['numbers[1]+=3 → 7', ['numbers', '[1]', '4', '7']],
 						['scores["lee"]=4 → 4', ['scores', '["lee"]', '0', '4']],
 						["word[0]='b' → 'b'", ['word', '[0]', "'c'", "'b'"]],
-						['big[1103]=42 → 42', ['big', '[1103]', '7', '42']]
+						['big[1103]=42 → 42', ['big', '[1103]', '7', '42']],
+						['hold(big.data()+3) → void', ['big', '[1103]', '42', '43']],
+						['later() → void', ['big', '[1103]', '43', '44']]
 					]);
 					let depth = 0;
 					while ((await button('Next Operator').isEnabled()) && observed.length < 75) {

@@ -54,7 +54,8 @@ const tag = {
 	child: -4031,
 	owner: -4032,
 	nestedId: -4033,
-	probed: -4034
+	probed: -4034,
+	sample: -4035
 } as const;
 export const collectionStart = tag.root;
 export function collectionType(spelling: string): Collection | undefined {
@@ -116,7 +117,7 @@ template<${params}> struct __wi_view<${type}> {
 };`;
 }
 
-export function collectionHelpers(external = false) {
+export function collectionHelpers(external = false, watch = false) {
 	return `
 #include <vector>
 #include <string>
@@ -135,6 +136,7 @@ using __wi_block=std::vector<__wi_word>;
 ${observer}
 struct __wi_history:__wi_tracking {
     __wi_addr registered=0;
+    __wi_history* parent=nullptr;
     std::vector<__wi_block> blocks;
     __wi_block addedWords;
 };
@@ -220,7 +222,7 @@ template<class T> struct __wi_view {
 };
 ${names.map(specialization).join('\n')}
 ${observation}
-${external ? externalObservers() : ''}
+${external ? externalObservers(watch) : ''}
 // The selector slots hold already evaluated arguments. A separate slot per
 // AST node keeps v[v[i]] and v[i++] = v[j] independent.
 enum __wi_action { __wi_full, __wi_read, __wi_put, __wi_push, __wi_pop,
@@ -483,6 +485,10 @@ static inline bool __wi_capture(const C& v,const void* result=nullptr) {
     auto address=(__UINTPTR_TYPE__)__builtin_addressof(v);
     auto& prior=__wi_state(v);
     if(__wi_active==&prior)__wi_active=nullptr;
+#if __WI_WATCH_WRITES
+    if constexpr(A==__wi_full || A==__wi_erase || A==__wi_clear || A==__wi_pop || A==__wi_front_remove || A==__wi_tail || (A==__wi_insert && __wi_view<C>::random))
+        __wi_expire(prior,A!=__wi_full);
+#endif
     __wi_storage(v,prior);
     ${external ? '__wi_track_buffer(v,prior);' : ''}
     __wi_emit(${tag.root},address);
@@ -574,6 +580,9 @@ static inline T& __wi_changed_ref(int id,T& value,const C&... roots) {
             // This is the reference returned by the real accessor. No selector
             // is evaluated twice, including map subscripts that insert a row.
             auto& h=__wi_state(value);
+#if __WI_WATCH_WRITES
+            ((h.parent=&__wi_state(roots)),...);
+#endif
             __wi_storage(value,h);
             ${external ? '__wi_track_buffer(value,h);' : ''}
             if constexpr(!__wi_view<std::remove_cv_t<T>>::forward)h.size=value.size();
@@ -599,8 +608,9 @@ static inline T __wi_changed_value(int id,T value,const C&... roots) {
 `;
 }
 
-function externalObservers() {
+function externalObservers(watch: boolean) {
 	return `
+#define __WI_WATCH_WRITES ${watch ? 1 : 0}
 // At an opaque call boundary inspect only registered mutable destinations.
 // The owner supplies the element type even if the function accepts void*.
 // Never probe a buffer's capacity, a neighbouring allocation or an arbitrary
@@ -611,8 +621,76 @@ struct __wi_region {
     __wi_size stride;
     bool flat;
     void (*read)(__wi_writer&,__wi_addr);
+    __wi_addr exposed=0;
 };
 static std::map<__wi_addr,__wi_region> __wi_regions;
+#if __WI_WATCH_WRITES
+static std::map<__wi_addr,__wi_region> __wi_retained;
+// Retire handles before any later opaque call can inspect a destroyed
+// object, removed node, or a child whose position has been invalidated.
+static void __wi_expire(__wi_history& h, bool keepBuffer){
+    for(auto it=__wi_retained.begin();it!=__wi_retained.end();){
+        auto* node=it->second.history;
+        if(keepBuffer && node==&h && it->second.flat){++it;continue;}
+        while(node && node!=&h)node=node->parent;
+        if(!node){++it;continue;}
+        __wi_regions.erase(it->first);
+        it=__wi_retained.erase(it);
+    }
+}
+static void __wi_forget(__wi_history& h){
+    __wi_expire(h,false);
+    h.parent=nullptr;
+    if(h.registered){
+        auto it=__wi_regions.find(h.registered);
+        if(it!=__wi_regions.end() && it->second.history==&h)__wi_regions.erase(it);
+        h.registered=0;
+    }
+}
+// A watch covers a live buffer, including addresses before and after the
+// pointer passed to the callee. Its lifetime ends at destruction or relocation.
+struct __wi_lifetime {
+    __wi_history& h;
+    ~__wi_lifetime(){
+        __wi_forget(h);
+        h.ready=false;
+    }
+};
+
+#if defined(__wasm__)
+extern "C" __wi_addr __wi_writes(int,__wi_addr,__wi_size)
+    __attribute__((import_module("wasm_idle_step"),import_name("writes")));
+#elif defined(_WIN32)
+static unsigned long long __wi_reset_pages(__wi_addr,__wi_size);
+static void __wi_read_pages(__wi_addr,__wi_size,unsigned long long);
+#endif
+
+static void __wi_dirty_span(__wi_addr address,__wi_size length) {
+    auto it=__wi_retained.upper_bound(address);
+    if(it==__wi_retained.begin())return;
+    const auto& r=(--it)->second;
+    if(!r.flat || address>=r.end || r.begin!=r.history->base || r.end!=r.history->limit)return;
+    const auto first=(address-r.begin)/r.stride;
+    const auto end=(address-r.begin+std::min(length,r.end-address)+r.stride-1)/r.stride;
+    // Candidate elements are compared against the immutable prior version in
+    // the reducer. No second full-size shadow or page-by-page query is needed.
+    r.history->valid=0;
+    __wi_emit(${tag.root},r.owner);
+    __wi_emit(${tag.history},(__wi_addr)r.history);
+    __wi_emit(${tag.data},r.begin);
+    __wi_emit(${tag.stride},r.stride);
+    __wi_emit(${tag.sample},first);
+    __wi_writer out{nullptr};
+    out.depth=1;
+    for(auto i=first;i<end;++i){
+        r.read(out,r.begin+i*r.stride);
+        for(auto& word:out.scratch)__wi_emit(word.kind,word.value);
+        out.scratch.clear();
+    }
+    __wi_emit(${tag.finish},0);
+}
+
+#endif
 template<class T> static void __wi_region_for(__wi_history& h,__wi_addr owner,__wi_addr p,__wi_size n,bool flat){
     if constexpr(__is_arithmetic(T) && sizeof(T)<=8){
         if(!p || !n)return;
@@ -622,12 +700,19 @@ template<class T> static void __wi_region_for(__wi_history& h,__wi_addr owner,__
 }
 template<class C> static void __wi_track_buffer(const C& v,__wi_history& h){
     if constexpr(__wi_view<C>::flat){
-        if(h.registered && h.registered!=h.base){
+        if(h.registered && (h.registered!=h.base || v.empty())){
+#if __WI_WATCH_WRITES
+            __wi_retained.erase(h.registered);
+#endif
             auto it=__wi_regions.find(h.registered);
             if(it!=__wi_regions.end() && it->second.history==&h)__wi_regions.erase(it);
         }
         __wi_region_for<typename C::value_type>(h,(__wi_addr)__builtin_addressof(v),h.base,v.size(),true);
         h.registered=h.base;
+#if __WI_WATCH_WRITES
+        auto retained=__wi_retained.find(h.base);
+        if(retained!=__wi_retained.end() && retained->second.history==&h)retained->second.end=h.limit;
+#endif
     }
 }
 template<class C,class T> static void __wi_track_element(const C& v,T& element){
@@ -647,25 +732,73 @@ struct __wi_external {
     bool bytes;
     std::vector<__wi_addr> pointers;
     std::vector<snapshot> saved;
-    __wi_external(int id,int args,bool byteCount):site(id),remaining(args),bytes(byteCount){}
+    bool opaque;
+    __wi_external(int id,int args,bool byteCount,bool unknown):site(id),remaining(args),bytes(byteCount),opaque(unknown){
+        if(!args)ready();
+    }
+    void save(const __wi_region& r,__wi_addr first,__wi_size size){
+        __wi_emit(${tag.probed},size/r.stride);
+        saved.push_back({r,first,std::vector<unsigned char>(size)});
+        __builtin_memcpy(saved.back().bytes.data(),(const void*)first,size);
+    }
+#if __WI_WATCH_WRITES
+    struct watch {__wi_addr base;__wi_size bytes;unsigned long long generation;};
+    std::vector<watch> pages;
+    void arm(){
+#if defined(__wasm__)
+        __wi_writes(1,0,0);
+#endif
+        for(auto& item:__wi_retained){
+            auto& r=item.second;
+            if(!r.flat){save(r,r.begin,r.stride);continue;}
+            if(r.begin!=r.history->base || r.end!=r.history->limit)continue;
+            const auto n=r.end-r.begin;
+#if defined(__wasm__)
+            __wi_writes(2,r.begin,n);
+#elif defined(_WIN32)
+            auto gen=__wi_reset_pages(r.begin,n);
+            if(gen)pages.push_back({r.begin,n,gen});
+            else if(n<=4096)save(r,r.begin,n);
+            else if(r.exposed>=r.begin && r.exposed<r.end)save(r,r.exposed,r.stride);
+#endif
+        }
+    }
+    void drain(){
+#if defined(__wasm__)
+        __wi_writes(3,0,0);
+        while(auto p=__wi_writes(4,0,0))__wi_dirty_span(p,__wi_writes(5,0,0));
+#elif defined(_WIN32)
+        for(auto& p:pages)__wi_read_pages(p.base,p.bytes,p.generation);
+#endif
+    }
+
+#endif
     void ready(){
         // Function arguments can be evaluated in either order.
-        if(--remaining || !length)return;
+        if((remaining && --remaining) || !length)return;
         for(auto addr:pointers){
             auto it=__wi_regions.upper_bound(addr);
             if(it==__wi_regions.begin())continue;
             auto r=(--it)->second;
             if(addr>=r.end)continue;
             if(r.flat && (r.begin!=r.history->base || r.end!=r.history->limit))continue;
+#if __WI_WATCH_WRITES
+            if(opaque){
+                r.exposed=addr-(addr-r.begin)%r.stride;
+                __wi_retained.insert_or_assign(r.begin,r);
+                continue;
+            }
+#endif
             auto first=addr-(addr-r.begin)%r.stride;
             const auto available=r.end-addr;
             const auto n=bytes?std::min(length,available):std::min(length,available/r.stride)*r.stride;
             if(!n)continue;
             auto size=((addr-first+n+r.stride-1)/r.stride)*r.stride;
-            __wi_emit(${tag.probed},size/r.stride);
-            saved.push_back({r,first,std::vector<unsigned char>(size)});
-            __builtin_memcpy(saved.back().bytes.data(),(const void*)first,size);
+            save(r,first,size);
         }
+#if __WI_WATCH_WRITES
+        if(opaque)arm();
+#endif
     }
     template<class T> decltype(auto) arg(T&& value){
         using U=std::remove_reference_t<T>;
@@ -681,6 +814,9 @@ struct __wi_external {
         return static_cast<T&&>(n);
     }
     ~__wi_external(){
+#if __WI_WATCH_WRITES
+        if(opaque)drain();
+#endif
         for(auto& entry:saved){
             const auto& r=entry.region;
             if(r.flat && (r.history->base!=r.begin || r.history->limit!=r.end))continue;
@@ -777,7 +913,9 @@ export class CollectionPages extends Sequence<Row> {
 		links: 0,
 		splices: 0,
 		stores: 0,
-		probed: 0
+		probed: 0,
+		candidates: 0,
+		spans: 0
 	};
 	hasPages = false;
 	create(name: Container, size: number, blocks: number[], keys: number[] = []) {
@@ -1252,6 +1390,7 @@ export function collectionReader(pages: CollectionPages) {
 			kind === tag.tail ||
 			kind === tag.splice ||
 			kind === tag.scatter ||
+			kind === tag.sample ||
 			kind === tag.order
 		) {
 			delta = kind;
@@ -1295,6 +1434,24 @@ export function collectionReader(pages: CollectionPages) {
 								? entry[1].value
 								: undefined
 					};
+				} else if (delta === tag.sample) {
+					const start = payload.size;
+					if (
+						!Number.isSafeInteger(start) ||
+						start < 0 ||
+						start + payload.rows.length > old.size
+					)
+						throw new Error('Invalid observed write');
+					pages.stats.candidates += payload.rows.length;
+					pages.stats.spans++;
+					const changed: Row[] = [];
+					for (const [i, row] of payload.rows.entries()) {
+						if (Object.is(pages.row(base, start + i), row)) continue;
+						path.push(start + i);
+						changed.push(row);
+					}
+					payload.rows = changed;
+					patch = { ref: pages.scatter(base, path, changed) };
 				} else if (delta === tag.scatter)
 					patch = { ref: pages.scatter(base, path, payload.rows) };
 				else patch = pages.patch(base, path, delta, payload.size, payload.rows, ids);

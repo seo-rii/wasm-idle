@@ -704,3 +704,67 @@ int main(){
 	},
 	180000
 );
+it.skipIf(!available)(
+	'observes offset and retained writes from a separately linked translation unit',
+	async () => {
+		const code = `#include <vector>
+#include <cstdio>
+#include "writes.h"
+int main(){
+    std::vector<int> v(100000,7);
+    retain(v.data()+33);
+    later();
+    noop();
+    std::printf("%d %d %d %d",v[8],v[98810],v[45133],v[90987]);
+}`;
+		const workspaceFiles = [
+			{ path: 'writes.h', content: 'void retain(int*); void later(); void noop();' },
+			{
+				path: 'writes.cpp',
+				content: `#include <cstring>
+#include "writes.h"
+static int* saved;
+void retain(int* p){
+    saved=p;
+    p[98777]=41;
+    p[-25]=17;
+    p[100]=42;
+    p[100]=7;
+}
+void later(){
+    saved[45100]+=5;
+    saved[98777]=53;
+    std::memset(saved+90954,0,sizeof(int)*3);
+}
+void noop(){ saved[45100]=12; }`
+			}
+		];
+		const manifest = JSON.parse(
+			await readFile(new URL('runtime-manifest.v1.json', base), 'utf8')
+		);
+		const { pages, events, stdout, exitCode } = await recordClangOperators(
+			{ runtimeBaseUrl, manifest, fetchImpl },
+			{ code, language: 'CPP', activePath: 'lesson.cpp', workspaceFiles }
+		);
+		expect(exitCode).toBe(0);
+		expect(stdout).toBe('17 53 12 0');
+		const at = (expr: string) => events.find((e) => code.slice(e.start, e.end) === expr)!;
+		const ref = (expr: string) => at(expr).frames[0].members!.v[0].page!;
+		const initial = ref('v(100000,7)'),
+			first = ref('retain(v.data()+33)'),
+			last = ref('later()');
+		expect([initial, first, last].map((id) => pages.read(id, 98810, 1)[0].value)).toEqual([
+			7, 41, 53
+		]);
+		expect(pages.read(first, 8, 1)[0].value).toBe(17);
+		expect(pages.read(last, 45133, 1)[0].value).toBe(12);
+		expect(pages.read(last, 90987, 3).map((x) => x.value)).toEqual([0, 0, 0]);
+		expect(at('later()').elementChanges).toContain('v[98810] 41 → 53');
+		expect(at('noop()').elementChanges).toBeUndefined();
+		expect(ref('noop()')).toBe(last);
+		expect(pages.blockAt(initial, 700)).toBe(pages.blockAt(last, 700));
+		expect(pages.stats).toMatchObject({ walks: 1, visited: 100000, transmitted: 7 });
+		expect(pages.stats.candidates).toBeLessThan(20);
+	},
+	180000
+);

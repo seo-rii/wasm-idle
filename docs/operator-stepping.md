@@ -198,12 +198,17 @@ and then uses the operation selected by Clang to identify changes.
   evaluated child to its current parent row. Supported inserts, erases, resizes,
   sorts and rehashes update that child and copy only its ancestor paths.
   A named reference can reuse the child's existing snapshot.
-- For a call without an instrumented body, the caller observes registered
-  mutable arithmetic destinations. Each pointer or reference contributes one
-  element. For `memcpy`, `memmove`, `memset`, `fill_n` and `copy_n` with a
-  raw destination pointer, the recorder compares the declared output range,
-  bounded by the live elements of the buffer. It transmits only differences.
-  A call that writes several outputs produces one step after it returns.
+- For known output arguments such as `sscanf`, the caller compares individual
+  destinations. For `memcpy`, `memmove`, `memset`, `fill_n` and `copy_n` with
+  a raw destination pointer, it compares the declared output range.
+- For other calls without an instrumented body, the recorder remembers live
+  arithmetic buffers exposed by mutable pointers or references. WABT decodes
+  and reassembles the linked Wasm program with store observers. They report
+  writes inside these buffers during the call, including bulk copies and
+  fills. An interior pointer can reach either end of its buffer. A later call
+  can reuse a retained pointer even if the call has no arguments. Replay
+  compares the affected elements with the previous version on return.
+  Rewriting the linked module and observing its stores adds recording overhead.
 
 Each version uses a balanced tree of slices into 50-element blocks. An
 individual write copies the affected slice and its index path. Previous
@@ -220,6 +225,11 @@ The nested test also calls `sscanf`, `exchange`, `swap` and bulk memory
 operations. It checks four initial walks, 15 candidate output elements,
 unchanged subtrees and values before and after an edit across a page boundary.
 
+A separate test links a sibling C++ file that saves a pointer into a 100,000
+element vector. It writes on both sides of that pointer and uses it again in
+a later call. Replay checks seven changed values, one initial walk, no change
+after a redundant write and shared storage for an untouched page.
+
 A collapsed value shows a short preview. **…** only shortens that preview.
 Top-level collections with up to 16 elements include their rows inline. Other
 rows are requested from the recording worker as you expand them. Use **Load more**
@@ -229,10 +239,11 @@ or nesting cutoff. The general Variables tree guards (64 levels and 5,000
 visible nodes), compiler limits, memory and recording timeout still apply.
 
 The change list shows up to eight changed paths. Unsupported element types
-such as arbitrary user objects show **?**. An opaque function can change memory
-outside its visible outputs. A stored pointer used by a later call, an unknown
-offset from an argument, an invalidated reference or an asynchronous write may
-go undetected. There is no step inside precompiled code.
+such as arbitrary user objects show **?**. Offset tracking requires a live
+registered contiguous buffer. Node-based containers expose individual values.
+Unobserved pointers, host-side writes outside Wasm instructions, asynchronous
+writes and invalidated references are outside this model. There is no step
+inside precompiled code.
 
 ## Implementation and limits
 
@@ -248,8 +259,9 @@ go undetected. There is no step inside precompiled code.
   handles short-circuiting. UTF-8 byte offsets are converted to editor UTF-16 offsets.
 - C and C++ support ordinary function definitions in the active file, recursion,
   common scalar parameters and locals, integer input via `scanf` and `std::cin`,
-  built-in operators and ordinary user-defined C++ classes. No project linking or
-  cross-file stepping is performed. Complex templates, macros, constant evaluation, implicit
+  built-in operators and ordinary user-defined C++ classes. C++ operator mode
+  links workspace siblings using the normal compilation rules. Only the active
+  file receives source-level steps. Complex templates, macros, constant evaluation, implicit
   conversions, indirect calls and writes through aliases can be missed. Instrumentation
   can affect overload resolution, evaluation order or compilation. The C-family recorder
   limits source to 48,000 bytes, compiler output to 4 MiB, sites to 1,024 and

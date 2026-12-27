@@ -77,6 +77,9 @@ async function record(
 			worker.postMessage({
 				load: true,
 				operatorRecording: true,
+				...(language === 'CPP'
+					? { activePath: options.activePath, workspaceFiles: options.workspaceFiles }
+					: {}),
 				code,
 				language: python ? 'python' : language,
 				assets: {
