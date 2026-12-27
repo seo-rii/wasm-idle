@@ -107,6 +107,14 @@ int main(int argc, char **argv) {
         if (!file) return 7;
         return fclose(file);
     }
+    if (n == -9) {
+        // 384 MiB and a 128 MiB stack would exhaust the whole limit before counting QEMU.
+        const size_t size = 384u << 20;
+        void *area = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (area == MAP_FAILED) return 25;
+        printf("stack=%d\\n", stack_test(10u << 20));
+        return munmap(area, size) != 0;
+    }
     if (n == -6) {
         wchar_t c;
         if (!setlocale(LC_ALL, "") || scanf(" %lc", &c) != 1) return 20;
@@ -260,6 +268,10 @@ try {
 			{ addressSpaceMiB: 511 },
 			{ addressSpaceMiB: 512.5 },
 			{ addressSpaceMiB: 4161 },
+			{ stackReserveMiB: 15 },
+			{ stackReserveMiB: 129 },
+			{ translationCacheMiB: 0 },
+			{ translationCacheMiB: 129 },
 			{ stdinBytes: 0 },
 			{ stdoutBytes: 1.5 },
 			{ stderrBytes: 64 * 1024 * 1024 + 1 }
@@ -269,7 +281,7 @@ try {
 				throw new Error('Invalid workspace accepted');
 			} catch (error) {
 				if (
-					!/^(Expected Aonohako options|Aonohako (runId|workRoot|cpus|addressSpaceMiB|std\w+Bytes))/.test(
+					!/^(Expected Aonohako options|Aonohako (runId|workRoot|cpus|addressSpaceMiB|stackReserveMiB|translationCacheMiB|std\w+Bytes))/.test(
 						error.message
 					)
 				)
@@ -386,6 +398,12 @@ try {
 			bulk: await probe('-6 ' + ' '.repeat(65531) + '가'),
 			stream: await probe(interactive),
 			clipped: await probe('-4', { stderrBytes: 9 }),
+			shortStack: await probe('-9', { addressSpaceMiB: 512, stackReserveMiB: 16 }),
+			smallCache: await probe('-9', {
+				addressSpaceMiB: 512,
+				stackReserveMiB: 80,
+				translationCacheMiB: 16
+			}),
 			invalid: await probe('-7')
 		};
 	});
@@ -400,6 +418,10 @@ try {
 	assert.equal(streams.clipped.exitCode, 0);
 	assert.equal(streams.clipped.stderr, 'x'.repeat(9));
 	assert.equal(streams.clipped.stderrTruncated, true);
+	for (const run of [streams.shortStack, streams.smallCache]) {
+		assert.equal(run.exitCode, 0, run.stderr);
+		assert.equal(run.stdout, 'number? stack=1\n');
+	}
 	assert.equal(streams.invalid.stderr, '\ufeffOK\ufffd');
 	assert.equal(streams.invalid.stderrTruncated, true);
 

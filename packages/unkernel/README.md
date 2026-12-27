@@ -66,16 +66,18 @@ of input and 1 MiB per output stream.
 
 `aonohako` reproduces the workspace, environment and limits of an Aonohako batch job.
 
-| Option               | Default | Meaning                                                            |
-| -------------------- | ------- | ------------------------------------------------------------------ |
-| `workRoot`           | `/work` | `/work` or `/tmp`                                                  |
-| `runId`              | random  | Unsigned 32-bit integer in `aonohako-run-<runId>`, fixed by `load` |
-| `cpus`               | 1       | 1 to 16 guest CPUs. More than one needs COOP and COEP              |
-| `addressSpaceMiB`    | none    | `RLIMIT_AS`, 512 to 4,160. Includes the emulator's own mappings    |
-| `allowThreadSignals` | `false` | Allow the program to send signals to individual threads            |
-| `stdinBytes`         | 8 MiB   | Larger preloaded input is rejected before the program starts       |
-| `stdoutBytes`        | 8 MiB   | The run is rejected when the program writes more                   |
-| `stderrBytes`        | 1 MiB   | The rest is dropped and `stderrTruncated` is set                   |
+| Option                | Default | Meaning                                                            |
+| --------------------- | ------- | ------------------------------------------------------------------ |
+| `workRoot`            | `/work` | `/work` or `/tmp`                                                  |
+| `runId`               | random  | Unsigned 32-bit integer in `aonohako-run-<runId>`, fixed by `load` |
+| `cpus`                | 1       | 1 to 16 guest CPUs. More than one needs COOP and COEP              |
+| `addressSpaceMiB`     | none    | `RLIMIT_AS`, 512 to 4,160. Includes the emulator's own mappings    |
+| `stackReserveMiB`     | 128     | 16 to 128 MiB for QEMU's main stack                                |
+| `translationCacheMiB` | auto    | 1 to 128 MiB for QEMU's translated code                            |
+| `allowThreadSignals`  | `false` | Allow the program to send signals to individual threads            |
+| `stdinBytes`          | 8 MiB   | Larger preloaded input is rejected before the program starts       |
+| `stdoutBytes`         | 8 MiB   | The run is rejected when the program writes more                   |
+| `stderrBytes`         | 1 MiB   | The rest is dropped and `stderrTruncated` is set                   |
 
 Judge jobs set both limits on core dumps to zero, as in Aonohako. On an unhandled signal,
 `signal` reports the signal number and `stderr` preserves the program's own output.
@@ -83,6 +85,16 @@ Judge jobs set both limits on core dumps to zero, as in Aonohako. On an unhandle
 By default, the emulator rejects thread-directed signals as in Aonohako binary jobs.
 This affects functions such as glibc's `raise()`. Setting `allowThreadSignals` to `true`
 changes only the emulated job. Ordinary guest runs are unaffected.
+
+QEMU reserves the main stack up front. For a program with a small stack and large
+arrays, a smaller `stackReserveMiB` leaves more room within the same `addressSpaceMiB`.
+Deep recursion or large local arrays may overflow a smaller stack. The setting leaves
+`RLIMIT_STACK`, other threads' stacks and guest RAM unchanged.
+
+QEMU also reserves address space for translated code. By default it sizes this cache
+from guest RAM. Setting `translationCacheMiB` to 16, for example, can leave more room
+for large arrays without changing either the stack or the job's address limit.
+A small cache may slow down programs that need to translate the same code again.
 
 Preloaded input is a seekable read-only file, as in the judge. A stream is a pipe with a
 total limit of 64 KiB. Output ends at the first invalid UTF-8, with `stdoutTruncated` or
