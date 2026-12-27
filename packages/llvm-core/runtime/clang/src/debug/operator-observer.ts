@@ -21,7 +21,7 @@ struct __wi_tracking {
         if(a>high)high=a;
     }
 };
-static __wi_tracking* __wi_active=nullptr;
+static __WI_LOCAL __wi_tracking* __wi_active=nullptr;
 #define __WI_PLAIN __attribute__((no_sanitize("coverage")))
 static __WI_PLAIN void __wi_mark_store(void* ptr,__wi_size width) {
     auto* h=__wi_active;

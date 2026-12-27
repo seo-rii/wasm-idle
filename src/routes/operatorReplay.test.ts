@@ -22,23 +22,33 @@ const recording: Recording = {
 	]
 };
 
-function start() {
+function start(input: Recording = recording) {
 	const log: DebugSessionEvent[] = [];
 	const display = vi.fn<(position: OperatorPosition) => void>();
 	const finish = vi.fn();
-	const session = createOperatorReplay(
-		recording,
-		source,
-		path,
-		(e) => log.push(e),
-		display,
-		finish
-	);
+	const session = createOperatorReplay(input, source, path, (e) => log.push(e), display, finish);
 	session.seek(0, 'entry');
 	return { session, log, display, finish };
 }
 
 describe('operator replay', () => {
+	it('keeps the source of a memory observation attached to its step across seeks', () => {
+		const events = recording.events.map((e) => ({ ...e }));
+		events[1].multiWriter = 1;
+		events[2].recovered = 1;
+		events[2].elementChanges = ['v[92] 2 → 5'];
+		const { session, display } = start({ ...recording, events });
+		session.seek(2);
+		expect(display.mock.lastCall?.[0].changes).toEqual([
+			'Change first observed on read.',
+			'v[92] 2 → 5'
+		]);
+		session.seek(1);
+		expect(display.mock.lastCall?.[0].changes[0]).toContain('Multiple writers');
+		session.seek(2);
+		expect(display.mock.lastCall?.[0].changes).toHaveLength(2);
+		expect(events[2].elementChanges).toEqual(['v[92] 2 → 5']);
+	});
 	it('distinguishes recursive frames and preserves previous values across seeks', () => {
 		const { session, log, display } = start();
 		session.command('stepInto');

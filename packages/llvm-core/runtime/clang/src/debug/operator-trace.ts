@@ -29,6 +29,8 @@ export interface OperatorStep {
 	/** Innermost first. Each invocation has its own id, including recursive calls. */
 	frames: OperatorFrame[];
 	elementChanges?: string[];
+	multiWriter?: number;
+	recovered?: number;
 	locals: Record<string, number | string>;
 }
 
@@ -117,6 +119,8 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 	const pending = new Map<number, number>();
 	const pages = new CollectionPages();
 	const readCollection = collectionReader(pages);
+	let multiWriter = 0,
+		recovered = 0;
 	let updated: ObjectValue | undefined;
 	let nestedResult: string | undefined;
 	const stack: Invocation[] = [];
@@ -174,7 +178,7 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 		active.frame = { ...active.frame, start: site.start };
 		snapshot(active);
 		if (operator === 'invoke') return;
-		const step = {
+		const step: OperatorStep = {
 			start: site.start,
 			end: site.end,
 			operator,
@@ -183,6 +187,11 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 			elementChanges: elementChanges(previous, active.frame, pages),
 			frames: stack.map((s) => s.frame).reverse()
 		};
+		if (pages.stats.multiWriter > multiWriter)
+			step.multiWriter = pages.stats.multiWriter - multiWriter;
+		if (pages.stats.recovered > recovered) step.recovered = pages.stats.recovered - recovered;
+		multiWriter = pages.stats.multiWriter;
+		recovered = pages.stats.recovered;
 		events.push(step);
 		return step;
 	}

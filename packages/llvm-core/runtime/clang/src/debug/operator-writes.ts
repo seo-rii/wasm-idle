@@ -1,9 +1,6 @@
 import type { BrowserClangArtifact } from '../types.js';
 
-// WABT decodes the linked module, including library objects. In its flat
-// instruction listing a store consumes the destination and value on the
-// stack. A typed helper consumes exactly those same operands once, reports
-// the effective byte range while armed, and executes the original instruction.
+// Instrument accesses in the linked program, including sibling objects.
 export async function observeLinkedWrites(artifact: BrowserClangArtifact) {
 	const bytes = Uint8Array.from(
 		artifact.bytes instanceof Uint8Array ? artifact.bytes : new Uint8Array(artifact.bytes)
@@ -13,7 +10,7 @@ export async function observeLinkedWrites(artifact: BrowserClangArtifact) {
 	const hook = imports.findIndex((i) => i.module === 'wasm_idle_step' && i.name === 'writes');
 	if (hook < 0) return artifact;
 	const wabt = await (await import('wabt')).default();
-	const binary = wabt.readWasm(bytes, { readDebugNames: false });
+	const binary = wabt.readWasm(bytes, { readDebugNames: false, threads: true });
 	let listing: string;
 	try {
 		listing = binary.toText({ inlineExport: false, foldExprs: false }).trimEnd();
@@ -52,127 +49,203 @@ export async function observeLinkedWrites(artifact: BrowserClangArtifact) {
             end end
           end local.get $status)\n`;
 	}
-	// Only match complete instructions emitted by WABT. The original offset
-	// stays on the store so that out-of-bounds accesses still trap normally.
+	// Preserve the stack signature, including results of loads and atomic
+	// read-modify-write operations. A trapping instruction cannot publish.
 	const instructions =
-		/^( +)((?:(i32|i64|f32|f64|v128)\.store(8|16|32)?(?: offset=(\d+))?(?: align=\d+)?|memory\.(?:copy|fill|init \d+)))(?=\)*$)/gmu;
+		/^( +)((?:(i32|i64|f32|f64|v128)\.(atomic\.)?(store|load|rmw)(8|16|32)?(?:\.(?:add|sub|and|or|xor|xchg|cmpxchg))?(?:_[su])?(?: offset=(\d+))?(?: align=\d+)?|memory\.(?:copy|fill|init \d+)))(?=\)*$)/gmu;
 	const body = listing.replace(
 		instructions,
-		(_all, indent: string, op: string, type: string, bits: string, offset: string) => {
+		(
+			_line,
+			indent: string,
+			op: string,
+			type: string,
+			_atomic: string,
+			kind: string,
+			bits: string,
+			offset: string
+		) => {
 			let name = helpers.get(op);
 			if (!name) {
-				name = '$__wi_write_' + helpers.size;
+				name = '$__wi_op_' + helpers.size;
 				helpers.set(op, name);
-				const params = type ? 'i32 ' + type : 'i32 i32 i32';
+				const read = kind === 'load';
+				const returns = read || kind === 'rmw';
+				const params = !type
+					? 'i32 i32 i32'
+					: read
+						? 'i32'
+						: 'i32 ' + type + (op.includes('cmpxchg') ? ' ' + type : '');
+				const operands = params
+					.split(' ')
+					.map((_, i) => 'local.get ' + i)
+					.join(' ');
 				const length = type
 					? 'i32.const ' + Number(bits ?? type.slice(1)) / 8
 					: 'local.get 2';
-				extra +=
-					'(func ' +
-					name +
-					' (param ' +
-					params +
-					')\n' +
-					'global.get $__wi_watching if i32.const 0 local.get 0 i32.const ' +
-					(offset ?? 0) +
-					' i32.add ' +
-					length +
-					' call ' +
-					hook +
-					' drop end\n' +
-					'local.get 0 local.get 1 ' +
-					(type ? '' : 'local.get 2 ') +
-					op +
-					')\n';
+				extra += `(func ${name} (param ${params}) ${returns ? '(result ' + type + ')' : ''}
+                  ${operands} ${op}
+                  global.get $__wi_watching if
+                    i32.const ${read ? 1 : 0} local.get 0 i32.const ${offset ?? 0} i32.add
+                    ${length} call ${hook} drop
+                  end)\n`;
 			}
 			return indent + 'call ' + name;
 		}
 	);
-	const instrumented = wabt.parseWat('operator.wat', body.slice(0, -1) + '\n' + extra + ')');
+	const instrumented = wabt.parseWat('operator.wat', body.slice(0, -1) + '\n' + extra + ')', {
+		threads: true
+	});
 	try {
 		instrumented.resolveNames();
-		instrumented.validate();
 		const patched = Uint8Array.from(instrumented.toBinary({}).buffer);
+		// WABT's standalone validator disables shared memories by default.
+		// Validate the binary against the features supported by this engine.
+		if (!WebAssembly.validate(patched)) throw new Error('Invalid operator observation module');
 		return { ...artifact, bytes: patched, wasm: undefined };
 	} finally {
 		instrumented.destroy();
 	}
 }
 
-// Only escaped live intervals are registered. Keep them between calls so
-// stores from callbacks and asynchronous imports survive until the next step.
+// Keep a sparse last observation for each touched element. The JS host
+// owns the two batches. No observer reads from live memory during delivery.
+type Interval = { start: number; end: number; stride: number };
+type Sample = { address: number; bits: bigint; writer: number; multiple: boolean };
+function sampleBits(data: DataView, address: number, stride: number): bigint {
+	const buffer = data.buffer;
+	if (
+		typeof SharedArrayBuffer !== 'undefined' &&
+		buffer instanceof SharedArrayBuffer &&
+		address % stride === 0
+	) {
+		switch (stride) {
+			case 8:
+				return Atomics.load(new BigUint64Array(buffer, address, 1), 0);
+			case 4:
+				return BigInt(Atomics.load(new Uint32Array(buffer, address, 1), 0));
+			case 2:
+				return BigInt(Atomics.load(new Uint16Array(buffer, address, 1), 0));
+			default:
+				return BigInt(Atomics.load(new Uint8Array(buffer, address, 1), 0));
+		}
+	}
+	switch (stride) {
+		case 8:
+			return data.getBigUint64(address, true);
+		case 4:
+			return BigInt(data.getUint32(address, true));
+		case 2:
+			return BigInt(data.getUint16(address, true));
+		default:
+			return BigInt(data.getUint8(address));
+	}
+}
 export function writeJournal(instance: { current: WebAssembly.Instance | null }) {
-	const ranges: [number, number][] = [];
-	const dirty = new Map<number, number>();
-	let spans: [number, number][] = [];
+	const ranges: Interval[] = [];
+	let pending = new Map<number, Sample>();
+	let delivery: Sample[] = [];
 	let open = true;
-
+	function memory() {
+		if (!open || !instance.current)
+			throw new RangeError('Host write outside a live operator buffer');
+		return (instance.current.exports.memory as WebAssembly.Memory).buffer;
+	}
 	function find(p: number) {
 		let lo = 0,
 			hi = ranges.length;
 		while (lo < hi) {
 			const mid = (lo + hi) >>> 1;
-			if (ranges[mid][1] <= p) lo = mid + 1;
+			if (ranges[mid].end <= p) lo = mid + 1;
 			else hi = mid;
 		}
 		return lo;
 	}
-	function record(p: number, n: number) {
-		if (!n) return;
-		for (let i = find(p); i < ranges.length && ranges[i][0] < p + n; i++) {
-			const first = Math.max(p, ranges[i][0]),
-				end = Math.min(p + n, ranges[i][1]);
-			dirty.set(first, Math.max(dirty.get(first) ?? 0, end));
+	function resize(p: number, n: number, stride: number) {
+		if (![1, 2, 4, 8].includes(stride) || n % stride || p + n > memory().byteLength)
+			throw new RangeError('Invalid watched interval');
+		const index = find(p),
+			prior = ranges[index];
+		if (prior?.start === p) {
+			if (p + n < prior.end) {
+				for (const address of pending.keys())
+					if (address >= p + n && address < prior.end) pending.delete(address);
+			}
+			if (n) prior.end = p + n;
+			else ranges.splice(index, 1);
+		} else if (n) ranges.splice(index, 0, { start: p, end: p + n, stride });
+		const gate = instance.current!.exports.__wi_watching as WebAssembly.Global;
+		gate.value = Number(ranges.length > 0);
+	}
+	function record(p: number, n: number, writer: number) {
+		if (!n || !ranges.length) return;
+		const first = find(p);
+		if (!ranges[first] || ranges[first].start >= p + n) return;
+		const data = new DataView(memory());
+		for (let i = first; i < ranges.length && ranges[i].start < p + n; i++) {
+			const { start, end, stride } = ranges[i];
+			const at = p <= start ? start : p - ((p - start) % stride);
+			for (let address = at; address < Math.min(p + n, end); address += stride) {
+				const bits = sampleBits(data, address, stride);
+				const prev = pending.get(address);
+				if (prev) {
+					if (writer && prev.writer && prev.writer !== writer) prev.multiple = true;
+					if (writer) prev.writer = writer;
+					prev.bits = bits;
+				} else pending.set(address, { address, bits, writer, multiple: false });
+			}
 		}
 	}
 	function writes(op: number, a: number, b: number) {
 		const p = a >>> 0,
 			n = b >>> 0;
-		if (op === 0) record(p, n);
-		else if (op === 2) {
-			const index = find(p);
-			const prior = ranges[index];
-			if (prior?.[0] === p) {
-				if (p + n < prior[1]) {
-					for (const [start, end] of dirty) {
-						if (start < p || start >= prior[1]) continue;
-						if (start >= p + n) dirty.delete(start);
-						else if (end > p + n) dirty.set(start, p + n);
-					}
-				}
-				if (n) prior[1] = p + n;
-				else ranges.splice(index, 1);
-			} else if (n) ranges.splice(index, 0, [p, p + n]);
-			const gate = instance.current!.exports.__wi_watching as WebAssembly.Global;
-			gate.value = Number(ranges.length > 0);
-		} else if (op === 3) {
-			spans = [...dirty];
-			dirty.clear();
-		} else if (op === 4) return spans.at(-1)?.[0] ?? 0;
+		if (op === 0 || op === 1) record(p, n, op === 0 ? 1 : 0);
+		else if (op > 16 && op <= 24) resize(p, n, op - 16);
+		else if (op === 3) {
+			delivery = [...pending.values()];
+			pending = new Map();
+		} else if (op === 4) return delivery.at(-1)?.address ?? 0;
 		else if (op === 5) {
-			const [first, end] = spans.pop()!;
-			return end - first;
+			const sample = delivery.pop()!;
+			new DataView(memory()).setBigUint64(p, sample.bits, true);
+			return (sample.writer ? 0 : 1) | (sample.multiple ? 2 : 0);
 		}
 		return 0;
 	}
-	// Keep the host write and notification together. Reacquire memory after
-	// possible memory.grow, and reject stale callbacks or abandoned runs.
-	function write(address: number, bytes: Uint8Array) {
+	function view(address: number, length: number) {
+		const buffer = memory();
 		const p = address >>> 0;
 		const range = ranges[find(p)];
-		if (!open || !instance.current || !range || p < range[0] || p + bytes.length > range[1])
+		if (
+			!Number.isInteger(address) ||
+			!Number.isSafeInteger(length) ||
+			length < 0 ||
+			address < -2147483648 ||
+			address > 4294967295 ||
+			!range ||
+			p < range.start ||
+			p + length > range.end
+		)
 			throw new RangeError('Host write outside a live operator buffer');
-		const memory = instance.current.exports.memory as WebAssembly.Memory;
-		new Uint8Array(memory.buffer, p, bytes.length).set(bytes);
-		record(p, bytes.length);
+		return new Uint8Array(buffer, p, length);
+	}
+	function write(address: number, bytes: Uint8Array) {
+		view(address, bytes.length).set(bytes);
+		record(address >>> 0, bytes.length, 2);
+	}
+	function changed(address: number, length: number) {
+		view(address, length);
+		record(address >>> 0, length, 2);
 	}
 	return {
 		writes,
 		write,
+		host: { view, changed },
 		close() {
 			open = false;
 			ranges.length = 0;
-			dirty.clear();
+			pending.clear();
+			delivery = [];
 		}
 	};
 }

@@ -684,9 +684,21 @@ export function prepare(
 				)
 			)
 		);
+	// Address erasure and captured data() pointers can bypass the argument
+	// hooks entirely. Register flat owners before those pointers escape.
+	const indirect =
+		cpp &&
+		found.some((f) =>
+			hasNode(
+				f.node,
+				(n) =>
+					(n.kind === 'MemberExpr' && n.name === 'data') ||
+					n.kind === 'CXXReinterpretCastExpr'
+			)
+		);
 	const watchWrites =
 		cpp &&
-		(threaded || found.some((f) => hasNode(f.node, (n) => !!outputs(n)?.opaque))) &&
+		(threaded || indirect || found.some((f) => hasNode(f.node, (n) => !!outputs(n)?.opaque))) &&
 		found.some((f) => hasNode(f.node, (n) => !!objectType(n, records)?.startsWith('std::')));
 	function observeOutputs(n: Ast, scope: Scope, readValue: boolean) {
 		if (!usesCollections && !watchWrites) return false;
@@ -1291,6 +1303,23 @@ export function prepare(
 		) {
 			wrap(n, n, '[]', scope, t);
 		}
+		// Native kernel or shared-memory writes can bypass CPU store callbacks.
+		// Validate only an actual scalar read, never an address computation.
+		if (
+			cpp &&
+			emitDeclaration &&
+			watchWrites &&
+			usesCollections &&
+			parent?.castKind === 'LValueToRValue' &&
+			(k === 'ArraySubscriptExpr' || (k === 'UnaryOperator' && op === '*')) &&
+			scalar.test(t)
+		) {
+			const access = span(n);
+			if (access) {
+				at(access.start).open += '__wi_checked((';
+				at(access.end).close = '))' + at(access.end).close;
+			}
+		}
 		for (const child of children) visit(child, scope, n);
 		if (invocation && fn) {
 			// For a member operator the implicit receiver is the first operand.
@@ -1422,7 +1451,7 @@ export function prepare(
 			raw +
 			'static void __wi_poll();\n' +
 			'static inline void __wi_emit(int id,double value){if(id>=0)__wi_poll();__wi_raw(id,value);}\n' +
-			collectionHelpers(true, true, threaded) +
+			collectionHelpers(true, true, threaded || indirect) +
 			header.slice(helperOffset);
 	} else if (usesCollections)
 		header =

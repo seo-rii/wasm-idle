@@ -16,6 +16,8 @@ export type RecordedStep = {
 	value: string | number;
 	frames: Frame[];
 	elementChanges?: string[];
+	recovered?: number;
+	multiWriter?: number;
 };
 export type Recording = {
 	events: RecordedStep[];
@@ -191,6 +193,10 @@ export function createOperatorReplay(
 					? [name + ' ' + before[name] + ' → ' + v]
 					: []
 			);
+		const notes: string[] = [];
+		if (events[index].multiWriter)
+			notes.push('Multiple writers touched the same element. Showing the last observation.');
+		if (events[index].recovered) notes.push('Change first observed on read.');
 		display({
 			index,
 			total: events.length,
@@ -209,7 +215,7 @@ export function createOperatorReplay(
 						: operator.startsWith('implicit ')
 							? operator + ' constructor · ' + value
 							: String(value),
-			changes
+			changes: notes.length ? [...notes, ...changes] : changes
 		});
 		const locals = scopes(selected);
 		emit({

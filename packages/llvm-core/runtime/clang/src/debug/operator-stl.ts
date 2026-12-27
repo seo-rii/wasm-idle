@@ -55,7 +55,9 @@ const tag = {
 	owner: -4032,
 	nestedId: -4033,
 	probed: -4034,
-	sample: -4035
+	sample: -4035,
+	verify: -4036,
+	multiple: -4037
 } as const;
 export const collectionStart = tag.root;
 export function collectionType(spelling: string): Collection | undefined {
@@ -133,6 +135,11 @@ export function collectionHelpers(external = false, watch = false, threaded = fa
 template<class T> struct __wi_view;
 struct __wi_word { double value; int kind; int padding; };
 using __wi_block=std::vector<__wi_word>;
+#if defined(_WIN32)
+#define __WI_LOCAL thread_local
+#else
+#define __WI_LOCAL
+#endif
 ${observer}
 struct __wi_history:__wi_tracking {
     __wi_addr registered=0;
@@ -140,7 +147,7 @@ struct __wi_history:__wi_tracking {
     std::vector<__wi_block> blocks;
     __wi_block addedWords;
 };
-template<class C> static std::map<__UINTPTR_TYPE__,__wi_history> __wi_histories;
+template<class C> static __WI_LOCAL std::map<__UINTPTR_TYPE__,__wi_history> __wi_histories;
 template<class C> static auto& __wi_state(const C& v) {
     return __wi_histories<C>[(__wi_addr)__builtin_addressof(v)];
 }
@@ -228,7 +235,7 @@ ${external ? externalObservers(watch, threaded) : ''}
 enum __wi_action { __wi_full, __wi_read, __wi_put, __wi_push, __wi_pop,
                    __wi_tail, __wi_clear, __wi_query, __wi_insert, __wi_erase, __wi_front_add, __wi_front_remove, __wi_sort, __wi_rehash };
 struct __wi_selection { __SIZE_TYPE__ index=0; const void *mapped=nullptr; };
-template<int I> static __wi_selection __wi_slot;
+template<int I> static __WI_LOCAL __wi_selection __wi_slot;
 template<int I> static inline __SIZE_TYPE__ __wi_index(__SIZE_TYPE__ i) {
     __wi_slot<I>.index=i;
     return i;
@@ -490,7 +497,7 @@ static inline bool __wi_capture(const C& v,const void* result=nullptr) {
         __wi_expire(prior,A!=__wi_full);
 #endif
     __wi_storage(v,prior);
-    ${external ? '__wi_track_buffer(v,prior);' : ''}
+    ${external ? 'if constexpr(A!=__wi_full)__wi_track_buffer(v,prior);' : ''}
     __wi_emit(${tag.root},address);
     __wi_emit(${tag.history},(__UINTPTR_TYPE__)__builtin_addressof(prior));
     if(prior.base && prior.stride) {
@@ -512,6 +519,8 @@ static inline bool __wi_capture(const C& v,const void* result=nullptr) {
     __wi_writer out{&prior};
     out.read(v);
     prior.ready=true;
+    // Do not interpret the recorder's own baseline walk as program reads.
+    ${external ? 'if constexpr(A==__wi_full)__wi_track_buffer(v,prior);' : ''}
     __wi_emit(${tag.finish},0);
     return false;
 }
@@ -575,6 +584,13 @@ static inline T& __wi_changed_ref(int id,T& value,const C&... roots) {
     bool incremental=true;
     ((incremental=__wi_capture<A,Steps...>(roots,__wi_observed<A>(roots,value)) && incremental),...);
     ${external ? 'if constexpr(A==__wi_read && __is_arithmetic(T))(__wi_track_element(roots,value),...);' : ''}
+#if __WI_WATCH_WRITES && defined(_WIN32)
+    // An external producer may have no store callback. Check just the
+    // address returned by this accessor, without evaluating the index again.
+    if constexpr(A==__wi_read && __is_arithmetic(T)){
+        __wi_checked(value);
+    }
+#endif
     if constexpr (A==__wi_read && __wi_view<std::remove_cv_t<T>>::collection) {
         if(incremental){
             // This is the reference returned by the real accessor. No selector
@@ -622,22 +638,21 @@ struct __wi_region {
     bool flat;
     void (*read)(__wi_writer&,__wi_addr);
 };
-static std::map<__wi_addr,__wi_region> __wi_regions;
+static __WI_LOCAL std::map<__wi_addr,__wi_region> __wi_regions;
 #if __WI_WATCH_WRITES
-static std::map<__wi_addr,__wi_region> __wi_retained;
+static __WI_LOCAL std::map<__wi_addr,__wi_region> __wi_retained;
 #if defined(__wasm__)
 extern "C" __wi_addr __wi_writes(int,__wi_addr,__wi_size)
     __attribute__((import_module("wasm_idle_step"),import_name("writes")));
 #elif defined(_WIN32)
 static __wi_addr __wi_writes(int,__wi_addr,__wi_size);
 #endif
-// Protocol shared by the linked Wasm collector and the Windows lesson.
-// 2 installs/resizes a range (zero removes it). 3 freezes a batch and
-// 4/5 read the address/length of each span, leaving new writes for next time.
+// Install a live interval with its element width. 3 exchanges the pending
+// table with a frozen batch. 4 and 5 deliver an address and a copy of its
+// observed bits. Updates arriving during delivery belong to the next batch.
 static void __wi_resize_watch(const __wi_region& r,__wi_size size){
-    if(r.flat)__wi_writes(2,r.begin,size);
+    if(r.flat)__wi_writes(16+(int)r.stride,r.begin,size);
 }
-
 // Retire handles before any later opaque call can inspect a destroyed
 // object, removed node, or a child whose position has been invalidated.
 static void __wi_expire(__wi_history& h, bool keepBuffer){
@@ -670,48 +685,51 @@ struct __wi_lifetime {
     }
 };
 
-static void __wi_dirty_span(__wi_addr address,__wi_size length) {
-    auto it=__wi_retained.upper_bound(address);
-    if(it==__wi_retained.begin())return;
-    const auto& r=(--it)->second;
-    if(!r.flat || address>=r.end || r.begin!=r.history->base || r.end!=r.history->limit)return;
-    const auto first=(address-r.begin)/r.stride;
-    const auto end=(address-r.begin+std::min(length,r.end-address)+r.stride-1)/r.stride;
-    // Candidate elements are compared against the immutable prior version in
-    // the reducer. No second full-size shadow or page-by-page query is needed.
-    r.history->valid=0;
-    __wi_emit(${tag.root},r.owner);
-    __wi_emit(${tag.history},(__wi_addr)r.history);
-    __wi_emit(${tag.data},r.begin);
-    __wi_emit(${tag.stride},r.stride);
-    __wi_emit(${tag.sample},first);
-    __wi_writer out{nullptr};
-    out.depth=1;
-    for(auto i=first;i<end;++i){
-        r.read(out,r.begin+i*r.stride);
-        for(auto& word:out.scratch)__wi_emit(word.kind,word.value);
-        out.scratch.clear();
-    }
-    __wi_emit(${tag.finish},0);
+struct __wi_sample {
+    unsigned long long bits;
+    bool read;
+};
+#if defined(_WIN32)
+template<class T> static T& __wi_checked(T& value){
+    if(!__wi_retained.empty())__wi_writes(1,(__wi_addr)__builtin_addressof(value),sizeof(T));
+    return value;
 }
-
+#endif
 static void __wi_poll(){
     if(__wi_retained.empty())return;
     __wi_writes(3,0,0);
-    std::map<__wi_addr,__wi_addr> spans;
+    std::map<__wi_addr,__wi_sample> samples;
     while(auto p=__wi_writes(4,0,0)){
-        const auto end=p+__wi_writes(5,0,0);
-        auto& limit=spans[p];
-        limit=std::max(limit,end);
+        auto& item=samples[p];
+        const auto flags=__wi_writes(5,(__wi_addr)&item.bits,0);
+        item.read=(flags&1)!=0;
+        if(flags&2)__wi_emit(${tag.multiple},1);
     }
-    for(auto it=spans.begin();it!=spans.end();){
-        auto begin=it->first,end=it->second;
-        ++it;
-        while(it!=spans.end() && it->first<end){
-            end=std::max(end,it->second);
+    for(auto it=samples.begin();it!=samples.end();){
+        const auto address=it->first;
+        auto region=__wi_retained.upper_bound(address);
+        if(region==__wi_retained.begin()){++it;continue;}
+        const auto& r=(--region)->second;
+        if(!r.flat || address>=r.end || r.begin!=r.history->base || r.end!=r.history->limit ||
+           (address-r.begin)%r.stride){++it;continue;}
+        const auto read=it->second.read;
+        r.history->valid=0;
+        __wi_emit(${tag.root},r.owner);
+        __wi_emit(${tag.history},(__wi_addr)r.history);
+        __wi_emit(${tag.data},r.begin);
+        __wi_emit(${tag.stride},r.stride);
+        __wi_emit(read?${tag.verify}:${tag.sample},(address-r.begin)/r.stride);
+        __wi_writer out{nullptr};
+        out.depth=1;
+        auto p=address;
+        do {
+            r.read(out,(__wi_addr)&it->second.bits);
+            for(auto& word:out.scratch)__wi_emit(word.kind,word.value);
+            out.scratch.clear();
+            p+=r.stride;
             ++it;
-        }
-        __wi_dirty_span(begin,end-begin);
+        }while(it!=samples.end() && it->first==p && p<r.end && it->second.read==read);
+        __wi_emit(${tag.finish},0);
     }
 }
 #endif
@@ -719,7 +737,7 @@ template<class T> static void __wi_region_for(__wi_history& h,__wi_addr owner,__
     if constexpr(__is_arithmetic(T) && sizeof(T)<=8){
         if(!p || !n)return;
         __wi_regions.insert_or_assign(p,__wi_region{&h,owner,p,p+n*sizeof(T),sizeof(T),flat,
-          [](__wi_writer& out,__wi_addr a){out.read(*reinterpret_cast<const T*>(a));}});
+          [](__wi_writer& out,__wi_addr a){std::remove_cv_t<T> copy;__builtin_memcpy(&copy,(const void*)a,sizeof(T));out.read(copy);}});
     }
 }
 template<class C> static void __wi_track_buffer(const C& v,__wi_history& h){
@@ -924,7 +942,10 @@ export class CollectionPages extends Sequence<Row> {
 		stores: 0,
 		probed: 0,
 		candidates: 0,
-		spans: 0
+		spans: 0,
+		verified: 0,
+		recovered: 0,
+		multiWriter: 0
 	};
 	hasPages = false;
 	create(name: Container, size: number, blocks: number[], keys: number[] = []) {
@@ -1315,6 +1336,10 @@ export function collectionReader(pages: CollectionPages) {
 			}
 			return;
 		}
+		if (kind === tag.multiple) {
+			pages.stats.multiWriter += value;
+			return;
+		}
 		if (kind === tag.probed) {
 			pages.stats.probed += value;
 			return;
@@ -1400,6 +1425,7 @@ export function collectionReader(pages: CollectionPages) {
 			kind === tag.splice ||
 			kind === tag.scatter ||
 			kind === tag.sample ||
+			kind === tag.verify ||
 			kind === tag.order
 		) {
 			delta = kind;
@@ -1443,7 +1469,7 @@ export function collectionReader(pages: CollectionPages) {
 								? entry[1].value
 								: undefined
 					};
-				} else if (delta === tag.sample) {
+				} else if (delta === tag.sample || delta === tag.verify) {
 					const start = payload.size;
 					if (
 						!Number.isSafeInteger(start) ||
@@ -1451,7 +1477,8 @@ export function collectionReader(pages: CollectionPages) {
 						start + payload.rows.length > old.size
 					)
 						throw new Error('Invalid observed write');
-					pages.stats.candidates += payload.rows.length;
+					if (delta === tag.verify) pages.stats.verified += payload.rows.length;
+					else pages.stats.candidates += payload.rows.length;
 					pages.stats.spans++;
 					const changed: Row[] = [];
 					for (const [i, row] of payload.rows.entries()) {
@@ -1459,6 +1486,7 @@ export function collectionReader(pages: CollectionPages) {
 						path.push(start + i);
 						changed.push(row);
 					}
+					if (delta === tag.verify) pages.stats.recovered += changed.length;
 					payload.rows = changed;
 					patch = { ref: pages.scatter(base, path, changed) };
 				} else if (delta === tag.scatter)

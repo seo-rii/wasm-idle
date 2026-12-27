@@ -1,3 +1,5 @@
+import { Worker } from 'node:worker_threads';
+import { observeLinkedWrites, writeJournal } from '../src/debug/operator-writes.js';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
@@ -873,3 +875,131 @@ void finish(){wait_for_host();a[16]+=10;b[17775]+=10;}`
 	},
 	180000
 );
+
+it.skipIf(!available)(
+	'recovers a raw host edit on a guest read and freezes competing writes',
+	async () => {
+		const code = `#include <vector>
+#include <cstdio>
+#include "external.h"
+int main(){
+    std::vector<int> v(100000,7);
+    edit(v.data());
+    int hidden=peek(v.data()+88141);
+    std::printf("%d",hidden);
+}`;
+		const manifest = JSON.parse(
+			await readFile(new URL('runtime-manifest.v1.json', base), 'utf8')
+		);
+		const { events, pages, stdout } = await recordClangOperators(
+			{ runtimeBaseUrl, manifest, fetchImpl },
+			{
+				code,
+				language: 'CPP',
+				workspaceFiles: [
+					{ path: 'external.h', content: 'void edit(int*); int peek(int*);' },
+					{
+						path: 'external.cpp',
+						content: `extern "C" __attribute__((import_module("test"),import_name("touch"))) void touch(int*);
+void edit(int* p){ p[21]=8; touch(p); }
+int peek(int *p){return *p;}`
+					}
+				],
+				hostImports(write, { view, changed }) {
+					return {
+						test: {
+							touch(base: number) {
+								write(base + 21 * 4, Uint8Array.of(33, 0, 0, 0));
+								view(base + 300 * 4, 1)[0] = 44;
+								changed(base + 300 * 4, 1);
+								// This write bypasses both notification paths.
+								view(base + 88141 * 4, 1)[0] = 77;
+							}
+						}
+					};
+				}
+			}
+		);
+		expect(stdout).toBe('77');
+		const edit = events.find((e) => code.slice(e.start, e.end) === 'edit(v.data())')!;
+		expect(edit.multiWriter).toBe(1);
+		expect(edit.elementChanges).toEqual(['v[21] 7 → 33', 'v[300] 7 → 44']);
+		expect(pages.read(edit.frames[0].members!.v[0].page!, 88141, 1)[0].value).toBe(7);
+		const read = events.find((e) => e.recovered)!;
+		expect(read.elementChanges).toEqual(['v[88141] 7 → 77']);
+		expect(pages.stats).toMatchObject({
+			walks: 1,
+			visited: 100000,
+			candidates: 2,
+			verified: 1,
+			recovered: 1,
+			transmitted: 3
+		});
+	},
+	180000
+);
+it('freezes atomic observations before competing worker stores and checks the next load', async () => {
+	const wabt = await (await import('wabt')).default();
+	const module = wabt.parseWat(
+		'concurrent.wat',
+		`(module
+        (import "wasm_idle_step" "writes" (func (param i32 i32 i32) (result i32)))
+        (memory (export "memory") 2 2 shared)
+        (func (export "store") (param i32) i32.const 4096 local.get 0 i32.atomic.store offset=4)
+        (func (export "read") (result i32) i32.const 4096 i32.atomic.load offset=4)
+        (func (export "add") (result i32) i32.const 4096 i32.const 1 i32.atomic.rmw.add offset=4)
+    )`,
+		{ threads: true }
+	);
+	const bytes = Uint8Array.from(module.toBinary({}).buffer);
+	module.destroy();
+	const artifact = await observeLinkedWrites({
+		bytes,
+		target: 'wasm32-wasi',
+		format: 'wasi-core-wasm'
+	});
+	const instance: { current: WebAssembly.Instance | null } = { current: null };
+	const log = writeJournal(instance);
+	const compiled = await WebAssembly.compile(Uint8Array.from(new Uint8Array(artifact.bytes)));
+	instance.current = await WebAssembly.instantiate(compiled, {
+		wasm_idle_step: { writes: log.writes }
+	});
+	const api = instance.current.exports;
+	const buffer = (api.memory as WebAssembly.Memory).buffer;
+	log.writes(20, 4096, 80000);
+	(api.store as (n?: number) => number)(19);
+	log.writes(3, 0, 0);
+	// No host hook or journal is installed in this other JS isolate.
+	const worker = new Worker(
+		`
+        const {workerData}=require('node:worker_threads');
+        Atomics.store(new Int32Array(workerData),1025,91);
+    `,
+		{ eval: true, workerData: buffer }
+	);
+	expect(
+		await new Promise<number>((resolve, reject) => {
+			worker.once('exit', resolve);
+			worker.once('error', reject);
+		})
+	).toBe(0);
+	const result = (flag: number) => {
+		expect(log.writes(4, 0, 0)).toBe(4100);
+		expect(log.writes(5, 16, 0)).toBe(flag);
+		expect(log.writes(4, 0, 0)).toBe(0);
+		return new DataView(buffer).getUint32(16, true);
+	};
+	expect(result(0)).toBe(19);
+	expect((api.read as (n?: number) => number)()).toBe(91);
+	log.writes(3, 0, 0);
+	expect(result(1)).toBe(91);
+	expect((api.add as (n?: number) => number)()).toBe(91);
+	log.writes(3, 0, 0);
+	expect(result(0)).toBe(92);
+	(api.store as (n?: number) => number)(9);
+	log.writes(20, 4096, 0);
+	log.writes(20, 4096, 80000);
+	log.writes(3, 0, 0);
+	expect(log.writes(4, 0, 0)).toBe(0);
+	log.close();
+}, 30000);

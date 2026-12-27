@@ -21,7 +21,13 @@ export interface OperatorStepRequest {
 	workspaceFiles?: BrowserClangWorkspaceFile[];
 	/** In-process host integration. Async completions must write before the
 	 * last operator, for example during a JSPI wait. Never sent over postMessage. */
-	hostImports?: (write: (address: number, bytes: Uint8Array) => void) => WebAssembly.Imports;
+	hostImports?: (
+		write: (address: number, bytes: Uint8Array) => void,
+		host: {
+			view: (address: number, length: number) => Uint8Array;
+			changed: (address: number, length: number) => void;
+		}
+	) => WebAssembly.Imports;
 }
 
 /**
@@ -126,7 +132,7 @@ export async function recordClangOperators(
 			extraImports: ({ instance }) => {
 				journal = writeJournal(instance);
 				return {
-					...request.hostImports?.(journal.write),
+					...request.hostImports?.(journal.write, journal.host),
 					wasm_idle_step: { value: trace.value, writes: journal.writes }
 				};
 			}

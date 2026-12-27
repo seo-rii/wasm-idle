@@ -203,24 +203,39 @@ and then uses the operation selected by Clang to identify changes.
   a raw destination pointer, it compares the declared output range.
 - For other calls without an instrumented body, the recorder remembers live
   arithmetic buffers exposed by mutable pointers or references. WABT decodes
-  and reassembles the linked Wasm program with store observers. They report
-  scalar stores, bulk copies and fills to these buffers. Tracking starts
-  when the pointer escapes and continues between calls until the buffer is
-  retired. The next operator samples the overlapping elements and compares
-  them with the previous version. Multiple writes in one interval collapse
-  to the final value. The instrumented build takes extra time and memory.
+  and reassembles the linked Wasm program with observers for scalar loads,
+  stores, atomic operations, bulk copies and fills. For data pointers and
+  erased addresses the recorder registers contiguous owners immediately
+  after their initial snapshot. For other mutable arguments it starts at
+  escape. Relocation, destruction and shrinkage retire obsolete ranges.
+- The observer saves the bits of each overlapping element after the access.
+  Each operator boundary freezes a batch. Stores arriving during delivery
+  stay in the next batch. Multiple observed writers to one element in one
+  batch produce a note. This includes a host and a guest writing the same
+  element. The last observation wins. A competing store can occur between
+  an instruction and its observer. The note cannot establish whether a
+  program has a data race. Access observation costs time and memory.
 - The same address tracking works for small buffers, local `std::array`
   objects and contiguous containers with a custom allocator. It requires
   neither a particular allocation function nor a minimum buffer size.
 - WASI `fd_read` reports only the bytes actually transferred, including
   reads that suspend via JSPI. In-process embedders can pass
-  `hostImports(write)` to `recordClangOperators` and call
+  `hostImports(write, host)` to `recordClangOperators` and call
   `write(address, bytes)` from an asynchronous import. The callback writes
   a Uint8Array into a live registered range and records its span together.
   Complete the operation before the last step, for example during a JSPI
   wait. Late writes after execution and out-of-range writes are rejected.
   The playground uses preloaded stdin and does not accept host functions
   from editor text.
+- For existing in-process producers, `host.view(address, length)` returns a
+  view of a registered span. Reacquire it after memory growth and discard it
+  before the buffer expires. Call `host.changed(address, bytesWritten)` after
+  a raw update to report only the affected bytes. These APIs are for trusted
+  embedders. A typed array view is not a security boundary.
+- If a writer bypasses both callbacks, the next observed load of that element
+  can discover the difference. **Change first observed on read** marks the
+  discovery step. It cannot date the original store. The debugger never
+  searches the rest of the buffer for unreported changes.
 
 Each version uses a balanced tree of slices into 50-element blocks. An
 individual write copies the affected slice and its index path. Previous
@@ -259,10 +274,12 @@ visible nodes), compiler limits, memory and recording timeout still apply.
 The change list shows up to eight changed paths. Unsupported element types
 such as arbitrary user objects show **?**. Offset tracking requires a live
 registered contiguous buffer. Node-based containers expose individual values.
-Unregistered pointers, raw host writes that bypass the write callback and
-tracked WASI imports, invalidated references and other Wasm instances are
-outside this model. The recorder does not start additional Wasm threads.
-There is no step inside precompiled code.
+A write with no observed store, completion or subsequent read can be missed.
+Values restored before a read can also be missed. Only live registered
+ranges participate. The playground does not start additional Wasm threads
+or step inside precompiled code. A separate shared-memory test uses a worker
+that bypasses the observer. A frozen sample remains 19 after the worker
+writes 91. The next atomic load discovers 91 and an atomic add publishes 92.
 
 ## Implementation and limits
 
