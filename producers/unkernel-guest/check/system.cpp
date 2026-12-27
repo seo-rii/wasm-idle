@@ -98,7 +98,7 @@ leave_run:
 static sigjmp_buf escape;
 static siginfo_t info;
 static uint64_t fault_ip, fault_xmm3;
-static volatile sig_atomic_t fault_trap;
+static volatile sig_atomic_t fault_trap, fault_top, fault_tags;
 static unsigned resume_after; // Length of the instruction to skip
 
 static void on_fault(int, siginfo_t *what, void *context) {
@@ -107,6 +107,8 @@ static void on_fault(int, siginfo_t *what, void *context) {
 	info = *what;
 	fault_ip = regs[REG_RIP];
 	fault_trap = regs[REG_TRAPNO];
+	fault_top = (machine.fpregs->swd >> 11) & 7;
+	fault_tags = machine.fpregs->ftw & 0xff;
 	memcpy(&fault_xmm3, &machine.fpregs->_xmm[3], 8);
 	out = {};
 	static const int order[] = {REG_RAX, REG_RBX, REG_RCX, REG_RDX, REG_RSI, REG_RDI, REG_RBP,
@@ -453,6 +455,87 @@ static void simd_exceptions() {
 	if (sigaction(SIGFPE, &old, nullptr)) exit(2);
 }
 
+static void mmx_state() {
+	static struct {
+		volatile sig_atomic_t code, top, tags, kept;
+	} fault;
+	struct sigaction action = {}, old;
+	action.sa_flags = SA_SIGINFO;
+	action.sa_sigaction = [](int, siginfo_t *what, void *context) {
+		if (fault.code) _exit(2);
+		auto fp = static_cast<ucontext_t *>(context)->uc_mcontext.fpregs;
+		fault.code = what->si_code;
+		fault.top = (fp->swd >> 11) & 7;
+		fault.tags = fp->ftw & 0xff;
+		// FLD1 placed 1 in physical register 7. Only a successful conversion may replace it.
+		const long double one = 1;
+		fault.kept = !memcmp(&fp->_st[(7 - fault.top) & 7], &one, 10);
+		fp->mxcsr |= 0x1f80;
+	};
+	if (sigaction(SIGFPE, &action, &old)) exit(2);
+	uint32_t original;
+	uint16_t cwd;
+	asm volatile("stmxcsr %0; fnstcw %1" : "=m"(original), "=m"(cwd));
+	alignas(16) _libc_fpstate after;
+	const float invalid[] = {42, 0x1p31f};
+	alignas(16) const double inexact[] = {1.75, -2.75};
+	for (bool truncate : {false, true}) {
+		const uint32_t mode = truncate ? 0x0f80 : 0x1f00;
+		fault = {};
+#define MMX_CONVERT(op, src) \
+		asm volatile("fninit; fld1; ldmxcsr %1; " op ", %%mm7; fxsave64 %0; " \
+					 "emms; fninit; fldcw %3; ldmxcsr %4" \
+			: "=m"(after) : "m"(mode), "m"(src), "m"(cwd), "m"(original) \
+			: "st", "mm7", "xmm2", "memory")
+		if (truncate) MMX_CONVERT("cvttpd2pi %2", inexact);
+		else MMX_CONVERT("movq %2, %%xmm2; cvtps2pi %%xmm2", invalid);
+#undef MMX_CONVERT
+		uint64_t bits;
+		memcpy(&bits, after._st[7].significand, 8);
+		printf("mmx %s code %d top %d tags %x kept %d result %04x:%016lx\n",
+			truncate ? "cvttpd2pi" : "cvtps2pi", fault.code, fault.top, unsigned(fault.tags),
+			fault.kept, unsigned(after._st[7].exponent), bits);
+	}
+	if (sigaction(SIGFPE, &old, nullptr)) exit(2);
+
+	// Only register sources enter MMX mode. A memory conversion leaves the x87 stack alone.
+	const uint64_t pair = 0x0000000100000002;
+	alignas(16) _libc_fpstate single, both;
+	asm volatile("fninit; fld1; cvtpi2ps %3, %%xmm0; fxsave64 %0; "
+				 "cvtpi2pd %3, %%xmm1; fxsave64 %1; movq %3, %%mm3; fxsave64 %2; "
+				 "emms; fninit; fldcw %4; ldmxcsr %5"
+		: "=m"(single), "=m"(both), "=m"(after)
+		: "m"(pair), "m"(cwd), "m"(original)
+		: "st", "mm3", "xmm0", "xmm1", "memory");
+	printf("mmx m64 top/tags %u/%x %u/%x movq %u/%x exponent %04x\n",
+		(single.swd >> 11) & 7u, single.ftw & 0xffu, (both.swd >> 11) & 7u,
+		both.ftw & 0xffu, (after.swd >> 11) & 7u, after.ftw & 0xffu,
+		unsigned(after._st[3].exponent));
+
+	// EMMS also resets TOP when the last instruction used the x87 stack directly.
+	asm volatile("fninit; fld1; emms; fxsave64 %0; fninit; fldcw %1"
+		: "=m"(after) : "m"(cwd) : "st", "memory");
+	printf("mmx emms top/tags %u/%x\n", (after.swd >> 11) & 7u, after.ftw & 0xffu);
+
+	// Both the MOVQ memory store and the later integer writeback of MOVD can fault.
+	auto memory_fault = [](const char *name, auto run) {
+		if (completes(run)) exit(2);
+		printf("mmx %s signal %d top/tags %d/%x\n", name, info.si_signo,
+			fault_top, unsigned(fault_tags));
+	};
+	auto hole = data + data_size;
+	memory_fault("movq load", [=] {
+		asm volatile("fninit; fld1; movq (%0), %%mm7; emms" : : "r"(hole) : "st", "mm7", "memory");
+	});
+	memory_fault("movq store", [=] {
+		asm volatile("fninit; fld1; movq %%mm7, (%0); emms" : : "r"(hole) : "st", "mm7", "memory");
+	});
+	memory_fault("movd store", [=] {
+		asm volatile("fninit; fld1; movd %%mm7, (%0); emms" : : "r"(hole) : "st", "mm7", "memory");
+	});
+	asm volatile("fninit; fldcw %0; ldmxcsr %1" : : "m"(cwd), "m"(original) : "memory");
+}
+
 static void x87_exceptions() {
 	static constexpr struct {
 		const char *name;
@@ -694,6 +777,7 @@ int main() {
 	traced_steps();
 	signal_fp_state();
 	simd_exceptions();
+	mmx_state();
 	x87_exceptions();
 	x87_conversions();
 	x87_remainders();

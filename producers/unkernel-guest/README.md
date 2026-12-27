@@ -4,7 +4,7 @@ Two static aarch64 Linux programs that `@wasm-idle/unkernel` runs inside its gue
 
 - `qemu-x86_64` is QEMU 11.0.5's user-mode emulator with `qemu-checkpoint.patch`,
   `qemu-fast-user.patch`, `qemu-judge-signals.patch`, `qemu-simd-exceptions.patch`,
-  `qemu-x87-exceptions.patch` and `qemu-judge-processes.patch`.
+  `qemu-x87-exceptions.patch`, `qemu-judge-processes.patch` and `qemu-mmx.patch`.
 - `guest-run` (`guest-run.c`) starts the emulator as the program's user, connects a run's
   streams to it and passes on its exit status. It stays root itself, so the program cannot
   stop it.
@@ -113,6 +113,15 @@ Only translation blocks with an exception unmasked check for traps. Each instruc
 collects its own exceptions separately from the sticky flags. This also handles a second
 fault of the same kind. Restoring MXCSR with `ldmxcsr`, `fxrstor` or `xrstor` ends the
 block so subsequent instructions use the new masks.
+
+## qemu-mmx.patch
+
+MMX shares the x87 register file. A successful MMX write sets the sign and exponent
+of the destination to all ones. If a packed conversion raises `SIGFPE`, the handler
+sees MMX mode and the original destination. Converting integers from memory to an
+XMM register leaves the x87 stack and tags alone. The same holds when a memory
+operand faults before an MMX instruction can complete. `EMMS` resets TOP to zero
+and marks all eight registers empty.
 
 ## qemu-x87-exceptions.patch
 
