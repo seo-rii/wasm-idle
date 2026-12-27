@@ -16,6 +16,8 @@ export interface AonohakoOptions {
 	allowProcesses?: boolean;
 	/** Allow thread-directed signals in the emulator. Default false, as in binary jobs. */
 	allowThreadSignals?: boolean;
+	/** Per-file RLIMIT_FSIZE in bytes, up to 1 GiB. Zero or omitted uses 128 MiB. */
+	fileSizeBytes?: number;
 	/** Limit of preloaded standard input. Default 64 MiB. */
 	stdinBytes?: number;
 	/** Limit of standard output. A run that exceeds it fails. Default 8 MiB. */

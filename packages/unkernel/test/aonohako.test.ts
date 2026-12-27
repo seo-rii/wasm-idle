@@ -15,6 +15,7 @@ describe('judge jobs', () => {
 			translationCacheMiB: undefined,
 			allowProcesses: false,
 			allowThreadSignals: false,
+			fileSizeBytes: 128 << 20,
 			stdinBytes: 64 << 20,
 			stdoutBytes: 8 << 20,
 			stderrBytes: 1 << 20
@@ -47,6 +48,11 @@ describe('judge jobs', () => {
 		{ allowThreadSignals: 'false' },
 		{ allowThreadSignals: 1 },
 		{ allowThreadSignals: null },
+		{ fileSizeBytes: -1 },
+		{ fileSizeBytes: (1 << 30) + 1 },
+		{ fileSizeBytes: 1.5 },
+		{ fileSizeBytes: '512' },
+		{ fileSizeBytes: null },
 		{ stdinBytes: 0 },
 		{ stdoutCaptureBytes: -1 },
 		{ stdoutCaptureBytes: 1.5 },
@@ -135,6 +141,13 @@ describe('judge jobs', () => {
 		vi.stubGlobal('crossOriginIsolated', true);
 		expect(judgeJob({ cpus: 2 })?.cpus).toBe(2);
 	});
+
+	it.each([0, 1, (8 << 20) + 1, 1 << 30])(
+		'applies a %i byte workspace limit to each file',
+		(fileSizeBytes) => {
+			expect(judgeJob({ fileSizeBytes })?.fileSizeBytes).toBe(fileSizeBytes || 128 << 20);
+		}
+	);
 
 	it.each([0, 65536, 8 << 20])('keeps a %i byte stdout capture limit', (stdoutCaptureBytes) => {
 		const job = judgeJob({ stdoutCaptureBytes, stdoutBytes: 16 << 20 })!;

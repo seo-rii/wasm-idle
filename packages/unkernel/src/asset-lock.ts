@@ -17,8 +17,8 @@ export const unkernelAssets = {
 		integrity: 'sha256-Z4NA+IEjLndKPci2elcNvFQjJdwdYt6HDxkS5zyi4gA='
 	},
 	launcher: {
-		path: 'guest-run.119fbb4b',
-		integrity: 'sha256-EZ+7Sy4xIhC/KYxyusB2m3+A9u0eGmc86gq0qXb+SB4='
+		path: 'guest-run.edfcd476',
+		integrity: 'sha256-7fzUdp9GJXilEpadyjx0Yrfg60G+krA8+JUddJspfD8='
 	}
 } as const;
 
