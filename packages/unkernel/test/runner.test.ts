@@ -1,5 +1,6 @@
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getEventListeners } from 'node:events';
 import type { GuestRequest, GuestResponse } from '../src/protocol.js';
 import { createUnkernelRunner } from '../src/runner.js';
 import type { UnkernelRunResult } from '../src/types.js';
@@ -766,6 +767,47 @@ describe('operations', () => {
 		await expect(last).resolves.toEqual(result);
 		expect(histories().slice(0, 2)).toEqual(['boot: load run', 'program: run blocks']);
 		expect(guests()[0].alive).toBe(false);
+	});
+
+	it('removes caller abort listeners immediately on disposal and leaves none on later calls', async () => {
+		const runner = await start();
+		const program = await runner.load(elf);
+		const { signal } = new AbortController();
+		const waiting = expect(program.run({ signal })).rejects.toThrow('runner is disposed');
+		runner.dispose();
+		const remaining = getEventListeners(signal, 'abort');
+		await waiting;
+		expect(remaining).toHaveLength(0);
+		await expect(runner.load(elf, { signal })).rejects.toThrow('runner is disposed');
+		await expect(program.run({ signal })).rejects.toThrow('runner is disposed');
+		await expect(runner.run(elf, { signal })).rejects.toThrow('runner is disposed');
+		expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+	});
+
+	it('skips cancelled jobs before starting their timers and keeps queued runs in order', async () => {
+		const runner = await start();
+		const timers = vi.spyOn(globalThis, 'setTimeout');
+		try {
+			const program = await runner.load(elf);
+			const controller = new AbortController();
+			const options = { signal: controller.signal, timeoutMs: 1234 };
+			const cancelled = [
+				runner.run(elf, options),
+				program.run(options),
+				runner.load(elf, options)
+			];
+			const last = program.run({ stdin: 'last' });
+			program.dispose();
+			const reason = new Error('skip');
+			controller.abort(reason);
+			for (const call of cancelled) await expect(call).rejects.toBe(reason);
+			await expect(last).resolves.toEqual(result);
+			expect(timers.mock.calls.some(([, ms]) => ms === options.timeoutMs)).toBe(false);
+			expect(guests()[0].requests.filter((r) => r.type === 'run')).toHaveLength(1);
+		} finally {
+			timers.mockRestore();
+			runner.dispose();
+		}
 	});
 
 	it('leaves the guest that is being prepared to the next caller', async () => {

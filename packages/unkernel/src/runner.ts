@@ -122,14 +122,16 @@ class Runner implements UnkernelRunner {
 	async run(elf: Uint8Array, options: UnkernelLoadOptions & UnkernelRunOptions = {}) {
 		const program = createProgram(elf, options, true);
 		const input = checkInput(options.stdin, program.job);
-		try {
-			return await this.#enqueue(options, async (controller) => {
-				await this.#guests!.load(program, controller.signal);
-				return this.#run(program, input, options, controller);
-			});
-		} finally {
-			this.#release(program);
-		}
+		return this.#enqueue(options, async (controller) => {
+			const guests = this.#guests!;
+			try {
+				await guests.load(program, controller.signal);
+				return await this.#run(program, input, options, controller);
+			} finally {
+				// No other queued call can use a one-shot program.
+				guests.dispose(program);
+			}
+		});
 	}
 
 	dispose() {
@@ -149,19 +151,28 @@ class Runner implements UnkernelRunner {
 	): Promise<T> {
 		if (!(timeoutMs > 0) || timeoutMs > 0x7fffffff)
 			throw new TypeError('timeoutMs must be a positive number of milliseconds.');
+		// A queued action owns its input and may also hold a copy of the ELF.
+		let pending: Action<T> | undefined = action;
 		return new Promise<T>((resolve, reject) => {
 			const controller = new AbortController();
 			const { signal } = controller;
 			const signals = [caller, this.#disposal.signal];
 			const forward = () =>
 				controller.abort(signals.find((signal) => signal?.aborted)?.reason);
-			// A caller that gives up does not have to wait for its turn.
-			signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-			for (const signal of signals) {
-				if (signal?.aborted) return forward();
-				signal?.addEventListener('abort', forward, { once: true });
-			}
+			const detach = () => {
+				for (const source of signals) source?.removeEventListener('abort', forward);
+			};
+			const cancel = () => {
+				pending = undefined;
+				detach();
+				reject(signal.reason);
+			};
+			signal.addEventListener('abort', cancel, { once: true });
+			if (signals.some((source) => source?.aborted)) return forward();
+			for (const source of signals)
+				source?.addEventListener('abort', forward, { once: true });
 			this.#queue = this.#queue.then(async () => {
+				if (!pending) return;
 				const timer = setTimeout(() => {
 					this.#guests?.timeOut(signal);
 					controller.abort(
@@ -169,12 +180,12 @@ class Runner implements UnkernelRunner {
 					);
 				}, timeoutMs);
 				try {
-					if (!signal.aborted) resolve(await action(controller));
+					resolve(await pending(controller));
 				} catch (error) {
 					reject(error);
 				} finally {
 					clearTimeout(timer);
-					for (const signal of signals) signal?.removeEventListener('abort', forward);
+					detach();
 				}
 			});
 		});
