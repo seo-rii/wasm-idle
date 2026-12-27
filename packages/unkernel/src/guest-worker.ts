@@ -192,6 +192,8 @@ async function startJob(job: JudgeJob) {
 		unset USER LOGNAME PWD SHELL OLDPWD SHLVL TERM _
 		ulimit -S -s unlimited
 		ulimit -n 64
+		ulimit -l 0
+		ulimit -q 0
 		ulimit -f 262144
 		if [ -n "$2" ]; then ulimit -v "$2"; fi
 		exec ${launcher} start ${control} judge ${emulator} -checkpoint ${control} -s 134217728 "$1"
