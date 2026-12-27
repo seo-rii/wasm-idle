@@ -2,8 +2,8 @@
 
 Two static aarch64 Linux programs that `@wasm-idle/unkernel` runs inside its guest.
 
-- `qemu-x86_64` is QEMU 11.0.5's user-mode emulator with `qemu-checkpoint.patch` and
-  `qemu-fast-user.patch`.
+- `qemu-x86_64` is QEMU 11.0.5's user-mode emulator with `qemu-checkpoint.patch`,
+  `qemu-fast-user.patch` and `qemu-judge-signals.patch`.
 - `guest-run` (`guest-run.c`) starts the emulator as the program's user, connects a run's
   streams to it and passes on its exit status. It stays root itself, so the program cannot
   stop it.
@@ -80,3 +80,10 @@ The patch also corrects several differences between QEMU 11.0.5 and x86-64 Linux
 - With denormals-are-zero (DAZ) enabled, SSE min and max use signed zero for a
   subnormal operand in both the comparison and the result. Ties and unordered
   comparisons still select the second operand.
+
+## qemu-judge-signals.patch
+
+Aonohako binary jobs reject thread-directed signal calls. The runner passes
+`-deny-thread-signals` to return `EPERM` for `tkill`, `tgkill` and `rt_tgsigqueueinfo` in
+those jobs. Ordinary runs and jobs with `allowThreadSignals: true` keep Linux behavior.
+The option only affects the emulated program's system calls.

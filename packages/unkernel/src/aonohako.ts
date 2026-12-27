@@ -7,6 +7,7 @@ export interface JudgeJob {
 	root: string;
 	cpus: number;
 	addressSpaceMiB?: number;
+	allowThreadSignals: boolean;
 	stdinBytes: number;
 	stdoutBytes: number;
 	stderrBytes: number;
@@ -19,6 +20,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		'runId',
 		'cpus',
 		'addressSpaceMiB',
+		'allowThreadSignals',
 		'stdinBytes',
 		'stdoutBytes',
 		'stderrBytes'
@@ -34,6 +36,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		runId = crypto.getRandomValues(new Uint32Array(1))[0],
 		cpus = 1,
 		addressSpaceMiB,
+		allowThreadSignals = false,
 		stdinBytes = 8 * MiB,
 		stdoutBytes = 8 * MiB,
 		stderrBytes = MiB
@@ -50,6 +53,8 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		(!Number.isInteger(addressSpaceMiB) || addressSpaceMiB < 512 || addressSpaceMiB > 4160)
 	)
 		throw new TypeError('Aonohako addressSpaceMiB must be an integer from 512 to 4160.');
+	if (typeof allowThreadSignals !== 'boolean')
+		throw new TypeError('Aonohako allowThreadSignals must be a boolean.');
 	const limits = { stdinBytes, stdoutBytes, stderrBytes };
 	for (const [name, value] of Object.entries(limits)) {
 		if (!Number.isInteger(value) || value < 1 || value > 64 * MiB)
@@ -57,7 +62,21 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 	}
 	if (cpus > 1 && !globalThis.crossOriginIsolated)
 		throw new Error('Multiple guest CPUs require cross-origin isolation (COOP and COEP).');
-	return { root: `${workRoot}/aonohako-run-${runId}`, cpus, addressSpaceMiB, ...limits };
+	return {
+		root: `${workRoot}/aonohako-run-${runId}`,
+		cpus,
+		addressSpaceMiB,
+		allowThreadSignals,
+		...limits
+	};
+}
+
+export function judgeEmulatorArgs(job: JudgeJob) {
+	// QEMU maps a fixed stack even with an unlimited stack rlimit. Reserve 128 MiB.
+	const args = ['-s', '134217728'];
+	if (!job.allowThreadSignals) args.push('-deny-thread-signals');
+	args.push(`${job.root}/box/Main`);
+	return args;
 }
 
 /** Match WorkspaceScopedDirs and WorkspaceScopedEnv in Aonohako's internal/security/env.go. */

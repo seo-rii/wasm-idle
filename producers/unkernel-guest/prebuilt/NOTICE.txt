@@ -4,7 +4,7 @@ Guest programs of @wasm-idle/unkernel
 These aarch64 Linux programs run inside the unkernel guest. They are separate works from the MIT
 licensed JavaScript that loads them. producers/unkernel-guest in https://github.com/seo-rii/wasm-idle
 holds their complete build recipe: build.py, the pinned inputs with their digests, and the changes
-to QEMU in qemu-checkpoint.patch and qemu-fast-user.patch.
+to QEMU in qemu-checkpoint.patch, qemu-fast-user.patch and qemu-judge-signals.patch.
 
 qemu-x86_64
 	QEMU 11.0.5 user-mode emulator with the patches above. QEMU as a whole is released under
