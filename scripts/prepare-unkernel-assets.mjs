@@ -19,6 +19,7 @@ import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 
 import {
+	gconv,
 	localeFiles,
 	unkernelAssets,
 	unkernelVersion as version,
@@ -29,6 +30,7 @@ const { values } = parseArgs({
 	options: {
 		from: { type: 'string' },
 		'time-zones': { type: 'boolean' },
+		iconv: { type: 'boolean' },
 		out: { type: 'string' },
 		help: { type: 'boolean' }
 	}
@@ -64,9 +66,19 @@ if (values['time-zones']) {
 		archive: zoneinfo
 	});
 }
+if (values.iconv) {
+	assets.push({
+		// Debian trixie libc6_2.41-12+deb13u6_amd64.deb, from the same build as libc-bin.
+		name: 'libc6.deb',
+		url: 'https://snapshot.debian.org/file/3bcd5b6e7a6002bfd91c797b3e0403dbe9e13696',
+		size: 2852508,
+		sha256: 'e9bb3497fa0def62266ef6300d07ce830ef52d52922352723417d3719ef87f0e',
+		archive: gconv
+	});
+}
 if (values.help) {
 	console.log(
-		'Usage: node scripts/prepare-unkernel-assets.mjs [--from DIRECTORY] [--out DIRECTORY] [--time-zones]'
+		'Usage: node scripts/prepare-unkernel-assets.mjs [--from DIRECTORY] [--out DIRECTORY] [--time-zones] [--iconv]'
 	);
 	console.log('Offline inputs:', assets.map(({ name }) => name).join(', '));
 	process.exit(0);
@@ -126,7 +138,7 @@ async function packData(asset, bytes) {
 	const { gzipSync } = await import('fflate');
 	const script = fileURLToPath(new URL('./pack-unkernel-data.py', import.meta.url));
 	const output = path.join(stage, asset.archive.path);
-	const tar = execFileSync('python3', ['-I', script, output + '.copyright'], {
+	const tar = execFileSync('python3', ['-I', script, asset.name, output + '.copyright'], {
 		input: await debArchive(asset.name, bytes),
 		maxBuffer: 16 * 1024 * 1024
 	});

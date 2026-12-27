@@ -129,3 +129,26 @@ Preparation uses Python 3 and the workspace's pinned `fflate`. Offline installs 
 notice is installed next to the archive. To check named zones and daylight saving
 transitions with the Aonohako GCC bundle, prepare the default asset directory and run
 `node scripts/verify-gcc-cross-unkernel.mjs <manifest> --time-zones`.
+
+### Character conversions
+
+The static glibc in the Aonohako GCC bundle still loads shared modules for conversions
+such as EUC-KR, CP949 and UTF-16. Use `--iconv` to prepare the modules, then set
+`iconv: true` when creating the runner. The option is independent of `timeZones`.
+
+```ts
+const runner = await createUnkernelRunner({ assetBaseUrl: '/unkernel/', iconv: true });
+```
+
+Enable this for programs built with the matching glibc 2.41 toolchain. Other versions
+can fail inside `iconv_open`, including static binaries built on Debian 12. Leave the
+option off for those programs. It defaults to off.
+
+The runner fetches a separate 3.57 MiB archive and mounts the modules, their cache
+and their shared library dependencies read-only under `/usr/lib/x86_64-linux-gnu`.
+The same preparation tools and serving rules as for time zones apply. For `--from`,
+supply `libc6.deb` (Debian trixie `libc6_2.41-12+deb13u6_amd64.deb`). Keep its
+`.copyright` file with the archive. See `COPYING.LIB` and the corresponding
+[Debian glibc source](https://snapshot.debian.org/package/glibc/2.41-12%2Bdeb13u6/).
+Run `node scripts/verify-gcc-cross-unkernel.mjs <manifest> --iconv` with the
+Aonohako bundle to check conversions and error handling.

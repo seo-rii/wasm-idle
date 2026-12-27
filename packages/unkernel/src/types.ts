@@ -23,6 +23,8 @@ export interface UnkernelRunnerOptions {
 	assetBaseUrl: string | URL;
 	/** Mount Debian's named time zones. Requires assets prepared with `--time-zones`. Default off. */
 	timeZones?: boolean;
+	/** Load glibc 2.41 iconv modules for the Aonohako GCC bundle. Requires `--iconv`. Default off. */
+	iconv?: boolean;
 	/** Cancels the start. */
 	signal?: AbortSignal;
 }
