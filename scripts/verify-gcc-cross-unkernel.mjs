@@ -137,12 +137,12 @@ int main(int argc, char **argv) {
         if (!file) return 7;
         return fclose(file);
     }
-    if (n == -9) {
-        // 384 MiB and a 128 MiB stack would exhaust the whole limit before counting QEMU.
-        const size_t size = 384u << 20;
+    if (n == -9 || n == -10) {
+        // Leave space for the emulator, its stack and the translation cache within 512 MiB.
+        const size_t size = (n == -9 ? 384u : 480u) << 20;
         void *area = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (area == MAP_FAILED) return 25;
-        printf("stack=%d\\n", stack_test(10u << 20));
+        printf("stack=%d\\n", stack_test((n == -9 ? 10u : 4u) << 20));
         return munmap(area, size) != 0;
     }
     if (n == -6) {
@@ -330,7 +330,7 @@ try {
 			{ addressSpaceMiB: 511 },
 			{ addressSpaceMiB: 512.5 },
 			{ addressSpaceMiB: 4161 },
-			{ stackReserveMiB: 15 },
+			{ stackReserveMiB: 7 },
 			{ stackReserveMiB: 129 },
 			{ translationCacheMiB: 0 },
 			{ translationCacheMiB: 129 },
@@ -467,6 +467,11 @@ try {
 			stream: await probe(interactive),
 			clipped: await probe('-4', { stderrBytes: 9 }),
 			shortStack: await probe('-9', { addressSpaceMiB: 512, stackReserveMiB: 16 }),
+			minimalStack: await probe('-10', {
+				addressSpaceMiB: 512,
+				stackReserveMiB: 8,
+				translationCacheMiB: 1
+			}),
 			smallCache: await probe('-9', {
 				addressSpaceMiB: 512,
 				stackReserveMiB: 80,
@@ -487,7 +492,7 @@ try {
 	assert.equal(streams.clipped.exitCode, 0);
 	assert.equal(streams.clipped.stderr, 'x'.repeat(9));
 	assert.equal(streams.clipped.stderrTruncated, true);
-	for (const run of [streams.shortStack, streams.smallCache]) {
+	for (const run of [streams.shortStack, streams.minimalStack, streams.smallCache]) {
 		assert.equal(run.exitCode, 0, run.stderr);
 		assert.equal(run.stdout, 'number? stack=1\n');
 	}
