@@ -499,6 +499,30 @@ index 3f67098f1..68bc3a2c5 100644
 +DEF_HELPER_2(rep_movs, void, env, i32)
 +DEF_HELPER_2(rep_stos, void, env, i32)
 +#endif
+diff --git a/target/i386/ops_sse.h b/target/i386/ops_sse.h
+index 99c4728ec..35e454491 100644
+--- a/target/i386/ops_sse.h
++++ b/target/i386/ops_sse.h
+@@ -520,9 +520,15 @@
+  * special cases right: for min and max Intel specifies that (-0,0),
+  * (NaN, anything) and (anything, NaN) return the second argument.
++ * The comparison applies DAZ internally. Apply it to the selected
++ * operand too, preserving the sign of zero and the bits of any NaN.
+  */
+-#define FPU_MIN(size, a, b)                                     \
+-    (float ## size ## _lt(a, b, &env->sse_status) ? (a) : (b))
+-#define FPU_MAX(size, a, b)                                     \
+-    (float ## size ## _lt(b, a, &env->sse_status) ? (a) : (b))
++#define FPU_MIN(size, a, b)                                             \
++    float ## size ## _squash_input_denormal(                            \
++        float ## size ## _lt(a, b, &env->sse_status) ? (a) : (b),     \
++        &env->sse_status)
++#define FPU_MAX(size, a, b)                                             \
++    float ## size ## _squash_input_denormal(                            \
++        float ## size ## _lt(b, a, &env->sse_status) ? (a) : (b),     \
++        &env->sse_status)
+
+ SSE_HELPER_S(add, FPU_ADD)
 diff --git a/target/i386/tcg/emit.c.inc b/target/i386/tcg/emit.c.inc
 index 8c2191595..2d41dbedc 100644
 --- a/target/i386/tcg/emit.c.inc
@@ -1116,6 +1140,29 @@ index 8c2191595..2d41dbedc 100644
  }
  
  static void gen_VZEROALL(DisasContext *s, X86DecodedInsn *decode)
+diff --git a/target/i386/tcg/fpu_helper.c b/target/i386/tcg/fpu_helper.c
+index e92e0b115..eac4f7b0d 100644
+--- a/target/i386/tcg/fpu_helper.c
++++ b/target/i386/tcg/fpu_helper.c
+@@ -159,10 +159,4 @@
+     set_float_2nan_prop_rule(float_2nan_prop_x87, &env->fp_status);
+     /*
+-     * TODO: These are incorrect: the x86 Software Developer's Manual vol 1
+-     * section 4.8.3.5 "Operating on SNaNs and QNaNs" says that the
+-     * "larger significand" behaviour is only used for x87 FPU operations.
+-     * For SSE the required behaviour is to always return the first NaN,
+-     * which is float_2nan_prop_ab.
+-     *
+      * mmx_status is used only for the AMD 3DNow! instructions, which
+      * are documented in the "3DNow! Technology Manual" as not supporting
+@@ -173,5 +167,6 @@
+      */
+     set_float_2nan_prop_rule(float_2nan_prop_x87, &env->mmx_status);
+-    set_float_2nan_prop_rule(float_2nan_prop_x87, &env->sse_status);
++    /* SSE returns the first NaN, even if both operands are NaNs. */
++    set_float_2nan_prop_rule(float_2nan_prop_ab, &env->sse_status);
+     /*
+      * Only SSE has multiply-add instructions. In the SDM Section 14.5.2
 diff --git a/target/i386/tcg/int_helper.c b/target/i386/tcg/int_helper.c
 index aa0353e30..b28e044fd 100644
 --- a/target/i386/tcg/int_helper.c
