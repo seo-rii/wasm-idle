@@ -723,6 +723,62 @@ describe('operations', () => {
 		expect(await run('ok')).toEqual(bytes('ok'));
 	});
 
+	it.each(['runner', 'program'])(
+		'captures %s callbacks before queueing a run',
+		async (target) => {
+			intercept((request, reply) => {
+				if (request.type !== 'run') return;
+				reply({ type: 'started' });
+				reply({ type: 'stdout', text: 'out' });
+				reply({ type: 'stderr', text: 'err' });
+			});
+			const runner = await start();
+			try {
+				const program = await runner.load(elf);
+				const first = vi.fn();
+				const second = vi.fn();
+				class Options {
+					handler = first;
+					get onStarted() {
+						return this.handler;
+					}
+					get onStdout() {
+						return this.handler;
+					}
+					get onStderr() {
+						return this.handler;
+					}
+				}
+				const options = new Options();
+				const run = () =>
+					target === 'program' ? program.run(options) : runner.run(elf, options);
+				const queued = run();
+				options.handler = second;
+				await Promise.all([queued, run()]);
+				for (const handler of [first, second])
+					expect(handler.mock.calls).toEqual([[], ['out'], ['err']]);
+			} finally {
+				runner.dispose();
+			}
+		}
+	);
+
+	it('skips callback getters for cancelled calls and a disposed runner', async () => {
+		const runner = await start();
+		const program = await runner.load(elf);
+		const reason = new Error('cancelled');
+		const options = {
+			signal: AbortSignal.abort(reason),
+			get onStarted(): () => void {
+				throw new Error('read a callback');
+			}
+		};
+		await expect(program.run(options)).rejects.toBe(reason);
+		runner.dispose();
+		options.signal = new AbortController().signal;
+		await expect(runner.run(elf, options)).rejects.toThrow('The unkernel runner is disposed.');
+	});
+
 	it('forwards output and stops the run when a callback throws', async () => {
 		intercept((request, reply) => {
 			if (request.type !== 'run') return;

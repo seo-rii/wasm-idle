@@ -78,10 +78,6 @@ function isStream(input: UnkernelInput): input is ReadableStream<string | Uint8A
 	return typeof (input as { getReader?: unknown })?.getReader === 'function';
 }
 
-function checkInput(stdin: UnkernelInput = '', job?: JudgeJob) {
-	return isStream(stdin) ? stdin : inputBytes(stdin, job?.stdinBytes ?? maxStdinBytes);
-}
-
 function createProgram(
 	elf: Uint8Array,
 	{ aonohako }: UnkernelLoadOptions,
@@ -113,6 +109,20 @@ class Runner implements UnkernelRunner {
 		});
 	}
 
+	/** The caller can reuse its options as soon as the run is queued. */
+	#captureRun(options: UnkernelRunOptions, job?: JudgeJob) {
+		const { signal } = options;
+		signal?.throwIfAborted();
+		this.#disposal.signal.throwIfAborted();
+		const { stdin = '', timeoutMs, onStarted, onStdout, onStderr } = options;
+		const input = isStream(stdin) ? stdin : inputBytes(stdin, job?.stdinBytes ?? maxStdinBytes);
+		return {
+			input,
+			operation: { signal, timeoutMs },
+			callbacks: { onStarted, onStdout, onStderr }
+		};
+	}
+
 	async load(elf: Uint8Array, options: UnkernelLoadOptions = {}): Promise<UnkernelProgram> {
 		const program = createProgram(elf, options, false);
 		await this.#enqueue(options, ({ signal }) => this.#guests!.load(program, signal));
@@ -120,9 +130,9 @@ class Runner implements UnkernelRunner {
 		return {
 			run: async (options = {}) => {
 				if (disposed) throw new Error('The program is disposed.');
-				const input = checkInput(options.stdin, program.job);
-				return this.#enqueue(options, (controller) =>
-					this.#run(program, input, options, controller)
+				const { input, operation, callbacks } = this.#captureRun(options, program.job);
+				return this.#enqueue(operation, (controller) =>
+					this.#run(program, input, callbacks, controller)
 				);
 			},
 			dispose: () => {
@@ -135,12 +145,12 @@ class Runner implements UnkernelRunner {
 
 	async run(elf: Uint8Array, options: UnkernelLoadOptions & UnkernelRunOptions = {}) {
 		const program = createProgram(elf, options, true);
-		const input = checkInput(options.stdin, program.job);
-		return this.#enqueue(options, async (controller) => {
+		const { input, operation, callbacks } = this.#captureRun(options, program.job);
+		return this.#enqueue(operation, async (controller) => {
 			const guests = this.#guests!;
 			try {
 				await guests.load(program, controller.signal);
-				return await this.#run(program, input, options, controller);
+				return await this.#run(program, input, callbacks, controller);
 			} finally {
 				// No other queued call can use a one-shot program.
 				guests.dispose(program);
