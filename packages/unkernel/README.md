@@ -51,7 +51,8 @@ whose snapshot exceeds 128 MiB is not kept and starts again for each run after t
   it needs. Set `timeoutMs` here to allow more or less time for asset downloads and the first
   guest boot. Later calls to `load` and `run` have their own timeouts.
 - `runner.load(elf, { aonohako, signal, timeoutMs })` accepts static, non-PIE x86-64
-  executables of up to 64 MiB. It resolves when the program is at its checkpoint.
+  executables. The size limit for both `runner.load` and `runner.run` is 32 MiB with
+  `aonohako` and 64 MiB otherwise. Loading resolves when the program is at its checkpoint.
 - `program.run({ stdin, signal, timeoutMs, onStarted, onStdout, onStderr })` resolves with
   `exitCode` or `signal` (its number) and the output. `stdin` is text, bytes or a
   `ReadableStream` of either, which is read when the program is ready for more. A

@@ -1,6 +1,7 @@
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getEventListeners } from 'node:events';
+import { assertProgram } from '../src/elf.js';
 import type { GuestRequest, GuestResponse } from '../src/protocol.js';
 import { createUnkernelRunner } from '../src/runner.js';
 import type { UnkernelRunResult } from '../src/types.js';
@@ -615,6 +616,30 @@ describe('guest reuse', () => {
 });
 
 describe('operations', () => {
+	it('accepts ELF files up to 32 MiB for judge jobs and 64 MiB for ordinary runs', () => {
+		const padded = new Uint8Array((64 << 20) + 1);
+		padded.set(elf);
+		// Validate views without copying the padding into a worker.
+		assertProgram(padded.subarray(0, 32 << 20), true);
+		assertProgram(padded.subarray(0, 64 << 20), false);
+		expect(() => assertProgram(padded, false)).toThrow('64 MiB');
+	});
+
+	it.each(['load', 'run'] as const)(
+		'rejects a judge ELF over 32 MiB before %s reaches the guest',
+		async (method) => {
+			const runner = await start();
+			try {
+				const padded = new Uint8Array((32 << 20) + 1);
+				padded.set(elf);
+				await expect(runner[method](padded, { aonohako: {} })).rejects.toThrow('32 MiB');
+				expect(histories()).toEqual(['boot:']);
+			} finally {
+				runner.dispose();
+			}
+		}
+	);
+
 	it('accepts preloaded judge input beyond 8 MiB unless the caller sets a lower limit', async () => {
 		const runner = await start();
 		try {
