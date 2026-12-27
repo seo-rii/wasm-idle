@@ -186,7 +186,14 @@ export function judgeEnvironment(root: string) {
 		R_SHARE_DIR: '/usr/share/R/share',
 		R_INCLUDE_DIR: '/usr/share/R/include',
 		R_DOC_DIR: '/usr/share/R/doc',
-		R_DEFAULT_PACKAGES: 'NULL'
+		R_DEFAULT_PACKAGES: 'NULL',
+		// Match sandboxBaseEnvironment when Aonohako runs a job without network access.
+		http_proxy: '',
+		https_proxy: '',
+		HTTP_PROXY: '',
+		HTTPS_PROXY: '',
+		NO_PROXY: '*',
+		no_proxy: '*'
 	};
 	return { directories: Object.values(directories), environment };
 }

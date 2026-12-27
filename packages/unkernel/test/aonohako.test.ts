@@ -160,6 +160,20 @@ describe('judge jobs', () => {
 		}
 	});
 
+	it('matches the proxy environment of offline Aonohako jobs', () => {
+		const { environment } = judgeEnvironment('/work/aonohako-run-42');
+		expect(environment).toMatchObject({
+			http_proxy: '',
+			https_proxy: '',
+			HTTP_PROXY: '',
+			HTTPS_PROXY: '',
+			NO_PROXY: '*',
+			no_proxy: '*'
+		});
+		expect(environment).not.toHaveProperty('ALL_PROXY');
+		expect(environment).not.toHaveProperty('all_proxy');
+	});
+
 	it('keeps every writable path inside the job', () => {
 		const { directories, environment } = judgeEnvironment('/tmp/aonohako-run-0');
 		expect(new Set(directories).size).toBe(directories.length);

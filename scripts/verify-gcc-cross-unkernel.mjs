@@ -53,6 +53,19 @@ const source = `#define _GNU_SOURCE
 #include <sys/stat.h>
 #include <unistd.h>
 #include <wchar.h>
+static int proxy_env_matches(int judge) {
+    const struct { const char *name, *value; } vars[] = {
+        {"http_proxy", ""}, {"https_proxy", ""}, {"HTTP_PROXY", ""}, {"HTTPS_PROXY", ""},
+        {"NO_PROXY", "*"}, {"no_proxy", "*"}
+    };
+    for (size_t i = 0; i < sizeof(vars) / sizeof(vars[0]); ++i) {
+        const char *value = getenv(vars[i].name);
+        if (judge) {
+            if (!value || strcmp(value, vars[i].value)) return 0;
+        } else if (value) return 0;
+    }
+    return !getenv("ALL_PROXY") && !getenv("all_proxy");
+}
 static __attribute__((noinline)) int stack_test(size_t size) {
     volatile unsigned char bytes[size];
     for (size_t i = 0; i < size; i += 4096) bytes[i] = 1;
@@ -108,6 +121,7 @@ int main(int argc, char **argv) {
             getrlimit(RLIMIT_MSGQUEUE, &limit) || limit.rlim_cur || limit.rlim_max) return 18;
         if (strcmp(getenv("GOMAXPROCS"), "1") || strcmp(getenv("OPENBLAS_NUM_THREADS"), "1") ||
             access(getenv("GOMODCACHE"), W_OK) || access(getenv("IMG_OUT_DIR"), W_OK)) return 19;
+        if (!proxy_env_matches(1)) return 27;
         puts(cwd);
         puts(argv[0]);
         if (getrlimit(RLIMIT_AS, &limit)) return 21;
@@ -167,6 +181,7 @@ int main(int argc, char **argv) {
         return munmap((void *)bytes, size) != 0;
     }
     if (getenv("ONLINE_JUDGE") || strcmp(argv[0], "/input/program.elf")) return 8;
+    if (!proxy_env_matches(0)) return 27;
     FILE *marker = fopen("/tmp/gcc-qualification-marker", "wx");
     if (!marker) return 3;
     fclose(marker);
