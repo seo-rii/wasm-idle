@@ -77,6 +77,9 @@ of input and 1 MiB per output stream.
 | `stdoutBytes`        | 8 MiB   | The run is rejected when the program writes more                   |
 | `stderrBytes`        | 1 MiB   | The rest is dropped and `stderrTruncated` is set                   |
 
+Judge jobs set both limits on core dumps to zero, as in Aonohako. On an unhandled signal,
+`signal` reports the signal number and `stderr` preserves the program's own output.
+
 By default, the emulator rejects thread-directed signals as in Aonohako binary jobs.
 This affects functions such as glibc's `raise()`. Setting `allowThreadSignals` to `true`
 changes only the emulated job. Ordinary guest runs are unaffected.

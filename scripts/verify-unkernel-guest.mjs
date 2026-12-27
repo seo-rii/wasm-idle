@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs the programs in producers/unkernel-guest/check on this processor and in the guest, and
-// compares what they print. One program runs only in the guest and has a known answer. Run it
-// after a change to the emulator or to guest-run.
+// compares what they print. The isolation and signal exit checks run only in the guest and
+// have known answers. Run this script after a change to the emulator or to guest-run.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -35,6 +35,7 @@ try {
 	const system = compile('system');
 	const isolation = compile('isolation');
 	const threadSignals = compile('thread-signals');
+	const signalExit = compile('signal-exit');
 	server = await createServer({
 		configFile: path.join(root, 'examples/gcc-cross/vite.config.mjs'),
 		mode: 'isolated', // Allows more than one guest CPU
@@ -47,9 +48,7 @@ try {
 	});
 	const { port } = server.httpServer.address();
 
-	async function check(program, stdin, aonohako, expected) {
-		const options = { input: stdin, encoding: 'utf8', timeout: 60_000 };
-		expected ??= execFileSync(program, options);
+	async function run(program, stdin, aonohako) {
 		const page = await browser.newPage();
 		await page.goto(`http://127.0.0.1:${port}/examples/gcc-cross/`);
 		const result = await page.evaluate(
@@ -62,6 +61,13 @@ try {
 			{ elf: await readFile(program, 'base64'), stdin, aonohako }
 		);
 		await page.close();
+		return result;
+	}
+
+	async function check(program, stdin, aonohako, expected) {
+		const options = { input: stdin, encoding: 'utf8', timeout: 60_000 };
+		expected ??= execFileSync(program, options);
+		const result = await run(program, stdin, aonohako);
 		assert.equal(result.stdout, expected);
 		assert.equal(result.exitCode, 0, result.stderr);
 		const cpus = aonohako?.cpus ?? 1;
@@ -128,6 +134,17 @@ try {
 	await check(threadSignals, '', undefined);
 	await check(threadSignals, '', {}, 'tkill denied\nraise denied\npthread_sigqueue denied\n');
 	await check(threadSignals, '', { allowThreadSignals: true });
+
+	// Exactly fill stderr before the arithmetic fault. A diagnostic from the emulator
+	// would tip the run over its limit even if the captured text stayed the same.
+	const message = 'qemu: uncaught target signal 8 (Arithmetic exception) - core dumped\n';
+	const result = await run(signalExit, '', { stderrBytes: Buffer.byteLength(message) });
+	assert.equal(result.stdout, 'core 0 0\n');
+	assert.equal(result.exitCode, null);
+	assert.equal(result.signal, 8);
+	assert.equal(result.stderr, message);
+	assert.equal(result.stderrTruncated, false);
+	console.log('signal-exit: SIGFPE preserves stderr at the job limit');
 } finally {
 	await browser?.close();
 	await server?.close();

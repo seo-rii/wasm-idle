@@ -469,9 +469,20 @@ index 1f0cdc069..4e1817302 100644
      }
  
 diff --git a/linux-user/signal.c b/linux-user/signal.c
-index 4f8e2eecd..aab27af1e 100644
+index 4f8e2eecd..64bfa242b 100644
 --- a/linux-user/signal.c
 +++ b/linux-user/signal.c
+@@ -842,8 +842,8 @@
+         getrlimit(RLIMIT_CORE, &nodump);
+         nodump.rlim_cur=0;
+         setrlimit(RLIMIT_CORE, &nodump);
+-        (void) fprintf(stderr, "qemu: uncaught target signal %d (%s) - %s\n",
+-            target_sig, strsignal(host_sig), "core dumped" );
++        qemu_log_mask(LOG_GUEST_ERROR, "uncaught target signal %d (%s)\n",
++                      target_sig, strsignal(host_sig));
+     }
+
+     preexit_cleanup(env, 128 + target_sig);
 @@ -1062,6 +1062,17 @@ static void host_signal_handler(int host_sig, siginfo_t *info, void *puc)
       * SIGFPE, SIGTRAP are always host bugs.
       */
