@@ -138,9 +138,10 @@ async function open(source: GuestSource): Promise<OpenedGuest> {
 	if (cpus > 1 && vm.stats().cpus !== cpus)
 		throw new Error(`Unkernel could not start the requested ${cpus} guest CPUs.`);
 	// unkernel resolves users through the guest's passwd database, even for numeric UIDs.
+	// BusyBox creates the matching group. Passing an existing group with -G would also
+	// list the user as a member, so getgroups() would report the same GID twice.
 	await setup(
-		`addgroup -g 65532 judge
-		adduser -H -D -G judge -u 65532 judge
+		`adduser -H -D -u 65532 judge
 		mkdir ${control}
 		cd ${control}
 		mkfifo events resume stdout stderr

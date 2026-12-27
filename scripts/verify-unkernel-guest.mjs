@@ -110,7 +110,7 @@ try {
 	await Promise.all([
 		checkIsolation(
 			undefined,
-			'user: 1000 1000 1000 1000, 6 groups',
+			'user: 1000 1000 1000 1000, groups=6',
 			'root: -1',
 			'directory: /home/user',
 			'HOME=/home/user',
@@ -122,7 +122,7 @@ try {
 		checkIsolation(
 			// The isolation check needs a child to reap.
 			{ runId: 7, allowProcesses: true },
-			'user: 65532 65532 65532 65532, 2 groups',
+			'user: 65532 65532 65532 65532, groups=1',
 			'root: -1',
 			'directory: /work/aonohako-run-7/box',
 			'HOME=/work/aonohako-run-7/.home',

@@ -87,6 +87,8 @@ int main(int argc, char **argv) {
     if (n == -5) {
         char cwd[256];
         struct stat dir;
+        gid_t group;
+        if (getgroups(1, &group) != 1 || group != getgid()) return 31;
         if (getuid() != 65532 || getgid() != 65532 || !getcwd(cwd, sizeof(cwd)) || argc != 1) return 5;
         if (lstat("Main", &dir) || !S_ISREG(dir.st_mode) || (dir.st_mode & 0777) != 0555 || dir.st_uid != 0) return 14;
         if (fstat(0, &dir) || !S_ISREG(dir.st_mode) || (dir.st_mode & 0777) != 0400 ||
