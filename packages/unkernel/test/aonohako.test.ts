@@ -30,7 +30,7 @@ describe('judge jobs', () => {
 		{ cpus: 17 },
 		{ addressSpaceMiB: 511 },
 		{ stackReserveMiB: 0 },
-		{ stackReserveMiB: 15 },
+		{ stackReserveMiB: 7 },
 		{ stackReserveMiB: 129 },
 		{ stackReserveMiB: 16.5 },
 		{ stackReserveMiB: '32' },
@@ -49,7 +49,7 @@ describe('judge jobs', () => {
 		expect(() => judgeJob(options as AonohakoOptions)).toThrow(TypeError);
 	});
 
-	it.each([16, 33, 128])('reserves %i MiB of stack within a 512 MiB job', (stackReserveMiB) => {
+	it.each([8, 15, 16, 33, 128])('reserves %i MiB for the main stack', (stackReserveMiB) => {
 		const job = judgeJob({ runId: 42, addressSpaceMiB: 512, stackReserveMiB })!;
 		expect(job.addressSpaceMiB).toBe(512);
 		expect(job.stackReserveMiB).toBe(stackReserveMiB);

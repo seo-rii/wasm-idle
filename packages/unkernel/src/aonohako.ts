@@ -59,8 +59,8 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		(!Number.isInteger(addressSpaceMiB) || addressSpaceMiB < 512 || addressSpaceMiB > 4160)
 	)
 		throw new TypeError('Aonohako addressSpaceMiB must be an integer from 512 to 4160.');
-	if (!Number.isInteger(stackReserveMiB) || stackReserveMiB < 16 || stackReserveMiB > 128)
-		throw new TypeError('Aonohako stackReserveMiB must be an integer from 16 to 128.');
+	if (!Number.isInteger(stackReserveMiB) || stackReserveMiB < 8 || stackReserveMiB > 128)
+		throw new TypeError('Aonohako stackReserveMiB must be an integer from 8 to 128.');
 	if (
 		translationCacheMiB !== undefined &&
 		(!Number.isInteger(translationCacheMiB) ||

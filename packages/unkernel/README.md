@@ -72,7 +72,7 @@ of input and 1 MiB per output stream.
 | `runId`               | random  | Unsigned 32-bit integer in `aonohako-run-<runId>`, fixed by `load` |
 | `cpus`                | 1       | 1 to 16 guest CPUs. More than one needs COOP and COEP              |
 | `addressSpaceMiB`     | none    | `RLIMIT_AS`, 512 to 4,160. Includes the emulator's own mappings    |
-| `stackReserveMiB`     | 128     | 16 to 128 MiB for QEMU's main stack                                |
+| `stackReserveMiB`     | 128     | 8 to 128 MiB for QEMU's main stack                                 |
 | `translationCacheMiB` | auto    | 1 to 128 MiB for QEMU's translated code                            |
 | `allowThreadSignals`  | `false` | Allow the program to send signals to individual threads            |
 | `stdinBytes`          | 8 MiB   | Larger preloaded input is rejected before the program starts       |

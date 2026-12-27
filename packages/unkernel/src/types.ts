@@ -8,7 +8,7 @@ export interface AonohakoOptions {
 	cpus?: number;
 	/** Address space of the whole emulator process, 512 to 4160 MiB. Default: unlimited. */
 	addressSpaceMiB?: number;
-	/** Main stack reserved by QEMU, 16 to 128 MiB. Default 128. */
+	/** Main stack reserved by QEMU, 8 to 128 MiB. Default 128. */
 	stackReserveMiB?: number;
 	/** QEMU's translated code cache, 1 to 128 MiB. Omit for automatic sizing. */
 	translationCacheMiB?: number;
