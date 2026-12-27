@@ -134,6 +134,9 @@ const result = await program.run({ stdin });
   count. This setting selects virtual CPUs and does not reproduce the judge's CPU quota.
 - `stackReserveMiB` on a job selects 16 to 128 MiB for the emulated main stack. Keep
   the 128 MiB default for programs with deep recursion or large local arrays.
+- `translationCacheMiB` on a job selects 1 to 128 MiB for QEMU's translated code.
+  A smaller cache can free up address space for arrays at the cost of repeated translation.
+  Omit it to keep QEMU's automatic sizing.
 - `addressSpaceMiB` sets both soft and hard `RLIMIT_AS` in MiB. Omit it or clear the
   input for unlimited address space. The range of 512 to 4,160 MiB follows the
   Aonohako batch C/C++ rule `max(512, memoryMB + 64)`. The limit includes QEMU's
