@@ -19,7 +19,7 @@ int main() {
 
     int killed = kill(getppid(), SIGKILL);
     printf("parent: %s\n", killed ? strerror(errno) : "killed");
-    printf("user: %d %d %d %d, %d groups\n", getuid(), geteuid(), getgid(), getegid(),
+    printf("user: %d %d %d %d, groups=%d\n", getuid(), geteuid(), getgid(), getegid(),
            getgroups(0, nullptr));
     printf("root: %d\n", setuid(0));
     char *directory = getcwd(nullptr, 0);
