@@ -1,0 +1,274 @@
+diff --git a/linux-user/i386/cpu_loop.c b/linux-user/i386/cpu_loop.c
+index 8dbf5e08a..5270e4541 100644
+--- a/linux-user/i386/cpu_loop.c
++++ b/linux-user/i386/cpu_loop.c
+@@ -210,6 +210,24 @@
+     return false;
+ }
+
++/* Linux reports one cause, in priority order, from the unmasked flags. */
++static int x86_fpe_code(uint32_t flags)
++{
++    if (flags & 0x01) {
++        return TARGET_FPE_FLTINV;
++    }
++    if (flags & 0x04) {
++        return TARGET_FPE_FLTDIV;
++    }
++    if (flags & 0x08) {
++        return TARGET_FPE_FLTOVF;
++    }
++    if (flags & (0x02 | 0x10)) {
++        return TARGET_FPE_FLTUND;
++    }
++    return TARGET_FPE_FLTRES;
++}
++
+ void cpu_loop(CPUX86State *env)
+ {
+     CPUState *cs = env_cpu(env);
+@@ -290,6 +308,16 @@
+             }
+             force_sig_fault(TARGET_SIGFPE, TARGET_FPE_INTDIV, env->eip);
+             break;
++        case EXCP13_XM:
++            force_sig_fault(TARGET_SIGFPE,
++                            x86_fpe_code(env->mxcsr & ~(env->mxcsr >> 7)),
++                            env->eip);
++            /* cpu_exec has already cleared the trap number that
++             * setup_sigcontext needs for the synchronous signal frame. */
++            cs->exception_index = trapnr;
++            process_pending_signals(env);
++            cs->exception_index = -1;
++            continue;
+         case EXCP01_DB:
+             if (maybe_handle_vm86_trap(env, trapnr)) {
+                 break;
+diff --git a/target/i386/cpu.h b/target/i386/cpu.h
+index 8495a6ea1..e83b68612 100644
+--- a/target/i386/cpu.h
++++ b/target/i386/cpu.h
+@@ -213,6 +213,9 @@
+ #define HF_MPX_IU_MASK       (1 << HF_MPX_IU_SHIFT)
+ #define HF_UMIP_MASK         (1 << HF_UMIP_SHIFT)
+ #define HF_AVX_EN_MASK       (1 << HF_AVX_EN_SHIFT)
++/* A translation flag only. Recompute from MXCSR at each TB lookup. */
++#define HF_SSE_TRAPS_MASK    (1U << 29)
++#define SSE_EXCEPTION_MASKS  0x1f80
+
+ /* hflags2 */
+
+@@ -1500,6 +1503,7 @@
+ #define EXCP10_COPR	16
+ #define EXCP11_ALGN	17
+ #define EXCP12_MCHK	18
++#define EXCP13_XM        19
+
+ #define EXCP_VMEXIT     0x100 /* only for system emulation */
+ #define EXCP_SYSCALL    0x101 /* only for user emulation */
+@@ -2042,6 +2046,14 @@
+     ZMMReg xmm_regs[CPU_NB_EREGS] QEMU_ALIGNED(16);
+     ZMMReg xmm_t0 QEMU_ALIGNED(16);
+     MMXReg mmx_t0;
++
++    /* An unmasked SIMD exception leaves the destination and flags unchanged. */
++    struct {
++        ZMMReg saved;
++        target_ulong cc_src;
++        uint32_t cc_op;
++        int reg;
++    } sse_trap;
+
+     uint64_t opmask_regs[NB_OPMASK_REGS];
+ #ifdef TARGET_X86_64
+diff --git a/target/i386/helper.h b/target/i386/helper.h
+index 68bc3a2c5..8161f1d19 100644
+--- a/target/i386/helper.h
++++ b/target/i386/helper.h
+@@ -199,6 +199,8 @@
+
+ DEF_HELPER_2(ldmxcsr, void, env, i32)
+ DEF_HELPER_1(update_mxcsr, void, env)
++DEF_HELPER_2(sse_begin, void, env, i32)
++DEF_HELPER_1(sse_finish, void, env)
+ DEF_HELPER_1(enter_mmx, void, env)
+ DEF_HELPER_1(emms, void, env)
+
+diff --git a/target/i386/tcg/decode-new.c.inc b/target/i386/tcg/decode-new.c.inc
+index 3905ce19c..6f102278a 100644
+--- a/target/i386/tcg/decode-new.c.inc
++++ b/target/i386/tcg/decode-new.c.inc
+@@ -3129,9 +3129,28 @@
+         } else if (decode.op[0].unit == X86_OP_SSE) {
+             compute_xmm_offset(&decode.op[0]);
+         }
++        bool check_sse = (s->flags & HF_SSE_TRAPS_MASK) &&
++                         (decode.op[0].unit == X86_OP_SSE ||
++                          decode.op[1].unit == X86_OP_SSE ||
++                          decode.op[2].unit == X86_OP_SSE);
++
+         gen_load(s, &decode, 1, s->T0);
+         gen_load(s, &decode, 2, s->T1);
++        if (check_sse) {
++            int reg = decode.op[0].unit == X86_OP_SSE && !decode.op[0].has_ea ?
++                      decode.op[0].n : CPU_NB_EREGS;
++            gen_update_cc_op(s);
++            gen_helper_sse_begin(tcg_env, tcg_constant_i32(reg));
++        }
+         decode.e.gen(s, &decode);
++        if (check_sse) {
++            gen_helper_sse_finish(tcg_env);
++        }
++        /* VCVTPS2PH is the one arithmetic operation with a memory destination.
++         * Delay that store just like the integer and VEX upper-half writes. */
++        if (decode.e.gen == gen_VCVTPS2PH && decode.op[0].has_ea) {
++            gen_store_sse(s, &decode, decode.op[0].offset);
++        }
+         gen_writeback(s, &decode, 0, s->T0);
+     }
+
+diff --git a/target/i386/tcg/emit.c.inc b/target/i386/tcg/emit.c.inc
+index 2d41dbedc..8c4fd124a 100644
+--- a/target/i386/tcg/emit.c.inc
++++ b/target/i386/tcg/emit.c.inc
+@@ -2354,6 +2354,9 @@
+         gen_NM_exception(s);
+     } else {
+         gen_helper_fxrstor(tcg_env, s->A0);
++#ifdef CONFIG_USER_ONLY
++        s->base.is_jmp = DISAS_EOB_NEXT;
++#endif
+     }
+ }
+
+@@ -2678,6 +2681,10 @@
+
+     tcg_gen_trunc_tl_i32(tmp, s->T0);
+     gen_helper_ldmxcsr(tcg_env, tmp);
++#ifdef CONFIG_USER_ONLY
++    /* A change of exception masks may change HF_SSE_TRAPS_MASK. */
++    s->base.is_jmp = DISAS_EOB_NEXT;
++#endif
+ }
+
+ static void gen_lxx_seg(DisasContext *s, X86DecodedInsn *decode, int seg)
+@@ -4635,13 +4642,6 @@
+     gen_unary_imm_fp_sse(s, decode,
+                       gen_helper_cvtps2ph_xmm,
+                       gen_helper_cvtps2ph_ymm);
+-    /*
+-     * VCVTPS2PH is the only instruction that performs an operation on a
+-     * register source and then *stores* into memory.
+-     */
+-    if (decode->op[0].has_ea) {
+-        gen_store_sse(s, decode, decode->op[0].offset);
+-    }
+ }
+
+ static void gen_VCVTSD2SS(DisasContext *s, X86DecodedInsn *decode)
+@@ -5242,6 +5242,9 @@
+
+     tcg_gen_concat_tl_i64(features, cpu_regs[R_EAX], cpu_regs[R_EDX]);
+     gen_helper_xrstor(tcg_env, s->A0, features);
++#ifdef CONFIG_USER_ONLY
++    s->base.is_jmp = DISAS_EOB_NEXT;
++#endif
+     if (s->cpuid_7_0_ebx_features & CPUID_7_0_EBX_MPX) {
+         /*
+          * XRSTOR is how MPX is enabled, which changes how
+diff --git a/target/i386/tcg/fpu_helper.c b/target/i386/tcg/fpu_helper.c
+index 6a42d60d7..88f05200b 100644
+--- a/target/i386/tcg/fpu_helper.c
++++ b/target/i386/tcg/fpu_helper.c
+@@ -3282,19 +3282,66 @@
+
+     /* set flush to zero */
+     set_flush_to_zero((mxcsr & SSE_FZ) ? 1 : 0, &env->sse_status);
++
++#ifdef CONFIG_USER_ONLY
++    /* With an unmasked range exception x86 checks precision before
++     * saturating or rounding into the subnormal range. */
++    env->sse_status.rebias_overflow = !(mxcsr & (FPUS_OE << 7));
++    env->sse_status.rebias_underflow = !(mxcsr & (FPUS_UE << 7));
++#endif
++}
++
++static uint32_t sse_exception_flags(CPUX86State *env)
++{
++    int flags = get_float_exception_flags(&env->sse_status);
++
++    return (flags & float_flag_invalid ? FPUS_IE : 0) |
++           (flags & float_flag_input_denormal_used ? FPUS_DE : 0) |
++           (flags & float_flag_divbyzero ? FPUS_ZE : 0) |
++           (flags & float_flag_overflow ? FPUS_OE : 0) |
++           (flags & float_flag_underflow ? FPUS_UE : 0) |
++           (flags & float_flag_inexact ? FPUS_PE : 0) |
++           (flags & float_flag_output_denormal_flushed ? FPUS_UE | FPUS_PE : 0);
+ }
+
+ void update_mxcsr_from_sse_status(CPUX86State *env)
+ {
+-    int flags = get_float_exception_flags(&env->sse_status);
+-    env->mxcsr |= ((flags & float_flag_invalid ? FPUS_IE : 0) |
+-                   (flags & float_flag_input_denormal_used ? FPUS_DE : 0) |
+-                   (flags & float_flag_divbyzero ? FPUS_ZE : 0) |
+-                   (flags & float_flag_overflow ? FPUS_OE : 0) |
+-                   (flags & float_flag_underflow ? FPUS_UE : 0) |
+-                   (flags & float_flag_inexact ? FPUS_PE : 0) |
+-                   (flags & float_flag_output_denormal_flushed ? FPUS_UE | FPUS_PE :
+-                    0));
++    env->mxcsr |= sse_exception_flags(env);
++}
++
++void helper_sse_begin(CPUX86State *env, uint32_t reg)
++{
++    /* Leave sticky flags in MXCSR. Only exceptions from this instruction
++     * may cause a trap, even if a previous instruction set the same bit. */
++    set_float_exception_flags(0, &env->sse_status);
++    env->sse_trap.reg = reg;
++    if (reg < CPU_NB_EREGS) {
++        env->sse_trap.saved = env->xmm_regs[reg];
++    }
++    env->sse_trap.cc_src = env->cc_src;
++    env->sse_trap.cc_op = env->cc_op;
++}
++
++void helper_sse_finish(CPUX86State *env)
++{
++    uint32_t flags = sse_exception_flags(env);
++    uint32_t pending = flags & ~(env->mxcsr >> 7);
++
++    if (pending & (FPUS_IE | FPUS_DE | FPUS_ZE)) {
++        /* A pre-computation fault suppresses later exceptions in other lanes. */
++        flags &= FPUS_IE | FPUS_DE | FPUS_ZE;
++    }
++    env->mxcsr |= flags;
++    set_float_exception_flags(0, &env->sse_status);
++    if (unlikely(pending)) {
++        int reg = env->sse_trap.reg;
++        if (reg < CPU_NB_EREGS) {
++            env->xmm_regs[reg] = env->sse_trap.saved;
++        }
++        env->cc_src = env->sse_trap.cc_src;
++        env->cc_op = env->sse_trap.cc_op;
++        raise_exception_ra(env, EXCP13_XM, GETPC());
++    }
+ }
+
+ void helper_update_mxcsr(CPUX86State *env)
+diff --git a/target/i386/tcg/tcg-cpu.c b/target/i386/tcg/tcg-cpu.c
+index 6f5dc06b3..ae810ec68 100644
+--- a/target/i386/tcg/tcg-cpu.c
++++ b/target/i386/tcg/tcg-cpu.c
+@@ -56,6 +56,11 @@
+
+     flags = env->hflags |
+         (env->eflags & (IOPL_MASK | TF_MASK | RF_MASK | VM_MASK | AC_MASK));
++#ifdef CONFIG_USER_ONLY
++    if ((env->mxcsr & SSE_EXCEPTION_MASKS) != SSE_EXCEPTION_MASKS) {
++        flags |= HF_SSE_TRAPS_MASK;
++    }
++#endif
+     if (env->hflags & HF_CS64_MASK) {
+         cs_base = 0;
+         pc = env->eip;

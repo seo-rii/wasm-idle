@@ -3,7 +3,7 @@
 Two static aarch64 Linux programs that `@wasm-idle/unkernel` runs inside its guest.
 
 - `qemu-x86_64` is QEMU 11.0.5's user-mode emulator with `qemu-checkpoint.patch`,
-  `qemu-fast-user.patch` and `qemu-judge-signals.patch`.
+  `qemu-fast-user.patch`, `qemu-judge-signals.patch` and `qemu-simd-exceptions.patch`.
 - `guest-run` (`guest-run.c`) starts the emulator as the program's user, connects a run's
   streams to it and passes on its exit status. It stays root itself, so the program cannot
   stop it.
@@ -87,3 +87,15 @@ Aonohako binary jobs reject thread-directed signal calls. The runner passes
 `-deny-thread-signals` to return `EPERM` for `tkill`, `tgkill` and `rt_tgsigqueueinfo` in
 those jobs. Ordinary runs and jobs with `allowThreadSignals: true` keep Linux behavior.
 The option only affects the emulated program's system calls.
+
+## qemu-simd-exceptions.patch
+
+Programs can unmask floating-point exceptions with `feenableexcept` or by writing MXCSR.
+When a SIMD operation raises one of those exceptions, Linux reports `SIGFPE` at the
+faulting instruction. The signal frame contains the original operands and the updated
+exception flags. A handler can mask the exception in that frame to retry the instruction.
+
+Only translation blocks with an exception unmasked check for traps. Each instruction
+collects its own exceptions separately from the sticky flags. This also handles a second
+fault of the same kind. Restoring MXCSR with `ldmxcsr`, `fxrstor` or `xrstor` ends the
+block so subsequent instructions use the new masks.
