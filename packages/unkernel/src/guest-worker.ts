@@ -212,6 +212,8 @@ async function startJob(job: JudgeJob) {
 		ulimit -S -s unlimited
 		ulimit -c 0
 		ulimit -n 64
+		ulimit -l 0
+		ulimit -q 0
 		ulimit -f 262144
 		if [ -n "$1" ]; then ulimit -v "$1"; fi
 		shift

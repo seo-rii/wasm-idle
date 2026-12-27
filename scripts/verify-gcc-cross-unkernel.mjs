@@ -103,7 +103,9 @@ int main(int argc, char **argv) {
             scanf("%d", &n) != 1 || n != -5) return 16;
         struct rlimit limit;
         if (getrlimit(RLIMIT_NOFILE, &limit) || limit.rlim_cur != 64 ||
-            getrlimit(RLIMIT_FSIZE, &limit) || limit.rlim_cur != 134217728) return 18;
+            getrlimit(RLIMIT_FSIZE, &limit) || limit.rlim_cur != 134217728 ||
+            getrlimit(RLIMIT_MEMLOCK, &limit) || limit.rlim_cur || limit.rlim_max ||
+            getrlimit(RLIMIT_MSGQUEUE, &limit) || limit.rlim_cur || limit.rlim_max) return 18;
         if (strcmp(getenv("GOMAXPROCS"), "1") || strcmp(getenv("OPENBLAS_NUM_THREADS"), "1") ||
             access(getenv("GOMODCACHE"), W_OK) || access(getenv("IMG_OUT_DIR"), W_OK)) return 19;
         puts(cwd);
