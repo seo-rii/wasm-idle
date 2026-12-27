@@ -291,6 +291,30 @@ describe('guest reuse', () => {
 		}
 	});
 
+	it('keeps the loaded checkpoint when the first run records no translated blocks', async () => {
+		intercept((request, reply) => {
+			if (request.type !== 'blocks') return;
+			reply({ type: 'done', result: new Uint8Array() });
+			return true;
+		});
+		const runner = await start();
+		try {
+			const program = await runner.load(elf);
+			for (let i = 0; i < 3; i++) await expect(program.run()).resolves.toEqual(result);
+			// No warm request, no second recording, and a fresh guest for each run.
+			await vi.waitFor(() =>
+				expect(histories()).toEqual([
+					'boot: load run blocks',
+					'program: run',
+					'program: run',
+					'program:'
+				])
+			);
+		} finally {
+			runner.dispose();
+		}
+	});
+
 	it('restores the last good snapshot when translating ahead fails', async () => {
 		intercept((request, reply) => {
 			if (request.type !== 'warm') return;
