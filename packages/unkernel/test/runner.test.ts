@@ -463,3 +463,73 @@ describe('operations', () => {
 		expect(FixtureWorker.guests.filter(({ alive }) => alive)).toEqual([]);
 	});
 });
+
+describe('preloaded UTF-8 input', () => {
+	it('bounds encoder buffers even when every code unit needs three bytes', async () => {
+		const runner = await start();
+		const stdinBytes = 7;
+		const program = await runner.load(elf, { aonohako: { stdinBytes } });
+		// Observe buffer sizes without requiring a particular encoding strategy.
+		const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+		const encodeInto = vi.spyOn(TextEncoder.prototype, 'encodeInto');
+		try {
+			await expect(program.run({ stdin: '한'.repeat(stdinBytes) })).rejects.toThrow(
+				'exceeds 7 bytes'
+			);
+			for (const output of encode.mock.results)
+				if (output.type === 'return')
+					expect(output.value.buffer.byteLength).toBeLessThanOrEqual(stdinBytes);
+			for (const [, destination] of encodeInto.mock.calls)
+				expect(destination.buffer.byteLength).toBeLessThanOrEqual(stdinBytes);
+		} finally {
+			encode.mockRestore();
+			encodeInto.mockRestore();
+			runner.dispose();
+		}
+	});
+
+	it('keeps a surrogate pair together at the end of a 64 KiB chunk', async () => {
+		const runner = await start();
+		const stdin = 'a'.repeat(65535) + '😀';
+		const input = bytes(stdin);
+		let sent: Uint8Array | null | undefined;
+		intercept((request) => {
+			if (request.type === 'run') sent = request.input;
+		});
+		try {
+			await runner.run(elf, { stdin, aonohako: { stdinBytes: input.length } });
+			expect(sent).toEqual(input);
+			await expect(
+				runner.run(elf, { stdin, aonohako: { stdinBytes: input.length - 1 } })
+			).rejects.toThrow('exceeds 65538 bytes');
+		} finally {
+			runner.dispose();
+		}
+	});
+
+	it('rejects UTF-8 overflow and sends valid input without padding', async () => {
+		const runner = await start();
+		const inputs: (Uint8Array | null)[] = [];
+		intercept((request) => {
+			if (request.type === 'run') inputs.push(request.input);
+		});
+		try {
+			const program = await runner.load(elf, { aonohako: { stdinBytes: 7 } });
+			for (const stdin of ['12345한', '1234😀', '12345\ud800', '한😀!'])
+				await expect(program.run({ stdin })).rejects.toThrow('exceeds 7 bytes');
+			expect(inputs).toEqual([]);
+
+			for (const stdin of ['한😀', '😀\ud800', '\udc00한', 'abcd'])
+				await program.run({ stdin });
+			expect(inputs).toEqual([
+				bytes('한😀'),
+				bytes('😀\ufffd'),
+				bytes('\ufffd한'),
+				bytes('abcd')
+			]);
+			for (const input of inputs) expect(input!.buffer.byteLength).toBe(input!.byteLength);
+		} finally {
+			runner.dispose();
+		}
+	});
+});
