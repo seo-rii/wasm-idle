@@ -106,6 +106,8 @@ export class GuestThread {
 	}
 
 	sendInput(bytes: Uint8Array | null) {
+		// A read can finish after the run ended, even during a later blocks request.
+		if (!this.#pending?.onEvent) return;
 		this.#worker.postMessage(
 			{ type: 'input', bytes } satisfies GuestRequest,
 			bytes ? [bytes.buffer as ArrayBuffer] : []

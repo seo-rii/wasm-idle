@@ -710,6 +710,69 @@ describe('operations', () => {
 		await expect(program.run({ stdin: failing })).rejects.toThrow('The terminal closed.');
 	});
 
+	it.each(['abort', 'early exit', 'exit with data in flight'])(
+		'stops a pending stream read on %s',
+		async (stop) => {
+			let finish!: () => void;
+			const inputs: (Uint8Array | null)[] = [];
+			intercept((request, reply) => {
+				if (request.type === 'run') {
+					finish = () => reply({ type: 'done', result });
+					reply({ type: 'read' });
+				} else if (request.type === 'input') {
+					inputs.push(request.bytes);
+					if (inputs.length === 1) reply({ type: 'read' });
+				} else return;
+				return true;
+			});
+
+			let reading!: () => void;
+			let enqueue!: () => void;
+			const pending = new Promise<void>((resolve) => (reading = resolve));
+			const cancel = vi.fn(() => new Promise<void>(() => {}));
+			const stdin = new ReadableStream<string>(
+				{
+					start(controller) {
+						controller.enqueue('X\ud83d');
+						enqueue = () => controller.enqueue('\ude00');
+					},
+					pull: reading,
+					cancel
+				},
+				{ highWaterMark: 0 }
+			);
+			const runner = await start();
+			try {
+				const program = await runner.load(elf);
+				const controller = new AbortController();
+				const run = program.run({ stdin, signal: controller.signal });
+				await pending;
+				if (stop === 'abort') {
+					const reason = new Error('cancelled');
+					controller.abort(reason);
+					const locked = stdin.locked;
+					await expect(run).rejects.toBe(reason);
+					expect(locked).toBe(false);
+					expect(cancel).toHaveBeenCalledWith(reason);
+				} else {
+					if (stop === 'exit with data in flight') enqueue();
+					finish();
+					await expect(run).resolves.toEqual(result);
+				}
+				expect(stdin.locked).toBe(false);
+				expect(cancel).toHaveBeenCalledOnce();
+				expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+				// Neither a pending surrogate nor a completed read belongs to the finished guest.
+				await new Promise((resolve) => setTimeout(resolve));
+				expect(inputs).toEqual([bytes('X')]);
+				intercept();
+				await expect(program.run()).resolves.toEqual(result);
+			} finally {
+				runner.dispose();
+			}
+		}
+	);
+
 	it('encodes split surrogate pairs as one character and flushes unpaired ones', async () => {
 		const inputs = captureInput();
 		const runner = await start();

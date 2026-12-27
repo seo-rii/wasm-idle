@@ -222,9 +222,19 @@ class Runner implements UnkernelRunner {
 		controller: AbortController
 	) {
 		const { signal } = controller;
-		const reader = input instanceof Uint8Array ? undefined : input.getReader();
+		let reader = input instanceof Uint8Array ? undefined : input.getReader();
 		const chunks = reader && streamInput(reader);
+		const closeInput = () => {
+			if (!reader) return;
+			signal.removeEventListener('abort', closeInput);
+			// An underlying source may never finish cancelling. Release the lock now.
+			void reader.cancel(signal.reason).catch(() => {});
+			reader.releaseLock();
+			reader = undefined;
+		};
+		if (reader) signal.addEventListener('abort', closeInput, { once: true });
 		try {
+			signal.throwIfAborted();
 			return await this.#guests!.run(
 				program,
 				reader ? null : (input as Uint8Array),
@@ -242,10 +252,7 @@ class Runner implements UnkernelRunner {
 				signal
 			);
 		} finally {
-			if (reader) {
-				void reader.cancel().catch(() => {});
-				reader.releaseLock();
-			}
+			closeInput();
 		}
 	}
 }
