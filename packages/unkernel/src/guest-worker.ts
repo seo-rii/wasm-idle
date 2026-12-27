@@ -1,4 +1,4 @@
-import { judgeEnvironment, type JudgeJob } from './aonohako.js';
+import { judgeEmulatorArgs, judgeEnvironment, type JudgeJob } from './aonohako.js';
 import { unkernelAssets } from './asset-lock.js';
 import { requestAsset } from './assets.js';
 import { forwardOutput } from './output.js';
@@ -185,22 +185,22 @@ async function startJob(job: JudgeJob) {
 		[job.root, ...directories]
 	);
 	input.rm('/program.elf');
-	// Keep paths in positional arguments. QEMU maps a fixed stack, even with an unlimited
-	// stack rlimit. Reserve 128 MiB within the guest. ash counts file size in 512-byte
+	// Keep QEMU arguments separate from the script. ash counts file size in 512-byte
 	// blocks. Its -v limit uses KiB and includes QEMU's own mappings.
 	const script = `
 		unset USER LOGNAME PWD SHELL OLDPWD SHLVL TERM _
 		ulimit -S -s unlimited
 		ulimit -n 64
 		ulimit -f 262144
-		if [ -n "$2" ]; then ulimit -v "$2"; fi
-		exec ${launcher} start ${control} judge ${emulator} -checkpoint ${control} -s 134217728 "$1"
+		if [ -n "$1" ]; then ulimit -v "$1"; fi
+		shift
+		exec ${launcher} start ${control} judge ${emulator} -checkpoint ${control} "$@"
 	`;
 	const addressSpaceKiB =
 		job.addressSpaceMiB === undefined ? '' : String(job.addressSpaceMiB * 1024);
 	return vm.exec(
 		'/bin/sh',
-		['-ec', script, 'aonohako', `${job.root}/box/Main`, addressSpaceKiB],
+		['-ec', script, 'aonohako', addressSpaceKiB, ...judgeEmulatorArgs(job)],
 		{ user: 'root', cwd: `${job.root}/box`, env: environment }
 	);
 }

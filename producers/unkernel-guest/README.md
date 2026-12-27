@@ -2,8 +2,8 @@
 
 Two static aarch64 Linux programs that `@wasm-idle/unkernel` runs inside its guest.
 
-- `qemu-x86_64` is QEMU 11.0.5's user-mode emulator with `qemu-checkpoint.patch` and
-  `qemu-fast-user.patch`.
+- `qemu-x86_64` is QEMU 11.0.5's user-mode emulator with `qemu-checkpoint.patch`,
+  `qemu-fast-user.patch` and `qemu-judge-signals.patch`.
 - `guest-run` (`guest-run.c`) starts the emulator as the program's user, connects a run's
   streams to it and passes on its exit status. It stays root itself, so the program cannot
   stop it.
@@ -15,8 +15,11 @@ python3 build.py          # compares the result with the digests in inputs.lock.
 python3 build.py --update # replaces prebuilt/ and the digests
 ```
 
-The build needs Python 3 (tested with 3.13), `tar` with xz support, a native C compiler and about
-2 GiB of disk space. It downloads the pinned QEMU source, Zig, Ninja and Alpine packages to
+The build needs Python 3 (tested with 3.13), `tar` with xz support, a native C compiler,
+`pkg-config` and about 2 GiB of disk space. QEMU configures its Python environment offline,
+so install `pip`, `setuptools` and `wheel` in the build environment first.
+
+The script downloads the pinned QEMU source, Zig, Ninja and Alpine packages to
 `.cache/unkernel-guest` and checks each against its digest. After an update, set the new
 digests in `packages/unkernel/src/asset-lock.ts`.
 
@@ -67,5 +70,20 @@ this pair of processors.
 - `rep movs` and `rep stos` copy whole ranges, page by page.
 - The symbols of the program are only read for QEMU's logs.
 
-It also fixes two errors of QEMU 11.0.5: a signal handler started with the direction flag
-of the interrupted code, and some faults of 16-byte stores were reported as loads.
+The patch also corrects several differences between QEMU 11.0.5 and x86-64 Linux.
+
+- A signal handler starts with the direction flag clear and the initial x87, SSE and AVX
+  state. The signal frame retains the interrupted state for the handler and for return.
+- Faults on 16-byte stores are reported as stores.
+- When both operands of an SSE add, subtract, multiply or divide are NaNs, the first
+  operand supplies the result's sign and payload. The x87 rules stay unchanged.
+- With denormals-are-zero (DAZ) enabled, SSE min and max use signed zero for a
+  subnormal operand in both the comparison and the result. Ties and unordered
+  comparisons still select the second operand.
+
+## qemu-judge-signals.patch
+
+Aonohako binary jobs reject thread-directed signal calls. The runner passes
+`-deny-thread-signals` to return `EPERM` for `tkill`, `tgkill` and `rt_tgsigqueueinfo` in
+those jobs. Ordinary runs and jobs with `allowThreadSignals: true` keep Linux behavior.
+The option only affects the emulated program's system calls.

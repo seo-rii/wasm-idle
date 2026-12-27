@@ -305,24 +305,23 @@ template <> struct Name<float> {
 // OP with all pairs of operands, for all rounding modes, with FTZ and DAZ, and with and without the
 // inexact flag, which decides whether the emulator can use the host's arithmetic.
 template <class T, class F>
-static void floating_point(const char *name, F operation, bool with_daz = true) {
+static void floating_point(const char *name, F operation) {
 	using Bits = typename Name<T>::Bits;
 	constexpr Bits normal = Name<T>::normal, infinity = Name<T>::infinity;
+	// Distinct payloads expose which NaN the instruction propagates, even for equal signs.
+	constexpr Bits quiet_nan = infinity | normal / 2;
 	auto bits = [](T value) { return __builtin_bit_cast(Bits, value); };
 	const Bits operands[] = {0, 1, normal - 1, normal, normal + 1, normal * 2 - 1, normal * 2,
 		normal * 30, infinity / 2, bits(0.1), bits(0.5), bits(1), bits(1.5), bits(3), bits(1e10),
 		bits(2147483647), bits(2147483648), bits(9.2e18), bits(9223372036854775808.), bits(1.1e19),
-		infinity - 1, infinity - normal, infinity, infinity + 1, infinity | normal / 2};
+		infinity - 1, infinity - normal, infinity, infinity + 1, quiet_nan, quiet_nan + 2};
 	uint64_t hash = 0;
 	for (unsigned mode = 0; mode < 32; mode++) {
-		if (mode & 8 && !with_daz) continue;
 		unsigned csr = 0x1f80 | (mode & 3) << 13 | (mode & 4 ? 0x8000 : 0) | (mode & 8 ? 0x40 : 0) |
 			(mode & 16 ? 0x20 : 0);
 		for (unsigned i = 0; i < 4 * std::size(operands) * std::size(operands); i++) {
 			Bits a = operands[i / 4 % std::size(operands)] | (i & 1 ? Name<T>::sign : 0);
 			Bits b = operands[i / 4 / std::size(operands)] | (i & 2 ? Name<T>::sign : 0);
-			// The emulator does not choose between two NaNs like the processor.
-			if ((a & ~Name<T>::sign) > infinity && (b & ~Name<T>::sign) > infinity) continue;
 			struct {
 				alignas(16) Bits x[16 / sizeof(T)], y[16 / sizeof(T)];
 				uint64_t integer;
@@ -344,15 +343,15 @@ static void floating_point(const char *name, F operation, bool with_daz = true) 
 	}
 	printf("%s %016lx\n", name, hash);
 }
-#define SSE(type, instruction, ...) \
+#define SSE(type, instruction) \
 	floating_point<type>(instruction, [](__m128 &x, __m128 &y, uint64_t &) { \
 		asm volatile(instruction " %1, %0" : "+x"(x) : "x"(y)); \
-	} __VA_OPT__(,) __VA_ARGS__)
-#define ARITHMETIC(name, ...) \
-	SSE(double, name "sd" __VA_OPT__(,) __VA_ARGS__); \
-	SSE(double, name "pd" __VA_OPT__(,) __VA_ARGS__); \
-	SSE(float, name "ss" __VA_OPT__(,) __VA_ARGS__); \
-	SSE(float, name "ps" __VA_OPT__(,) __VA_ARGS__)
+	})
+#define ARITHMETIC(name) \
+	SSE(double, name "sd"); \
+	SSE(double, name "pd"); \
+	SSE(float, name "ss"); \
+	SSE(float, name "ps")
 #define TO_INTEGER(type, instruction) \
 	floating_point<type>(instruction, [](__m128 &x, __m128 &, uint64_t &integer) { \
 		uint32_t half; \
@@ -382,9 +381,8 @@ int main() {
 	ARITHMETIC("sub");
 	ARITHMETIC("mul");
 	ARITHMETIC("div");
-	// With DAZ, the emulator returns a denormal operand instead of 0.
-	ARITHMETIC("min", false);
-	ARITHMETIC("max", false);
+	ARITHMETIC("min");
+	ARITHMETIC("max");
 	ARITHMETIC("sqrt");
 	COMPARE(double, "ucomisd");
 	COMPARE(double, "comisd");

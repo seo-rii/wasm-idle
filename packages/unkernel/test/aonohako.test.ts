@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { judgeEnvironment, judgeJob } from '../src/aonohako.js';
+import { judgeEmulatorArgs, judgeEnvironment, judgeJob } from '../src/aonohako.js';
 import type { AonohakoOptions } from '../src/types.js';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -11,7 +11,10 @@ describe('judge jobs', () => {
 			root: '/work/aonohako-run-42',
 			cpus: 1,
 			addressSpaceMiB: undefined,
-			stdinBytes: 8 << 20,
+			stackReserveMiB: 128,
+			translationCacheMiB: undefined,
+			allowThreadSignals: false,
+			stdinBytes: 64 << 20,
 			stdoutBytes: 8 << 20,
 			stderrBytes: 1 << 20
 		});
@@ -26,10 +29,78 @@ describe('judge jobs', () => {
 		{ runId: 2 ** 32 },
 		{ cpus: 17 },
 		{ addressSpaceMiB: 511 },
+		{ stackReserveMiB: 0 },
+		{ stackReserveMiB: 15 },
+		{ stackReserveMiB: 129 },
+		{ stackReserveMiB: 16.5 },
+		{ stackReserveMiB: '32' },
+		{ stackReserveMiB: null },
+		{ translationCacheMiB: 0 },
+		{ translationCacheMiB: 129 },
+		{ translationCacheMiB: 1.5 },
+		{ translationCacheMiB: '16' },
+		{ translationCacheMiB: null },
+		{ allowThreadSignals: 'false' },
+		{ allowThreadSignals: 1 },
+		{ allowThreadSignals: null },
 		{ stdinBytes: 0 },
 		{ stderrBytes: 64 * 1024 * 1024 + 1 }
 	])('rejects %j', (options) => {
 		expect(() => judgeJob(options as AonohakoOptions)).toThrow(TypeError);
+	});
+
+	it.each([16, 33, 128])('reserves %i MiB of stack within a 512 MiB job', (stackReserveMiB) => {
+		const job = judgeJob({ runId: 42, addressSpaceMiB: 512, stackReserveMiB })!;
+		expect(job.addressSpaceMiB).toBe(512);
+		expect(job.stackReserveMiB).toBe(stackReserveMiB);
+		expect(judgeEmulatorArgs(job)).toEqual([
+			'-s',
+			String(stackReserveMiB << 20),
+			'-deny-thread-signals',
+			'/work/aonohako-run-42/box/Main'
+		]);
+	});
+
+	it.each([1, 16, 128])('passes a %i MiB translation cache to QEMU', (translationCacheMiB) => {
+		const job = judgeJob({
+			runId: 42,
+			addressSpaceMiB: 512,
+			stackReserveMiB: 32,
+			translationCacheMiB
+		})!;
+		expect(job.addressSpaceMiB).toBe(512);
+		expect(judgeEmulatorArgs(job)).toEqual([
+			'-s',
+			String(32 << 20),
+			'-tb-size',
+			String(translationCacheMiB),
+			'-deny-thread-signals',
+			'/work/aonohako-run-42/box/Main'
+		]);
+	});
+
+	it('can reserve a smaller stack without limiting address space or thread signals', () => {
+		const job = judgeJob({ runId: 42, stackReserveMiB: 16, allowThreadSignals: true })!;
+		expect(job.addressSpaceMiB).toBeUndefined();
+		expect(judgeEmulatorArgs(job)).toEqual([
+			'-s',
+			'16777216',
+			'/work/aonohako-run-42/box/Main'
+		]);
+	});
+
+	it.each([
+		[undefined, ['-deny-thread-signals']],
+		[false, ['-deny-thread-signals']],
+		[true, []]
+	] as const)('passes QEMU arguments for allowThreadSignals=%s', (allowThreadSignals, flags) => {
+		const job = judgeJob({ runId: 42, allowThreadSignals })!;
+		expect(judgeEmulatorArgs(job)).toEqual([
+			'-s',
+			'134217728',
+			...flags,
+			'/work/aonohako-run-42/box/Main'
+		]);
 	});
 
 	it('needs cross-origin isolation for several CPUs', () => {
