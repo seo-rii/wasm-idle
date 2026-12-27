@@ -29,7 +29,7 @@ const scope = globalThis as unknown as {
 	onmessage: ((event: MessageEvent<GuestRequest>) => void) | null;
 };
 
-const memoryMiB = 384;
+const defaultMemoryMiB = 384;
 const control = '/run/wasm-idle';
 const emulator = '/input/qemu-x86_64';
 const launcher = '/input/guest-run';
@@ -105,7 +105,8 @@ async function prepare(files: GuestFiles) {
 	return { distro, mounts };
 }
 
-async function open({ kernelUrl, cpus, module, snapshot, elf }: GuestSource): Promise<OpenedGuest> {
+async function open(source: GuestSource): Promise<OpenedGuest> {
+	const { kernelUrl, cpus, memoryMiB, module, snapshot, elf } = source;
 	const { distro, mounts } = prepared;
 	// This copies the snapshot.
 	const restore = snapshot && sdk.decodeSnapshot(snapshot);
@@ -119,7 +120,9 @@ async function open({ kernelUrl, cpus, module, snapshot, elf }: GuestSource): Pr
 		// The kernel runs in this dedicated Worker.
 		worker: false,
 		cpus,
-		memoryMiB,
+		memoryMiB: memoryMiB ?? defaultMemoryMiB,
+		// A smaller guest can fail to load the same executable. Only allow fallback by default.
+		memoryFallbackMiB: memoryMiB === undefined ? undefined : [],
 		// A memory-backed read-only disk also works on hosts without byte ranges.
 		distro: new sdk.BaseDisk({
 			size: distro.byteLength,

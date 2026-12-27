@@ -86,6 +86,43 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
+describe('guest memory', () => {
+	it.each([null, '640', 0, 383, 384.5, 2049, NaN, Infinity])(
+		'rejects %j before downloading or starting a guest',
+		async (memoryMiB) => {
+			await expect(
+				createUnkernelRunner({
+					assetBaseUrl: 'https://example.test/unkernel/',
+					memoryMiB: memoryMiB as number
+				})
+			).rejects.toThrow(/memoryMiB/);
+			expect(fetch).not.toHaveBeenCalled();
+			expect(FixtureWorker.guests).toHaveLength(0);
+		}
+	);
+
+	it.each([undefined, 384, 640, 2048])(
+		'keeps the memory setting %s on boot and restore',
+		async (memoryMiB) => {
+			const runner = await createUnkernelRunner({
+				assetBaseUrl: 'https://example.test/unkernel/',
+				memoryMiB
+			});
+			try {
+				await runner.run(elf);
+				await runner.run(elf, { aonohako: { addressSpaceMiB: 512 } });
+				expect(histories()).toEqual(['boot: load run', 'base: load run']);
+				for (const guest of guests()) {
+					const request = guest.requests.find((r) => r.type === 'open');
+					expect(request?.source.memoryMiB).toBe(memoryMiB);
+				}
+			} finally {
+				runner.dispose();
+			}
+		}
+	);
+});
+
 describe('guest reuse', () => {
 	it('boots once and gives every run its own guest from a snapshot', async () => {
 		const runner = await start();

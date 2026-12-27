@@ -42,6 +42,7 @@ interface Spare {
  */
 export class Guests {
 	#assetBaseUrl: string;
+	#memoryMiB?: number;
 	#files: GuestFiles;
 	#modules = new Map<'single' | 'smp', WebAssembly.Module>();
 	/** The clean guest for each number of CPUs. */
@@ -52,16 +53,20 @@ export class Guests {
 	#threads = new Set<GuestThread>();
 	#disposed = false;
 
-	private constructor(assetBaseUrl: string, files: GuestFiles) {
-		this.#assetBaseUrl = assetBaseUrl;
+	private constructor(options: UnkernelRunnerOptions, files: GuestFiles) {
+		this.#assetBaseUrl = String(options.assetBaseUrl);
+		this.#memoryMiB = options.memoryMiB;
 		this.#files = files;
 	}
 
 	static async create(options: UnkernelRunnerOptions, signal: AbortSignal) {
-		const guests = new Guests(
-			String(options.assetBaseUrl),
-			await loadGuestFiles({ ...options, signal })
-		);
+		const { memoryMiB } = options;
+		if (
+			memoryMiB !== undefined &&
+			(!Number.isInteger(memoryMiB) || memoryMiB < 384 || memoryMiB > 2048)
+		)
+			throw new TypeError('memoryMiB must be an integer from 384 to 2048.');
+		const guests = new Guests(options, await loadGuestFiles({ ...options, signal }));
 		try {
 			await guests.#use(guests.#createThread(), signal, async (thread) => {
 				await guests.#open(thread, 1);
@@ -178,6 +183,7 @@ export class Guests {
 		const { opened, returned } = thread.open({
 			kernelUrl: new URL(unkernelAssets.kernel.path, this.#assetBaseUrl).href,
 			cpus,
+			memoryMiB: this.#memoryMiB,
 			module: this.#modules.get(kind),
 			snapshot,
 			// A judge program runs from its copy in the box and must not find another one.

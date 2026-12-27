@@ -23,6 +23,8 @@ export interface AonohakoOptions {
 export interface UnkernelRunnerOptions {
 	/** The directory that `scripts/prepare-unkernel-assets.mjs` writes, as a URL. */
 	assetBaseUrl: string | URL;
+	/** RAM per guest in MiB (384 to 2048). Omit to request 384 with SDK fallback. */
+	memoryMiB?: number;
 	/** Mount Debian's named time zones. Requires assets prepared with `--time-zones`. Default off. */
 	timeZones?: boolean;
 	/** Load glibc 2.41 iconv modules for the Aonohako GCC bundle. Requires `--iconv`. Default off. */

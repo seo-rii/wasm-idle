@@ -45,7 +45,7 @@ whose snapshot exceeds 128 MiB is not kept and starts again for each run after t
 
 ## API
 
-- `createUnkernelRunner({ assetBaseUrl, signal })` rejects when the browser lacks
+- `createUnkernelRunner({ assetBaseUrl, memoryMiB, signal })` rejects when the browser lacks
   [JSPI](https://webassembly.org/features/) or a file differs from the version it needs.
 - `runner.load(elf, { aonohako, signal, timeoutMs })` accepts static, non-PIE x86-64
   executables of up to 64 MiB. It resolves when the program is at its checkpoint.
@@ -61,6 +61,19 @@ usable.
 
 Without `aonohako`, the program runs as an ordinary user with pipes for its streams, 64 KiB
 of input and 1 MiB per output stream.
+
+### Guest memory
+
+Use `memoryMiB` on the runner to request a fixed amount of RAM for each Linux guest.
+The range is 384 to 2,048 MiB. The setting applies to all CPUs, programs and snapshots
+on that runner. If the browser cannot allocate that much, starting the guest fails.
+Omitting the option keeps the SDK's usual fallback to smaller sizes when the initial
+384 MiB allocation fails.
+
+Guest RAM covers Linux, QEMU and the program. Several guests can exist at once during
+a run. Increase it only when the browser has enough memory. For instance, a program
+with a large zero-initialized global array may need more guest RAM even when it uses
+only a few elements. The job's virtual address limit still applies separately.
 
 ### Judge jobs
 
@@ -94,8 +107,7 @@ Deep recursion or large local arrays may overflow a smaller stack. The setting l
 
 Preloaded input is a seekable read-only file, as in the judge. A stream is a pipe with a
 total limit of 64 KiB. Output ends at the first invalid UTF-8, with `stdoutTruncated` or
-`stderrTruncated` set. The guest is an emulator with 384 MiB of memory: use the judge for time and memory
-measurements and for verdicts.
+`stderrTruncated` set. Use the judge for time and memory measurements and for verdicts.
 
 ## Assets
 
