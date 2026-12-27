@@ -220,7 +220,8 @@ async function run(stdin: Uint8Array | null, job?: JudgeJob): Promise<UnkernelRu
 			(text) => {
 				output[type] += text;
 				scope.postMessage({ type, text });
-			}
+			},
+			job?.stdoutCaptureBytes
 		);
 	const [end, stdoutTruncated, stderrTruncated] = await Promise.race([
 		Promise.all([child.ended, forward('stdout'), forward('stderr')]),

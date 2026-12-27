@@ -397,9 +397,17 @@ try {
 				failures.push(error.message);
 			}
 		}
+		let forwarded = '';
+		const captured = await runner.run(program, {
+			stdin: '-3',
+			aonohako: { stdoutCaptureBytes: 9 },
+			onStdout: (text) => (forwarded += text)
+		});
 		return {
 			failures,
 			prefix,
+			captured,
+			forwarded,
 			// The final byte of this character is one byte past 64 KiB.
 			bulk: await probe('-6 ' + ' '.repeat(65531) + '가'),
 			stream: await probe(interactive),
@@ -418,6 +426,10 @@ try {
 		'Guest stdout exceeds 3 bytes.'
 	]);
 	assert.equal(streams.prefix, 'num');
+	assert.equal(streams.captured.exitCode, 0, streams.captured.stderr);
+	assert.equal(streams.captured.stdout, 'number? x');
+	assert.equal(streams.captured.stdoutTruncated, true);
+	assert.equal(streams.forwarded, streams.captured.stdout);
 	assert.equal(streams.bulk.exitCode, 0, streams.bulk.stderr);
 	assert.equal(streams.bulk.stdout, 'number? U+AC00 stack=1\n');
 	assert.equal(streams.stream.exitCode, 9);

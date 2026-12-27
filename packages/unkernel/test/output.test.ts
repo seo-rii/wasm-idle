@@ -4,7 +4,8 @@ import { forwardOutput } from '../src/output.js';
 async function forward(
 	chunks: (string | number[])[],
 	name: 'stdout' | 'stderr',
-	judgeLimit?: number
+	judgeLimit?: number,
+	stdoutCaptureBytes?: number
 ) {
 	let text = '';
 	async function* stream() {
@@ -13,7 +14,13 @@ async function forward(
 				? new TextEncoder().encode(chunk)
 				: new Uint8Array(chunk);
 	}
-	const truncated = await forwardOutput(stream(), name, judgeLimit, (part) => (text += part));
+	const truncated = await forwardOutput(
+		stream(),
+		name,
+		judgeLimit,
+		(part) => (text += part),
+		stdoutCaptureBytes
+	);
 	return { text, truncated };
 }
 
@@ -41,10 +48,30 @@ describe('guest output', () => {
 		expect(await forward(['a', [0xea]], 'stdout', 9)).toEqual({ text: 'a', truncated: true });
 	});
 
+	it('captures complete UTF-8 characters up to the stdout byte limit', async () => {
+		const chunks = ['A', [0xea], [0xb0, 0x80]];
+		expect(await forward(chunks, 'stdout', 5, 3)).toEqual({ text: 'A', truncated: true });
+		expect(await forward(chunks, 'stdout', 5, 4)).toEqual({ text: 'A가', truncated: false });
+		expect(await forward([...chunks, 'Z'], 'stdout', 5, 4)).toEqual({
+			text: 'A가',
+			truncated: true
+		});
+	});
+
+	it('reports zero stdout capture as truncated only when stdout was written', async () => {
+		expect(await forward([], 'stdout', 3, 0)).toEqual({ text: '', truncated: false });
+		expect(await forward(['a'], 'stdout', 3, 0)).toEqual({ text: '', truncated: true });
+		expect(await forward(['a'], 'stderr', 3, 0)).toEqual({ text: 'a', truncated: false });
+	});
+
 	it('forwards the valid judge stdout prefix before failing at any chunk boundary', async () => {
+		const ascii = new TextEncoder().encode('abcd');
 		const korean = new TextEncoder().encode('A가Z');
-		for (const [bytes, limit, expected] of [
-			[new TextEncoder().encode('abcd'), 3, 'abc'],
+		for (const [bytes, limit, expected, capture] of [
+			[ascii, 3, 'abc'],
+			[ascii, 3, '', 0],
+			[ascii, 3, 'a', 1],
+			[ascii, 3, 'abc', 5],
 			[korean, 3, 'A'],
 			[korean, 4, 'A가'],
 			[Uint8Array.of(0x61, 0xff, 0x62, 0x63), 3, 'a']
@@ -56,7 +83,13 @@ describe('guest output', () => {
 					throw new Error('Read past the overflowing chunk.');
 				}
 				let text = '';
-				const run = forwardOutput(stream(), 'stdout', limit, (part) => (text += part));
+				const run = forwardOutput(
+					stream(),
+					'stdout',
+					limit,
+					(part) => (text += part),
+					capture
+				);
 				await expect(run).rejects.toThrow(`Guest stdout exceeds ${limit} bytes.`);
 				expect(text).toBe(expected);
 			}

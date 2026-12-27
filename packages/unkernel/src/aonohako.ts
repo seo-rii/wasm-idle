@@ -12,6 +12,7 @@ export interface JudgeJob {
 	allowThreadSignals: boolean;
 	stdinBytes: number;
 	stdoutBytes: number;
+	stdoutCaptureBytes?: number;
 	stderrBytes: number;
 }
 
@@ -27,6 +28,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		'allowThreadSignals',
 		'stdinBytes',
 		'stdoutBytes',
+		'stdoutCaptureBytes',
 		'stderrBytes'
 	];
 	if (
@@ -45,6 +47,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		allowThreadSignals = false,
 		stdinBytes = 64 * MiB,
 		stdoutBytes = 8 * MiB,
+		stdoutCaptureBytes,
 		stderrBytes = MiB
 	} = options;
 	if (workRoot !== '/work' && workRoot !== '/tmp')
@@ -75,6 +78,13 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		if (!Number.isInteger(value) || value < 1 || value > 64 * MiB)
 			throw new TypeError(`Aonohako ${name} must be an integer from 1 to 67108864.`);
 	}
+	if (
+		stdoutCaptureBytes !== undefined &&
+		(!Number.isInteger(stdoutCaptureBytes) ||
+			stdoutCaptureBytes < 0 ||
+			stdoutCaptureBytes > 8 * MiB)
+	)
+		throw new TypeError('Aonohako stdoutCaptureBytes must be an integer from 0 to 8388608.');
 	if (cpus > 1 && !globalThis.crossOriginIsolated)
 		throw new Error('Multiple guest CPUs require cross-origin isolation (COOP and COEP).');
 	return {
@@ -84,6 +94,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		stackReserveMiB,
 		translationCacheMiB,
 		allowThreadSignals,
+		stdoutCaptureBytes,
 		...limits
 	};
 }
