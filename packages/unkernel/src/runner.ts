@@ -162,13 +162,12 @@ class Runner implements UnkernelRunner {
 				signal?.addEventListener('abort', forward, { once: true });
 			}
 			this.#queue = this.#queue.then(async () => {
-				const timer = setTimeout(
-					() =>
-						controller.abort(
-							new Error(`Execution timed out after ${timeoutMs / 1000} seconds.`)
-						),
-					timeoutMs
-				);
+				const timer = setTimeout(() => {
+					this.#guests?.timeOut(signal);
+					controller.abort(
+						new Error(`Execution timed out after ${timeoutMs / 1000} seconds.`)
+					);
+				}, timeoutMs);
 				try {
 					if (!signal.aborted) resolve(await action(controller));
 				} catch (error) {

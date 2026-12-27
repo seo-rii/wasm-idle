@@ -364,6 +364,75 @@ describe('guest reuse', () => {
 		expect(histories()).toContain('warm: run');
 	});
 
+	it('takes back the snapshot from a spare replaced by another program', async () => {
+		const runner = await start();
+		try {
+			const program = await runner.load(elf);
+			let giveBack!: () => void;
+			intercept((request, reply) => {
+				if (request.type !== 'open' || giveBack) return;
+				const snapshot = request.source.snapshot!;
+				giveBack = () => reply({ type: 'returned', snapshot });
+				return true;
+			});
+			await program.run();
+			await vi.waitFor(() => expect(giveBack).toBeDefined());
+			const reader = guests().at(-1)!;
+			await runner.load(elf);
+			expect(reader.alive).toBe(true);
+			giveBack();
+			expect(reader.alive).toBe(false);
+			await expect(program.run()).resolves.toEqual(result);
+			expect(histories()).toContain('program: run blocks');
+		} finally {
+			runner.dispose();
+		}
+	});
+
+	it.each(['timeout', 'program disposal', 'runner disposal'])(
+		'stops a cancelled reader that never returns a snapshot on %s',
+		async (finish) => {
+			const runner = await start();
+			try {
+				const program = await runner.load(elf);
+				// Force the next run to restore the program in the foreground.
+				await runner.load(elf);
+				let reading!: () => void;
+				const opened = new Promise<void>((resolve) => (reading = resolve));
+				intercept((request) => {
+					if (request.type !== 'open') return;
+					reading();
+					return true;
+				});
+				const controller = new AbortController();
+				const run = program.run({ signal: controller.signal });
+				await opened;
+				const reader = guests().at(-1)!;
+				controller.abort(new Error('cancelled'));
+				await expect(run).rejects.toThrow('cancelled');
+				expect(reader.alive).toBe(true);
+				intercept();
+
+				if (finish === 'timeout') {
+					vi.useFakeTimers();
+					const waiting = expect(program.run({ timeoutMs: 500 })).rejects.toThrow(
+						'timed out'
+					);
+					await Promise.all([waiting, vi.advanceTimersByTimeAsync(500)]);
+					expect(reader.alive).toBe(false);
+					const retry = expect(program.run({ timeoutMs: 500 })).resolves.toEqual(result);
+					await Promise.all([retry, vi.advanceTimersByTimeAsync(500)]);
+				} else {
+					if (finish === 'program disposal') program.dispose();
+					else runner.dispose();
+					await vi.waitFor(() => expect(reader.alive).toBe(false));
+				}
+			} finally {
+				runner.dispose();
+			}
+		}
+	);
+
 	it('keeps the snapshot when the thread that needs it never gets ready', async () => {
 		const runner = await start();
 		// The threads that load the SDK from now on hang.
@@ -590,6 +659,109 @@ describe('operations', () => {
 		finish();
 		await expect(next).resolves.toEqual(result);
 		expect(histories()[1]).toBe('program: warm run');
+	});
+
+	it.each(['prepare', 'blocks', 'open', 'warm'])(
+		'can run again after a timeout waiting for %s',
+		async (stage) => {
+			// The first worker records the blocks. The spare handles everything else.
+			intercept(
+				(request, _reply, guest) =>
+					request.type === stage &&
+					guest === FixtureWorker.guests[stage === 'blocks' ? 0 : 1]
+			);
+			const runner = await start();
+			try {
+				const program = await runner.load(elf, { aonohako: { runId: 7 } });
+				vi.useFakeTimers();
+				await program.run();
+				const expired = expect(program.run({ timeoutMs: 500 })).rejects.toThrow(
+					'Execution timed out after 0.5 seconds.'
+				);
+				await Promise.all([expired, vi.advanceTimersByTimeAsync(500)]);
+				expect(parked()).toEqual([]);
+				expect(FixtureWorker.guests[1].alive).toBe(false);
+
+				intercept();
+				const retry = expect(program.run({ timeoutMs: 500 })).resolves.toEqual(result);
+				await Promise.all([retry, vi.advanceTimersByTimeAsync(500)]);
+				// A stalled open lost the snapshot. Other stages can reuse it.
+				expect(histories()).toContain(
+					stage === 'open' ? 'base: load run blocks' : 'program: run blocks'
+				);
+			} finally {
+				runner.dispose();
+			}
+		}
+	);
+
+	it('warms a fresh load again after losing a warmed snapshot', async () => {
+		const runner = await start();
+		try {
+			const program = await runner.load(elf);
+			await program.run();
+			await vi.waitFor(() => expect(histories()[1]).toBe('program: warm'));
+			intercept((request) => request.type === 'open');
+			vi.useFakeTimers();
+			await program.run();
+			const expired = expect(program.run({ timeoutMs: 500 })).rejects.toThrow('timed out');
+			await Promise.all([expired, vi.advanceTimersByTimeAsync(500)]);
+			intercept();
+			await expect(program.run()).resolves.toEqual(result);
+			await vi.waitFor(() =>
+				expect(histories().slice(-2)).toEqual(['base: load run blocks', 'program: warm'])
+			);
+		} finally {
+			runner.dispose();
+		}
+	});
+
+	it('treats a timeout from another operation as an ordinary cancellation reason', async () => {
+		const runner = await start();
+		try {
+			const program = await runner.load(elf);
+			intercept((request) => request.type === 'run');
+			vi.useFakeTimers();
+			const stopped = program.run({ timeoutMs: 500 }).catch((error) => error);
+			await vi.advanceTimersByTimeAsync(500);
+			const reason = await stopped;
+			expect(reason.message).toContain('timed out');
+
+			let ready!: () => void;
+			intercept((request, reply) => {
+				if (request.type !== 'warm') return;
+				ready = () => reply({ type: 'done', result: bytes('warm') });
+				return true;
+			});
+			await program.run();
+			await vi.advanceTimersByTimeAsync(0);
+			const controller = new AbortController();
+			const waiting = program.run({ signal: controller.signal });
+			await vi.advanceTimersByTimeAsync(0);
+			controller.abort(reason);
+			await expect(waiting).rejects.toBe(reason);
+			ready();
+			await expect(program.run()).resolves.toEqual(result);
+			expect(histories()).toContain('program: warm run');
+		} finally {
+			runner.dispose();
+		}
+	});
+
+	it('ends the recording guest when the program is disposed before blocks arrive', async () => {
+		const runner = await start();
+		try {
+			const program = await runner.load(elf);
+			intercept((request) => request.type === 'blocks');
+			await program.run();
+			await vi.waitFor(() =>
+				expect(histories()).toEqual(['boot: load run blocks', 'program:'])
+			);
+			program.dispose();
+			await vi.waitFor(() => expect(parked()).toEqual([]));
+		} finally {
+			runner.dispose();
+		}
 	});
 
 	it('ends a guest at its time limit', async () => {
