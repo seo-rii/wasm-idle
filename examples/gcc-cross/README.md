@@ -132,7 +132,7 @@ const result = await program.run({ stdin });
   This sets `Cross-Origin-Opener-Policy: same-origin` and
   `Cross-Origin-Embedder-Policy: require-corp`. The API rejects an unavailable CPU
   count. This setting selects virtual CPUs and does not reproduce the judge's CPU quota.
-- `stackReserveMiB` on a job selects 16 to 128 MiB for the emulated main stack. Keep
+- `stackReserveMiB` on a job selects 8 to 128 MiB for the emulated main stack. Keep
   the 128 MiB default for programs with deep recursion or large local arrays.
 - `translationCacheMiB` on a job selects 1 to 128 MiB for QEMU's translated code.
   A smaller cache can free up address space for arrays at the cost of repeated translation.
@@ -140,7 +140,7 @@ const result = await program.run({ stdin });
 - `addressSpaceMiB` sets both soft and hard `RLIMIT_AS` in MiB. Omit it or clear the
   input for unlimited address space. The range of 512 to 4,160 MiB follows the
   Aonohako batch C/C++ rule `max(512, memoryMB + 64)`. The limit includes QEMU's
-  mappings and its 128 MiB stack, so a large allocation can fail earlier in the
+  mappings and the reserved stack (128 MiB by default), so a large allocation can fail earlier in the
   browser. Guest RAM defaults to 384 MiB. Use the judge for resource measurements and verdicts.
 
 The package API also accepts a fixed RAM size for the whole runner. For example,
