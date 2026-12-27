@@ -65,6 +65,8 @@ of input and 1 MiB per output stream.
 ### Judge jobs
 
 `aonohako` reproduces the workspace, environment and limits of an Aonohako batch job.
+The emulator and its reserved stack count toward `addressSpaceMiB`. A large
+`std::vector::reserve` call can therefore fail sooner than on the native judge.
 
 | Option               | Default | Meaning                                                            |
 | -------------------- | ------- | ------------------------------------------------------------------ |
