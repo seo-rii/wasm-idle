@@ -92,8 +92,12 @@ export class Guests {
 			(await this.#takeSpare(program, signal)) ?? (await this.#start(program, signal));
 		return this.#use(guest, signal, async (thread) => {
 			const { job, warmed } = program;
-			const running = thread.request('run', { input, job }, (event) =>
-				onEvent(event, thread)
+			// The runner has already copied preloaded input for this run.
+			const running = thread.request(
+				'run',
+				{ input, job },
+				(event) => onEvent(event, thread),
+				input ? [input.buffer as ArrayBuffer] : []
 			);
 			// Another thread can already restore the next guest.
 			if (warmed) this.#prepare(program);

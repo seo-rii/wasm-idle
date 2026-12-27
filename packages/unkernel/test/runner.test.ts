@@ -123,6 +123,27 @@ describe('guest reuse', () => {
 		expect(FixtureWorker.guests.filter(({ alive }) => alive)).toEqual([]);
 	});
 
+	it('transfers a private copy of preloaded input and keeps the original bytes usable', async () => {
+		const runner = await start();
+		const sent = vi.spyOn(FixtureWorker.prototype, 'postMessage');
+		try {
+			const bytes = Uint8Array.of(1, 2, 3, 4);
+			const running = runner.run(elf, { stdin: bytes.subarray(1, 3), aonohako: {} });
+			bytes[1] = 9;
+			await expect(running).resolves.toEqual(result);
+			const request = sent.mock.calls
+				.map(([message]) => message)
+				.find((m) => m.type === 'run');
+			const received = guests()[0].requests.find((m) => m.type === 'run');
+			expect(request?.input?.byteLength).toBe(0);
+			expect(received?.input).toEqual(Uint8Array.of(2, 3));
+			expect(bytes).toEqual(Uint8Array.of(1, 9, 3, 4));
+		} finally {
+			sent.mockRestore();
+			runner.dispose();
+		}
+	});
+
 	it('gives a restored guest the file that its snapshot still maps, except in a job', async () => {
 		const runner = await start();
 		for (const aonohako of [undefined, { runId: 7 }]) {
