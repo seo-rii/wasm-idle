@@ -94,6 +94,11 @@ For example, `{ stdoutBytes: 8 << 20, stdoutCaptureBytes: 64 << 10 }` allows 8 M
 of output and returns up to 64 KiB of complete UTF-8 characters. When output is
 dropped, `stdoutTruncated` is true. Exceeding `stdoutBytes` still fails the run.
 
+Standard error is captured independently up to the smaller of `stderrBytes` and
+`stdoutBytes`. Use `stderrBytes: 0` to discard it. Dropped bytes set
+`stderrTruncated` and do not count against stdout or fail the run.
+`stdoutCaptureBytes` only affects stdout.
+
 QEMU also reserves address space for translated code. By default it sizes this cache
 from guest RAM. Setting `translationCacheMiB` to 16, for example, can leave more room
 for large arrays without changing either the stack or the job's address limit.

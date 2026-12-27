@@ -49,6 +49,10 @@ describe('judge jobs', () => {
 		{ stdoutCaptureBytes: null },
 		{ stdoutCaptureBytes: '0' },
 		{ stdoutCaptureBytes: (8 << 20) + 1 },
+		{ stdoutBytes: 0 },
+		{ stderrBytes: -1 },
+		{ stderrBytes: 0.5 },
+		{ stderrBytes: null },
 		{ stderrBytes: 64 * 1024 * 1024 + 1 }
 	])('rejects %j', (options) => {
 		expect(() => judgeJob(options as AonohakoOptions)).toThrow(TypeError);
@@ -118,6 +122,17 @@ describe('judge jobs', () => {
 		const job = judgeJob({ stdoutCaptureBytes, stdoutBytes: 16 << 20 })!;
 		expect(job.stdoutCaptureBytes).toBe(stdoutCaptureBytes);
 		expect(job.stdoutBytes).toBe(16 << 20);
+	});
+
+	it('limits stderr separately from the captured stdout prefix', () => {
+		const limits = { stdoutBytes: 8, stdoutCaptureBytes: 0 };
+		expect(judgeJob(limits)?.stderrBytes).toBe(8);
+		expect(judgeJob({ ...limits, stderrBytes: 9 })?.stderrBytes).toBe(8);
+		expect(judgeJob({ ...limits, stderrBytes: 5 })?.stderrBytes).toBe(5);
+	});
+
+	it('allows an empty stderr capture', () => {
+		expect(judgeJob({ stderrBytes: 0 })?.stderrBytes).toBe(0);
 	});
 
 	it('keeps every writable path inside the job', () => {

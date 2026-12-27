@@ -412,6 +412,8 @@ try {
 			bulk: await probe('-6 ' + ' '.repeat(65531) + '가'),
 			stream: await probe(interactive),
 			clipped: await probe('-4', { stderrBytes: 9 }),
+			capped: await probe('-4', { stdoutBytes: 8, stderrBytes: 9 }),
+			silent: await probe('-4', { stderrBytes: 0 }),
 			shortStack: await probe('-9', { addressSpaceMiB: 512, stackReserveMiB: 16 }),
 			smallCache: await probe('-9', {
 				addressSpaceMiB: 512,
@@ -434,6 +436,13 @@ try {
 	assert.equal(streams.bulk.stdout, 'number? U+AC00 stack=1\n');
 	assert.equal(streams.stream.exitCode, 9);
 	assert.equal(streams.stream.stdout, 'number? [여름] EOF? ');
+	assert.equal(streams.silent.exitCode, 0);
+	assert.equal(streams.silent.stderr, '');
+	assert.equal(streams.silent.stderrTruncated, true);
+	assert.equal(streams.capped.exitCode, 0);
+	assert.equal(streams.capped.stdout, 'number? ');
+	assert.equal(streams.capped.stderr, 'x'.repeat(8));
+	assert.equal(streams.capped.stderrTruncated, true);
 	assert.equal(streams.clipped.exitCode, 0);
 	assert.equal(streams.clipped.stderr, 'x'.repeat(9));
 	assert.equal(streams.clipped.stderrTruncated, true);

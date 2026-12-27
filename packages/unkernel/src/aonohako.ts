@@ -75,8 +75,9 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		throw new TypeError('Aonohako allowThreadSignals must be a boolean.');
 	const limits = { stdinBytes, stdoutBytes, stderrBytes };
 	for (const [name, value] of Object.entries(limits)) {
-		if (!Number.isInteger(value) || value < 1 || value > 64 * MiB)
-			throw new TypeError(`Aonohako ${name} must be an integer from 1 to 67108864.`);
+		const min = name === 'stderrBytes' ? 0 : 1;
+		if (!Number.isInteger(value) || value < min || value > 64 * MiB)
+			throw new TypeError(`Aonohako ${name} must be an integer from ${min} to 67108864.`);
 	}
 	if (
 		stdoutCaptureBytes !== undefined &&
@@ -85,6 +86,8 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 			stdoutCaptureBytes > 8 * MiB)
 	)
 		throw new TypeError('Aonohako stdoutCaptureBytes must be an integer from 0 to 8388608.');
+	// Aonohako caps each stream at the execution limit before applying capture limits.
+	limits.stderrBytes = Math.min(stderrBytes, stdoutBytes);
 	if (cpus > 1 && !globalThis.crossOriginIsolated)
 		throw new Error('Multiple guest CPUs require cross-origin isolation (COOP and COEP).');
 	return {
