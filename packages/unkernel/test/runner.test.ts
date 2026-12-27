@@ -390,7 +390,7 @@ describe('guest reuse', () => {
 		const runner = await start();
 		try {
 			const program = await runner.load(elf);
-			let giveBack!: () => void;
+			let giveBack: (() => void) | undefined;
 			intercept((request, reply) => {
 				if (request.type !== 'open' || giveBack) return;
 				const snapshot = request.source.snapshot!;
@@ -402,7 +402,7 @@ describe('guest reuse', () => {
 			const reader = guests().at(-1)!;
 			await runner.load(elf);
 			expect(reader.alive).toBe(true);
-			giveBack();
+			giveBack!();
 			expect(reader.alive).toBe(false);
 			await expect(program.run()).resolves.toEqual(result);
 			expect(histories()).toContain('program: run blocks');
