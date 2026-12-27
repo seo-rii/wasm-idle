@@ -75,6 +75,11 @@ int main(int argc, char **argv) {
         if (lstat("Main", &dir) || !S_ISREG(dir.st_mode) || (dir.st_mode & 0777) != 0555 || dir.st_uid != 0) return 14;
         if (fstat(0, &dir) || !S_ISREG(dir.st_mode) || (dir.st_mode & 0777) != 0400 ||
             dir.st_size != 3 || (fcntl(0, F_GETFL) & O_ACCMODE) != O_RDONLY) return 15;
+        for (int fd = 1; fd <= 2; ++fd) {
+            if (fstat(fd, &dir) || !S_ISFIFO(dir.st_mode) || (dir.st_mode & 07777) != 0600 ||
+                dir.st_uid != 0 || dir.st_gid != 0 || (fcntl(fd, F_GETFL) & O_ACCMODE) != O_WRONLY)
+                return 22;
+        }
         char *data = mmap(NULL, 3, PROT_READ, MAP_PRIVATE, 0, 0);
         char digit;
         if (data == MAP_FAILED || memcmp(data, "-5\\n", 3) || munmap(data, 3) ||
