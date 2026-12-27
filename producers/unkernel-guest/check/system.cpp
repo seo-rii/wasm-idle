@@ -582,6 +582,37 @@ static void x87_conversions() {
 	}
 }
 
+static void x87_remainders() {
+	uint16_t original;
+	asm volatile("fnstcw %0" : "=m"(original));
+	static constexpr struct {
+		long double dividend, divisor;
+		uint16_t control;
+	} cases[] = {
+		{5.L, 2.L, 0x037f}, {7.L, 2.L, 0x037f}, // Nearest even rounds in both directions.
+		{0.5L, 0.1L, 0x007f}, {-0.75L, 0.1L, 0x027f},
+		{0x1.0123456789abcdefp170L, 0.1L, 0x007f}, // Multiple partial remainders.
+		{7.L, 0.L, 0x037e}, {1.L, 0x1p-16400L, 0x037d}
+	};
+	for (const auto &test : cases) {
+		long double result;
+		uint16_t status;
+		// Stop on a pending exception or when C2 clears. Read the quotient bits
+		// before storing the result, since the store can change C1.
+#define X87_REMAINDER(op) \
+		asm volatile("fninit; fldt %2; fldt %3; fldcw %4; 1: " #op "; fnstsw %%ax; " \
+					 "test $0x80, %%ax; jnz 2f; test $0x400, %%ax; jnz 1b; " \
+					 "2: fnclex; fstpt %0; fninit; fldcw %5" \
+			: "=m"(result), "=a"(status) \
+			: "m"(test.divisor), "m"(test.dividend), "m"(test.control), "m"(original) \
+			: "st", "st(1)", "cc", "memory"); \
+		printf("x87 " #op " result %La sw %x\n", result, status & (status & 0x80 ? 0xb8ffu : 0xffffu))
+		X87_REMAINDER(fprem);
+		X87_REMAINDER(fprem1);
+#undef X87_REMAINDER
+	}
+}
+
 // Signals come at any time and must not change what the program has in registers.
 static void timer_signals() {
 	static std::atomic<int> ticks;
@@ -665,6 +696,7 @@ int main() {
 	simd_exceptions();
 	x87_exceptions();
 	x87_conversions();
+	x87_remainders();
 	timer_signals();
 	threads();
 	int caught = 0;

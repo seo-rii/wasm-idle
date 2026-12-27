@@ -124,3 +124,9 @@ arithmetic results use a 24-bit or 53-bit significand. Square root and conversio
 instructions also report the rounding direction in C1. An unmasked invalid or range
 exception during a store leaves the destination and stack in place. An inexact store
 alone still writes the rounded value and performs the requested pop.
+
+`FPREM` and `FPREM1` keep the full significand through every partial remainder.
+When C2 clears, C0, C3 and C1 contain the low three bits of the quotient. `FPREM`
+truncates that quotient toward zero and `FPREM1` rounds it to the nearest integer,
+breaking ties toward even. An unmasked invalid operation or denormal operand
+leaves the dividend in ST(0) for the signal handler.

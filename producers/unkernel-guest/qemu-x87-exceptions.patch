@@ -1,5 +1,5 @@
 diff --git a/fpu/softfloat-parts.c.inc b/fpu/softfloat-parts.c.inc
-index edfcbeb80..c63d4e7d1 100644
+index edfcbeb80..c260f9ab1 100644
 --- a/fpu/softfloat-parts.c.inc
 +++ b/fpu/softfloat-parts.c.inc
 @@ -285,6 +285,18 @@
@@ -64,8 +64,33 @@ index edfcbeb80..c63d4e7d1 100644
              frac_addi(p, p, inc);
              p->frac_lo &= ~round_mask;
          }
+@@ -873,7 +889,7 @@
+  * Floating point remainder, per IEC/IEEE, or modulus.
+  */
+ static FloatPartsN *partsN(modrem)(FloatPartsN *a, FloatPartsN *b,
+-                                   uint64_t *mod_quot, float_status *s)
++                                   bool mod, uint64_t *quotient, float_status *s)
+ {
+     int ab_mask = float_cmask(a->cls) | float_cmask(b->cls);
+
+@@ -881,12 +897,12 @@
+         if (ab_mask & float_cmask_denormal) {
+             float_raise(float_flag_input_denormal_used, s);
+         }
+-        frac_modrem(a, b, mod_quot);
++        frac_modrem(a, b, mod, quotient);
+         return a;
+     }
+
+-    if (mod_quot) {
+-        *mod_quot = 0;
++    if (quotient) {
++        *quotient = 0;
+     }
+
+     /* All the NaN cases */
 diff --git a/fpu/softfloat.c b/fpu/softfloat.c
-index 91c34307c..daefec46d 100644
+index 91c34307c..9ba15125e 100644
 --- a/fpu/softfloat.c
 +++ b/fpu/softfloat.c
 @@ -557,6 +557,7 @@
@@ -84,6 +109,168 @@ index 91c34307c..daefec46d 100644
      FLOAT_PARAMS_(15),                  \
      .frac_size = R == 64 ? 63 : R,      \
      .frac_shift = 0,                    \
+@@ -879,12 +881,12 @@
+     PARTS_GENERIC_64_128(div, A)(A, B, S)
+
+ static FloatParts64 *parts64_modrem(FloatParts64 *a, FloatParts64 *b,
+-                                    uint64_t *mod_quot, float_status *s);
++                                    bool mod, uint64_t *quotient, float_status *s);
+ static FloatParts128 *parts128_modrem(FloatParts128 *a, FloatParts128 *b,
+-                                      uint64_t *mod_quot, float_status *s);
+-
+-#define parts_modrem(A, B, Q, S) \
+-    PARTS_GENERIC_64_128(modrem, A)(A, B, Q, S)
++                                      bool mod, uint64_t *quotient, float_status *s);
++
++#define parts_modrem(A, B, M, Q, S) \
++    PARTS_GENERIC_64_128(modrem, A)(A, B, M, Q, S)
+
+ static void parts64_sqrt(FloatParts64 *a, float_status *s, const FloatFmt *f);
+ static void parts128_sqrt(FloatParts128 *a, float_status *s, const FloatFmt *f);
+@@ -1287,7 +1289,8 @@
+
+ #define frac_normalize(A)  FRAC_GENERIC_64_128_256(normalize, A)(A)
+
+-static void frac64_modrem(FloatParts64 *a, FloatParts64 *b, uint64_t *mod_quot)
++static void frac64_modrem(FloatParts64 *a, FloatParts64 *b,
++                          bool mod, uint64_t *quotient)
+ {
+     uint64_t a0, a1, b0, t0, t1, q, quot;
+     int exp_diff = a->exp - b->exp;
+@@ -1297,8 +1300,8 @@
+     a1 = 0;
+
+     if (exp_diff < -1) {
+-        if (mod_quot) {
+-            *mod_quot = 0;
++        if (quotient) {
++            *quotient = 0;
+         }
+         return;
+     }
+@@ -1341,16 +1344,18 @@
+         t1 = 0;
+     }
+
+-    if (mod_quot) {
+-        *mod_quot = quot;
+-    } else {
++    if (!mod) {
+         sub128(t0, t1, a0, a1, &t0, &t1);
+         if (lt128(t0, t1, a0, a1) ||
+             (eq128(t0, t1, a0, a1) && (q & 1))) {
+             a0 = t0;
+             a1 = t1;
+             a->sign = !a->sign;
++            ++quot;
+         }
++    }
++    if (quotient) {
++        *quotient = quot;
+     }
+
+     if (likely(a0)) {
+@@ -1371,7 +1376,7 @@
+ }
+
+ static void frac128_modrem(FloatParts128 *a, FloatParts128 *b,
+-                           uint64_t *mod_quot)
++                           bool mod, uint64_t *quotient)
+ {
+     uint64_t a0, a1, a2, b0, b1, t0, t1, t2, q, quot;
+     int exp_diff = a->exp - b->exp;
+@@ -1382,8 +1387,8 @@
+     a2 = 0;
+
+     if (exp_diff < -1) {
+-        if (mod_quot) {
+-            *mod_quot = 0;
++        if (quotient) {
++            *quotient = 0;
+         }
+         return;
+     }
+@@ -1429,9 +1434,7 @@
+         t2 = 0;
+     }
+
+-    if (mod_quot) {
+-        *mod_quot = quot;
+-    } else {
++    if (!mod) {
+         sub192(t0, t1, t2, a0, a1, a2, &t0, &t1, &t2);
+         if (lt192(t0, t1, t2, a0, a1, a2) ||
+             (eq192(t0, t1, t2, a0, a1, a2) && (q & 1))) {
+@@ -1439,7 +1442,11 @@
+             a1 = t1;
+             a2 = t2;
+             a->sign = !a->sign;
++            ++quot;
+         }
++    }
++    if (quotient) {
++        *quotient = quot;
+     }
+
+     if (likely(a0)) {
+@@ -1465,7 +1472,7 @@
+     a->frac_lo = a1 | (a2 != 0);
+ }
+
+-#define frac_modrem(A, B, Q)  FRAC_GENERIC_64_128(modrem, A)(A, B, Q)
++#define frac_modrem(A, B, M, Q)  FRAC_GENERIC_64_128(modrem, A)(A, B, M, Q)
+
+ static void frac64_shl(FloatParts64 *a, int c)
+ {
+@@ -2740,7 +2747,7 @@
+
+     float32_unpack_canonical(&pa, a, status);
+     float32_unpack_canonical(&pb, b, status);
+-    pr = parts_modrem(&pa, &pb, NULL, status);
++    pr = parts_modrem(&pa, &pb, false, NULL, status);
+
+     return float32_round_pack_canonical(pr, status);
+ }
+@@ -2751,7 +2758,7 @@
+
+     float64_unpack_canonical(&pa, a, status);
+     float64_unpack_canonical(&pb, b, status);
+-    pr = parts_modrem(&pa, &pb, NULL, status);
++    pr = parts_modrem(&pa, &pb, false, NULL, status);
+
+     return float64_round_pack_canonical(pr, status);
+ }
+@@ -2762,7 +2769,7 @@
+
+     float128_unpack_canonical(&pa, a, status);
+     float128_unpack_canonical(&pb, b, status);
+-    pr = parts_modrem(&pa, &pb, NULL, status);
++    pr = parts_modrem(&pa, &pb, false, NULL, status);
+
+     return float128_round_pack_canonical(pr, status);
+ }
+@@ -2772,9 +2779,9 @@
+  * `a' with respect to the corresponding value `b'.
+  * If 'mod' is false, the operation is performed according to the IEC/IEEE
+  * Standard for Binary Floating-Point Arithmetic.  If 'mod' is true, return
+- * the remainder based on truncating the quotient toward zero instead and
+- * *quotient is set to the low 64 bits of the absolute value of the integer
+- * quotient.
++ * the remainder based on truncating the quotient toward zero instead.
++ * In both cases, return the low 64 bits of the absolute integer quotient.
++ * FPREM1 needs those bits after rounding the quotient to nearest even.
+  */
+ floatx80 floatx80_modrem(floatx80 a, floatx80 b, bool mod,
+                          uint64_t *quotient, float_status *status)
+@@ -2786,7 +2793,7 @@
+         !floatx80_unpack_canonical(&pb, b, status)) {
+         return floatx80_default_nan(status);
+     }
+-    pr = parts_modrem(&pa, &pb, mod ? quotient : NULL, status);
++    pr = parts_modrem(&pa, &pb, mod, quotient, status);
+
+     return floatx80_round_pack_canonical(pr, status);
+ }
 diff --git a/include/fpu/softfloat-types.h b/include/fpu/softfloat-types.h
 index ead146c22..70622eaf8 100644
 --- a/include/fpu/softfloat-types.h
@@ -142,7 +329,7 @@ index 8161f1d19..dbcd54c85 100644
  DEF_HELPER_2(fstt_ST0, void, env, tl)
  DEF_HELPER_1(fpush, void, env)
 diff --git a/target/i386/tcg/fpu_helper.c b/target/i386/tcg/fpu_helper.c
-index 88f05200b..710915760 100644
+index 88f05200b..dd73c0462 100644
 --- a/target/i386/tcg/fpu_helper.c
 +++ b/target/i386/tcg/fpu_helper.c
 @@ -60,6 +60,7 @@
@@ -757,7 +944,75 @@ index 88f05200b..710915760 100644
  }
 
  void helper_fldcw(CPUX86State *env, uint32_t val)
-@@ -2310,8 +2312,7 @@
+@@ -1865,6 +1867,9 @@
+ static void helper_fprem_common(CPUX86State *env, bool mod)
+ {
+     int old_flags = save_exception_flags(env);
++    FloatX80RoundPrec old = tmp_maximise_precision(&env->fp_status);
++    floatx80 result;
++    int cc = 0;
+     uint64_t quotient;
+     CPU_LDoubleU temp0, temp1;
+     int exp0, exp1, expdiff;
+@@ -1874,12 +1879,13 @@
+     exp0 = EXPD(temp0);
+     exp1 = EXPD(temp1);
+
+-    env->fpus &= ~0x4700; /* (C3,C2,C1,C0) <-- 0000 */
++    /* Both forms compute the remainder at full precision, including
++     * each partial reduction when the quotient spans more than 64 bits. */
+     if (floatx80_is_zero(ST0) || floatx80_is_zero(ST1) ||
+         exp0 == 0x7fff || exp1 == 0x7fff ||
+         floatx80_invalid_encoding(ST0, &env->fp_status) ||
+         floatx80_invalid_encoding(ST1, &env->fp_status)) {
+-        ST0 = floatx80_modrem(ST0, ST1, mod, &quotient, &env->fp_status);
++        result = floatx80_modrem(ST0, ST1, mod, &quotient, &env->fp_status);
+     } else {
+         if (exp0 == 0) {
+             exp0 = 1 - clz64(temp0.l.lower);
+@@ -1889,10 +1895,10 @@
+         }
+         expdiff = exp0 - exp1;
+         if (expdiff < 64) {
+-            ST0 = floatx80_modrem(ST0, ST1, mod, &quotient, &env->fp_status);
+-            env->fpus |= (quotient & 0x4) << (8 - 2);  /* (C0) <-- q2 */
+-            env->fpus |= (quotient & 0x2) << (14 - 1); /* (C3) <-- q1 */
+-            env->fpus |= (quotient & 0x1) << (9 - 0);  /* (C1) <-- q0 */
++            result = floatx80_modrem(ST0, ST1, mod, &quotient, &env->fp_status);
++            cc |= (quotient & 0x4) << (8 - 2);  /* (C0) <-- q2 */
++            cc |= (quotient & 0x2) << (14 - 1); /* (C3) <-- q1 */
++            cc |= (quotient & 0x1) << (9 - 0);  /* (C1) <-- q0 */
+         } else {
+             /*
+              * Partial remainder.  This choice of how many bits to
+@@ -1906,11 +1912,23 @@
+              */
+             int n = 32 + (expdiff % 32);
+             temp1.d = floatx80_scalbn(temp1.d, expdiff - n, &env->fp_status);
+-            ST0 = floatx80_mod(ST0, temp1.d, &env->fp_status);
+-            env->fpus |= 0x400;  /* C2 <-- 1 */
+-        }
++            result = floatx80_mod(ST0, temp1.d, &env->fp_status);
++            cc = 0x400;  /* C2 <-- 1 */
++        }
++    }
++    set_floatx80_rounding_precision(old, &env->fp_status);
++    if (!(env->fpuc & FPUS_DE) &&
++        (get_float_exception_flags(&env->fp_status) &
++         float_flag_input_denormal_used)) {
++        /* An unmasked operand exception precedes any result underflow. */
++        set_float_exception_flags(float_flag_input_denormal_used, &env->fp_status);
+     }
+     merge_exception_flags(env, old_flags);
++    env->fpus &= ~0x4700;
++    if (!x87_defer_result(env)) {
++        ST0 = result;
++        env->fpus |= cc;
++    }
+ }
+
+ void helper_fprem1(CPUX86State *env)
+@@ -2310,8 +2328,7 @@
          env->fpus &= ~0x4700;  /* (C3,C2,C1,C0) <-- 0000 */
          env->fpus |= 0x400;
      }
@@ -767,7 +1022,7 @@ index 88f05200b..710915760 100644
  }
 
  void helper_fsincos(CPUX86State *env)
-@@ -2332,8 +2333,24 @@
+@@ -2332,8 +2349,24 @@
  void helper_frndint(CPUX86State *env)
  {
      int old_flags = save_exception_flags(env);
@@ -794,7 +1049,7 @@ index 88f05200b..710915760 100644
  }
 
  void helper_fscale(CPUX86State *env)
-@@ -2502,6 +2519,10 @@
+@@ -2502,6 +2535,10 @@
 
      access_prepare(&ac, env, ptr, 14 << data32, MMU_DATA_STORE, GETPC());
      do_fstenv(&ac, ptr, data32);
@@ -805,7 +1060,7 @@ index 88f05200b..710915760 100644
  }
 
  static void cpu_set_fpus(CPUX86State *env, uint16_t fpus)
-@@ -2509,6 +2530,11 @@
+@@ -2509,6 +2546,11 @@
      env->fpstt = (fpus >> 11) & 7;
      env->fpus = fpus & ~0x3800 & ~FPUS_B;
      env->fpus |= env->fpus & FPUS_SE ? FPUS_B : 0;
@@ -817,7 +1072,7 @@ index 88f05200b..710915760 100644
  #if !defined(CONFIG_USER_ONLY)
      if (!(env->fpus & FPUS_SE)) {
          /*
-@@ -2610,11 +2636,15 @@
+@@ -2610,11 +2652,15 @@
      access_stw(ac, ptr + XO(legacy.fsw), fpus);
      access_stw(ac, ptr + XO(legacy.ftw), fptag ^ 0xff);
 
@@ -838,7 +1093,7 @@ index 88f05200b..710915760 100644
 
      addr = ptr + XO(legacy.fpregs);
 
-@@ -2829,6 +2859,10 @@
+@@ -2829,6 +2875,10 @@
      fptag = access_ldw(ac, ptr + XO(legacy.ftw));
      cpu_set_fpuc(env, fpuc);
      cpu_set_fpus(env, fpus);
