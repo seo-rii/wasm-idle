@@ -98,24 +98,20 @@ index ead146c22..70622eaf8 100644
 
  /*
 diff --git a/linux-user/i386/cpu_loop.c b/linux-user/i386/cpu_loop.c
-index 5270e4541..a7824f572 100644
+index c0f682fbf..115ad98ee 100644
 --- a/linux-user/i386/cpu_loop.c
 +++ b/linux-user/i386/cpu_loop.c
-@@ -308,9 +308,12 @@
+@@ -320,6 +320,9 @@
              }
-             force_sig_fault(TARGET_SIGFPE, TARGET_FPE_INTDIV, env->eip);
-             break;
+             deliver_fpe(env, trapnr, TARGET_FPE_INTDIV);
+             continue;
 +        case EXCP10_COPR:
++            deliver_fpe(env, trapnr, x86_fpe_code(env->fpus & ~env->fpuc));
++            continue;
          case EXCP13_XM:
-             force_sig_fault(TARGET_SIGFPE,
--                            x86_fpe_code(env->mxcsr & ~(env->mxcsr >> 7)),
-+                            x86_fpe_code(trapnr == EXCP10_COPR ?
-+                                         env->fpus & ~env->fpuc :
-+                                         env->mxcsr & ~(env->mxcsr >> 7)),
-                             env->eip);
-             /* cpu_exec has already cleared the trap number that
-              * setup_sigcontext needs for the synchronous signal frame. */
-@@ -371,7 +374,7 @@
+             deliver_fpe(env, trapnr,
+                         x86_fpe_code(env->mxcsr & ~(env->mxcsr >> 7)));
+@@ -377,7 +380,7 @@
      bool is64 = (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_LM) != 0;
 
      OBJECT(cpu)->free = target_cpu_free;

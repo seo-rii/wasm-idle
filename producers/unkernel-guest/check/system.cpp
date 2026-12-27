@@ -92,6 +92,7 @@ leave_run:
 static sigjmp_buf escape;
 static siginfo_t info;
 static uint64_t fault_ip, fault_xmm3;
+static volatile sig_atomic_t fault_trap;
 static unsigned resume_after; // Length of the instruction to skip
 
 static void on_fault(int, siginfo_t *what, void *context) {
@@ -99,6 +100,7 @@ static void on_fault(int, siginfo_t *what, void *context) {
 	greg_t *regs = machine.gregs;
 	info = *what;
 	fault_ip = regs[REG_RIP];
+	fault_trap = regs[REG_TRAPNO];
 	memcpy(&fault_xmm3, &machine.fpregs->_xmm[3], 8);
 	out = {};
 	static const int order[] = {REG_RAX, REG_RBX, REG_RCX, REG_RDX, REG_RSI, REG_RDI, REG_RBP,
@@ -187,7 +189,10 @@ static void divisions() {
 				for (uint64_t high : {0ull, 1ull, 6ull, ~0ull, 1ull << 31}) {
 					set(divisor, 0, 0, low, high);
 					// Overflows, and divisions by 0
-					if (!completes(divide)) faults += info.si_signo == SIGFPE && fault_ip == start;
+					if (!completes(divide)) {
+						faults += info.si_signo == SIGFPE && info.si_code == FPE_INTDIV &&
+								fault_trap == 0 && fault_ip == start;
+					}
 					out.flags = 0;
 					hash = digest(&out, sizeof(out), hash);
 				}
