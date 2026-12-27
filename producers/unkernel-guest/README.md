@@ -118,3 +118,9 @@ leave the original stack in place. Range exceptions use the x87 exponent adjustm
 The C1 bit tells the handler when rounding increased the magnitude at 24, 53 or 64 bits
 of precision. Restoring the control and status words updates pending exceptions before
 the program resumes.
+
+Loading an operand and rounding to an integer keep the full x87 precision, even when
+arithmetic results use a 24-bit or 53-bit significand. Square root and conversion
+instructions also report the rounding direction in C1. An unmasked invalid or range
+exception during a store leaves the destination and stack in place. An inexact store
+alone still writes the rounded value and performs the requested pop.
