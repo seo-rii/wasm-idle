@@ -92,6 +92,7 @@ The emulator and its reserved stack count toward `addressSpaceMiB`. A large
 | `addressSpaceMiB`     | none    | `RLIMIT_AS`, 512 to 4,160. Includes the emulator's own mappings    |
 | `stackReserveMiB`     | 128     | 16 to 128 MiB for QEMU's main stack                                |
 | `translationCacheMiB` | auto    | 1 to 128 MiB for QEMU's translated code                            |
+| `allowProcesses`      | `false` | Allow the program to create child processes                        |
 | `allowThreadSignals`  | `false` | Allow the program to send signals to individual threads            |
 | `stdinBytes`          | 64 MiB  | Larger preloaded input is rejected before the program starts       |
 | `stdoutBytes`         | 8 MiB   | The run is rejected when the program writes more                   |
@@ -99,6 +100,9 @@ The emulator and its reserved stack count toward `addressSpaceMiB`. A large
 
 Judge jobs set both limits on core dumps to zero, as in Aonohako. On an unhandled signal,
 `signal` reports the signal number and `stderr` preserves the program's own output.
+
+By default, `fork()` and `vfork()` return `EPERM` in judge jobs. Programs can still
+create threads. Set `allowProcesses` to `true` to run a program that needs child processes.
 
 By default, the emulator rejects thread-directed signals as in Aonohako binary jobs.
 This affects functions such as glibc's `raise()`. Setting `allowThreadSignals` to `true`

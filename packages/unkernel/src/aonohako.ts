@@ -9,6 +9,7 @@ export interface JudgeJob {
 	addressSpaceMiB?: number;
 	stackReserveMiB: number;
 	translationCacheMiB?: number;
+	allowProcesses: boolean;
 	allowThreadSignals: boolean;
 	stdinBytes: number;
 	stdoutBytes: number;
@@ -24,6 +25,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		'addressSpaceMiB',
 		'stackReserveMiB',
 		'translationCacheMiB',
+		'allowProcesses',
 		'allowThreadSignals',
 		'stdinBytes',
 		'stdoutBytes',
@@ -42,6 +44,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		addressSpaceMiB,
 		stackReserveMiB = 128,
 		translationCacheMiB,
+		allowProcesses = false,
 		allowThreadSignals = false,
 		stdinBytes = 64 * MiB,
 		stdoutBytes = 8 * MiB,
@@ -68,6 +71,8 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 			translationCacheMiB > 128)
 	)
 		throw new TypeError('Aonohako translationCacheMiB must be an integer from 1 to 128.');
+	if (typeof allowProcesses !== 'boolean')
+		throw new TypeError('Aonohako allowProcesses must be a boolean.');
 	if (typeof allowThreadSignals !== 'boolean')
 		throw new TypeError('Aonohako allowThreadSignals must be a boolean.');
 	const limits = { stdinBytes, stdoutBytes, stderrBytes };
@@ -83,6 +88,7 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		addressSpaceMiB,
 		stackReserveMiB,
 		translationCacheMiB,
+		allowProcesses,
 		allowThreadSignals,
 		...limits
 	};
@@ -94,6 +100,7 @@ export function judgeEmulatorArgs(job: JudgeJob) {
 	// QEMU takes the stack in bytes and the code cache in MiB.
 	if (job.translationCacheMiB !== undefined)
 		args.push('-tb-size', String(job.translationCacheMiB));
+	if (!job.allowProcesses) args.push('-deny-processes');
 	if (!job.allowThreadSignals) args.push('-deny-thread-signals');
 	args.push(`${job.root}/box/Main`);
 	return args;

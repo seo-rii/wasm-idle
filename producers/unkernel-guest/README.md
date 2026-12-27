@@ -3,8 +3,8 @@
 Two static aarch64 Linux programs that `@wasm-idle/unkernel` runs inside its guest.
 
 - `qemu-x86_64` is QEMU 11.0.5's user-mode emulator with `qemu-checkpoint.patch`,
-  `qemu-fast-user.patch`, `qemu-judge-signals.patch`, `qemu-simd-exceptions.patch` and
-  `qemu-x87-exceptions.patch`.
+  `qemu-fast-user.patch`, `qemu-judge-signals.patch`, `qemu-simd-exceptions.patch`,
+  `qemu-x87-exceptions.patch` and `qemu-judge-processes.patch`.
 - `guest-run` (`guest-run.c`) starts the emulator as the program's user, connects a run's
   streams to it and passes on its exit status. It stays root itself, so the program cannot
   stop it.
@@ -90,6 +90,13 @@ Aonohako binary jobs reject thread-directed signal calls. The runner passes
 `-deny-thread-signals` to return `EPERM` for `tkill`, `tgkill` and `rt_tgsigqueueinfo` in
 those jobs. Ordinary runs and jobs with `allowThreadSignals: true` keep Linux behavior.
 The option only affects the emulated program's system calls.
+
+## qemu-judge-processes.patch
+
+Aonohako binary jobs allow threads and reject child processes. The runner passes
+`-deny-processes` to make `fork`, `vfork` and `clone` without `CLONE_THREAD` return
+`EPERM` in the emulator. Ordinary runs and jobs with `allowProcesses: true` can fork.
+This flag controls emulated process creation only.
 
 ## qemu-simd-exceptions.patch
 
