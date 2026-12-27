@@ -159,6 +159,10 @@ that your site serves at `assetBaseUrl`.
 node scripts/prepare-unkernel-assets.mjs --out /path/to/public/unkernel
 ```
 
+When upgrading, use a fresh output directory if any existing file differs, including
+`NOTICE.txt`. Point the new runner at that directory and keep the previous files available
+until Workers using them have stopped.
+
 The files are about 22 MiB before HTTP compression. The package checks the kernel, the disk
 image, the guest programs and the locale against its own digests. It imports the SDK's
 JavaScript as an ordinary module, so serve that from an origin you trust. Another

@@ -183,7 +183,9 @@ async function verifyInstalled(name) {
 	}
 	const file = path.join(destination, name);
 	if (!(await readFile(file)).equals(await readFile(expected))) {
-		throw new Error(`Existing ${file} differs from the pinned asset. Remove ${destination}.`);
+		throw new Error(
+			`Existing ${file} differs from the pinned asset. Use --out with a fresh directory.`
+		);
 	}
 }
 
