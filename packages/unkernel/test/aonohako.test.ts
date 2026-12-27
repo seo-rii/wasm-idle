@@ -13,6 +13,7 @@ describe('judge jobs', () => {
 			addressSpaceMiB: undefined,
 			stackReserveMiB: 128,
 			translationCacheMiB: undefined,
+			allowProcesses: false,
 			allowThreadSignals: false,
 			stdinBytes: 8 << 20,
 			stdoutBytes: 8 << 20,
@@ -40,6 +41,9 @@ describe('judge jobs', () => {
 		{ translationCacheMiB: 1.5 },
 		{ translationCacheMiB: '16' },
 		{ translationCacheMiB: null },
+		{ allowProcesses: 'false' },
+		{ allowProcesses: 1 },
+		{ allowProcesses: null },
 		{ allowThreadSignals: 'false' },
 		{ allowThreadSignals: 1 },
 		{ allowThreadSignals: null },
@@ -56,6 +60,7 @@ describe('judge jobs', () => {
 		expect(judgeEmulatorArgs(job)).toEqual([
 			'-s',
 			String(stackReserveMiB << 20),
+			'-deny-processes',
 			'-deny-thread-signals',
 			'/work/aonohako-run-42/box/Main'
 		]);
@@ -74,6 +79,7 @@ describe('judge jobs', () => {
 			String(32 << 20),
 			'-tb-size',
 			String(translationCacheMiB),
+			'-deny-processes',
 			'-deny-thread-signals',
 			'/work/aonohako-run-42/box/Main'
 		]);
@@ -85,6 +91,7 @@ describe('judge jobs', () => {
 		expect(judgeEmulatorArgs(job)).toEqual([
 			'-s',
 			'16777216',
+			'-deny-processes',
 			'/work/aonohako-run-42/box/Main'
 		]);
 	});
@@ -98,7 +105,18 @@ describe('judge jobs', () => {
 		expect(judgeEmulatorArgs(job)).toEqual([
 			'-s',
 			'134217728',
+			'-deny-processes',
 			...flags,
+			'/work/aonohako-run-42/box/Main'
+		]);
+	});
+
+	it('allows child processes independently of thread signals', () => {
+		const job = judgeJob({ runId: 42, allowProcesses: true })!;
+		expect(judgeEmulatorArgs(job)).toEqual([
+			'-s',
+			'134217728',
+			'-deny-thread-signals',
 			'/work/aonohako-run-42/box/Main'
 		]);
 	});

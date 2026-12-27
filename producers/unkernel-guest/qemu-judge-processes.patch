@@ -1,0 +1,62 @@
+diff --git a/linux-user/main.c b/linux-user/main.c
+index 0515947..a8e1b1c 100644
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -131,6 +131,7 @@ static void usage(int exitcode);
+ static const char *interp_prefix = CONFIG_QEMU_INTERP_PREFIX;
+ const char *qemu_uname_release;
+ bool deny_thread_signals;
++bool deny_processes;
+
+ #if !defined(TARGET_DEFAULT_STACK_SIZE)
+ /* XXX: on x86 MAP_GROWSDOWN only works if ESP <= address + 32, so
+@@ -352,6 +353,11 @@ static void handle_arg_deny_thread_signals(const char *arg)
+     deny_thread_signals = true;
+ }
+
++static void handle_arg_deny_processes(const char *arg)
++{
++    deny_processes = true;
++}
++
+ static void handle_arg_checkpoint(const char *arg)
+ {
+     checkpoint_dir = arg;
+@@ -496,6 +502,8 @@ static const struct qemu_argument arg_table[] = {
+      "",           ""},
+     {"deny-thread-signals", "",        false, handle_arg_deny_thread_signals,
+      "",           "return EPERM for thread-directed signal calls"},
++    {"deny-processes", "",             false, handle_arg_deny_processes,
++     "",           "return EPERM for child process creation"},
+     {"checkpoint", "",                 true,  handle_arg_checkpoint,
+      "dir",        "stop once before the first external action of the program"},
+     {"g",          "QEMU_GDB",         true,  handle_arg_gdb,
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+index 89ecb34..7336e66 100644
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -6938,6 +6938,12 @@ static int do_fork(CPUArchState *env, unsigned int flags, abi_ulong newsp,
+     CPUArchState *new_env;
+     sigset_t sigmask;
+
++    /* fork, vfork and clone all come through here. The caller uses get_errno. */
++    if (deny_processes && !(flags & CLONE_THREAD)) {
++        errno = EPERM;
++        return -1;
++    }
++
+     flags &= ~CLONE_IGNORED_FLAGS;
+
+     /* Emulate vfork() with fork() */
+diff --git a/linux-user/user-internals.h b/linux-user/user-internals.h
+index ac79b82..8921059 100644
+--- a/linux-user/user-internals.h
++++ b/linux-user/user-internals.h
+@@ -30,6 +30,7 @@ void task_settid(TaskState *);
+ void stop_all_tasks(void);
+ extern const char *qemu_uname_release;
+ extern bool deny_thread_signals;
++extern bool deny_processes;
+ extern unsigned long mmap_min_addr;
+
+ typedef struct IOCTLEntry IOCTLEntry;

@@ -12,6 +12,8 @@ export interface AonohakoOptions {
 	stackReserveMiB?: number;
 	/** QEMU's translated code cache, 1 to 128 MiB. Omit for automatic sizing. */
 	translationCacheMiB?: number;
+	/** Allow child processes. Default false, as in binary jobs. Threads are still allowed. */
+	allowProcesses?: boolean;
 	/** Allow thread-directed signals in the emulator. Default false, as in binary jobs. */
 	allowThreadSignals?: boolean;
 	/** Limit of preloaded standard input. Default 8 MiB. */

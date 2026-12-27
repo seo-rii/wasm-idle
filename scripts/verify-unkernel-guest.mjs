@@ -34,6 +34,7 @@ try {
 	const instructions = compile('instructions');
 	const system = compile('system');
 	const isolation = compile('isolation');
+	const processes = compile('processes');
 	const threadSignals = compile('thread-signals');
 	const signalExit = compile('signal-exit');
 	server = await createServer({
@@ -119,7 +120,8 @@ try {
 			'PATH=/run/kw/bin:/home/user/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/kw/bin'
 		),
 		checkIsolation(
-			{ runId: 7 },
+			// The isolation check needs a child to reap.
+			{ runId: 7, allowProcesses: true },
 			'user: 65532 65532 65532 65532, 2 groups',
 			'root: -1',
 			'directory: /work/aonohako-run-7/box',
@@ -127,10 +129,13 @@ try {
 			'PATH=/usr/local/go/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin'
 		),
 		check(instructions, `${firstSeed} ${seeds}\n`, { cpus: 1 }),
-		// The native system check sends SIGUSR1 to the calling thread.
-		check(system, '', { cpus: 1, allowThreadSignals: true }),
-		check(system, '', { cpus: 2, allowThreadSignals: true })
+		// The native system check forks and sends SIGUSR1 to the calling thread.
+		check(system, '', { cpus: 1, allowProcesses: true, allowThreadSignals: true }),
+		check(system, '', { cpus: 2, allowProcesses: true, allowThreadSignals: true })
 	]);
+	await check(processes, '', undefined);
+	await check(processes, '', {}, 'fork denied\nvfork denied\npthread joined\n');
+	await check(processes, '', { allowProcesses: true });
 	await check(threadSignals, '', undefined);
 	await check(threadSignals, '', {}, 'tkill denied\nraise denied\npthread_sigqueue denied\n');
 	await check(threadSignals, '', { allowThreadSignals: true });
