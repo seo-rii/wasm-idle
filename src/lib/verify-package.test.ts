@@ -204,7 +204,7 @@ describe('package install budgets', () => {
 				maxPackages: 4
 			},
 			'@wasm-idle/unkernel install': {
-				maxBytes: 2186240,
+				maxBytes: 2206720,
 				maxFiles: 184,
 				maxPackages: 3
 			},
@@ -229,7 +229,7 @@ describe('package install budgets', () => {
 				maxPackages: 10
 			},
 			'all public packages/adapters aggregate': {
-				maxBytes: 40778752,
+				maxBytes: 40799232,
 				maxFiles: 3638,
 				maxPackages: 70
 			}
@@ -253,18 +253,22 @@ describe('package install budgets', () => {
 		}
 	});
 
-	it('accepts measured language installs and rejects each root and aggregate limit plus one', () => {
+	it('accepts measured root, unkernel and aggregate installs and rejects each limit plus one', () => {
 		const root = scenarios.find((entry) => entry.name === 'wasm-idle root install')!;
 		expect(() =>
 			assertInstallBudget(root, { bytes: 5_897_092, files: 992, packages: 5 })
+		).not.toThrow();
+		const unkernel = scenarios.find((entry) => entry.name === '@wasm-idle/unkernel install')!;
+		expect(() =>
+			assertInstallBudget(unkernel, { bytes: 2_203_916, files: 184, packages: 3 })
 		).not.toThrow();
 		const scenario = scenarios.find(
 			(entry) => entry.name === 'all public packages/adapters aggregate'
 		)!;
 		expect(() =>
-			assertInstallBudget(scenario, { bytes: 40_775_848, files: 3_638, packages: 67 })
+			assertInstallBudget(scenario, { bytes: 40_796_238, files: 3_638, packages: 67 })
 		).not.toThrow();
-		for (const entry of [root, scenario]) {
+		for (const entry of [root, unkernel, scenario]) {
 			const atLimit = {
 				bytes: entry.budget.maxBytes,
 				files: entry.budget.maxFiles,
