@@ -72,8 +72,9 @@ this pair of processors.
 
 The patch also corrects several differences between QEMU 11.0.5 and x86-64 Linux.
 
-- A signal handler starts with the direction flag clear. Some faults on 16-byte stores
-  were reported as loads and are now reported as stores.
+- A signal handler starts with the direction flag clear and the initial x87, SSE and AVX
+  state. The signal frame retains the interrupted state for the handler and for return.
+- Faults on 16-byte stores are reported as stores.
 - When both operands of an SSE add, subtract, multiply or divide are NaNs, the first
   operand supplies the result's sign and payload. The x87 rules stay unchanged.
 - With denormals-are-zero (DAZ) enabled, SSE min and max use signed zero for a

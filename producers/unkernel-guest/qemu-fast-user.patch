@@ -419,15 +419,19 @@ index 8b31b42f9..8dbf5e08a 100644
 +#endif
  }
 diff --git a/linux-user/i386/signal.c b/linux-user/i386/signal.c
-index b646fde43..bf2f37c9e 100644
+index b646fde43..15dc6f117 100644
 --- a/linux-user/i386/signal.c
 +++ b/linux-user/i386/signal.c
-@@ -615,7 +615,7 @@ void setup_rt_frame(int sig, struct target_sigaction *ka,
+@@ -615,7 +615,11 @@ void setup_rt_frame(int sig, struct target_sigaction *ka,
      cpu_x86_load_seg(env, R_ES, __USER_DS);
      cpu_x86_load_seg(env, R_CS, __USER_CS);
      cpu_x86_load_seg(env, R_SS, __USER_DS);
 -    env->eflags &= ~TF_MASK;
 +    env->eflags &= ~(TF_MASK | DF_MASK);
++#ifdef TARGET_X86_64
++    /* The handler starts clean. rt_sigreturn restores the saved state. */
++    cpu_x86_reset_fpstate(env);
++#endif
      return;
  
  give_sigsegv:
@@ -486,6 +490,16 @@ index 4f8e2eecd..aab27af1e 100644
          switch (host_sig) {
          case SIGSEGV:
              /* Only returns on handle_sigsegv_accerr_write success. */
+diff --git a/target/i386/cpu.h b/target/i386/cpu.h
+index 0b539155c..8495a6ea1 100644
+--- a/target/i386/cpu.h
++++ b/target/i386/cpu.h
+@@ -2699,4 +2699,5 @@
+  */
+ void cpu_x86_load_seg(CPUX86State *s, X86Seg seg_reg, int selector);
++void cpu_x86_reset_fpstate(CPUX86State *env);
+ void cpu_x86_fsave(CPUX86State *s, void *host, size_t len);
+ void cpu_x86_frstor(CPUX86State *s, void *host, size_t len);
 diff --git a/target/i386/helper.h b/target/i386/helper.h
 index 3f67098f1..68bc3a2c5 100644
 --- a/target/i386/helper.h
@@ -1141,7 +1155,7 @@ index 8c2191595..2d41dbedc 100644
  
  static void gen_VZEROALL(DisasContext *s, X86DecodedInsn *decode)
 diff --git a/target/i386/tcg/fpu_helper.c b/target/i386/tcg/fpu_helper.c
-index e92e0b115..eac4f7b0d 100644
+index e92e0b115..6a42d60d7 100644
 --- a/target/i386/tcg/fpu_helper.c
 +++ b/target/i386/tcg/fpu_helper.c
 @@ -159,10 +159,4 @@
@@ -1163,6 +1177,20 @@ index e92e0b115..eac4f7b0d 100644
 +    set_float_2nan_prop_rule(float_2nan_prop_ab, &env->sse_status);
      /*
       * Only SSE has multiply-add instructions. In the SDM Section 14.5.2
+@@ -3098,4 +3093,13 @@
+
+ #if defined(CONFIG_USER_ONLY)
++void cpu_x86_reset_fpstate(CPUX86State *env)
++{
++    do_fninit(env);
++    memset(env->fpregs, 0, sizeof(env->fpregs));
++    cpu_set_mxcsr(env, 0x1f80);
++    do_clear_sse(env);
++    do_clear_ymmh(env);
++}
++
+ void cpu_x86_fsave(CPUX86State *env, void *host, size_t len)
+ {
 diff --git a/target/i386/tcg/int_helper.c b/target/i386/tcg/int_helper.c
 index aa0353e30..b28e044fd 100644
 --- a/target/i386/tcg/int_helper.c
