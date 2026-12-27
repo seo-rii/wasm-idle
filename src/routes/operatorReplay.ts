@@ -1,7 +1,7 @@
 import type { DebugCommand, DebugScope, DebugSessionEvent, DebugVariable } from '@wasm-idle/core';
 
 export type OperatorLanguage = 'C' | 'CPP' | 'PYTHON';
-type Member = { name: string; value: string | number; children?: Member[] };
+export type Member = { page?: number; name: string; value: string | number; children?: Member[] };
 type Frame = {
 	id: number;
 	functionName: string;
@@ -19,6 +19,8 @@ export type RecordedStep = {
 };
 export type Recording = {
 	events: RecordedStep[];
+	readPage?: (ref: number, start: number, count: number) => Promise<Member[]>;
+	close?: () => void;
 	stdout: string;
 	stderr: string;
 	exitCode: number;
@@ -69,6 +71,24 @@ export function createOperatorReplay(
 	// References belong to one pause. A late expansion must never read the next step.
 	let serial = 0;
 	const references = new Map<number, Member[]>();
+	type Range = { ref: number; offset: number; length: number; includeSize: boolean };
+	const ranges = new Map<number, Range>();
+	function stride(length: number) {
+		let step = 50;
+		while (Math.ceil(length / step) > 40) step *= 40;
+		return step;
+	}
+	function describe(item: DebugVariable, range: Range) {
+		const id = item.variablesReference!;
+		ranges.set(id, range);
+		if (range.length > 500) {
+			item.namedVariables =
+				Number(range.includeSize) + Math.ceil(range.length / stride(range.length));
+		} else {
+			item.namedVariables = Number(range.includeSize);
+			item.indexedVariables = range.length;
+		}
+	}
 	const ids = new WeakMap<Member[], number>();
 	function variable({ name, value, children }: Member): DebugVariable {
 		const item: DebugVariable = { name, value: String(value) };
@@ -81,12 +101,59 @@ export function createOperatorReplay(
 			}
 			item.variablesReference = id;
 			item.namedVariables = children.length;
+			const meta = children[0];
+			if (meta.page !== undefined)
+				describe(item, {
+					ref: meta.page,
+					offset: 0,
+					length: Number(meta.value),
+					includeSize: true
+				});
 		}
 		return item;
 	}
 	function variables(reference: number, start = 0, count?: number) {
 		const fields = references.get(reference) ?? [];
 		return fields.slice(start, count === undefined ? undefined : start + count).map(variable);
+	}
+	async function loadVariables(
+		reference: number,
+		start = 0,
+		count = 50
+	): Promise<DebugVariable[]> {
+		const range = ranges.get(reference);
+		if (!range) return variables(reference, start, count);
+		if (!Number.isSafeInteger(start) || start < 0 || count <= 0) return [];
+		const { ref, offset, length, includeSize } = range;
+		const result: DebugVariable[] = [];
+		if (includeSize && start === 0) result.push({ name: 'size', value: String(length) });
+		const first = Math.max(0, start - Number(includeSize));
+		const limit = Math.min(count, 50) - result.length;
+		// Bound the fan-out so the last element is accessible without loading
+		// all the preceding pages. No element fetch is needed for a range list.
+		if (length > 500) {
+			const step = stride(length);
+			for (let i = first; i < first + limit && i * step < length; i++) {
+				const from = offset + i * step,
+					size = Math.min(step, length - i * step);
+				const group: DebugVariable = {
+					name: '[' + from + ' … ' + (from + size - 1) + ']',
+					value: size + ' items',
+					variablesReference: ++serial
+				};
+				describe(group, { ref, offset: from, length: size, includeSize: false });
+				result.push(group);
+			}
+			return result;
+		}
+		if (first >= length || !limit) return result;
+		const rows = await recording.readPage?.(
+			ref,
+			offset + first,
+			Math.min(limit, length - first)
+		);
+		if (!ranges.has(reference)) return [];
+		return result.concat((rows ?? []).map(variable));
 	}
 	function scopes(id: number): DebugScope[] {
 		const frame = events[index]?.frames.find((f) => f.id === id);
@@ -111,6 +178,7 @@ export function createOperatorReplay(
 	) {
 		if (!Number.isInteger(next) || !events[next] || index === next) return;
 		references.clear();
+		ranges.clear();
 		index = next;
 		const { frames, start, end, value, operator } = events[index];
 		const frame = frames[0];
@@ -189,6 +257,7 @@ export function createOperatorReplay(
 		command,
 		scopes,
 		variables,
+		loadVariables,
 		setBreakpoints(lines: number[], path?: string) {
 			if (!path || path === sourcePath) breaks = new Set(lines);
 		},

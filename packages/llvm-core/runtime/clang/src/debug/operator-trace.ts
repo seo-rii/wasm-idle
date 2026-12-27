@@ -1,5 +1,13 @@
-import { collectionReader, collectionStart, elementChanges, showByte } from './operator-stl.js';
+import {
+	CollectionPages,
+	collectionReader,
+	collectionStart,
+	elementChanges,
+	showByte
+} from './operator-stl.js';
 export interface OperatorMember {
+	/** A size row may refer to a recording-local child list. */
+	page?: number;
 	name: string;
 	value: number | string;
 	children?: OperatorMember[];
@@ -107,7 +115,8 @@ export function fieldAddress(index: number) {
 export function createOperatorTrace(sites: Site[], maxSteps: number) {
 	const events: OperatorStep[] = [];
 	const pending = new Map<number, number>();
-	const readCollection = collectionReader();
+	const pages = new CollectionPages();
+	const readCollection = collectionReader(pages);
 	let updated: ObjectValue | undefined;
 	let nestedResult: string | undefined;
 	const stack: Invocation[] = [];
@@ -171,7 +180,7 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 			operator,
 			value,
 			locals: active.frame.locals,
-			elementChanges: elementChanges(previous, active.frame),
+			elementChanges: elementChanges(previous, active.frame, pages),
 			frames: stack.map((s) => s.frame).reverse()
 		};
 		events.push(step);
@@ -322,6 +331,7 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 	}
 	return {
 		events,
+		pages,
 		value,
 		get truncated() {
 			return truncated;

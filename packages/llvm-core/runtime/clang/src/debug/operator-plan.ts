@@ -503,6 +503,20 @@ export function prepare(
 	const methods = new Set([
 		'push_back',
 		'pop_back',
+		'push_front',
+		'pop_front',
+		'emplace_front',
+		'insert_after',
+		'emplace_after',
+		'erase_after',
+		'reverse',
+		'sort',
+		'remove',
+		'remove_if',
+		'splice',
+		'splice_after',
+		'unique',
+		'fill',
 		'emplace_back',
 		'assign',
 		'insert',
@@ -553,6 +567,7 @@ export function prepare(
 			operation = callee.name;
 			operands = [callee.inner?.[0]];
 			if (operation === 'swap' || operation === 'merge') operands.push(args[1]);
+			if (operation === 'splice' || operation === 'splice_after') operands.push(args[2]);
 		} else if (n.kind === 'CXXOperatorCallExpr') {
 			operation = callee?.referencedDecl?.name;
 			if (!operation) return false;
@@ -595,6 +610,9 @@ export function prepare(
 			!numeric &&
 			![
 				'erase',
+				'erase_after',
+				'insert_after',
+				'emplace_after',
 				'insert',
 				'emplace',
 				'emplace_hint',

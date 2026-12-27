@@ -94,5 +94,5 @@ export async function recordClangOperators(
 		},
 		extraImports: { wasm_idle_step: { value: trace.value } }
 	});
-	return { ...result, events: trace.events, truncated: trace.truncated };
+	return { ...result, events: trace.events, pages: trace.pages, truncated: trace.truncated };
 }

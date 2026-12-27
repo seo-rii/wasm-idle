@@ -7,7 +7,8 @@ import {
 	createOperatorReplay,
 	type OperatorLanguage,
 	type OperatorPosition,
-	type Recording
+	type Recording,
+	type Member
 } from './operatorReplay';
 
 async function record(
@@ -26,6 +27,7 @@ async function record(
 		: (await import('$lib/playground/worker/clang?worker')).default;
 	signal.throwIfAborted();
 	const worker = new WorkerClass();
+	let retained = false;
 	let bridge: WorkerAssetBridge | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let abort: () => void = () => {};
@@ -43,7 +45,34 @@ async function record(
 			worker.onmessage = (event) => {
 				if (bridge?.handleMessage(event)) return;
 				if (event.data?.error) reject(new Error(String(event.data.error)));
-				if (event.data?.recording) resolve(event.data.recording);
+				if (!event.data?.recording) return;
+				const trace: Recording = event.data.recording;
+				if (event.data.paged) {
+					retained = true;
+					let id = 0;
+					const pending = new Map<number, (rows: Member[]) => void>();
+					const close = () => {
+						for (const done of pending.values()) done([]);
+						pending.clear();
+						worker.terminate();
+						signal.removeEventListener('abort', close);
+						trace.readPage = undefined;
+					};
+					trace.close = close;
+					signal.addEventListener('abort', close, { once: true });
+					worker.onmessage = ({ data }) => {
+						const done = pending.get(data.id);
+						pending.delete(data.id);
+						done?.(data.members ?? []);
+					};
+					worker.onerror = worker.onmessageerror = close;
+					trace.readPage = (ref, start, count) =>
+						new Promise((done) => {
+							pending.set(++id, done);
+							worker.postMessage({ operatorPage: { id, ref, start, count } });
+						});
+				}
+				resolve(trace);
 			};
 			worker.postMessage({
 				load: true,
@@ -65,7 +94,7 @@ async function record(
 	} finally {
 		clearTimeout(timer);
 		signal.removeEventListener('abort', abort);
-		worker.terminate();
+		if (!retained) worker.terminate();
 		bridge?.dispose();
 	}
 }
@@ -108,6 +137,7 @@ export function createOperatorDebug(
 						finish();
 					};
 					interrupt = cancel;
+					let recording: Recording | undefined;
 					try {
 						options.signal?.throwIfAborted();
 						options.signal?.addEventListener('abort', cancel, { once: true });
@@ -119,6 +149,7 @@ export function createOperatorDebug(
 							signal,
 							progress
 						);
+						recording = trace;
 						signal.throwIfAborted();
 						sandbox.output?.(trace.stdout + trace.stderr);
 						if (trace.exitCode !== 0)
@@ -140,6 +171,7 @@ export function createOperatorDebug(
 						await done;
 						return true;
 					} finally {
+						recording?.close?.();
 						options.signal?.removeEventListener('abort', cancel);
 						interrupt = undefined;
 						replay = undefined;
@@ -154,7 +186,7 @@ export function createOperatorDebug(
 					replay?.setBreakpoints(lines, path);
 				},
 				async debugVariables(reference, start, count) {
-					return replay?.variables(reference, start, count) ?? [];
+					return replay?.loadVariables(reference, start, count) ?? [];
 				},
 				async debugScopes(id) {
 					return replay?.select(id) ?? [];

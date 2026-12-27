@@ -54,7 +54,8 @@ function sourceFor(language: string) {
 			? [
 					'    std::vector<int> numbers{2,4}; numbers[1]+=3;',
 					'    std::map<std::string,int> scores; scores["lee"]=4;',
-					'    std::string word="cat"; word[0]=\'b\';'
+					'    std::string word="cat"; word[0]=\'b\';',
+					'    std::vector<int> big(1205,7); big[1103]=42;'
 				]
 			: []),
 		'    int ok = 0 && ++old;',
@@ -112,7 +113,8 @@ describe('playground operator mode', () => {
 					const edits = new Map([
 						['numbers[1]+=3 → 7', ['numbers', '[1]', '4', '7']],
 						['scores["lee"]=4 → 4', ['scores', '["lee"]', '0', '4']],
-						["word[0]='b' → 'b'", ['word', '[0]', "'c'", "'b'"]]
+						["word[0]='b' → 'b'", ['word', '[0]', "'c'", "'b'"]],
+						['big[1103]=42 → 42', ['big', '[1103]', '7', '42']]
 					]);
 					let depth = 0;
 					while ((await button('Next Operator').isEnabled()) && observed.length < 75) {
@@ -128,6 +130,14 @@ describe('playground operator mode', () => {
 							const checkElement = async (value: string) => {
 								const toggle = button('Load children for ' + name);
 								if (await toggle.isVisible()) await toggle.click();
+								if (name === 'big') {
+									const range = button('Load children for [1100 … 1149]');
+									await range
+										.or(page.getByText(key, { exact: true }))
+										.first()
+										.waitFor({ timeout: 5000 });
+									if (await range.isVisible()) await range.click();
+								}
 								const item = page
 									.locator('.debug-variable-children .debug-entry')
 									.filter({

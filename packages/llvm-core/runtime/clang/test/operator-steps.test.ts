@@ -90,6 +90,7 @@ async function compareWithOriginal(code: string, cppVersion = '17') {
 	return {
 		events,
 		stdout: recorded.stdout,
+		pages: recorded.pages,
 		at: (text: string) => events.find((e) => code.slice(e.start, e.end) === text)
 	};
 }
@@ -307,9 +308,9 @@ int main(){
 	60000
 );
 it.skipIf(!available)(
-	'records bounded STL snapshots and key-based edits without re-evaluating indices',
+	'records STL snapshots and key-based edits without re-evaluating indices',
 	async () => {
-		const { events, stdout, at } = await compareWithOriginal(`#include <vector>
+		const { events, stdout, at, pages } = await compareWithOriginal(`#include <vector>
 #include <map>
 #include <string>
 #include <iostream>
@@ -362,7 +363,9 @@ int main() {
 		expect(at('grid[1]')?.value).toBe('[3, 4]');
 		expect(at('grid[1][0] = 99')?.elementChanges).toEqual(['grid[1][0] 3 → 99']);
 		expect(at('groups["g"].push_back(8)')?.elementChanges).toEqual(['groups["g"][0] ∅ → 8']);
-		expect(fields('many[index++] = 5', 'many').at(-1)).toEqual({ name: '…', value: '+36' });
+		const many = fields('many[index++] = 5', 'many');
+		expect(many).toHaveLength(1);
+		expect(pages.read(many[0].page!, 99, 1)).toEqual([{ name: '[99]', value: 7 }]);
 		expect(events.filter((e) => e.operator === 'post++' && e.locals.index === 1)).toHaveLength(
 			1
 		);
@@ -371,6 +374,77 @@ int main() {
 		expect(last.locals.utf).toContain('(size=3) "한"');
 		expect(last.members?.labels[1].value).toBe('"changed"');
 		expect(last.members?.ids[1].value).toBe('9007199254740993');
+	},
+	120000
+);
+it.skipIf(!available)(
+	'pages late edits, deep values and additional standard containers',
+	async () => {
+		const { events, stdout, at, pages } = await compareWithOriginal(`#include <array>
+#include <vector>
+#include <deque>
+#include <list>
+#include <forward_list>
+#include <set>
+#include <unordered_set>
+#include <unordered_map>
+#include <iostream>
+#include <string>
+using namespace std;
+using Deep = std::array<std::array<std::array<std::array<std::array<std::array<std::array<std::array<std::array<int,1>,1>,1>,1>,1>,1>,1>,1>,1>;
+int main(){
+    vector<int> big(1205,7);
+    big[1103]=42;
+    big[1103]++;
+    big.push_back(8);
+    deque<int> q{2,3}; q.push_front(1); q.pop_back();
+    list<int> l{9,5}; l.sort(); l.push_front(4);
+    forward_list<int> f{2,3}; f.push_front(1); f.reverse();
+    set<int> ids{3,7}; ids.insert(2); ids.erase(7);
+    multiset<int> dup{3,3}; dup.insert(1);
+    unordered_set<int> tags{8}; tags.insert(9);
+    unordered_map<string,int> lookup; lookup["score"]=17;
+    array<int,3> small{}; small.fill(9);
+    string words(180,'a'); words[134]='b';
+    vector<vector<int>> matrix(75,vector<int>(115,3)); matrix[71][108]=6;
+    Deep deep{}; deep[0][0][0][0][0][0][0][0][0]=123;
+    cout<<big[1103]<<' '<<lookup.at("score")<<' '<<words[134]<<' '<<deep[0][0][0][0][0][0][0][0][0];
+}
+`);
+		expect(stdout).toBe('43 17 b 123');
+		const ref = (expr: string) => at(expr)!.frames[0].members!.big[0].page!;
+		const first = ref('big(1205,7)'),
+			edited = ref('big[1103]=42'),
+			last = ref('big.push_back(8)');
+		expect(at('big[1103]=42')!.frames[0].members!.big).toHaveLength(1);
+		expect(pages.read(edited, 1103, 1)).toEqual([{ name: '[1103]', value: 42 }]);
+		expect(pages.read(first, 1103, 1)[0].value).toBe(7);
+		expect(pages.read(last, 1103, 1)[0].value).toBe(43);
+		expect(pages.read(last, 1205, 50)).toEqual([{ name: '[1205]', value: 8 }]);
+		expect(pages.versions[first].blocks[0]).toBe(pages.versions[edited].blocks[0]);
+		expect(pages.versions[first].blocks[22]).not.toBe(pages.versions[edited].blocks[22]);
+		expect(events.flatMap((e) => e.elementChanges ?? [])).toEqual(
+			expect.arrayContaining([
+				'big[1103] 42 → 43',
+				'q[0] 2 → 1',
+				'l[0] 9 → 5',
+				'f[0] 1 → 3',
+				'ids[7] 7 → ∅',
+				'dup[2] ∅ → 3',
+				'tags[9] ∅ → 9',
+				'lookup["score"] 0 → 17',
+				'matrix[71][108] 3 → 6',
+				'small[2] 0 → 9',
+				"words[134] 'a' → 'b'",
+				'deep[0][0][0][0][0][0][0][0][0] 0 → 123'
+			])
+		);
+		const members = events.at(-1)!.frames[0].members!;
+		const row = pages.read(members.matrix[0].page!, 71, 1)[0];
+		expect(pages.read(row.children![0].page!, 108, 1)[0]).toEqual({ name: '[108]', value: 6 });
+		let child = members.deep[1];
+		for (let i = 1; i < 9; i++) child = pages.read(child.children![0].page!, 0, 1)[0];
+		expect(child.value).toBe(123);
 	},
 	120000
 );

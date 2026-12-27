@@ -141,3 +141,44 @@ it('loads nested members from the selected snapshot and invalidates stale handle
 	expect(session.variables(handle)).toEqual([]);
 	expect(session.variables(expand())[0].value).toBe('2');
 });
+it('fetches just the selected range and discards a late page after stepping', async () => {
+	const readPage = vi.fn(async (_ref: number, start: number, count: number) =>
+		Array.from({ length: count }, (_, i) => ({
+			name: '[' + (i + start) + ']',
+			value: start + i
+		}))
+	);
+	const events = recording.events.slice(0, 2).map((step, page) => ({
+		...step,
+		frames: [
+			{
+				...caller,
+				locals: { big: 'vector' },
+				members: { big: [{ name: 'size', value: 1205, page }] }
+			}
+		]
+	}));
+	const replay = createOperatorReplay(
+		{ ...recording, events, readPage },
+		source,
+		path,
+		vi.fn(),
+		vi.fn(),
+		vi.fn()
+	);
+	replay.seek(0);
+	const groups = await replay.loadVariables(replay.locals()[0].variablesReference!);
+	expect(groups[0]).toEqual({ name: 'size', value: '1205' });
+	expect(readPage).not.toHaveBeenCalled();
+	const id = groups.find((group) => group.name === '[1100 … 1149]')!.variablesReference!;
+	const pending = replay.loadVariables(id);
+	replay.scopes(1);
+	expect((await pending)[3]).toEqual({ name: '[1103]', value: '1103' });
+	expect(readPage).toHaveBeenCalledWith(0, 1100, 50);
+	const late = replay.loadVariables(groups.at(-1)!.variablesReference!);
+	expect(readPage).toHaveBeenLastCalledWith(0, 1200, 5);
+	replay.seek(1);
+	expect(await late).toEqual([]);
+	expect(await replay.loadVariables(id)).toEqual([]);
+	expect(readPage).toHaveBeenCalledTimes(2);
+});

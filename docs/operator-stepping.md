@@ -4,7 +4,7 @@ Select C, C++ or Python, choose **Operator** beside **Debug**, enter any input i
 **Preloaded stdin**, then click **Debug**. **Line** is the default. **Run** continues to
 use the normal execution backend.
 
-The debugger records one execution of the active file in a disposable browser worker.
+The debugger records one execution of the active file in a browser worker for that session.
 The terminal shows its final stdout and stderr. The debugger starts at the first recorded
 event. The editor highlights the source expression and the debugger shows its result,
 changed locals and call stack. Selecting a caller shows that invocation's variables.
@@ -149,6 +149,8 @@ int main() {
     std::string word = "cat";
     word[0] = 'b';
     word += "!";
+    std::vector<int> big(1205, 7);
+    big[1103] = 42;
     std::cout << numbers[1] << " " << scores.at("lee") << " " << word << '\n';
 }
 ```
@@ -159,25 +161,39 @@ int main() {
   the tree never inserts a key. A missing entry is shown as **∅** in the change list.
 - `word[0]` changes from `'c'` to `'b'`. The string preview decodes UTF-8.
   Indexed rows follow C++ byte offsets and escape non-ASCII or control bytes.
+- At `big[1103] = 42`, expand **big** and **[1100 … 1149]**. Row **[1103]**
+  reads 42. Previous Operator restores 7. The other ranges stay unloaded.
 
-The recorder follows named locals, parameters and accessible fields of type
-`std::vector`, `std::map` and `std::string`. It records initialization, direct
-element edits, common mutators and nested containers such as
-`std::map<std::string, std::vector<int>>`. It observes the root container after
-the original expression, preserving side effects such as `i++` in a subscript.
-It does not depend on libc++ or MSVC object layout.
+Supported types include `std::vector`, `std::array`, `std::deque`, `std::list`,
+`std::forward_list`, `std::string`, `std::map`, `std::unordered_map`, `std::set`,
+`std::unordered_set` and `std::multiset`. Maps and unique sets use key labels.
+Multisets use positions so repeated values have distinct rows. Unordered containers
+follow the implementation's iteration order.
 
-Previews include at most 64 entries per container, six nested container levels
-and a shared budget of 192 sampled items per walk. **…** indicates a shorter
-preview. The change list shows up to eight changed paths. Unsupported element
-types such as arbitrary user objects show **?**. Writes through detached
-iterators, pointers or aliases may only appear on a subsequent observation.
+The recorder follows named locals, parameters, accessible fields and nested
+containers. It walks the observed container through const interfaces after the
+original operation, so expressions such as `index++` run once. It compares blocks
+of 50 outer entries and reuses unchanged blocks across snapshots. This still
+takes time proportional to the container size when it is observed.
+
+A collapsed value shows a short preview. **…** only shortens that preview.
+Top-level collections with up to 16 elements include their rows inline. Other
+rows are requested from the recording worker as you expand them. Use **Load more**
+for a longer list, or expand ranges for collections over 500 elements. Nested
+collections have their own independent pages. There is no STL-specific element
+or nesting cutoff. The general Variables tree guards (64 levels and 5,000
+visible nodes), compiler limits, memory and recording timeout still apply.
+
+The change list shows up to eight changed paths. Unsupported element types
+such as arbitrary user objects show **?**. Writes through detached iterators,
+pointers or aliases may only appear on a subsequent observation.
 
 ## Implementation and limits
 
 - The operator binding uses the existing terminal and debug controller. It forwards
-  pause events, scopes and breakpoints and disposes the recording worker before
-  interactive replay. Ordinary trace and LLDB sessions skip recording.
+  pause events, scopes and breakpoints. When the recording has container pages,
+  the worker serves them until the session ends. Ordinary trace and LLDB sessions
+  skip recording.
 - `recordClangOperators` in `@wasm-idle/llvm-core/clang` uses the configured Clang
   distribution. It can precompile leading includes to exclude system declarations
   from the JSON AST. It then instruments a copy of the active file and compiles at
