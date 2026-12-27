@@ -23,7 +23,7 @@
 		"tag": "latest"
 	},
 	"scripts": {
-		"build": "rm -rf dist && tsc -p tsconfig.json",
+		"build": "rm -rf dist && tsc -p tsconfig.json && esbuild src/guest-worker.ts --bundle --format=esm --target=es2022 --sourcemap --outfile=dist/guest-worker.js",
 		"check": "tsc -p tsconfig.json --noEmit",
 		"prepack": "pnpm run build && pnpm run verify:package-boundary",
 		"test": "vitest run",
@@ -34,6 +34,7 @@
 	},
 	"devDependencies": {
 		"@types/node": "^24.19.2",
+		"esbuild": "0.28.2",
 		"typescript": "^6.0.3",
 		"vitest": "^5.0.5"
 	}
