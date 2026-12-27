@@ -123,6 +123,11 @@ XMM register leaves the x87 stack and tags alone. The same holds when a memory
 operand faults before an MMX instruction can complete. `EMMS` resets TOP to zero
 and marks all eight registers empty.
 
+With one value on the x87 stack, a faulting MMX store reports TOP 7 on the
+tested Aonohako host and TOP 0 on some CI hosts. Both retain the same tag
+byte (0x80). The guest check requires TOP 7 for both MOVQ and MOVD stores.
+The load fault and all other system checks still compare directly with the host.
+
 ## qemu-x87-exceptions.patch
 
 The x87 unit reports an unmasked exception at the next waiting instruction, including
