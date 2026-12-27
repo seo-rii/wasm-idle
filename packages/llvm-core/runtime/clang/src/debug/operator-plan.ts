@@ -559,6 +559,106 @@ export function prepare(
 		'erase',
 		'erase_if'
 	]);
+	// An element reference, pointer or iterator can outlive its expression.
+	// Scan the AST before planning sites so a write late in a loop also
+	// invalidates the next iteration's earlier observations.
+	const escaped = new Set<string>();
+	function escape(input: Ast | undefined) {
+		const n = stripWrappers(input);
+		if (!n) return;
+		if (n.kind === 'DeclRefExpr' && n.referencedDecl?.id) escaped.add(n.referencedDecl.id);
+		if (n.kind === 'CXXThisExpr') escaped.add(thisKey);
+		for (const c of n.inner ?? []) escape(c);
+	}
+	function scanEscapes(n: Ast) {
+		const args = n.inner ?? [];
+		const type = n.type?.qualType ?? '';
+		if (
+			n.kind === 'CXXForRangeStmt' ||
+			n.kind === 'LambdaExpr' ||
+			(n.kind === 'UnaryOperator' && n.opcode === '&')
+		) {
+			escape(n);
+			return;
+		}
+		if (n.kind === 'VarDecl' && /[&*]$|iterator|::reference/u.test(type)) escape(args.at(-1));
+		if (n.kind === 'CallExpr') {
+			const fn = stripWrappers(args[0])?.referencedDecl;
+			if (!fn?.name || !algorithms.has(fn.name)) {
+				const params = byId
+					.get(fn?.id ?? '')
+					?.node.inner?.filter((p) => p.kind === 'ParmVarDecl');
+				for (const [i, arg] of args.slice(1).entries()) {
+					if (params && !/[&*]/u.test(params[i]?.type?.qualType ?? '')) continue;
+					if (
+						arg.valueCategory === 'lvalue' ||
+						/iterator|[*]/u.test(arg.type?.qualType ?? '')
+					)
+						escape(arg);
+				}
+			}
+		}
+		for (const child of args) scanEscapes(child);
+	}
+	// Only follow a chain of Clang-resolved accessors. The argument wrapper
+	// takes the same size_type conversion as operator[]/at and returns that
+	// value to the original expression. Never copy the index source into a log.
+	const selectors = new Map<Ast, number>();
+	const indexArguments = new Map<Ast, number>();
+	function route(input: Ast | undefined, scope: Scope): number[] | undefined {
+		const n = stripWrappers(input);
+		if (!n) return;
+		if (n.kind === 'DeclRefExpr' || n.kind === 'MemberExpr') {
+			const key = n.referencedDecl?.id ?? fieldTarget(n)?.base;
+			return key && !escaped.has(key) && collectionRoot(n, scope) ? [] : undefined;
+		}
+		const args = n.inner ?? [];
+		const callee = stripWrappers(args[0]);
+		const member = n.kind === 'CXXMemberCallExpr';
+		const name = member ? callee?.name : callee?.referencedDecl?.name;
+		if (!member && n.kind !== 'CXXOperatorCallExpr') return;
+		const owner = member ? callee?.inner?.[0] : args[1];
+		const receiver = stripWrappers(owner);
+		const type = receiver && objectType(receiver, records);
+		const path = route(owner, scope);
+		if (!path || !type?.startsWith('std::')) return;
+		if (name === 'front' || name === 'back') return [...path, name === 'front' ? -1 : -2];
+		if (name !== 'operator[]' && name !== 'at') return;
+		const arg = args[member ? 1 : 2];
+		if (!arg || !span(arg)) return;
+		const keyed = type === 'std::map' || type === 'std::unordered_map';
+		if (keyed && (path.length || n.valueCategory !== 'lvalue')) return;
+		if (!keyed && !['std::array', 'std::vector', 'std::string', 'std::deque'].includes(type))
+			return;
+		let slot = selectors.get(n);
+		if (slot === undefined) {
+			slot = selectors.size;
+			selectors.set(n, slot);
+			if (!keyed) indexArguments.set(arg, slot);
+		}
+		return [...path, slot];
+	}
+	const actions = new Map<string, string>();
+	for (const [action, names] of Object.entries({
+		read: ['operator[]', 'at', 'front', 'back'],
+		query: ['size', 'empty', 'count', 'contains', 'reserve', 'shrink_to_fit'],
+		push: ['push_back', 'emplace_back'],
+		pop: ['pop_back'],
+		tail: ['resize', 'append', 'operator+='],
+		insert: ['insert', 'emplace', 'emplace_hint', 'try_emplace', 'insert_or_assign'],
+		clear: ['clear'],
+		put: [...assignments, 'pre++', 'pre--', 'post++', 'post--', 'operator=', 'operator>>']
+	}))
+		for (const name of names) actions.set(name, action);
+
+	function editHint(n: Ast, op: string, operand: Ast | undefined, scope: Scope) {
+		const mode = actions.get(op);
+		if (!mode) return '';
+		const path = route(mode === 'read' ? n : operand, scope);
+		if (!path || (mode === 'put' && !path.length) || (mode === 'insert' && path.length))
+			return '';
+		return '<' + ['__wi_' + mode, ...path].join(',') + '>';
+	}
 	function observeCollection(n: Ast, scope: Scope, callee?: Ast) {
 		const args = n.inner ?? [];
 		let operation = n.opcode;
@@ -636,13 +736,15 @@ export function prepare(
 							: 'preview'
 			}) - 1;
 		const list = roots.join(',');
+		const hint = roots.length === 1 ? editHint(n, operation, operands[0], scope) : '';
 		const start = at(pos.start),
 			end = at(pos.end);
 		if (isVoid) {
 			start.open += '((void)(';
-			end.close = '),__wi_changed(' + id + ',' + list + '))' + end.close;
+			end.close = '),__wi_changed' + hint + '(' + id + ',' + list + '))' + end.close;
 		} else {
-			start.open += (ref ? '__wi_changed_ref' : '__wi_changed_value') + '(' + id + ',(';
+			start.open +=
+				(ref ? '__wi_changed_ref' : '__wi_changed_value') + hint + '(' + id + ',(';
 			end.close = '),' + list + ')' + end.close;
 		}
 		return true;
@@ -650,6 +752,12 @@ export function prepare(
 	function visit(n: Ast, scope: Scope, parent?: Ast) {
 		const children = n.inner ?? [],
 			k = n.kind ?? '';
+		const slot = indexArguments.get(n);
+		if (slot !== undefined) {
+			const pos = span(n)!;
+			at(pos.start).open += '__wi_index<' + slot + '>((';
+			at(pos.end).close = '))' + at(pos.end).close;
+		}
 		if (skipped.has(k)) return;
 		if (scopes.has(k)) scope = new Map(scope);
 		const t = n.type?.qualType ?? '';
@@ -858,6 +966,7 @@ export function prepare(
 		const start = span(body)?.start,
 			offset = node.loc?.offset;
 		if (start == null || code[start] !== '{' || offset == null || !utf16.has(offset)) return;
+		if (cpp) scanEscapes(body);
 		const scope: Scope = new Map();
 		const objectInputs = new Map<string, string>();
 		const ctor = node.kind === 'CXXConstructorDecl';

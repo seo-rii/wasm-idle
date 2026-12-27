@@ -211,6 +211,7 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 				return;
 			}
 			if (result) {
+				nestedResult = result.selected;
 				const object = objectAt(result.type, result.address);
 				const children = result.view.children;
 				const size = children?.[0].value;

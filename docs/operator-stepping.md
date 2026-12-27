@@ -171,10 +171,27 @@ Multisets use positions so repeated values have distinct rows. Unordered contain
 follow the implementation's iteration order.
 
 The recorder follows named locals, parameters, accessible fields and nested
-containers. It walks the observed container through const interfaces after the
-original operation, so expressions such as `index++` run once. It compares blocks
-of 50 outer entries and reuses unchanged blocks across snapshots. This still
-takes time proportional to the container size when it is observed.
+containers. It reads the initial state once per declaration or parameter binding
+and then uses the operation selected by Clang to identify changes.
+
+- An indexed write records the evaluated index and new value. Nested writes carry
+  the path to the changed element. A subscript such as `i++` runs once. Reads and
+  size queries can reuse the existing version.
+- Common back insertions, removals and string appends record the new length and
+  any new elements. Shrinking a sequence needs no payload for removed elements.
+- Maps use the address of the mapped value to locate an existing row without
+  a second lookup. Ordered maps and sets can record just the last entry when
+  insertion at the end is confirmed.
+- Reordering, middle insertion or erasure, changes in hash iteration order and
+  detected escapes through pointers or references can require another full
+  observation. That path compares blocks with the last known state. Writes
+  outside the instrumented operations can still be missed.
+
+Each version uses a shared tree of 50-element blocks. An individual write copies
+the affected block and its index path. Previous Operator can still reach the old
+version. In the 100,000-element vector test, 100 compound assignments, one plain
+assignment, one increment and a push followed by a pop require one initial walk
+and 103 additional element values. The test checks counts, independent of CPU speed.
 
 A collapsed value shows a short preview. **…** only shortens that preview.
 Top-level collections with up to 16 elements include their rows inline. Other

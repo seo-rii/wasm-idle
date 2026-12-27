@@ -421,8 +421,8 @@ int main(){
 		expect(pages.read(first, 1103, 1)[0].value).toBe(7);
 		expect(pages.read(last, 1103, 1)[0].value).toBe(43);
 		expect(pages.read(last, 1205, 50)).toEqual([{ name: '[1205]', value: 8 }]);
-		expect(pages.versions[first].blocks[0]).toBe(pages.versions[edited].blocks[0]);
-		expect(pages.versions[first].blocks[22]).not.toBe(pages.versions[edited].blocks[22]);
+		expect(pages.blockAt(first, 0)).toBe(pages.blockAt(edited, 0));
+		expect(pages.blockAt(first, 22)).not.toBe(pages.blockAt(edited, 22));
 		expect(events.flatMap((e) => e.elementChanges ?? [])).toEqual(
 			expect.arrayContaining([
 				'big[1103] 42 → 43',
@@ -445,6 +445,119 @@ int main(){
 		let child = members.deep[1];
 		for (let i = 1; i < 9; i++) child = pages.read(child.children![0].page!, 0, 1)[0];
 		expect(child.value).toBe(123);
+	},
+	120000
+);
+// Check work done inside the recorder, independent of compiler and machine speed.
+it.skipIf(!available)(
+	'records indexed writes and suffixes without revisiting large unchanged ranges',
+	async () => {
+		const { stdout, at, events, pages } = await compareWithOriginal(`#include <iostream>
+#include <vector>
+using namespace std;
+int main() {
+    vector<int> v(100000,7);
+    int i=99899;
+    for(int j=0;j<100;j++) v[i++] += 2;
+    v[99999]=v.at(99899);
+    v[99999]++;
+    v.push_back(42);
+    v.pop_back();
+    cout<<i<<' '<<v.size()<<' '<<v[99999];
+}`);
+		expect(stdout).toBe('99999 100000 10');
+		expect(pages.stats).toMatchObject({ walks: 1, visited: 100000, transmitted: 103 });
+		expect(pages.stats.edits).toBeGreaterThan(200);
+		const ref = (expr: string) => at(expr)!.frames[0].members!.v[0].page!;
+		const base = ref('v(100000,7)'),
+			end = ref('v.pop_back()');
+		expect(pages.blockAt(base, 1700)).toBe(pages.blockAt(end, 1700));
+		expect(pages.read(end, 99998, 3).map((m) => m.value)).toEqual([9, 10]);
+		expect(pages.read(base, 99998, 3).map((m) => m.value)).toEqual([7, 7]);
+		expect(pages.read(ref('v.push_back(42)'), 100000, 1)[0].value).toBe(42);
+		expect(events.filter((e) => e.operator === '+=').length).toBe(100);
+	},
+	120000
+);
+it.skipIf(!available)(
+	'patches ordered appends, mapped values, nested paths and suffixes across a tree boundary',
+	async () => {
+		const { stdout, events, pages } = await compareWithOriginal(`#include <iostream>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+#include <list>
+#include <deque>
+
+using namespace std;
+int main(){
+    map<int,int> m; set<int> s;
+    for(int i=0;i<70;i++) {m[i]=i; s.insert(i);}
+    m.at(64)++; m.insert_or_assign(68,88);
+    map<string,vector<int>> nested;
+    nested["q"].push_back(4);
+    nested["q"][0]+=5;
+    list<int> l{1,2}; l.push_back(10); l.back()++; l.pop_back();
+    string w(160,'c'); w[0]='a'; w[100]='x'; w+="hello"; w.resize(42); w.resize(102,'y');
+    deque<int> d{3,4}; d[1]++; d.emplace_back(9);
+    vector<int> v(1600,1); v.push_back(23); v.pop_back(); v.resize(1555); v.resize(1604,3); v[1601]+=4;
+    cout<<m[64]<<' '<<s.size()<<' '<<nested.at("q")[0]<<' '<<w[0]<<' '<<w[100]<<' '<<d.back()<<' '<<v[1601];
+}`);
+		expect(stdout).toBe('65 70 9 a y 9 7');
+		expect(pages.stats).toMatchObject({ walks: 7, visited: 1765 });
+		const changes = events.flatMap((e) => e.elementChanges ?? []);
+		expect(changes).toEqual(
+			expect.arrayContaining([
+				'nested["q"][0] 4 → 9',
+				'm[64] 64 → 65',
+				'm[68] 68 → 88',
+				's[69] ∅ → 69',
+				'v[1601] 3 → 7',
+				"w[100] 'c' → 'x'"
+			])
+		);
+		const members = events.at(-1)!.frames[0].members!;
+		expect(pages.read(members.w[0].page!, 100, 1)[0].value).toBe("'y'");
+		expect(pages.read(members.m[0].page!, 64, 1)[0]).toEqual({ name: '[64]', value: 65 });
+	},
+	120000
+);
+it.skipIf(!available)(
+	'resynchronizes after alias writes, reorder, removal and middle insertion',
+	async () => {
+		const { stdout, at, pages } = await compareWithOriginal(`#include <algorithm>
+#include <map>
+#include <vector>
+#include <iostream>
+int main(){
+    std::vector<int> data(103,4);
+    int& alias=data[51];
+    alias=15;
+    data.push_back(9);
+    std::vector<int> v(104,1);
+    v[0]=8;
+    v[102]=3;
+    std::sort(v.begin(),v.end());
+    v.back()--;
+    v.clear();
+    v.push_back(11);
+    std::map<int,int> m{{1,4},{7,8}};
+    m[3]=5;
+    m[7]++;
+    m.erase(1);
+    m.at(3)+=2;
+    std::cout<<data[51]<<' '<<v.front()<<' '<<m[3]<<' '<<m[7];
+}`);
+		expect(stdout).toBe('15 11 7 9');
+		const item = (expr: string, name: string, index: number) =>
+			pages.read(at(expr)!.frames[0].members![name][0].page!, index, 1)[0].value;
+		expect(item('data.push_back(9)', 'data', 51)).toBe(15);
+		expect(item('std::sort(v.begin(),v.end())', 'v', 103)).toBe(8);
+		expect(item('v.back()--', 'v', 103)).toBe(7);
+		expect(at('v.clear()')!.frames[0].members!.v).toEqual([{ name: 'size', value: 0 }]);
+		expect(at('m[7]++')!.elementChanges).toEqual(['m[7] 8 → 9']);
+		expect(at('m.at(3)+=2')!.elementChanges).toEqual(['m[3] 5 → 7']);
 	},
 	120000
 );
