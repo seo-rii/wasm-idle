@@ -442,6 +442,82 @@ static void simd_exceptions() {
 	if (sigaction(SIGFPE, &old, nullptr)) exit(2);
 }
 
+static void x87_exceptions() {
+	static constexpr struct {
+		const char *name;
+		long double left, right;
+		unsigned unmask;
+	} cases[] = {
+		{"divide by zero", 1, 0, 4}, {"invalid", 0, 0, 1},
+		{"overflow", 0x1p16383L, 0.5L, 8}, {"underflow", 0x1p-16382L, 2, 16},
+		{"round up", 1, 3, 32}, {"round down", 1, 7, 32}, {"exact", 1, 2, 32}
+	};
+	static volatile sig_atomic_t current = -1;
+	static std::atomic<uint64_t> significand;
+	static struct {
+		volatile sig_atomic_t code, trap, at_ip, fip, operands, sw, tags, exponent;
+	} fault;
+	struct sigaction action = {}, old;
+	action.sa_flags = SA_SIGINFO;
+	action.sa_sigaction = [](int, siginfo_t *what, void *context) {
+		if (current < 0) _exit(2);
+		const auto &test = cases[current];
+		current = -1;
+		auto &machine = static_cast<ucontext_t *>(context)->uc_mcontext;
+		auto fp = machine.fpregs;
+		auto regs = machine.gregs;
+		fault.code = what->si_code;
+		fault.trap = regs[REG_TRAPNO];
+		// RIP points at the waiting instruction, the saved x87 IP at the division.
+		fault.at_ip = regs[REG_RIP] == regs[REG_R9] &&
+					  what->si_addr == reinterpret_cast<void *>(regs[REG_RIP]);
+		fault.fip = fp->rip == uint64_t(regs[REG_R8]);
+		fault.sw = fp->swd;
+		fault.tags = fp->ftw & 0xff;
+		fault.operands = fault.tags == 0xc0 && !memcmp(&fp->_st[0], &test.right, 10) &&
+						 !memcmp(&fp->_st[1], &test.left, 10);
+		fault.exponent = fp->_st[0].exponent;
+		uint64_t bits;
+		memcpy(&bits, fp->_st[0].significand, 8);
+		significand = bits;
+		fp->cwd |= 0x3f;
+		fp->swd &= ~0x80ff; // Clear the pending exception before resuming.
+	};
+	if (sigaction(SIGFPE, &action, &old)) exit(2);
+	uint16_t original;
+	asm volatile("fnstcw %0" : "=m"(original));
+	const char *triggers[] = {"fwait", "fld1", "fnclex", "fnstsw/fwait"};
+	for (size_t i = 0; i < std::size(cases); i++) {
+		const auto &test = cases[i];
+		const uint16_t control = 0x037f & ~test.unmask;
+		for (size_t mode = 0; mode < std::size(triggers); mode++) {
+			fault = {};
+			significand = 0;
+			current = i;
+			uint16_t after;
+#define X87_WAIT(before, op) \
+	asm volatile("fninit; fldcw %1; fldt %2; fldt %3\n" \
+				 "lea 1f(%%rip), %%r8; lea 2f(%%rip), %%r9\n" \
+				 "1: fdivrp\n" before "\n2: " op "\nfnstsw %0; fninit; fldcw %4" \
+		: "=m"(after) : "m"(control), "m"(test.left), "m"(test.right), "m"(original) \
+		: "rax", "r8", "r9", "st", "st(1)", "st(2)", "memory")
+			if (mode == 0) X87_WAIT("", "fwait");
+			else if (mode == 1) X87_WAIT("", "fld1");
+			else if (mode == 2) X87_WAIT("", "fnclex; fwait");
+			else X87_WAIT("fnstsw %%ax", "fwait");
+#undef X87_WAIT
+			current = -1;
+			// Only C1 is defined among the condition codes after division.
+			printf("x87 %s/%s code %d trap %d at ip %d fip %d operands %d sw %x tags %x "
+				   "st0 %04x:%016lx after %x\n",
+				test.name, triggers[mode], fault.code, fault.trap,
+				fault.at_ip, fault.fip, fault.operands, unsigned(fault.sw) & 0xbaff,
+				unsigned(fault.tags), unsigned(fault.exponent), significand.load(), after & 0xbaffu);
+		}
+	}
+	if (sigaction(SIGFPE, &old, nullptr)) exit(2);
+}
+
 // Signals come at any time and must not change what the program has in registers.
 static void timer_signals() {
 	static std::atomic<int> ticks;
@@ -523,6 +599,7 @@ int main() {
 	traced_steps();
 	signal_fp_state();
 	simd_exceptions();
+	x87_exceptions();
 	timer_signals();
 	threads();
 	int caught = 0;
