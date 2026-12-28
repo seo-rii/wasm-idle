@@ -94,7 +94,9 @@ snapshot. Translating blocks ahead of time adds no work.
 Use `durante: { workBudget: 10_000_000n }` for a per-run limit. It accepts an
 unsigned 64-bit `bigint` or a nonnegative safe integer, including zero. A charge that
 takes work **above** the budget stops execution with exit code 123 and status
-`work_budget_exceeded`. The counts include that charge. A normal application exit,
+`work_budget_exceeded`. Child processes share the budget. A child that crosses it
+stops the entire job, even if the parent is waiting in a system call.
+The counts include the triggering charge. A normal application exit,
 even with code 123, gives `complete`. A signal, counter overflow or invalid report
 gives `unavailable` without counts.
 

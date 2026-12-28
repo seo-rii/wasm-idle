@@ -4,8 +4,7 @@ import { gunzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { unkernelAssets } from '../src/asset-lock.js';
 import { loadGuestFiles } from '../src/assets.js';
-import { duranteDelta, meteredEmulator } from '../src/durante.js';
-import { measurement } from '../src/measurement.js';
+import { duranteDelta, measuredRun, measurement, meteredEmulator } from '../src/durante.js';
 import { createUnkernelRunner } from '../src/runner.js';
 
 const assetBaseUrl = 'https://example.org/guest/';
@@ -116,6 +115,30 @@ describe('Durante v1 work', () => {
 	it('distinguishes an application exit at equality from a budget stop', () => {
 		expect(measurement(words(3n, 4n, 5n, 1n), 12n, 123).status).toBe('complete');
 		expect(measurement(words(3n, 4n, 5n, 2n), 11n, 123).status).toBe('work_budget_exceeded');
+	});
+
+	it('translates a child budget stop only for a matching report and signal', () => {
+		const killed = { exitCode: null, signal: 9, stdout: 'prefix', stderr: '' };
+		const report = words(7n, 0n, 0n, 2n);
+		const stop = measuredRun({ ...killed, report }, 6n);
+		expect(stop).toMatchObject({
+			exitCode: 123,
+			signal: null,
+			stdout: 'prefix',
+			durante: { status: 'work_budget_exceeded', work: 7n }
+		});
+		expect(stop).not.toHaveProperty('report');
+		for (const result of [
+			measuredRun(killed, 6n),
+			measuredRun({ ...killed, report: words(7n, 0n, 0n, 1n) }, 6n),
+			measuredRun({ ...killed, report }, 7n),
+			measuredRun({ ...killed, report }, true)
+		])
+			expect(result).toEqual({
+				...killed,
+				durante: { backend: 'qemu', status: 'unavailable' }
+			});
+		expect(measuredRun({ ...killed, report, signal: 11 }, 6n).signal).toBe(11);
 	});
 
 	it('withholds partial, overflowing, signaled and inconsistent measurements', () => {

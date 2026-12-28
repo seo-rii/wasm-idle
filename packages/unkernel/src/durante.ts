@@ -1,11 +1,12 @@
-import type { UnkernelRunnerOptions } from './types.js';
+import type { GuestRunResult } from './protocol.js';
+import type { DuranteMeasurement, UnkernelRunnerOptions, UnkernelRunResult } from './types.js';
 
 /** Gzip-compressed differences against unkernelAssets.emulator, fetched only for Durante. */
 export const duranteDelta = {
-	path: 'durante.0511967b.gz.bin',
-	integrity: 'sha256-BRGWe55+FPsZe4q2FF9BxsyVmcP7VMdSyu+tMoLLV+U=',
-	emulatorBytes: 3597064,
-	emulatorIntegrity: 'sha256-0dtpGFZBHr+pO34ibxVamVWJ60DLAoyLiU0SbWm67IM='
+	path: 'durante.3ed6cb05.gz.bin',
+	integrity: 'sha256-PtbLBfuus5PQ25oFQwKBOlnn8NxEQDzRJ7EllzoPWug=',
+	emulatorBytes: 3597128,
+	emulatorIntegrity: 'sha256-9TC780USFTVkVeDq+gPKLJjR1sgC/4+l5mIbbU4Hryw='
 } as const;
 
 export function meterMode(value: UnkernelRunnerOptions['durante']): true | bigint {
@@ -46,4 +47,46 @@ export async function meteredEmulator(base: Blob, delta: Blob): Promise<Blob> {
 	if (`sha256-${btoa(String.fromCharCode(...hash))}` !== duranteDelta.emulatorIntegrity)
 		throw new Error('Durante emulator integrity check failed.');
 	return new Blob([bytes]);
+}
+
+/** The four little-endian words in QEMU's shared report, read after the job exits. */
+export function measurement(
+	data: ArrayBuffer | undefined,
+	mode: true | bigint,
+	exitCode: number | null,
+	signal: number | null = null
+): DuranteMeasurement {
+	const unavailable = { backend: 'qemu', status: 'unavailable' } as const;
+	if (data?.byteLength !== 32) return unavailable;
+	const view = new DataView(data);
+	const instructions = view.getBigUint64(0, true);
+	const movsBytes = view.getBigUint64(8, true);
+	const stosBytes = view.getBigUint64(16, true);
+	const flags = view.getBigUint64(24, true);
+	const work = instructions + movsBytes + stosBytes;
+	const exceeded = mode !== true && work > mode;
+	// A child that exhausted the budget sends SIGKILL to the supervised parent.
+	// Both this signal and exit 123 can also occur without a budget stop.
+	const valid = exceeded
+		? flags === 2n && (exitCode === 123 || signal === 9)
+		: flags === 1n && exitCode !== null;
+	if (!valid || instructions === 0n) return unavailable;
+	return {
+		backend: 'qemu',
+		status: exceeded ? 'work_budget_exceeded' : 'complete',
+		instructions,
+		movsBytes,
+		stosBytes,
+		work
+	};
+}
+
+export function measuredRun(
+	{ report, ...run }: GuestRunResult,
+	mode: true | bigint
+): UnkernelRunResult {
+	const durante = measurement(report, mode, run.exitCode, run.signal);
+	if (durante.status === 'work_budget_exceeded')
+		return { ...run, exitCode: 123, signal: null, durante };
+	return { ...run, durante };
 }

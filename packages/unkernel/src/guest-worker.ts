@@ -6,7 +6,6 @@ import {
 } from './aonohako.js';
 import { unkernelAssets } from './asset-lock.js';
 import { requestAsset } from './assets.js';
-import { measurement } from './measurement.js';
 import { forwardOutput } from './output.js';
 import untar from '@wasm-idle/core/runtime-tar';
 import type {
@@ -14,6 +13,7 @@ import type {
 	GuestFiles,
 	GuestRequest,
 	GuestResponse,
+	GuestRunResult,
 	GuestSource,
 	OpenedGuest
 } from './protocol.js';
@@ -24,7 +24,6 @@ import type {
 	GuestSession,
 	UnkernelSdk
 } from './sdk.js';
-import type { UnkernelRunResult } from './types.js';
 
 /**
  * One thread runs one guest and ends with it. A stopped kernel leaves suspended WebAssembly
@@ -250,7 +249,7 @@ async function startJob(job: JudgeJob) {
 	);
 }
 
-async function run(stdin: Uint8Array | null, job?: JudgeJob): Promise<UnkernelRunResult> {
+async function run(stdin: Uint8Array | null, job?: JudgeJob): Promise<GuestRunResult> {
 	const args = ['resume', control];
 	// The judge gives a program its input as a regular file.
 	if (job && stdin) args.push(`${job.root}/.tmp/stdin-0`);
@@ -274,18 +273,16 @@ async function run(stdin: Uint8Array | null, job?: JudgeJob): Promise<UnkernelRu
 	]);
 	if (end.type !== 'exit' && end.type !== 'signal')
 		throw new Error('The guest disconnected before the program exited.');
-	const exitCode = end.type === 'exit' ? end.code : null;
-	const { durante } = prepared;
 	return {
-		exitCode,
+		exitCode: end.type === 'exit' ? end.code : null,
 		signal: end.type === 'signal' ? end.signal : null,
 		...output,
-		...(durante !== undefined && { durante: await readMeasurement(durante, exitCode) }),
+		...(prepared.durante !== undefined && { report: await readReport() }),
 		...(job && { stdoutTruncated, stderrTruncated })
 	};
 }
 
-async function readMeasurement(mode: true | bigint, exitCode: number | null) {
+async function readReport() {
 	// The measurement must not consume the program's stdout/stderr quotas. Bound even
 	// a guest-modified file and reject extra bytes, including on a warm snapshot.
 	const report = await vm.spawn('/bin/busybox', ['head', '-c', '33', `${control}/durante`], {
@@ -296,7 +293,7 @@ async function readMeasurement(mode: true | bigint, exitCode: number | null) {
 		report.ended,
 		new Response(report.stdout).arrayBuffer()
 	]);
-	return measurement(bytes, mode, end.type === 'exit' && end.code === 0 ? exitCode : null);
+	return end.type === 'exit' && end.code === 0 ? bytes : undefined;
 }
 
 /** Never resolves. Rejects unless the program merely closed its input. */

@@ -37,13 +37,16 @@ export interface GuestSource {
 	elf?: Bytes;
 }
 
+/** Only the optional Durante module on the page decodes a guest's report. */
+export type GuestRunResult = Omit<UnkernelRunResult, 'durante'> & { report?: ArrayBuffer };
+
 /** A thread answers one request at a time, with `done` or `error`. */
 export interface GuestRequests {
 	open: { request: { source: GuestSource }; result: OpenedGuest };
 	/** Bring a program from a clean guest to its checkpoint. */
 	load: { request: { elf: Bytes; job?: JudgeJob; once: boolean }; result: Bytes | undefined };
 	/** Continue from the checkpoint. Without `input`, the guest asks with `read`. */
-	run: { request: { input: Uint8Array | null; job?: JudgeJob }; result: UnkernelRunResult };
+	run: { request: { input: Uint8Array | null; job?: JudgeJob }; result: GuestRunResult };
 	/** After a run: the code that it translated. */
 	blocks: { request: object; result: Bytes };
 	/** Translate code at the checkpoint. Without a result, the guest is no longer usable. */

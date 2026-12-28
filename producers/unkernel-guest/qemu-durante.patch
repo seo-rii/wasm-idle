@@ -22,7 +22,7 @@ diff --git a/linux-user/checkpoint.c b/linux-user/checkpoint.c
 
  const char *checkpoint_dir;
 
-@@ -48,6 +49,61 @@
+@@ -48,6 +49,66 @@
          _exit(EXIT_FAILURE);
      }
      return fd;
@@ -79,12 +79,17 @@ diff --git a/linux-user/checkpoint.c b/linux-user/checkpoint.c
 +        /* Even a program that never does I/O must finish the load handshake. */
 +        checkpoint_wait();
 +        qatomic_or(&work->status, EXCEEDED);
++        if (getpid() != owner) {
++            /* guest-run waits for the original process. Stop it even in a
++             * blocking syscall so the supervisor reaps the whole job. */
++            kill(owner, SIGKILL);
++        }
 +        _exit(123);
 +    }
  }
 
  static void checkpoint_translate(CPUState *cpu, const CheckpointBlock *blocks,
-@@ -90,6 +146,9 @@
+@@ -90,6 +151,9 @@
      g_autoptr(GArray) blocks = NULL;
      int fd;
 
