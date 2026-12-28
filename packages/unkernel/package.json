@@ -14,8 +14,9 @@
 		"./package.json": "./package.json"
 	},
 	"files": [
-		"dist",
-		"!dist/**/*.map",
+		"dist/*.js",
+		"!dist/{measurement,output,protocol,sdk,types}.js",
+		"dist/{index,runner,types}.d.ts",
 		"README.md"
 	],
 	"publishConfig": {

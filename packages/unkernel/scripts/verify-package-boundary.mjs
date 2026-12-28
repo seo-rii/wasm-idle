@@ -65,7 +65,10 @@ for (const path of paths) {
 			);
 			continue;
 		}
-		const resolved = posix.normalize(posix.join(posix.dirname(path), reference));
+		// Declarations refer to other declarations using the corresponding .js specifier.
+		// Type-only modules and standalone copies of bundled Worker code stay out of npm.
+		const target = path.endsWith('.d.ts') ? reference.replace(/\.js$/u, '.d.ts') : reference;
+		const resolved = posix.normalize(posix.join(posix.dirname(path), target));
 		assert.ok(paths.has(resolved), `unkernel package omits ${reference} referenced by ${path}`);
 	}
 }
