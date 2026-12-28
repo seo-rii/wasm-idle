@@ -83,6 +83,7 @@ export const jspiStdinLanguages = new Set<PlaygroundLanguage>([
 	'TEAL',
 	'JAVA',
 	'RATTLE',
+	'BLOOD',
 	'LEAN4',
 	'RUST',
 	'ELIXIR',
@@ -265,6 +266,7 @@ export const playgroundLanguageDescriptors: Readonly<
 		diagnosticMarkers: true
 	},
 	RATTLE: { label: 'Rattle (research preview)', editorLanguage: 'rust', supportsArgs: true },
+	BLOOD: { label: 'Blood', editorLanguage: 'rust' },
 	RUST: {
 		label: 'Rust',
 		editorLanguage: 'rust',
@@ -808,6 +810,7 @@ const playgroundLanguageAliases: Record<string, PlaygroundLanguage> = {
 	java: 'JAVA',
 	scala: 'SCALA',
 	rattle: 'RATTLE',
+	blood: 'BLOOD',
 	rust: 'RUST',
 	go: 'GO',
 	d: 'D',

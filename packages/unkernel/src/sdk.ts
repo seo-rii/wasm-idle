@@ -22,6 +22,7 @@ export interface GuestSnapshot {
 }
 
 export interface GuestMachine {
+	vsock: { listen(port: number): { close(): void } };
 	module: WebAssembly.Module;
 	exec(
 		file: string,
@@ -60,6 +61,7 @@ export interface UnkernelSdk {
 		worker: false;
 		cpus: number;
 		memoryMiB: number;
+		memoryFallbackMiB?: number[];
 		distro: object;
 		mounts: Record<string, GuestMount>;
 		kernel: WebAssembly.Module | Response;

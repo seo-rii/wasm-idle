@@ -1,0 +1,100 @@
+diff --git a/target/i386/tcg/decode-new.c.inc b/target/i386/tcg/decode-new.c.inc
+index 6f102278a..b2f5c5218 100644
+--- a/target/i386/tcg/decode-new.c.inc
++++ b/target/i386/tcg/decode-new.c.inc
+@@ -3110,11 +3110,6 @@ static void disas_insn(DisasContext *s, CPUState *cpu)
+         }
+     }
+
+-    if (decode.e.special == X86_SPECIAL_MMX &&
+-        !(s->prefix & (PREFIX_REPZ | PREFIX_REPNZ | PREFIX_DATA))) {
+-        gen_helper_enter_mmx(tcg_env);
+-    }
+-
+     if (decode.e.special != X86_SPECIAL_NoLoadEA &&
+         (decode.op[0].has_ea || decode.op[1].has_ea || decode.op[2].has_ea)) {
+         gen_lea_modrm(s, &decode);
+@@ -3133,9 +3128,16 @@ static void disas_insn(DisasContext *s, CPUState *cpu)
+                          (decode.op[0].unit == X86_OP_SSE ||
+                           decode.op[1].unit == X86_OP_SSE ||
+                           decode.op[2].unit == X86_OP_SSE);
++        bool stage_mmx = check_sse && (decode.e.gen == gen_CVTPx2PI ||
++                                      decode.e.gen == gen_CVTTPx2PI);
+
+         gen_load(s, &decode, 1, s->T0);
+         gen_load(s, &decode, 2, s->T1);
++        if (stage_mmx) {
++            /* Enter MMX even on a trap, but keep the old x87/MMX destination
++             * visible to the signal handler until both lanes succeed. */
++            decode.op[0].offset = offsetof(CPUX86State, mmx_t0);
++        }
+         if (check_sse) {
+             int reg = decode.op[0].unit == X86_OP_SSE && !decode.op[0].has_ea ?
+                       decode.op[0].n : CPU_NB_EREGS;
+@@ -3146,6 +3148,10 @@ static void disas_insn(DisasContext *s, CPUState *cpu)
+         if (check_sse) {
+             gen_helper_sse_finish(tcg_env);
+         }
++        if (stage_mmx) {
++            tcg_gen_gvec_mov(MO_64, MMX_OFFSET(decode.op[0].n),
++                             decode.op[0].offset, 8, 8);
++        }
+         /* VCVTPS2PH is the one arithmetic operation with a memory destination.
+          * Delay that store just like the integer and VEX upper-half writes. */
+         if (decode.e.gen == gen_VCVTPS2PH && decode.op[0].has_ea) {
+@@ -3154,6 +3160,13 @@ static void disas_insn(DisasContext *s, CPUState *cpu)
+         gen_writeback(s, &decode, 0, s->T0);
+     }
+
++    /* MMX operands name physical registers, independent of TOP. Leave the
++     * old x87 stack visible if an operand load or store faults. */
++    if (decode.e.special == X86_SPECIAL_MMX &&
++        !(s->prefix & (PREFIX_REPZ | PREFIX_REPNZ | PREFIX_DATA))) {
++        gen_helper_enter_mmx(tcg_env);
++    }
++
+     /*
+      * Write back flags after last memory access.  Some older ALU instructions, as
+      * well as SSE instructions, write flags in the gen_* function, but that can
+diff --git a/target/i386/tcg/emit.c.inc b/target/i386/tcg/emit.c.inc
+index 8c4fd124a..8a9b7e54b 100644
+--- a/target/i386/tcg/emit.c.inc
++++ b/target/i386/tcg/emit.c.inc
+@@ -352,6 +352,11 @@ static void gen_writeback(DisasContext *s, X86DecodedInsn *decode, int opn, TCGv
+         }
+         break;
+     case X86_OP_MMX:
++        if (!op->has_ea) {
++            /* MMX writes set the sign and exponent of the aliased x87 register. */
++            tcg_gen_st16_i32(tcg_constant_i32(0xffff), tcg_env,
++                             offsetof(CPUX86State, fpregs[op->n].d.high));
++        }
+         break;
+     case X86_OP_SSE:
+         if (!op->has_ea && (s->prefix & PREFIX_VEX) && op->ot <= MO_128) {
+@@ -2159,7 +2164,10 @@ static void gen_CRC32(DisasContext *s, X86DecodedInsn *decode)
+
+ static void gen_CVTPI2Px(DisasContext *s, X86DecodedInsn *decode)
+ {
+-    gen_helper_enter_mmx(tcg_env);
++    /* The m64 source leaves the x87 stack and tags alone. */
++    if (!decode->op[2].has_ea) {
++        gen_helper_enter_mmx(tcg_env);
++    }
+     if (s->prefix & PREFIX_DATA) {
+         gen_helper_cvtpi2pd(tcg_env, OP_PTR0, OP_PTR2);
+     } else {
+diff --git a/target/i386/tcg/fpu_helper.c b/target/i386/tcg/fpu_helper.c
+index dd73c0462..5df328f3a 100644
+--- a/target/i386/tcg/fpu_helper.c
++++ b/target/i386/tcg/fpu_helper.c
+@@ -3413,7 +3413,8 @@ void helper_enter_mmx(CPUX86State *env)
+
+ void helper_emms(CPUX86State *env)
+ {
+-    /* set to empty state */
++    /* Even without a preceding MMX operation, EMMS resets TOP. */
++    env->fpstt = 0;
+     *(uint32_t *)(env->fptags) = 0x01010101;
+     *(uint32_t *)(env->fptags + 4) = 0x01010101;
+ }

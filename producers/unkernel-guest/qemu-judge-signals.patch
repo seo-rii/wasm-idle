@@ -1,0 +1,76 @@
+diff --git a/linux-user/main.c b/linux-user/main.c
+index 4e1817302..05159478e 100644
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -130,6 +130,7 @@ static void usage(int exitcode);
+
+ static const char *interp_prefix = CONFIG_QEMU_INTERP_PREFIX;
+ const char *qemu_uname_release;
++bool deny_thread_signals;
+
+ #if !defined(TARGET_DEFAULT_STACK_SIZE)
+ /* XXX: on x86 MAP_GROWSDOWN only works if ESP <= address + 32, so
+@@ -346,6 +347,11 @@ static void handle_arg_seed(const char *arg)
+     seed_optarg = arg;
+ }
+
++static void handle_arg_deny_thread_signals(const char *arg)
++{
++    deny_thread_signals = true;
++}
++
+ static void handle_arg_checkpoint(const char *arg)
+ {
+     checkpoint_dir = arg;
+@@ -488,6 +494,8 @@ static const struct qemu_argument arg_table[] = {
+      "",           "print this help"},
+     {"help",       "",                 false, handle_arg_help,
+      "",           ""},
++    {"deny-thread-signals", "",        false, handle_arg_deny_thread_signals,
++     "",           "return EPERM for thread-directed signal calls"},
+     {"checkpoint", "",                 true,  handle_arg_checkpoint,
+      "dir",        "stop once before the first external action of the program"},
+     {"g",          "QEMU_GDB",         true,  handle_arg_gdb,
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+index 69e703625..89ecb3489 100644
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -10873,6 +10873,10 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+         {
+             siginfo_t uinfo;
+
++            if (deny_thread_signals) {
++                return -TARGET_EPERM;
++            }
++
+             p = lock_user(VERIFY_READ, arg4, sizeof(target_siginfo_t), 1);
+             if (!p) {
+                 return -TARGET_EFAULT;
+@@ -13489,9 +13493,15 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+ #endif
+
+     case TARGET_NR_tkill:
++        if (deny_thread_signals) {
++            return -TARGET_EPERM;
++        }
+         return get_errno(safe_tkill((int)arg1, target_to_host_signal(arg2)));
+
+     case TARGET_NR_tgkill:
++        if (deny_thread_signals) {
++            return -TARGET_EPERM;
++        }
+         return get_errno(safe_tgkill((int)arg1, (int)arg2,
+                          target_to_host_signal(arg3)));
+
+diff --git a/linux-user/user-internals.h b/linux-user/user-internals.h
+index 7730444aa..ac79b8255 100644
+--- a/linux-user/user-internals.h
++++ b/linux-user/user-internals.h
+@@ -29,6 +29,7 @@ void init_task_state(TaskState *ts);
+ void task_settid(TaskState *);
+ void stop_all_tasks(void);
+ extern const char *qemu_uname_release;
++extern bool deny_thread_signals;
+ extern unsigned long mmap_min_addr;
+
+ typedef struct IOCTLEntry IOCTLEntry;

@@ -1,0 +1,245 @@
+diff --git a/compiler/emit/emit_ir.blood b/compiler/emit/emit_ir.blood
+index d8169d6..790a5a4 100644
+--- a/compiler/emit/emit_ir.blood
++++ b/compiler/emit/emit_ir.blood
+@@ -262,8 +262,14 @@ pub fn emit_cc_digest_portable(cc_path: str, target: str, purpose: blood.drive_c
+     if in_process && emit_cc_digest_libllvm_with(cc_path, target, purpose, portable_opt) is .Some(info) {
+         return info
+     }
+-    let (path, version, _) = probe_cc_meta(emit_toolchain_cache_dir(), cc_path)?
+     let norm = cc_target_normalized(target)
++    if std.os.target() is .Wasm {
++        // No process can be spawned here to probe. The host that called this export compiles the
++        // shards with its own Clang, so only the target flags are recorded.
++        let flags = cc_target_flags_for_kind_resolved(purpose, norm, ResolvedCpu.Override { value: "" }, blood.drive_core.LtoMode.Off, blood.drive_core.PgoMode.Off, blood.drive_core.LinkKind.Executable, false)
++        return emit_cc_digest_from_identity(cc_path, CcIdentity { version: "clang (host-provided)", target: norm, flags })
++    }
++    let (path, version, _) = probe_cc_meta(emit_toolchain_cache_dir(), cc_path)?
+     let resolved = cc_cpu_override_for(path, norm)
+     let flags = cc_target_flags_for_kind_resolved(purpose, norm, resolved, blood.drive_core.LtoMode.Off, blood.drive_core.PgoMode.Off, blood.drive_core.LinkKind.Executable, false)
+     emit_cc_digest_from_identity(cc_path, CcIdentity { version, target: norm, flags })
+diff --git a/compiler/emit/libllvm.blood b/compiler/emit/libllvm.blood
+index 423ecfe..b3ec622 100644
+--- a/compiler/emit/libllvm.blood
++++ b/compiler/emit/libllvm.blood
+@@ -780,7 +780,9 @@ priv fn Llvm.compile_bytes_with(l: Llvm, ir: str, name: str, o: ObjOptions, tm:
+         std.rt.atomic_store_at<u64>(diag_cell + LIBLLVM_DIAG_FREE_OFF, l.msg_free, .Relaxed)
+         std.rt.atomic_store_at<u64>(diag_cell + LIBLLVM_DIAG_HIT_OFF, LIBLLVM_DIAG_HIT_NONE, .Relaxed)
+         std.rt.atomic_store_at<u64>(diag_cell + LIBLLVM_DIAG_MSG_OFF, 0, .Relaxed)
+-        LlvmC.v3(l.ctx_set_diag, ctx, LlvmC.diag_handler_addr().raw(), diag_cell)
++        if std.os.target() != std.os.Os.Wasm {
++            LlvmC.v3(l.ctx_set_diag, ctx, LlvmC.diag_handler_addr().raw(), diag_cell)
++        }
+         let m: u64 = 0u64
+         let outcome: LlvmEmitResult = try {
+             let t0: u64 = if trace { std.rt.monotonic_ns() } else { 0u64 }
+diff --git a/compiler/emit/libllvm/os.blood b/compiler/emit/libllvm/os.blood
+index a097049..89243b7 100644
+--- a/compiler/emit/libllvm/os.blood
++++ b/compiler/emit/libllvm/os.blood
+@@ -113,6 +113,8 @@ priv fn libllvm_sym_opt(h: u64, name: str) -> u64 {
+     let full = "LLVM$name"
+     if std.os.target() == std.os.Os.Windows {
+         libllvm_opt_ptr_raw(provide { WinLibllvmOs } { WinLibllvmOs.get_proc_address(h, full) })
++    } else if std.os.target() == std.os.Os.Wasm {
++        0u64
+     } else {
+         provide { LibllvmOs } { LibllvmOs.dlsym(h, full) }
+     }
+@@ -200,7 +202,7 @@ priv fn libllvm_release_module_handle(handle: u64) {
+     if handle == 0u64 { return }
+     if std.os.target() == std.os.Os.Windows {
+         let _ = provide { WinLibllvmOs } { WinLibllvmOs.free_library(handle) }
+-    } else {
++    } else if std.os.target() != std.os.Os.Wasm {
+         let _ = provide { LibllvmOs } { LibllvmOs.dlclose(handle) }
+     }
+ }
+@@ -227,6 +229,7 @@ priv fn libllvm_win_module_path(hmod: u64) -> Option<str> {
+ /// Path and base address `(dli_fname, dli_fbase)` of the POSIX image owning `addr` via `dladdr(3)`,
+ /// or `None` if unknown or not UTF-8.
+ priv fn libllvm_posix_symbol_info(addr: u64) -> Option<(str, u64)> {
++    if std.os.target() == std.os.Os.Wasm { return Option.None }
+     if std.os.target() != std.os.Os.Windows {
+         if addr == 0u64 { return Option.None }
+         let info = LibllvmDlInfo { dli_fname: 0u64, dli_fbase: 0u64, dli_sname: 0u64, dli_saddr: 0u64 }
+@@ -509,7 +512,7 @@ priv fn libllvm_win_open_first(path: str) -> LibllvmOpenAttempt needs { std.os.L
+ /// succeeds returns `FailedPoisoned` without unloading `opened` so the caller latches
+ /// `LIBLLVM_LOAD_POISONED`.
+ priv fn libllvm_posix_open_first(path: str) -> LibllvmOpenAttempt needs { std.os.Libc } {
+-    if std.os.target() == std.os.Os.Windows {
++    if std.os.target() == std.os.Os.Windows || std.os.target() == std.os.Os.Wasm {
+         return LibllvmOpenAttempt.FailedClean { err: LlvmFault { msg: "dlopen refused $path" } }
+     }
+     let fd: std.os.Fd = try {
+diff --git a/compiler/emit/stage_ids.blood b/compiler/emit/stage_ids.blood
+index 21177be..2bc65c9 100644
+--- a/compiler/emit/stage_ids.blood
++++ b/compiler/emit/stage_ids.blood
+@@ -475,6 +475,10 @@ pub fn resolve_binary_identity_cached() -> BinaryIdentity needs { std.os.Libc }
+ /// Clients outside the registered stage closures need the executable's own digest even
+ /// when it embeds stage IDs. The file stamp caches the stabilized image hash across runs.
+ pub fn resolve_image_identity_cached() -> BinaryIdentity needs { std.os.Libc } fails { EmitFault } {
++    // A WASI module cannot open its own image, so its embedded stage record identifies it.
++    if std.os.target() is .Wasm && embedded_stage_code_hashes() is .Some(sc) {
++        return binary_identity_from_stage_hashes(sc, "")?
++    }
+     let located = blood.drive_core.self_image_path() ?? fail EmitFault.BodyGap { item: "emitter", reason: "could not locate running executable" }
+     // The running image is this process's own: resolve a launch through a symlink to the file it
+     // names, so `exe_stamp`'s `O_NOFOLLOW` reads the real image and its identity cache still hits.
+diff --git a/std/os/fd.blood b/std/os/fd.blood
+index 44560e4..d4a2d13 100644
+--- a/std/os/fd.blood
++++ b/std/os/fd.blood
+@@ -41,6 +41,7 @@ pub shareable extern service std.os.FdAtSys {
+     @target(os: "linux", os: "macos", os: "wasm") fn fstat(fd: i32, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "fstat";
+     @target(os: "linux", os: "macos", os: "wasm") fn fstatat(dirfd: i32, name: std.ffi.CStr, mut st: std.sys.CStat, flags: i32) -> i32 fails { std.os.Errno } = "fstatat";
+     @target(os: "macos") fn getdirentries(fd: i32, mut buf: [u8], mut base: std.sys.DirSeek) -> i64 fails { std.os.Errno } = "__getdirentries64";
++    @target(os: "wasm") fn wasi_getdirentries(fd: i32, mut buf: [u8], mut base: std.sys.DirSeek) -> i64 fails { std.os.Errno } = "blood_wasi_getdirentries";
+     @target(os: "linux", os: "macos", os: "wasm") priv fn getrlimit(resource: i32, mut rlim: RlimitBuf) -> i32 fails { std.os.Errno } = "getrlimit";
+     @target(os: "linux", os: "macos") priv fn setrlimit(resource: i32, rlim: RlimitBuf) -> i32 fails { std.os.Errno } = "setrlimit";
+     @target(os: "linux", os: "macos", os: "wasm") priv fn openat_cpath(dirfd: i32, path: RawCPath, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "openat";
+@@ -49,8 +50,8 @@ pub shareable extern service std.os.FdAtSys {
+     @target(os: "linux", os: "macos") priv fn faccessat_cpath(dirfd: i32, path: RawCPath, mode: i32, flags: i32) -> i32 fails { std.os.Errno } = "faccessat";
+     @target(os: "linux", os: "macos", os: "wasm") priv fn unlinkat_cpath(dirfd: i32, path: RawCPath, flags: i32) -> i32 fails { std.os.Errno } = "unlinkat";
+     @target(os: "linux", os: "macos", os: "wasm") priv fn linkat_cpath(olddir: i32, oldpath: RawCPath, newdir: i32, newpath: RawCPath, flags: i32) -> i32 fails { std.os.Errno } = "linkat";
+-    @target(os: "linux", os: "macos") priv fn renameat_cpath(olddir: i32, oldpath: RawCPath, newdir: i32, newpath: RawCPath) -> i32 fails { std.os.Errno } = "renameat";
+-    @target(os: "linux", os: "macos") priv fn readlinkat_cpath(dirfd: i32, path: RawCPath, mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlinkat";
++    @target(os: "linux", os: "macos", os: "wasm") priv fn renameat_cpath(olddir: i32, oldpath: RawCPath, newdir: i32, newpath: RawCPath) -> i32 fails { std.os.Errno } = "renameat";
++    @target(os: "linux", os: "macos", os: "wasm") priv fn readlinkat_cpath(dirfd: i32, path: RawCPath, mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlinkat";
+     @target(os: "linux", os: "macos") priv fn symlinkat_cpath(target: RawCPath, newdir: i32, linkpath: RawCPath) -> i32 fails { std.os.Errno } = "symlinkat";
+     @target(os: "linux", os: "macos") priv fn futimens_sys(fd: i32, times: std.os.FileTimes) -> i32 fails { std.os.Errno } = "futimens";
+     @target(os: "linux", os: "macos") priv fn utimensat_cpath(dirfd: i32, path: RawCPath, times: std.os.FileTimes, flags: i32) -> i32 fails { std.os.Errno } = "utimensat";
+diff --git a/std/os/fd/cpath.blood b/std/os/fd/cpath.blood
+index 59ebb65..a14d860 100644
+--- a/std/os/fd/cpath.blood
++++ b/std/os/fd/cpath.blood
+@@ -110,7 +110,13 @@ priv fn std.os.fstatat_cpath_raw(raw_dir: i32, p: RawCPath, mut st: std.sys.CSta
+ }
+ 
+ priv fn std.os.faccessat_cpath_raw(raw_dir: i32, p: RawCPath, mode: i32, flags: i32) -> bool fails { std.os.Errno } {
+-    if std.os.target() is .Windows | .Wasm { fail std.os.Errno { code: std.os.ENOSYS } }
++    if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
++    // WASI has no access check: an entry that can be described is accessible.
++    if std.os.target() is .Wasm {
++        let st = std.sys.zero_stat()
++        fstatat_cpath_raw(raw_dir, p, mut st, 0)?
++        return true
++    }
+     provide { std.os.FdAtSys } {
+         let _ = retry_fdat_eintr<i32>(|| { try std.os.FdAtSys.faccessat_cpath(raw_dir, p, mode, flags) })?
+     }
+@@ -132,14 +138,14 @@ priv fn std.os.linkat_cpath_raw(old_dir: i32, old_p: RawCPath, new_dir: i32, new
+ }
+ 
+ priv fn std.os.renameat_cpath_raw(old_dir: i32, old_p: RawCPath, new_dir: i32, new_p: RawCPath) fails { std.os.Errno } {
+-    if std.os.target() is .Windows | .Wasm { fail std.os.Errno { code: std.os.ENOSYS } }
++    if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
+     provide { std.os.FdAtSys } {
+         let _ = retry_fdat_eintr<i32>(|| { try std.os.FdAtSys.renameat_cpath(old_dir, old_p, new_dir, new_p) })?
+     }
+ }
+ 
+ priv fn std.os.readlinkat_cpath_raw(raw_dir: i32, p: RawCPath, mut buf: [u8]) -> u64 fails { std.os.Errno } {
+-    if std.os.target() is .Windows | .Wasm { fail std.os.Errno { code: std.os.ENOSYS } }
++    if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
+     provide { std.os.FdAtSys } {
+         retry_fdat_eintr<i64>(|| { try std.os.FdAtSys.readlinkat_cpath(raw_dir, p, mut buf) })?.to_u64()
+     }
+diff --git a/std/os/fd/dir.blood b/std/os/fd/dir.blood
+index 3a19582..2d36499 100644
+--- a/std/os/fd/dir.blood
++++ b/std/os/fd/dir.blood
+@@ -497,7 +497,7 @@ pub fn std.os.BorrowedDirFd.rename_at_bytes(old_dir: std.os.BorrowedDirFd, old_r
+     needs { std.os.Libc }
+     fails { std.os.Errno }
+ {
+-    if std.os.target() is .Windows | .Wasm { fail std.os.Errno { code: std.os.ENOSYS } }
++    if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
+     let b1: std.bytes.Bytes = heap_cpath_buf(old_rel)?
+     let b2: std.bytes.Bytes = heap_cpath_buf(new_rel)?
+     renameat_cpath_raw(old_dir.raw_fd(), cpath_in_bytes(b1, 0u64, old_rel.len)?, new_dir.raw_fd(), cpath_in_bytes(b2, 0u64, new_rel.len)?)?
+diff --git a/std/os/fd/dirent.blood b/std/os/fd/dirent.blood
+index 2f54308..f9c1cb5 100644
+--- a/std/os/fd/dirent.blood
++++ b/std/os/fd/dirent.blood
+@@ -61,6 +61,8 @@ priv fn read_dents_raw_fd(raw_fd: i32, mut buf: [u8], mut seek: std.sys.DirSeek)
+                     std.os.getdents64(raw_fd, mut buf)?
+                 } else if std.os.target() is .MacOs {
+                     std.os.FdAtSys.getdirentries(raw_fd, mut buf, mut seek)?
++                } else if std.os.target() is .Wasm {
++                    std.os.FdAtSys.wasi_getdirentries(raw_fd, mut buf, mut seek)?
+                 } else {
+                     fail std.os.Errno { code: std.os.ENOSYS }
+                 }
+@@ -655,6 +657,8 @@ priv fn list_dir_fd_raw(raw: i32, mut out: std.Vec<std.sys.DirEntry>) -> i32 {
+                                 std.os.getdents64(raw, mut buf)?
+                             } else if std.os.target() is .MacOs {
+                                 std.os.FdAtSys.getdirentries(raw, mut buf, mut base)?
++                            } else if std.os.target() is .Wasm {
++                                std.os.FdAtSys.wasi_getdirentries(raw, mut buf, mut base)?
+                             } else {
+                                 fail std.os.Errno { code: std.os.ENOSYS }
+                             },
+diff --git a/std/os/fd/paths.blood b/std/os/fd/paths.blood
+index d184949..0ca06af 100644
+--- a/std/os/fd/paths.blood
++++ b/std/os/fd/paths.blood
+@@ -110,7 +110,6 @@ pub fn std.os.rename_bytes(from: [u8], to: [u8]) needs { std.os.Libc } fails { s
+ /// and WASM.
+ pub fn std.os.BorrowedDirFd.readlinkat(dir: std.os.BorrowedDirFd, name: str, mut buf: [u8]) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
+     if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
+-    if std.os.target() is .Wasm { fail std.os.Errno { code: std.os.ENOSYS } }
+     if name.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
+     if buf.len == 0u64 { fail std.os.Errno { code: std.os.EINVAL } }
+     let raw_dir: i32 = dir.raw_fd()
+diff --git a/std/sys/fs/os.blood b/std/sys/fs/os.blood
+index 52703c4..87f19e7 100644
+--- a/std/sys/fs/os.blood
++++ b/std/sys/fs/os.blood
+@@ -15,6 +15,7 @@ pub shareable extern service std.sys.FsSys {
+     @target(os = "linux", os = "macos", os = "wasm") fn getpid() -> i32 = "getpid";
+     @target(os = "linux", os = "macos", os = "wasm") fn lstat(path: str, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "lstat";
+     @target(os = "macos") fn getdirentries(fd: i32, mut buf: [u8], mut base: std.sys.DirSeek) -> i64 fails { std.os.Errno } = "__getdirentries64";
++    @target(os = "wasm") fn wasi_getdirentries(fd: i32, mut buf: [u8], mut base: std.sys.DirSeek) -> i64 fails { std.os.Errno } = "blood_wasi_getdirentries";
+     @target(os = "linux", os = "macos", os = "wasm") fn getcwd(mut buf: [u8]) -> u64 = "getcwd";
+     @target(os = "linux", os = "macos", os = "wasm") fn link(from: str, to: str) -> i32 fails { std.os.Errno } = "link";
+     @target(os = "linux", os = "macos", os = "wasm") fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate";
+@@ -709,9 +710,8 @@ pub fn std.os.flock(fd: std.os.Fd, mode: std.os.FlockMode) needs { std.os.Libc }
+         std.rt.win_flock(fd.borrow().raw_fd(), mode)?;
+         return
+     };
+-    if std.os.target() is .Wasm {
+-        fail std.os.Errno { code: std.os.ENOSYS }
+-    };
++    // A WASI module's directories belong to one process, so no other holder can contend.
++    if std.os.target() is .Wasm { return };
+     let raw: i32 = fd.borrow().raw_fd();
+     match mode {
+         std.os.FlockMode.RangeShared { start, len } => { posix_range_lock(raw, start, len, 0u8)?; return },
+diff --git a/std/sys/fs/physical_path.blood b/std/sys/fs/physical_path.blood
+index d7da4fb..e4cce93 100644
+--- a/std/sys/fs/physical_path.blood
++++ b/std/sys/fs/physical_path.blood
+@@ -161,7 +161,7 @@ pub fn std.os.physical_path(path: str) -> str needs { std.os.Libc } fails { std.
+         physical_path_darwin(path)?
+     } else if std.os.target() is .Windows {
+         physical_path_windows(path)?
+-    } else if std.os.linux() {
++    } else if std.os.linux() || std.os.target() is .Wasm {
+         physical_path_linux(path)?
+     } else {
+         fail std.os.Errno { code: std.os.ENOSYS }
+diff --git a/std/sys/fs/stat.blood b/std/sys/fs/stat.blood
+index d035211..340d8ca 100644
+--- a/std/sys/fs/stat.blood
++++ b/std/sys/fs/stat.blood
+@@ -486,6 +486,8 @@ priv fn read_dir_bulk_raw(raw: i32, _path: str, unknown: UnknownEntry, mut out:
+                                 provide { std.os.FdAtSys } { std.os.getdents64(raw, mut buf)? }
+                             } else if std.os.target() is .MacOs {
+                                 std.sys.FsSys.getdirentries(raw, mut buf, mut base)?
++                            } else if std.os.target() is .Wasm {
++                                std.sys.FsSys.wasi_getdirentries(raw, mut buf, mut base)?
+                             } else {
+                                 fail std.os.Errno { code: std.os.ENOSYS }
+                             },

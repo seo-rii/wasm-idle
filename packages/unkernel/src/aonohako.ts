@@ -1,14 +1,21 @@
 import type { AonohakoOptions } from './types.js';
 
 const MiB = 1024 * 1024;
+export const defaultFileSizeBytes = 128 * MiB;
 
 export interface JudgeJob {
 	/** The job directory. The program runs in its `box`. */
 	root: string;
 	cpus: number;
 	addressSpaceMiB?: number;
+	stackReserveMiB: number;
+	translationCacheMiB?: number;
+	allowProcesses: boolean;
+	allowThreadSignals: boolean;
+	fileSizeBytes: number;
 	stdinBytes: number;
 	stdoutBytes: number;
+	stdoutCaptureBytes?: number;
 	stderrBytes: number;
 }
 
@@ -19,8 +26,14 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		'runId',
 		'cpus',
 		'addressSpaceMiB',
+		'stackReserveMiB',
+		'translationCacheMiB',
+		'allowProcesses',
+		'allowThreadSignals',
+		'fileSizeBytes',
 		'stdinBytes',
 		'stdoutBytes',
+		'stdoutCaptureBytes',
 		'stderrBytes'
 	];
 	if (
@@ -34,8 +47,14 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		runId = crypto.getRandomValues(new Uint32Array(1))[0],
 		cpus = 1,
 		addressSpaceMiB,
-		stdinBytes = 8 * MiB,
+		stackReserveMiB = 128,
+		translationCacheMiB,
+		allowProcesses = false,
+		allowThreadSignals = false,
+		fileSizeBytes = 0,
+		stdinBytes = 64 * MiB,
 		stdoutBytes = 8 * MiB,
+		stdoutCaptureBytes,
 		stderrBytes = MiB
 	} = options;
 	if (workRoot !== '/work' && workRoot !== '/tmp')
@@ -50,14 +69,62 @@ export function judgeJob(options: AonohakoOptions | undefined): JudgeJob | undef
 		(!Number.isInteger(addressSpaceMiB) || addressSpaceMiB < 512 || addressSpaceMiB > 4160)
 	)
 		throw new TypeError('Aonohako addressSpaceMiB must be an integer from 512 to 4160.');
+	if (!Number.isInteger(stackReserveMiB) || stackReserveMiB < 8 || stackReserveMiB > 128)
+		throw new TypeError('Aonohako stackReserveMiB must be an integer from 8 to 128.');
+	if (
+		translationCacheMiB !== undefined &&
+		(!Number.isInteger(translationCacheMiB) ||
+			translationCacheMiB < 1 ||
+			translationCacheMiB > 128)
+	)
+		throw new TypeError('Aonohako translationCacheMiB must be an integer from 1 to 128.');
+	if (typeof allowProcesses !== 'boolean')
+		throw new TypeError('Aonohako allowProcesses must be a boolean.');
+	if (typeof allowThreadSignals !== 'boolean')
+		throw new TypeError('Aonohako allowThreadSignals must be a boolean.');
+	if (!Number.isInteger(fileSizeBytes) || fileSizeBytes < 0 || fileSizeBytes > 1024 * MiB)
+		throw new TypeError('Aonohako fileSizeBytes must be an integer from 0 to 1073741824.');
 	const limits = { stdinBytes, stdoutBytes, stderrBytes };
 	for (const [name, value] of Object.entries(limits)) {
-		if (!Number.isInteger(value) || value < 1 || value > 64 * MiB)
-			throw new TypeError(`Aonohako ${name} must be an integer from 1 to 67108864.`);
+		const min = name === 'stderrBytes' ? 0 : 1;
+		if (!Number.isInteger(value) || value < min || value > 64 * MiB)
+			throw new TypeError(`Aonohako ${name} must be an integer from ${min} to 67108864.`);
 	}
+	if (
+		stdoutCaptureBytes !== undefined &&
+		(!Number.isInteger(stdoutCaptureBytes) ||
+			stdoutCaptureBytes < 0 ||
+			stdoutCaptureBytes > 8 * MiB)
+	)
+		throw new TypeError('Aonohako stdoutCaptureBytes must be an integer from 0 to 8388608.');
+	// Aonohako caps each stream at the execution limit before applying capture limits.
+	limits.stderrBytes = Math.min(stderrBytes, stdoutBytes);
 	if (cpus > 1 && !globalThis.crossOriginIsolated)
 		throw new Error('Multiple guest CPUs require cross-origin isolation (COOP and COEP).');
-	return { root: `${workRoot}/aonohako-run-${runId}`, cpus, addressSpaceMiB, ...limits };
+	return {
+		root: `${workRoot}/aonohako-run-${runId}`,
+		cpus,
+		addressSpaceMiB,
+		stackReserveMiB,
+		translationCacheMiB,
+		allowProcesses,
+		allowThreadSignals,
+		fileSizeBytes: fileSizeBytes || defaultFileSizeBytes,
+		stdoutCaptureBytes,
+		...limits
+	};
+}
+
+export function judgeEmulatorArgs(job: JudgeJob) {
+	// QEMU maps a fixed main stack even with an unlimited stack rlimit.
+	const args = ['-s', String(job.stackReserveMiB * MiB)];
+	// QEMU takes the stack in bytes and the code cache in MiB.
+	if (job.translationCacheMiB !== undefined)
+		args.push('-tb-size', String(job.translationCacheMiB));
+	if (!job.allowProcesses) args.push('-deny-processes');
+	if (!job.allowThreadSignals) args.push('-deny-thread-signals');
+	args.push(`${job.root}/box/Main`);
+	return args;
 }
 
 /** Match WorkspaceScopedDirs and WorkspaceScopedEnv in Aonohako's internal/security/env.go. */
@@ -126,7 +193,14 @@ export function judgeEnvironment(root: string) {
 		R_SHARE_DIR: '/usr/share/R/share',
 		R_INCLUDE_DIR: '/usr/share/R/include',
 		R_DOC_DIR: '/usr/share/R/doc',
-		R_DEFAULT_PACKAGES: 'NULL'
+		R_DEFAULT_PACKAGES: 'NULL',
+		// Match sandboxBaseEnvironment when Aonohako runs a job without network access.
+		http_proxy: '',
+		https_proxy: '',
+		HTTP_PROXY: '',
+		HTTPS_PROXY: '',
+		NO_PROXY: '*',
+		no_proxy: '*'
 	};
 	return { directories: Object.values(directories), environment };
 }

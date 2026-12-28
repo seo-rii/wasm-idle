@@ -73,12 +73,16 @@
 	],
 	"outputs": {
 		"qemu-x86_64": {
-			"bytes": 3592600,
-			"sha256": "1e0fde82bf7ea78de70a256874d0793a9fc91cb1d4140c41d149044ad7588c97"
+			"bytes": 3595880,
+			"sha256": "914ba351deff6916557233b16d05f1bc9015c792492e4955b3d000a5093c60f7"
 		},
 		"guest-run": {
-			"bytes": 72552,
-			"sha256": "119fbb4b2e312210bf298c72bac0769b7f80f6ed1e1a673cea0ab4a976fe481e"
+			"bytes": 73568,
+			"sha256": "edfcd4769f462578a512969dca3c7462b7e0eb41be92b03cf8951d749b297c3f"
+		},
+		"qemu-x86_64-durante": {
+			"bytes": 3597128,
+			"sha256": "f530bbf3451215356455e0eafa03ca2c98d1d6c802ff8fa5e6621b6d4e07af2c"
 		}
 	}
 }

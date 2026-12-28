@@ -1,12 +1,19 @@
-import { judgeEnvironment, type JudgeJob } from './aonohako.js';
+import {
+	defaultFileSizeBytes,
+	judgeEmulatorArgs,
+	judgeEnvironment,
+	type JudgeJob
+} from './aonohako.js';
 import { unkernelAssets } from './asset-lock.js';
 import { requestAsset } from './assets.js';
 import { forwardOutput } from './output.js';
+import untar from '@wasm-idle/core/runtime-tar';
 import type {
 	Bytes,
 	GuestFiles,
 	GuestRequest,
 	GuestResponse,
+	GuestRunResult,
 	GuestSource,
 	OpenedGuest
 } from './protocol.js';
@@ -17,7 +24,6 @@ import type {
 	GuestSession,
 	UnkernelSdk
 } from './sdk.js';
-import type { UnkernelRunResult } from './types.js';
 
 /**
  * One thread runs one guest and ends with it. A stopped kernel leaves suspended WebAssembly
@@ -28,7 +34,7 @@ const scope = globalThis as unknown as {
 	onmessage: ((event: MessageEvent<GuestRequest>) => void) | null;
 };
 
-const memoryMiB = 384;
+const defaultMemoryMiB = 384;
 const control = '/run/wasm-idle';
 const emulator = '/input/qemu-x86_64';
 const launcher = '/input/guest-run';
@@ -45,7 +51,7 @@ const ordinaryUser = {
 	}
 };
 
-let prepared: { distro: Uint8Array; mounts: Record<string, GuestMount> };
+let prepared: { distro: Uint8Array; mounts: Record<string, GuestMount>; durante?: true | bigint };
 let sdk: UnkernelSdk;
 let vm: GuestMachine;
 /** The host side of /input. */
@@ -54,6 +60,20 @@ let pendingRead: ((bytes: Uint8Array | null) => void) | undefined;
 
 async function readBlob(blob: Blob) {
 	return new Uint8Array(await blob.arrayBuffer());
+}
+
+/** Only pinned files and directories are present. The gconv modules need executable mappings. */
+async function mountArchive(archive: Blob): Promise<GuestMount> {
+	const fs = new sdk.MemoryFs();
+	untar(await readBlob(archive), {
+		addDirectory(path) {
+			fs.mkdir('/' + path.replace(/\/$/u, ''), 0o755);
+		},
+		addFile(path, bytes) {
+			fs.writeFile('/' + path, bytes, { mode: path.includes('.so') ? 0o555 : 0o444 });
+		}
+	});
+	return { fs, readOnly: true };
 }
 
 /** Everything that does not depend on the guest. A thread does this before it is needed. */
@@ -81,17 +101,18 @@ async function prepare(files: GuestFiles) {
 	locales.mkdir('/C.utf8', 0o755);
 	locales.mkdir('/C.utf8/LC_MESSAGES', 0o755);
 	for (const [path, bytes] of locale) locales.writeFile(path, bytes, { mode: 0o444 });
-	return {
-		distro,
-		mounts: {
-			'/input': { fs: input, readOnly: true },
-			'/usr/lib/locale': { fs: locales, readOnly: true }
-		}
+	const mounts: Record<string, GuestMount> = {
+		'/input': { fs: input, readOnly: true },
+		'/usr/lib/locale': { fs: locales, readOnly: true }
 	};
+	if (files.zoneinfo) mounts['/usr/share/zoneinfo'] = await mountArchive(files.zoneinfo);
+	if (files.gconv) mounts['/usr/lib/x86_64-linux-gnu'] = await mountArchive(files.gconv);
+	return { distro, mounts, durante: files.durante };
 }
 
-async function open({ kernelUrl, cpus, module, snapshot, elf }: GuestSource): Promise<OpenedGuest> {
-	const { distro, mounts } = prepared;
+async function open(source: GuestSource): Promise<OpenedGuest> {
+	const { kernelUrl, cpus, memoryMiB, module, snapshot, elf } = source;
+	const { distro, mounts, durante } = prepared;
 	// This copies the snapshot.
 	const restore = snapshot && sdk.decodeSnapshot(snapshot);
 	if (snapshot) scope.postMessage({ type: 'returned', snapshot }, [snapshot.buffer]);
@@ -104,7 +125,9 @@ async function open({ kernelUrl, cpus, module, snapshot, elf }: GuestSource): Pr
 		// The kernel runs in this dedicated Worker.
 		worker: false,
 		cpus,
-		memoryMiB,
+		memoryMiB: memoryMiB ?? defaultMemoryMiB,
+		// A smaller guest can fail to load the same executable. Only allow fallback by default.
+		memoryFallbackMiB: memoryMiB === undefined ? undefined : [],
 		// A memory-backed read-only disk also works on hosts without byte ranges.
 		distro: new sdk.BaseDisk({
 			size: distro.byteLength,
@@ -120,14 +143,17 @@ async function open({ kernelUrl, cpus, module, snapshot, elf }: GuestSource): Pr
 	if (cpus > 1 && vm.stats().cpus !== cpus)
 		throw new Error(`Unkernel could not start the requested ${cpus} guest CPUs.`);
 	// unkernel resolves users through the guest's passwd database, even for numeric UIDs.
+	// BusyBox creates the matching group. Passing an existing group with -G would also
+	// list the user as a member, so getgroups() would report the same GID twice.
 	await setup(
-		`addgroup -g 65532 judge
-		adduser -H -D -G judge -u 65532 judge
+		`adduser -H -D -u 65532 judge
 		mkdir ${control}
 		cd ${control}
 		mkfifo events resume stdout stderr
 		: > blocks
-		chmod 666 *`
+		${durante === undefined ? '' : 'printf "%-32s" "$1" > durante'}
+		chmod 666 *`,
+		durante === undefined ? [] : [durante === true ? '-' : String(durante)]
 	);
 	return { module: vm.module, snapshot: await capture() };
 }
@@ -164,17 +190,25 @@ async function load(elf: Bytes, job: JudgeJob | undefined, once: boolean) {
 			);
 	if (exitCode !== 0)
 		throw new Error(`Could not start the program: ${(stderr || stdout).trim()}`);
+	// QEMU mapped the report before the checkpoint. Keep the program from opening
+	// the file itself once we resume, including on every restore of this snapshot.
+	if (prepared.durante !== undefined) await setup(`chmod 600 ${control}/durante`);
 	return once ? undefined : capture();
 }
 
 async function startJob(job: JudgeJob) {
 	const { directories, environment } = judgeEnvironment(job.root);
+	// QEMU records translated blocks on exit under the program's file size limit. Keep
+	// that optional file owned and accessible only by root under a smaller limit.
+	const skipRecord = job.fileSizeBytes < defaultFileSizeBytes;
 	// All writable paths live on the guest's disposable overlay, inside its memory limit.
 	// Match Aonohako: the program can traverse the job root but cannot replace box, and it
 	// can write to the box but cannot replace its root-owned Main.
+	// guest-run opens the output FIFOs as root before changing users. Match the judge's pipes.
 	await setup(
 		`root=$1
 		shift
+		chmod 600 ${control}/stdout ${control}/stderr ${skipRecord ? `${control}/blocks` : ''}
 		mkdir -p -m 710 "$root"
 		chown root:judge "$root"
 		mkdir -m 700 "$@"
@@ -185,27 +219,37 @@ async function startJob(job: JudgeJob) {
 		[job.root, ...directories]
 	);
 	input.rm('/program.elf');
-	// Keep paths in positional arguments. QEMU maps a fixed stack, even with an unlimited
-	// stack rlimit. Reserve 128 MiB within the guest. ash counts file size in 512-byte
-	// blocks. Its -v limit uses KiB and includes QEMU's own mappings.
+	// ash counts file size in 512-byte blocks, so let guest-run set the exact byte limit.
+	// The shell's -v limit uses KiB and includes QEMU's own mappings.
 	const script = `
 		unset USER LOGNAME PWD SHELL OLDPWD SHLVL TERM _
 		ulimit -S -s unlimited
+		ulimit -c 0
 		ulimit -n 64
-		ulimit -f 262144
-		if [ -n "$2" ]; then ulimit -v "$2"; fi
-		exec ${launcher} start ${control} judge ${emulator} -checkpoint ${control} -s 134217728 "$1"
+		ulimit -l 0
+		ulimit -q 0
+		if [ -n "$1" ]; then ulimit -v "$1"; fi
+		fileSize=$2
+		shift 2
+		exec ${launcher} start ${control} judge --fsize "$fileSize" ${emulator} -checkpoint ${control} "$@"
 	`;
 	const addressSpaceKiB =
 		job.addressSpaceMiB === undefined ? '' : String(job.addressSpaceMiB * 1024);
 	return vm.exec(
 		'/bin/sh',
-		['-ec', script, 'aonohako', `${job.root}/box/Main`, addressSpaceKiB],
+		[
+			'-ec',
+			script,
+			'aonohako',
+			addressSpaceKiB,
+			String(job.fileSizeBytes),
+			...judgeEmulatorArgs(job)
+		],
 		{ user: 'root', cwd: `${job.root}/box`, env: environment }
 	);
 }
 
-async function run(stdin: Uint8Array | null, job?: JudgeJob): Promise<UnkernelRunResult> {
+async function run(stdin: Uint8Array | null, job?: JudgeJob): Promise<GuestRunResult> {
 	const args = ['resume', control];
 	// The judge gives a program its input as a regular file.
 	if (job && stdin) args.push(`${job.root}/.tmp/stdin-0`);
@@ -220,7 +264,8 @@ async function run(stdin: Uint8Array | null, job?: JudgeJob): Promise<UnkernelRu
 			(text) => {
 				output[type] += text;
 				scope.postMessage({ type, text });
-			}
+			},
+			job?.stdoutCaptureBytes
 		);
 	const [end, stdoutTruncated, stderrTruncated] = await Promise.race([
 		Promise.all([child.ended, forward('stdout'), forward('stderr')]),
@@ -232,8 +277,23 @@ async function run(stdin: Uint8Array | null, job?: JudgeJob): Promise<UnkernelRu
 		exitCode: end.type === 'exit' ? end.code : null,
 		signal: end.type === 'signal' ? end.signal : null,
 		...output,
+		...(prepared.durante !== undefined && { report: await readReport() }),
 		...(job && { stdoutTruncated, stderrTruncated })
 	};
+}
+
+async function readReport() {
+	// The measurement must not consume the program's stdout/stderr quotas. Bound even
+	// a guest-modified file and reject extra bytes, including on a warm snapshot.
+	const report = await vm.spawn('/bin/busybox', ['head', '-c', '33', `${control}/durante`], {
+		pty: false,
+		user: 'root'
+	});
+	const [end, bytes] = await Promise.all([
+		report.ended,
+		new Response(report.stdout).arrayBuffer()
+	]);
+	return end.type === 'exit' && end.code === 0 ? bytes : undefined;
 }
 
 /** Never resolves. Rejects unless the program merely closed its input. */
@@ -268,11 +328,26 @@ async function readBlocks() {
 }
 
 async function warm(blocks: Bytes) {
-	const { exitCode } = await vm.exec(launcher, ['warm', control], {
-		user: 'root',
-		input: blocks
-	});
-	return exitCode === 0 ? capture() : undefined;
+	// The pinned SDK starts allocating host ports at 49152 after each restore.
+	// On SMP a guest may still be closing the previous kwtty session. Skip the ports
+	// used by setup and start on a restored base, leaving the first free for resume.
+	const reserved = [];
+	try {
+		if ((vm.stats().cpus ?? 1) > 1) {
+			reserved.push(vm.vsock.listen(49152));
+			reserved.push(vm.vsock.listen(49153));
+			// Loading a metered program also closes access to its report.
+			if (prepared.durante !== undefined) reserved.push(vm.vsock.listen(49154));
+		}
+		const { exitCode } = await vm.exec(launcher, ['warm', control], {
+			user: 'root',
+			input: blocks
+		});
+		if (exitCode !== 0) return;
+	} finally {
+		for (const listener of reserved) listener.close();
+	}
+	return capture();
 }
 
 function perform(request: Exclude<GuestRequest, { type: 'prepare' | 'input' }>) {

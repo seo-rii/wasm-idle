@@ -5,21 +5,36 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
 import { addBrowserTestCookies } from './browser-test-cookies.mjs';
 import { resolveChromiumExecutable } from './rust-browser-probe-lib.mjs';
 
-const args = process.argv.slice(2);
-if (args.includes('--help') || args.length !== 1) {
-	console.log('Usage: node scripts/verify-gcc-cross-unkernel.mjs /path/to/gcc-toolchain.v1.json');
-	process.exit(args.includes('--help') ? 0 : 1);
+const { values, positionals: args } = parseArgs({
+	options: {
+		help: { type: 'boolean' },
+		'time-zones': { type: 'boolean' },
+		iconv: { type: 'boolean' }
+	},
+	allowPositionals: true
+});
+if (values.help || args.length !== 1) {
+	console.log(
+		'Usage: node scripts/verify-gcc-cross-unkernel.mjs /path/to/gcc-toolchain.v1.json [--time-zones] [--iconv]'
+	);
+	process.exit(values.help ? 0 : 1);
 }
 
 const manifestFile = await fs.realpath(args[0]);
 const manifestBytes = await fs.readFile(manifestFile);
 const manifest = JSON.parse(manifestBytes);
 assert.equal(manifest.kind, 'gcc-x86_64-linux-gnu');
+if (values['time-zones'] || values.iconv)
+	assert(
+		manifest.provenance?.aonohakoHeaders,
+		'Use the Aonohako GCC bundle for guest data checks.'
+	);
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const root = fileURLToPath(new URL('../', import.meta.url));
 const configFile = path.join(root, 'examples/gcc-cross/vite.config.mjs');
@@ -27,8 +42,10 @@ const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'gcc-unkernel-qualific
 const outDir = path.join(temporary, 'dist');
 const base = '/qualification/';
 const source = `#define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <locale.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +54,19 @@ const source = `#define _GNU_SOURCE
 #include <sys/stat.h>
 #include <unistd.h>
 #include <wchar.h>
+static int proxy_env_matches(int judge) {
+    const struct { const char *name, *value; } vars[] = {
+        {"http_proxy", ""}, {"https_proxy", ""}, {"HTTP_PROXY", ""}, {"HTTPS_PROXY", ""},
+        {"NO_PROXY", "*"}, {"no_proxy", "*"}
+    };
+    for (size_t i = 0; i < sizeof(vars) / sizeof(vars[0]); ++i) {
+        const char *value = getenv(vars[i].name);
+        if (judge) {
+            if (!value || strcmp(value, vars[i].value)) return 0;
+        } else if (value) return 0;
+    }
+    return !getenv("ALL_PROXY") && !getenv("all_proxy");
+}
 static __attribute__((noinline)) int stack_test(size_t size) {
     volatile unsigned char bytes[size];
     for (size_t i = 0; i < size; i += 4096) bytes[i] = 1;
@@ -71,10 +101,17 @@ int main(int argc, char **argv) {
     if (n == -5) {
         char cwd[256];
         struct stat dir;
+        gid_t group;
+        if (getgroups(1, &group) != 1 || group != getgid()) return 31;
         if (getuid() != 65532 || getgid() != 65532 || !getcwd(cwd, sizeof(cwd)) || argc != 1) return 5;
         if (lstat("Main", &dir) || !S_ISREG(dir.st_mode) || (dir.st_mode & 0777) != 0555 || dir.st_uid != 0) return 14;
         if (fstat(0, &dir) || !S_ISREG(dir.st_mode) || (dir.st_mode & 0777) != 0400 ||
             dir.st_size != 3 || (fcntl(0, F_GETFL) & O_ACCMODE) != O_RDONLY) return 15;
+        for (int fd = 1; fd <= 2; ++fd) {
+            if (fstat(fd, &dir) || !S_ISFIFO(dir.st_mode) || (dir.st_mode & 07777) != 0600 ||
+                dir.st_uid != 0 || dir.st_gid != 0 || (fcntl(fd, F_GETFL) & O_ACCMODE) != O_WRONLY)
+                return 22;
+        }
         char *data = mmap(NULL, 3, PROT_READ, MAP_PRIVATE, 0, 0);
         char digit;
         if (data == MAP_FAILED || memcmp(data, "-5\\n", 3) || munmap(data, 3) ||
@@ -82,14 +119,24 @@ int main(int argc, char **argv) {
             scanf("%d", &n) != 1 || n != -5) return 16;
         struct rlimit limit;
         if (getrlimit(RLIMIT_NOFILE, &limit) || limit.rlim_cur != 64 ||
-            getrlimit(RLIMIT_FSIZE, &limit) || limit.rlim_cur != 134217728) return 18;
+            getrlimit(RLIMIT_FSIZE, &limit) || limit.rlim_cur != 134217728 || limit.rlim_max != 134217728 ||
+            getrlimit(RLIMIT_MEMLOCK, &limit) || limit.rlim_cur || limit.rlim_max ||
+            getrlimit(RLIMIT_MSGQUEUE, &limit) || limit.rlim_cur || limit.rlim_max) return 18;
         if (strcmp(getenv("GOMAXPROCS"), "1") || strcmp(getenv("OPENBLAS_NUM_THREADS"), "1") ||
             access(getenv("GOMODCACHE"), W_OK) || access(getenv("IMG_OUT_DIR"), W_OK)) return 19;
+        if (!proxy_env_matches(1)) return 27;
         puts(cwd);
         puts(argv[0]);
         if (getrlimit(RLIMIT_AS, &limit)) return 21;
-        printf("cpus=%ld as=%lld/%lld\\n", sysconf(_SC_NPROCESSORS_ONLN),
-               (long long)limit.rlim_cur, (long long)limit.rlim_max);
+        // Reserve virtual space without touching any pages. Only the 512 MiB job should fail.
+        const size_t bytes = 520u << 20;
+        void *area = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (area == MAP_FAILED) {
+            if (errno != ENOMEM) return 23;
+        } else if (munmap(area, bytes)) return 24;
+        printf("cpus=%ld as=%lld/%lld mmap=%s\\n", sysconf(_SC_NPROCESSORS_ONLN),
+               (long long)limit.rlim_cur, (long long)limit.rlim_max,
+               area == MAP_FAILED ? "ENOMEM" : "ok");
         if (stat("..", &dir) || dir.st_uid != 0 || dir.st_gid != getgid() ||
             (dir.st_mode & 07777) != 0710 || access("..", X_OK) || !access("..", W_OK)) return 11;
         if (stat(".", &dir) || dir.st_uid != 0 || (dir.st_mode & 07777) != 01777) return 12;
@@ -107,6 +154,25 @@ int main(int argc, char **argv) {
         if (!file) return 7;
         return fclose(file);
     }
+    if (n == -11) {
+        struct rlimit limit;
+        if (argc != 1 || getrlimit(RLIMIT_FSIZE, &limit) || limit.rlim_cur != 7 || limit.rlim_max != 7)
+            return 28;
+        int fd = open("tiny", O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd < 0 || signal(SIGXFSZ, SIG_IGN) == SIG_ERR || write(fd, "12345678", 8) != 7 ||
+            write(fd, "x", 1) != -1 || errno != EFBIG || close(fd)) return 29;
+        if (signal(SIGXFSZ, SIG_DFL) == SIG_ERR) return 30;
+        puts("limited");
+        return 0;
+    }
+    if (n == -9 || n == -10) {
+        // Leave space for the emulator, its stack and the translation cache within 512 MiB.
+        const size_t size = (n == -9 ? 384u : 480u) << 20;
+        void *area = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (area == MAP_FAILED) return 25;
+        printf("stack=%d\\n", stack_test((n == -9 ? 10u : 4u) << 20));
+        return munmap(area, size) != 0;
+    }
     if (n == -6) {
         wchar_t c;
         if (!setlocale(LC_ALL, "") || scanf(" %lc", &c) != 1) return 20;
@@ -117,7 +183,19 @@ int main(int argc, char **argv) {
         fputs("\\xef\\xbb\\xbfOK\\xef\\xbf\\xbd\\xff" "ignored", stderr);
         return 0;
     }
+    if (n == -8) {
+        // Reserve a region larger than the default guest RAM. Touch only two pages.
+        const size_t size = 448u << 20;
+        volatile unsigned char *bytes = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (bytes == MAP_FAILED) return 26;
+        bytes[0] = 10;
+        bytes[size - 1] = 32;
+        printf("mapped=%d\\n", bytes[0] + bytes[size - 1]);
+        return munmap((void *)bytes, size) != 0;
+    }
     if (getenv("ONLINE_JUDGE") || strcmp(argv[0], "/input/program.elf")) return 8;
+    if (!proxy_env_matches(0)) return 27;
     FILE *marker = fopen("/tmp/gcc-qualification-marker", "wx");
     if (!marker) return 3;
     fclose(marker);
@@ -181,9 +259,12 @@ try {
 	const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'Asia/Seoul' });
 	await addBrowserTestCookies(context, origin + base);
 	await context.addInitScript(() => {
-		globalThis.startUnkernel = async () => {
+		globalThis.startUnkernel = async (options = {}) => {
 			const { createUnkernelRunner } = await import(new URL('../../unkernel.js', location));
-			return createUnkernelRunner({ assetBaseUrl: new URL('../../unkernel/', location) });
+			return createUnkernelRunner({
+				assetBaseUrl: new URL('../../unkernel/', location),
+				...options
+			});
 		};
 	});
 	const page = await context.newPage();
@@ -238,6 +319,24 @@ try {
 	await run(17);
 	await run(23); // The second guest must be able to create the same exclusive file.
 
+	// Guest RAM is a runner setting. Restores must still have room for the large mapping.
+	const mapped = await page.evaluate(async (encoded) => {
+		const runner = await startUnkernel({ memoryMiB: 640 });
+		try {
+			const program = await runner.load(Uint8Array.fromBase64(encoded), {
+				aonohako: { addressSpaceMiB: 1088 }
+			});
+			const run = () => program.run({ stdin: '-8\n' });
+			return [await run(), await run()];
+		} finally {
+			runner.dispose();
+		}
+	}, elf.toString('base64'));
+	for (const result of mapped) {
+		assert.equal(result.exitCode, 0, result.stderr);
+		assert.equal(result.stdout, 'number? mapped=42\n');
+	}
+
 	const profiles = await page.evaluate(async () => {
 		const runner = await startUnkernel();
 		const response = await fetch(document.querySelector('#download').href);
@@ -260,6 +359,12 @@ try {
 			{ addressSpaceMiB: 511 },
 			{ addressSpaceMiB: 512.5 },
 			{ addressSpaceMiB: 4161 },
+			{ stackReserveMiB: 7 },
+			{ stackReserveMiB: 129 },
+			{ translationCacheMiB: 0 },
+			{ translationCacheMiB: 129 },
+			{ fileSizeBytes: -1 },
+			{ fileSizeBytes: (1 << 30) + 1 },
 			{ stdinBytes: 0 },
 			{ stdoutBytes: 1.5 },
 			{ stderrBytes: 64 * 1024 * 1024 + 1 }
@@ -269,7 +374,7 @@ try {
 				throw new Error('Invalid workspace accepted');
 			} catch (error) {
 				if (
-					!/^(Expected Aonohako options|Aonohako (runId|workRoot|cpus|addressSpaceMiB|std\w+Bytes))/.test(
+					!/^(Expected Aonohako options|Aonohako (runId|workRoot|cpus|addressSpaceMiB|stackReserveMiB|translationCacheMiB|fileSizeBytes|std\w+Bytes))/.test(
 						error.message
 					)
 				)
@@ -332,10 +437,10 @@ try {
 		await isolatedServer.close();
 	}
 	const resources = [
-		'cpus=1 as=-1/-1',
-		'cpus=1 as=4362076160/4362076160',
-		...Array(5).fill('cpus=1 as=-1/-1'),
-		...Array(3).fill('cpus=2 as=536870912/536870912')
+		'cpus=1 as=-1/-1 mmap=ok',
+		'cpus=1 as=4362076160/4362076160 mmap=ok',
+		...Array(5).fill('cpus=1 as=-1/-1 mmap=ok'),
+		...Array(3).fill('cpus=2 as=536870912/536870912 mmap=ENOMEM')
 	];
 	assert.equal(profiles.length, resources.length);
 	for (const [i, result] of profiles.entries()) {
@@ -373,19 +478,52 @@ try {
 			}
 		});
 		const failures = [];
+		let prefix = '';
 		for (const options of [{ stdinBytes: 4 }, { stdoutBytes: 3 }]) {
 			try {
-				await probe('-6 가', options);
+				await runner.run(program, {
+					stdin: '-6 가',
+					aonohako: options,
+					onStdout: (text) => (prefix += text)
+				});
 			} catch (error) {
 				failures.push(error.message);
 			}
 		}
+		let forwarded = '';
+		const captured = await runner.run(program, {
+			stdin: '-3',
+			aonohako: { stdoutCaptureBytes: 9 },
+			onStdout: (text) => (forwarded += text)
+		});
+		// Even the emulator's optional record of translated blocks exceeds this limit.
+		const tiny = await runner.load(program, { aonohako: { fileSizeBytes: 7 } });
+		// The input writer must still be able to preload more than seven bytes.
+		const files = [await tiny.run({ stdin: '-11' }), await tiny.run({ stdin: '       -11' })];
+		tiny.dispose();
 		return {
+			files,
 			failures,
+			prefix,
+			captured,
+			forwarded,
 			// The final byte of this character is one byte past 64 KiB.
 			bulk: await probe('-6 ' + ' '.repeat(65531) + '가'),
 			stream: await probe(interactive),
 			clipped: await probe('-4', { stderrBytes: 9 }),
+			capped: await probe('-4', { stdoutBytes: 8, stderrBytes: 9 }),
+			silent: await probe('-4', { stderrBytes: 0 }),
+			shortStack: await probe('-9', { addressSpaceMiB: 512, stackReserveMiB: 16 }),
+			minimalStack: await probe('-10', {
+				addressSpaceMiB: 512,
+				stackReserveMiB: 8,
+				translationCacheMiB: 1
+			}),
+			smallCache: await probe('-9', {
+				addressSpaceMiB: 512,
+				stackReserveMiB: 80,
+				translationCacheMiB: 16
+			}),
 			invalid: await probe('-7')
 		};
 	});
@@ -393,13 +531,33 @@ try {
 		'Standard input exceeds 4 bytes.',
 		'Guest stdout exceeds 3 bytes.'
 	]);
+	assert.equal(streams.prefix, 'num');
+	for (const run of streams.files) {
+		assert.equal(run.exitCode, 0, run.stderr);
+		assert.equal(run.stdout, 'number? limited\n');
+	}
+	assert.equal(streams.captured.exitCode, 0, streams.captured.stderr);
+	assert.equal(streams.captured.stdout, 'number? x');
+	assert.equal(streams.captured.stdoutTruncated, true);
+	assert.equal(streams.forwarded, streams.captured.stdout);
 	assert.equal(streams.bulk.exitCode, 0, streams.bulk.stderr);
 	assert.equal(streams.bulk.stdout, 'number? U+AC00 stack=1\n');
 	assert.equal(streams.stream.exitCode, 9);
 	assert.equal(streams.stream.stdout, 'number? [여름] EOF? ');
+	assert.equal(streams.silent.exitCode, 0);
+	assert.equal(streams.silent.stderr, '');
+	assert.equal(streams.silent.stderrTruncated, true);
+	assert.equal(streams.capped.exitCode, 0);
+	assert.equal(streams.capped.stdout, 'number? ');
+	assert.equal(streams.capped.stderr, 'x'.repeat(8));
+	assert.equal(streams.capped.stderrTruncated, true);
 	assert.equal(streams.clipped.exitCode, 0);
 	assert.equal(streams.clipped.stderr, 'x'.repeat(9));
 	assert.equal(streams.clipped.stderrTruncated, true);
+	for (const run of [streams.shortStack, streams.minimalStack, streams.smallCache]) {
+		assert.equal(run.exitCode, 0, run.stderr);
+		assert.equal(run.stdout, 'number? stack=1\n');
+	}
 	assert.equal(streams.invalid.stderr, '\ufeffOK\ufffd');
 	assert.equal(streams.invalid.stderrTruncated, true);
 
@@ -560,6 +718,23 @@ int main() {
     struct rlimit limit;
     if (getrlimit(RLIMIT_AS, &limit)) return 1;
     printf("%lld\\n", (long long)limit.rlim_cur);
+    // Keep the reservations alive together. Destroy them all before the second pass.
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<unsigned char> blocks[9];
+        size_t held = 0;
+        for (auto &block : blocks) {
+            try {
+                block.reserve(64u << 20);
+            } catch (const std::bad_alloc&) {
+                break;
+            }
+            block.push_back(1);
+            held += block.front();
+        }
+        // The emulator also uses address space, so the exact cutoff can vary.
+        if (held < 2) return 2;
+        puts(held == std::size(blocks) ? "reserved" : "limited");
+    }
 }`);
 		await compile();
 		const cold = digest(await captureDownload());
@@ -605,7 +780,8 @@ int main() {
 				'1.3.1',
 				'1.5.7',
 				`/work/aonohako-run-${id}/box`,
-				mib ? '536870912' : '-1'
+				mib ? '536870912' : '-1',
+				...Array(2).fill(mib ? 'limited' : 'reserved')
 			]);
 			assert.equal(await page.locator('#download').getAttribute('href'), href);
 		}
@@ -745,6 +921,53 @@ int main(void) {
 		await page.locator('#source').fill(many);
 		await compile(); // The captured C++ driver pipes assembly and has one more fd.
 		assert.deepEqual(packRequests, []); // The new C/C++ worker required no deferred reads.
+		async function checkData(name, options, expected) {
+			const file = path.join(root, 'producers/unkernel-guest/check', name + '.cpp');
+			await page.locator('#source').fill(await fs.readFile(file, 'utf8'));
+			await compile();
+			const result = await page.evaluate(
+				async ({ encoded, options }) => {
+					const runner = await startUnkernel(options);
+					try {
+						return await runner.run(Uint8Array.fromBase64(encoded), {
+							aonohako: { runId: 42 },
+							timeoutMs: 120_000
+						});
+					} finally {
+						runner.dispose();
+					}
+				},
+				{ encoded: (await captureDownload()).toString('base64'), options }
+			);
+			assert.equal(result.exitCode, 0, result.stderr);
+			assert.deepEqual(result.stdout.trimEnd().split('\n'), expected);
+		}
+		if (values['time-zones']) {
+			await checkData('time-zones', { timeZones: true }, [
+				'Asia/Seoul 1970-01-01 09:00:00 +0900 KST 0',
+				'Asia/Tokyo 2024-01-01 09:00:00 +0900 JST 0',
+				'Europe/London 2024-07-01 01:00:00 +0100 BST 1',
+				'America/New_York 2024-03-10 01:59:59 -0500 EST 0',
+				'America/New_York 2024-03-10 03:00:00 -0400 EDT 1',
+				'Etc/UTC 1970-01-01 00:00:00 +0000 UTC 0',
+				'KST-9 1970-01-01 09:00:00 +0900 KST 0'
+			]);
+			console.log('Passed named time zones and daylight saving transitions.');
+		}
+		if (values.iconv) {
+			await checkData('iconv', { iconv: true }, [
+				'ed959ceab880',
+				'8141',
+				'errno=84 left=3',
+				'41003dd800de5cd5',
+				'00f60100',
+				'c3b8',
+				'errno=22 left=1',
+				'errno=7 left=6'
+			]);
+			console.log('Passed glibc character conversions, invalid input and short buffers.');
+		}
+
 		await page.locator('#compiler').selectOption('gcc');
 		assert(await page.locator('#emit').isVisible());
 		assert(await standard.isHidden());

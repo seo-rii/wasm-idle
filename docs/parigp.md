@@ -37,11 +37,12 @@ interpreter; the host provides no replacement parser or mathematical engine.
 
 Run `pnpm run sync:wasm-parigp` to fetch the pinned official JavaScript and Wasm.
 `scripts/wasm-parigp-assets.lock.json` records their byte counts and SHA-256 hashes,
-source release and license. The sync adds a small module factory around the
-unchanged non-modular JavaScript, stores the Wasm as `gp.wasm.gz.bin`, and generates
-the Worker and TypeScript receipt profile. Downloads and decoded Wasm are verified
-again before execution. The bundle is ignored locally and reconstructed for page
-builds and browser CI.
+source release and license. If the PARI server cannot be reached, the sync recovers the
+same files from a pinned commit of the reference site; both sources must match those
+hashes. The sync adds a small module factory around the unchanged non-modular JavaScript,
+stores the Wasm as `gp.wasm.gz.bin`, and generates the Worker and TypeScript receipt
+profile. Downloads and decoded Wasm are verified again before execution. The bundle is
+ignored locally and reconstructed for page builds and browser CI.
 
 The official binaries do not publish an exact compiler revision or complete build
 recipe; this provenance limitation is recorded in the lock. The corresponding

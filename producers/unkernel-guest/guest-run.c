@@ -1,7 +1,7 @@
 /*
  * Starts a program detached from the host's session and connects a later session to it.
  *
- *   guest-run start DIR USER COMMAND [ARGUMENT...]
+ *   guest-run start DIR USER [--fsize BYTES] COMMAND [ARGUMENT...]
  *   guest-run resume DIR [STDIN_FILE]
  *   guest-run warm DIR
  *
@@ -151,7 +151,7 @@ static void supervise(pid_t child, const struct passwd *user)
 	_exit(0);
 }
 
-static int start(const char *directory, const char *name, char **command)
+static int start(const char *directory, const char *name, char **command, rlim_t file_size)
 {
 	const struct passwd *user = getpwnam(name);
 	int cwd = open_file(".", O_RDONLY | O_DIRECTORY);
@@ -186,6 +186,12 @@ static int start(const char *directory, const char *name, char **command)
 	if (fchdir(cwd))
 		fail("fchdir");
 	become(user);
+	/* Limit only the program. The supervisor and input writer have their own files. */
+	if (file_size) {
+		struct rlimit limit = { file_size, file_size };
+		if (setrlimit(RLIMIT_FSIZE, &limit))
+			fail("setrlimit(RLIMIT_FSIZE)");
+	}
 	execv(command[0], command);
 	fail(command[0]);
 	return 125;
@@ -336,13 +342,21 @@ static int resume(const char *directory, const char *file)
 
 int main(int argc, char **argv)
 {
-	if (argc >= 5 && !strcmp(argv[1], "start"))
-		return start(argv[2], argv[3], argv + 4);
+	if (argc >= 5 && !strcmp(argv[1], "start")) {
+		if (strcmp(argv[4], "--fsize"))
+			return start(argv[2], argv[3], argv + 4, 0);
+		if (argc >= 7 && argv[5][0] >= '0' && argv[5][0] <= '9') {
+			char *end;
+			unsigned long bytes = strtoul(argv[5], &end, 10);
+			if (!*end && bytes && bytes <= (1UL << 30))
+				return start(argv[2], argv[3], argv + 6, bytes);
+		}
+	}
 	if ((argc == 3 || argc == 4) && !strcmp(argv[1], "resume"))
 		return resume(argv[2], argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "warm"))
 		return warm(argv[2]);
-	fputs("Usage: guest-run start DIR USER COMMAND [ARGUMENT...]\n"
+	fputs("Usage: guest-run start DIR USER [--fsize BYTES] COMMAND [ARGUMENT...]\n"
 	      "       guest-run resume DIR [STDIN_FILE]\n"
 	      "       guest-run warm DIR\n", stderr);
 	return 125;

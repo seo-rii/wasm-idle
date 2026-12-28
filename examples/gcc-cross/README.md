@@ -37,6 +37,19 @@ on each output stream. The Aonohako profile below has separate limits.
 The page keeps one runner and one loaded program. See the package for the API, its limits
 and how the snapshots work.
 
+## Optional Durante metering
+
+To enable metering, prepare the guest assets with
+`node scripts/prepare-unkernel-assets.mjs --durante`. Select **Measure work with Durante**
+before choosing **Run compiled executable**. The checkbox is off by default. Only a
+metered run requests the 84 KiB patch for the existing emulator. You can switch modes without
+recompiling. Switching discards the current guest and program snapshots.
+
+After a run, the page shows the QEMU metering status, instruction count, bytes
+requested by REP MOVS and REP STOS, and total work. An incomplete measurement
+shows only the status. The [runner API](../../packages/unkernel/README.md#durante-metering)
+also accepts an optional work budget.
+
 ## The Aonohako profile
 
 Select **Aonohako** in the compiler menu and choose a language standard. C defaults
@@ -132,11 +145,20 @@ const result = await program.run({ stdin });
   This sets `Cross-Origin-Opener-Policy: same-origin` and
   `Cross-Origin-Embedder-Policy: require-corp`. The API rejects an unavailable CPU
   count. This setting selects virtual CPUs and does not reproduce the judge's CPU quota.
+- `stackReserveMiB` on a job selects 8 to 128 MiB for the emulated main stack. Keep
+  the 128 MiB default for programs with deep recursion or large local arrays.
+- `translationCacheMiB` on a job selects 1 to 128 MiB for QEMU's translated code.
+  A smaller cache can free up address space for arrays at the cost of repeated translation.
+  Omit it to keep QEMU's automatic sizing.
 - `addressSpaceMiB` sets both soft and hard `RLIMIT_AS` in MiB. Omit it or clear the
   input for unlimited address space. The range of 512 to 4,160 MiB follows the
   Aonohako batch C/C++ rule `max(512, memoryMB + 64)`. The limit includes QEMU's
-  mappings and its 128 MiB stack, so a large allocation can fail earlier in the
-  browser. Guest RAM remains 384 MiB. Use the judge for resource measurements and verdicts.
+  mappings and the reserved stack (128 MiB by default), so a large allocation can fail earlier in the
+  browser. Guest RAM defaults to 384 MiB. Use the judge for resource measurements and verdicts.
+
+The package API also accepts a fixed RAM size for the whole runner. For example,
+`createUnkernelRunner({ assetBaseUrl, memoryMiB: 640 })` asks for 640 MiB per Linux
+guest. This leaves the job's virtual address limit unchanged.
 
 Preloaded input is a seekable read-only file, including for empty input. Programs
 can use `mmap`, `pread` and `fseek`. Interactive input uses a pipe with a total limit of

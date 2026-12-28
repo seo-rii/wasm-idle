@@ -150,6 +150,7 @@ describe('application runtime asset root', () => {
 			'assemblyscript',
 			'awk',
 			'bash',
+			'blood',
 			'bqn',
 			'clang',
 			'clojurescript',
@@ -1276,6 +1277,12 @@ it('pins the independent CoffeeScript entry and includes it in runtime cache ide
 describe('Rattle application assets', () => {
 	it('keeps the Rattle runtime under the configured application root', () => {
 		expect(createApplicationRuntimeAssets('/demo').rattle?.baseUrl).toBe('/demo/wasm-rattle/');
+	});
+});
+
+describe('Blood application assets', () => {
+	it('keeps the Blood runtime under the configured application root', () => {
+		expect(createApplicationRuntimeAssets('/demo').blood?.baseUrl).toBe('/demo/wasm-blood/');
 	});
 });
 

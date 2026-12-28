@@ -419,15 +419,19 @@ index 8b31b42f9..8dbf5e08a 100644
 +#endif
  }
 diff --git a/linux-user/i386/signal.c b/linux-user/i386/signal.c
-index b646fde43..bf2f37c9e 100644
+index b646fde43..15dc6f117 100644
 --- a/linux-user/i386/signal.c
 +++ b/linux-user/i386/signal.c
-@@ -615,7 +615,7 @@ void setup_rt_frame(int sig, struct target_sigaction *ka,
+@@ -615,7 +615,11 @@ void setup_rt_frame(int sig, struct target_sigaction *ka,
      cpu_x86_load_seg(env, R_ES, __USER_DS);
      cpu_x86_load_seg(env, R_CS, __USER_CS);
      cpu_x86_load_seg(env, R_SS, __USER_DS);
 -    env->eflags &= ~TF_MASK;
 +    env->eflags &= ~(TF_MASK | DF_MASK);
++#ifdef TARGET_X86_64
++    /* The handler starts clean. rt_sigreturn restores the saved state. */
++    cpu_x86_reset_fpstate(env);
++#endif
      return;
  
  give_sigsegv:
@@ -465,9 +469,20 @@ index 1f0cdc069..4e1817302 100644
      }
  
 diff --git a/linux-user/signal.c b/linux-user/signal.c
-index 4f8e2eecd..aab27af1e 100644
+index 4f8e2eecd..64bfa242b 100644
 --- a/linux-user/signal.c
 +++ b/linux-user/signal.c
+@@ -842,8 +842,8 @@
+         getrlimit(RLIMIT_CORE, &nodump);
+         nodump.rlim_cur=0;
+         setrlimit(RLIMIT_CORE, &nodump);
+-        (void) fprintf(stderr, "qemu: uncaught target signal %d (%s) - %s\n",
+-            target_sig, strsignal(host_sig), "core dumped" );
++        qemu_log_mask(LOG_GUEST_ERROR, "uncaught target signal %d (%s)\n",
++                      target_sig, strsignal(host_sig));
+     }
+
+     preexit_cleanup(env, 128 + target_sig);
 @@ -1062,6 +1062,17 @@ static void host_signal_handler(int host_sig, siginfo_t *info, void *puc)
       * SIGFPE, SIGTRAP are always host bugs.
       */
@@ -486,6 +501,16 @@ index 4f8e2eecd..aab27af1e 100644
          switch (host_sig) {
          case SIGSEGV:
              /* Only returns on handle_sigsegv_accerr_write success. */
+diff --git a/target/i386/cpu.h b/target/i386/cpu.h
+index 0b539155c..8495a6ea1 100644
+--- a/target/i386/cpu.h
++++ b/target/i386/cpu.h
+@@ -2699,4 +2699,5 @@
+  */
+ void cpu_x86_load_seg(CPUX86State *s, X86Seg seg_reg, int selector);
++void cpu_x86_reset_fpstate(CPUX86State *env);
+ void cpu_x86_fsave(CPUX86State *s, void *host, size_t len);
+ void cpu_x86_frstor(CPUX86State *s, void *host, size_t len);
 diff --git a/target/i386/helper.h b/target/i386/helper.h
 index 3f67098f1..68bc3a2c5 100644
 --- a/target/i386/helper.h
@@ -499,6 +524,30 @@ index 3f67098f1..68bc3a2c5 100644
 +DEF_HELPER_2(rep_movs, void, env, i32)
 +DEF_HELPER_2(rep_stos, void, env, i32)
 +#endif
+diff --git a/target/i386/ops_sse.h b/target/i386/ops_sse.h
+index 99c4728ec..35e454491 100644
+--- a/target/i386/ops_sse.h
++++ b/target/i386/ops_sse.h
+@@ -520,9 +520,15 @@
+  * special cases right: for min and max Intel specifies that (-0,0),
+  * (NaN, anything) and (anything, NaN) return the second argument.
++ * The comparison applies DAZ internally. Apply it to the selected
++ * operand too, preserving the sign of zero and the bits of any NaN.
+  */
+-#define FPU_MIN(size, a, b)                                     \
+-    (float ## size ## _lt(a, b, &env->sse_status) ? (a) : (b))
+-#define FPU_MAX(size, a, b)                                     \
+-    (float ## size ## _lt(b, a, &env->sse_status) ? (a) : (b))
++#define FPU_MIN(size, a, b)                                             \
++    float ## size ## _squash_input_denormal(                            \
++        float ## size ## _lt(a, b, &env->sse_status) ? (a) : (b),     \
++        &env->sse_status)
++#define FPU_MAX(size, a, b)                                             \
++    float ## size ## _squash_input_denormal(                            \
++        float ## size ## _lt(b, a, &env->sse_status) ? (a) : (b),     \
++        &env->sse_status)
+
+ SSE_HELPER_S(add, FPU_ADD)
 diff --git a/target/i386/tcg/emit.c.inc b/target/i386/tcg/emit.c.inc
 index 8c2191595..2d41dbedc 100644
 --- a/target/i386/tcg/emit.c.inc
@@ -1116,6 +1165,43 @@ index 8c2191595..2d41dbedc 100644
  }
  
  static void gen_VZEROALL(DisasContext *s, X86DecodedInsn *decode)
+diff --git a/target/i386/tcg/fpu_helper.c b/target/i386/tcg/fpu_helper.c
+index e92e0b115..6a42d60d7 100644
+--- a/target/i386/tcg/fpu_helper.c
++++ b/target/i386/tcg/fpu_helper.c
+@@ -159,10 +159,4 @@
+     set_float_2nan_prop_rule(float_2nan_prop_x87, &env->fp_status);
+     /*
+-     * TODO: These are incorrect: the x86 Software Developer's Manual vol 1
+-     * section 4.8.3.5 "Operating on SNaNs and QNaNs" says that the
+-     * "larger significand" behaviour is only used for x87 FPU operations.
+-     * For SSE the required behaviour is to always return the first NaN,
+-     * which is float_2nan_prop_ab.
+-     *
+      * mmx_status is used only for the AMD 3DNow! instructions, which
+      * are documented in the "3DNow! Technology Manual" as not supporting
+@@ -173,5 +167,6 @@
+      */
+     set_float_2nan_prop_rule(float_2nan_prop_x87, &env->mmx_status);
+-    set_float_2nan_prop_rule(float_2nan_prop_x87, &env->sse_status);
++    /* SSE returns the first NaN, even if both operands are NaNs. */
++    set_float_2nan_prop_rule(float_2nan_prop_ab, &env->sse_status);
+     /*
+      * Only SSE has multiply-add instructions. In the SDM Section 14.5.2
+@@ -3098,4 +3093,13 @@
+
+ #if defined(CONFIG_USER_ONLY)
++void cpu_x86_reset_fpstate(CPUX86State *env)
++{
++    do_fninit(env);
++    memset(env->fpregs, 0, sizeof(env->fpregs));
++    cpu_set_mxcsr(env, 0x1f80);
++    do_clear_sse(env);
++    do_clear_ymmh(env);
++}
++
+ void cpu_x86_fsave(CPUX86State *env, void *host, size_t len)
+ {
 diff --git a/target/i386/tcg/int_helper.c b/target/i386/tcg/int_helper.c
 index aa0353e30..b28e044fd 100644
 --- a/target/i386/tcg/int_helper.c

@@ -12,15 +12,23 @@ export interface GuestFiles {
 	sdkUrl: string;
 	distro: Blob;
 	emulator: Blob;
+	/** Metered emulator, with no limit (true) or the same per-run limit on every restore. */
+	durante?: true | bigint;
 	launcher: Blob;
 	/** Paths below /usr/lib/locale. */
 	locale: Map<string, Blob>;
+	/** Uncompressed tar for /usr/share/zoneinfo, shared across this runner's Workers. */
+	zoneinfo?: Blob;
+	/** Uncompressed tar for /usr/lib/x86_64-linux-gnu, including gconv dependencies. */
+	gconv?: Blob;
 }
 
 /** What a guest starts from. */
 export interface GuestSource {
 	kernelUrl: string;
 	cpus: number;
+	/** Explicit RAM request for every guest owned by this runner. */
+	memoryMiB?: number;
 	/** The kernel for this number of CPUs, once a guest compiled it. */
 	module?: WebAssembly.Module;
 	/** Restore this instead of booting. The thread sends it back with `returned`. */
@@ -29,13 +37,16 @@ export interface GuestSource {
 	elf?: Bytes;
 }
 
+/** Only the optional Durante module on the page decodes a guest's report. */
+export type GuestRunResult = Omit<UnkernelRunResult, 'durante'> & { report?: ArrayBuffer };
+
 /** A thread answers one request at a time, with `done` or `error`. */
 export interface GuestRequests {
 	open: { request: { source: GuestSource }; result: OpenedGuest };
 	/** Bring a program from a clean guest to its checkpoint. */
 	load: { request: { elf: Bytes; job?: JudgeJob; once: boolean }; result: Bytes | undefined };
 	/** Continue from the checkpoint. Without `input`, the guest asks with `read`. */
-	run: { request: { input: Uint8Array | null; job?: JudgeJob }; result: UnkernelRunResult };
+	run: { request: { input: Uint8Array | null; job?: JudgeJob }; result: GuestRunResult };
 	/** After a run: the code that it translated. */
 	blocks: { request: object; result: Bytes };
 	/** Translate code at the checkpoint. Without a result, the guest is no longer usable. */

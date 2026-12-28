@@ -1,0 +1,191 @@
+diff --git a/include/user/checkpoint.h b/include/user/checkpoint.h
+--- a/include/user/checkpoint.h
++++ b/include/user/checkpoint.h
+@@ -11,6 +11,9 @@
+ /* The host's control directory. NULL when there is nothing to stop for. */
+ extern const char *checkpoint_dir;
+
++/* Start the work counter before the first translated instruction. */
++void durante_init(void);
++
+ /* Stop here if the program has not stopped yet. */
+ void checkpoint_wait(void);
+ /* Stop before a system call that another process or a second run can tell. */
+diff --git a/linux-user/checkpoint.c b/linux-user/checkpoint.c
+--- a/linux-user/checkpoint.c
++++ b/linux-user/checkpoint.c
+@@ -25,6 +25,7 @@
+ #include "exec/translation-block.h"
+ #include "tcg/tcg.h"
+ #include "user/checkpoint.h"
++#include "exec/helper-proto.h"
+
+ const char *checkpoint_dir;
+
+@@ -48,6 +49,66 @@
+         _exit(EXIT_FAILURE);
+     }
+     return fd;
++}
++
++/*
++ * The guest sets up a 32-byte file before applying the job's file size
++ * limit. It initially holds a decimal budget or "-". Map it once and close
++ * the descriptor before entering user code. Threads and forked processes
++ * contribute to the same words, including across a wait in the parent.
++ * This is diagnostic data in the disposable guest, not a trusted verdict.
++ */
++static struct {
++    uint64_t counts[3]; /* instructions, requested MOVS and STOS bytes */
++    uint64_t status;
++} *work;
++enum { FINISHED = 1, EXCEEDED = 2, OVERFLOW = 4 };
++static bool limited;
++static uint64_t budget;
++static pid_t owner;
++
++void durante_init(void)
++{
++    int fd = checkpoint_open("durante", O_RDWR);
++    char text[sizeof(*work) + 1] = { 0 };
++
++    if (read(fd, text, sizeof(*work)) != sizeof(*work)) {
++        _exit(EXIT_FAILURE);
++    }
++    limited = text[0] != '-';
++    budget = limited ? g_ascii_strtoull(text, NULL, 10) : 0;
++    owner = getpid();
++    work = mmap(NULL, sizeof(*work), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    close(fd);
++    if (work == MAP_FAILED) {
++        _exit(EXIT_FAILURE);
++    }
++    memset(work, 0, sizeof(*work));
++}
++
++/* Called by generated code, never by translation or cache warm-up. */
++void helper_durante(uint64_t count, uint32_t kind, uint32_t shift)
++{
++    uint64_t amount = count << shift;
++    uint64_t old = qatomic_fetch_add(&work->counts[kind], amount);
++
++    if (unlikely(count > (UINT64_MAX >> shift) || amount > UINT64_MAX - old)) {
++        qatomic_or(&work->status, OVERFLOW);
++    }
++    if (limited &&
++        unlikely((__uint128_t)qatomic_read(&work->counts[0]) +
++                 qatomic_read(&work->counts[1]) + qatomic_read(&work->counts[2])
++                 > budget || (qatomic_read(&work->status) & OVERFLOW))) {
++        /* Even a program that never does I/O must finish the load handshake. */
++        checkpoint_wait();
++        qatomic_or(&work->status, EXCEEDED);
++        if (getpid() != owner) {
++            /* guest-run waits for the original process. Stop it even in a
++             * blocking syscall so the supervisor reaps the whole job. */
++            kill(owner, SIGKILL);
++        }
++        _exit(123);
++    }
+ }
+
+ static void checkpoint_translate(CPUState *cpu, const CheckpointBlock *blocks,
+@@ -90,6 +151,9 @@
+     g_autoptr(GArray) blocks = NULL;
+     int fd;
+
++    if (getpid() == owner) {
++        qatomic_or(&work->status, FINISHED);
++    }
+     if (likely(!checkpoint_blocks)) {
+         return;
+     }
+diff --git a/linux-user/main.c b/linux-user/main.c
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -1062,6 +1062,7 @@
+     qemu_semihosting_guestfd_init();
+ #endif
+
++    durante_init();
+     cpu_loop(env);
+     /* never exits */
+     return 0;
+diff --git a/target/i386/helper.h b/target/i386/helper.h
+--- a/target/i386/helper.h
++++ b/target/i386/helper.h
+@@ -208,6 +208,7 @@
+ DEF_HELPER_1(rdrand, tl, env)
+
+ #ifdef CONFIG_USER_ONLY
++DEF_HELPER_FLAGS_3(durante, TCG_CALL_NO_RWG, void, i64, i32, i32)
+ DEF_HELPER_2(rep_movs, void, env, i32)
+ DEF_HELPER_2(rep_stos, void, env, i32)
+ #endif
+diff --git a/target/i386/tcg/translate.c b/target/i386/tcg/translate.c
+--- a/target/i386/tcg/translate.c
++++ b/target/i386/tcg/translate.c
+@@ -138,6 +138,8 @@
+     TCGv T1;
+
+     sigjmp_buf jmpbuf;
++    TCGOp *first_insn_start;
++    bool rep_resume;
+     TCGOp *prev_insn_start;
+     TCGOp *prev_insn_end;
+ } DisasContext;
+@@ -1355,6 +1357,18 @@
+     tcg_set_insn_start_param(s->base.insn_start, 1, CC_OP_DYNAMIC);
+
+ #if defined(CONFIG_USER_ONLY) && defined(TARGET_X86_64)
++    /* A long REP can return to the same instruction with RF set.
++     * Count the request once, before either the fast or the scalar path
++     * changes CX. Address size selects CX, ECX or RCX. */
++    s->rep_resume = had_rf && s->base.num_insns == 1;
++    if (!s->rep_resume && (fn == gen_movs || fn == gen_stos)) {
++        TCGv count = tcg_temp_new();
++
++        tcg_gen_andi_tl(count, cpu_regs[R_ECX], cx_mask);
++        gen_helper_durante(count, tcg_constant_i32(fn == gen_movs ? 1 : 2),
++                           tcg_constant_i32(ot));
++    }
++
+     /* A helper does long copies and fills at once, except downwards. */
+     if (can_loop && s->aflag == MO_64 &&
+         (fn == gen_stos || (fn == gen_movs && s->override < 0))) {
+@@ -3590,6 +3604,9 @@
+
+ static void i386_tr_tb_start(DisasContextBase *db, CPUState *cpu)
+ {
++    DisasContext *dc = container_of(db, DisasContext, base);
++
++    dc->rep_resume = false;
+ }
+
+ static void i386_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu)
+@@ -3603,6 +3620,9 @@
+         pc_arg &= ~TARGET_PAGE_MASK;
+     }
+     tcg_gen_insn_start(pc_arg, dc->cc_op, 0);
++    if (dcbase->num_insns == 1) {
++        dc->first_insn_start = tcg_last_op();
++    }
+ }
+
+ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
+@@ -3701,7 +3721,16 @@
+     default:
+         g_assert_not_reached();
+     }
++    /* The final count excludes any instruction rolled back at a page
++     * boundary. Charge on entry, after the pending-interrupt check and
++     * also when another translated block jumps here directly. */
++    if (!dc->rep_resume) {
++        tcg_ctx->emit_before_op = dc->first_insn_start;
++        gen_helper_durante(tcg_constant_i64(dcbase->num_insns),
++                           tcg_constant_i32(0), tcg_constant_i32(0));
++        tcg_ctx->emit_before_op = NULL;
++    }
+     dc->base.no_exit_check = !dc->may_loop;
+ }
+
+ static const TranslatorOps i386_tr_ops = {

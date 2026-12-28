@@ -107,6 +107,11 @@ vi.mock('$lib/playground/rattle', () => {
 	return { default: createMockSandboxClass('RATTLE') };
 });
 
+vi.mock('$lib/playground/blood', () => {
+	moduleLoads.add('BLOOD');
+	return { default: createMockSandboxClass('BLOOD') };
+});
+
 vi.mock('$lib/playground/minizinc', () => {
 	moduleLoads.add('MINIZINC');
 	return { default: createMockSandboxClass('MINIZINC') };

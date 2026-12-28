@@ -39,6 +39,7 @@ export const runtimeBrowserRegistry = [
 	runtime('fortran', 'clang', { dependencies: ['clang'] }),
 	runtime('cobol', 'clang', { dependencies: ['clang'] }),
 	runtime('v', 'clang', { dependencies: ['clang'] }),
+	runtime('blood', 'clang', { dependencies: ['clang'] }),
 	runtime('dotnet', 'dotnet', { languages: ['CSHARP', 'FSHARP', 'VBNET'] }),
 	runtime('go', 'go'),
 	runtime('nim', 'nim'),

@@ -194,8 +194,8 @@ describe('package install budgets', () => {
 			Object.fromEntries(scenarios.map((scenario) => [scenario.name, scenario.budget]))
 		).toEqual({
 			'wasm-idle root install': {
-				maxBytes: 5946368,
-				maxFiles: 1004,
+				maxBytes: 5961728,
+				maxFiles: 1010,
 				maxPackages: 6
 			},
 			'@wasm-idle/gcc install': {
@@ -204,13 +204,13 @@ describe('package install budgets', () => {
 				maxPackages: 4
 			},
 			'@wasm-idle/unkernel install': {
-				maxBytes: 2186240,
+				maxBytes: 2209792,
 				maxFiles: 184,
 				maxPackages: 3
 			},
 			'wasm-idle/container install': {
-				maxBytes: 6328320,
-				maxFiles: 1122,
+				maxBytes: 6344704,
+				maxFiles: 1128,
 				maxPackages: 7
 			},
 			'@wasm-idle/terminal install': {
@@ -229,8 +229,8 @@ describe('package install budgets', () => {
 				maxPackages: 10
 			},
 			'all public packages/adapters aggregate': {
-				maxBytes: 40778752,
-				maxFiles: 3638,
+				maxBytes: 40816640,
+				maxFiles: 3644,
 				maxPackages: 70
 			}
 		});
@@ -253,18 +253,22 @@ describe('package install budgets', () => {
 		}
 	});
 
-	it('accepts measured language installs and rejects each root and aggregate limit plus one', () => {
+	it('accepts measured root, unkernel and aggregate installs and rejects each limit plus one', () => {
 		const root = scenarios.find((entry) => entry.name === 'wasm-idle root install')!;
 		expect(() =>
 			assertInstallBudget(root, { bytes: 5_897_092, files: 992, packages: 5 })
+		).not.toThrow();
+		const unkernel = scenarios.find((entry) => entry.name === '@wasm-idle/unkernel install')!;
+		expect(() =>
+			assertInstallBudget(unkernel, { bytes: 2_203_916, files: 184, packages: 3 })
 		).not.toThrow();
 		const scenario = scenarios.find(
 			(entry) => entry.name === 'all public packages/adapters aggregate'
 		)!;
 		expect(() =>
-			assertInstallBudget(scenario, { bytes: 40_775_848, files: 3_638, packages: 67 })
+			assertInstallBudget(scenario, { bytes: 40_796_238, files: 3_638, packages: 67 })
 		).not.toThrow();
-		for (const entry of [root, scenario]) {
+		for (const entry of [root, unkernel, scenario]) {
 			const atLimit = {
 				bytes: entry.budget.maxBytes,
 				files: entry.budget.maxFiles,
