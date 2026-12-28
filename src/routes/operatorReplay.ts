@@ -24,6 +24,7 @@ export type RecordedStep = {
 		target: string;
 		value: number | string;
 		exact: boolean;
+		ordered?: boolean;
 	}[];
 	skippedWrites?: number;
 	discovered?: number;

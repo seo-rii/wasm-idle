@@ -847,6 +847,9 @@ struct __wi_external {
             if(opaque){
                 if(__wi_retained.insert_or_assign(r.begin,r).second)
                     __wi_resize_watch(r,r.end-r.begin);
+#if defined(_WIN32)
+                if(r.flat)__wi_writes(9,addr,0);
+#endif
                 continue;
             }
 #endif

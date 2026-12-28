@@ -17,6 +17,7 @@ export async function observeLinkedWrites(artifact: BrowserClangArtifact) {
 	} finally {
 		binary.destroy();
 	}
+	const shared = /\(memory [^\n]*\bshared\b/u.test(listing);
 	const helpers = new Map<string, string>();
 	let extra = '(global $__wi_watching (export "__wi_watching") (mut i32) (i32.const 0))\n';
 	// WASI performs the actual copies in the host. After fd_read returns
@@ -107,16 +108,27 @@ export async function observeLinkedWrites(artifact: BrowserClangArtifact) {
 							' ' +
 							notify(40, value + ' i64.const 32 i64.shr_u i32.wrap_i64')
 						: notify(32 + width, value + (integer === 'i64' ? ' i32.wrap_i64' : ''));
+				// Validate address overflow and atomic alignment before taking
+				// the gate. A trapping instruction has no matching post hook.
+				const guard =
+					shared && scalar
+						? `global.get $__wi_watching if
+                    ${at} local.get 0 i32.ge_u if
+                        ${notify(_atomic ? 11 : 10, length)}
+                    end end`
+						: '';
 				const mask = bits
 					? ' ' + type + '.const ' + (2 ** Number(bits) - 1) + ' ' + type + '.and'
 					: '';
 				extra += `(func ${name} (param ${params}) ${returns ? '(result ' + type + ')' : ''}
                   ${rmw ? '(local $old ' + type + ')' : ''}
+                  ${guard}
                   ${operands} ${op} ${rmw ? 'local.tee $old' : ''}
                   global.get $__wi_watching if
                     ${compare ? 'local.get $old local.get 1' + mask + ' ' + type + '.eq if' : ''}
                     ${publish}
                     ${compare ? 'end' : ''}
+                    ${guard ? notify(12, 'i32.const 0') : ''}
                   end)\n`;
 			}
 			return indent + 'call ' + name;
@@ -177,38 +189,79 @@ function sampleBits(data: DataView, address: number, stride: number): bigint {
 			return BigInt(data.getUint8(address));
 	}
 }
-// Clone the port into a worker alongside the shared Wasm memory. One
-// queue per recording gives all producers a common reservation order.
-// A worker publishes its ID last, so a paused worker cannot expose half
-// a value or make the recording thread spin at a step boundary.
+// Serialise only the participating scalar instructions. Nothing else can
+// run in this critical section except the instruction and its journal hooks.
+// A terminated peer must fail the run instead of hanging the debugger.
+function acquire(queue: Int32Array<SharedArrayBuffer>) {
+	if (Atomics.compareExchange(queue, 1, 0, 1) === 0) return;
+	const deadline = Date.now() + 5000;
+	// Workers may park. A window cannot block with Atomics.wait.
+	const canWait = typeof document === 'undefined';
+	do {
+		if (Date.now() >= deadline) throw new Error('Worker stopped during an ordered store');
+		if (canWait) Atomics.wait(queue, 1, 1, 10);
+	} while (Atomics.compareExchange(queue, 1, 0, 1) !== 0);
+}
+function release(queue: Int32Array<SharedArrayBuffer>) {
+	Atomics.store(queue, 1, 0);
+	Atomics.notify(queue, 1, 1);
+}
 export type OperatorWritePort = {
 	writer: number;
 	start: number;
 	end: number;
 	queue: Int32Array<SharedArrayBuffer>;
 	live: Int32Array<SharedArrayBuffer>;
+	dirty: Int32Array<SharedArrayBuffer>;
 };
 export function createOperatorWorkerObserver(port: OperatorWritePort) {
-	const { queue, live, start, end, writer } = port;
-	let low = 0;
+	const { queue, live, start, end, writer, dirty } = port;
+	let low = 0,
+		held = false;
 	return (op: number, address: number, bits: number) => {
 		const p = address >>> 0;
-		if (p < start || p >= end || !Atomics.load(live, 0)) return 0;
+		if (op === 12) {
+			if (held) release(queue);
+			held = false;
+			return 0;
+		}
+		if (!Atomics.load(live, 0)) return 0;
+		if (op === 10 || op === 11) {
+			if (p >= start && p + bits <= end && (op !== 11 || p % bits === 0)) {
+				acquire(queue);
+				held = true;
+			}
+			return 0;
+		}
 		if (op === 38) {
 			low = bits;
 			return 0;
 		}
-		if (op !== 33 && op !== 34 && op !== 36 && op !== 40) return 0;
-		const width = op - 32;
-		if (p + width > end) return 0;
-		const index = Atomics.add(queue, 0, 1) >>> 0;
-		const offset = 1 + index * 5;
-		if (offset >= queue.length) return 0;
-		queue[offset + 1] = p;
-		queue[offset + 2] = width;
-		queue[offset + 3] = width === 8 ? low : bits;
-		queue[offset + 4] = width === 8 ? bits : 0;
-		Atomics.store(queue, offset, writer);
+		if (op !== 0 && op !== 33 && op !== 34 && op !== 36 && op !== 40) return 0;
+		const width = op === 0 ? bits >>> 0 : op - 32;
+		if (!width || p + width <= start || p >= end) return 0;
+		if (held && op !== 0) {
+			const index = Atomics.add(queue, 0, 1) >>> 0;
+			const offset = 2 + index * 5;
+			if (offset < queue.length) {
+				queue[offset + 1] = p;
+				queue[offset + 2] = width;
+				queue[offset + 3] = width === 8 ? low : bits;
+				queue[offset + 4] = width === 8 ? bits : 0;
+				Atomics.store(queue, offset, writer);
+				return 0;
+			}
+		}
+		// Bulk/partial transfers and writes beyond the history budget
+		// dirty only their own blocks. Do not poll a whole worker range.
+		const stop = Math.min(end, p + width) - start;
+		for (
+			let block = Math.floor((Math.max(start, p) - start) / 4096);
+			block * 4096 < stop;
+			++block
+		)
+			Atomics.or(dirty, block >>> 5, 1 << (block & 31));
+		Atomics.store(live, 1, 1);
 		return 0;
 	};
 }
@@ -227,7 +280,14 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 	let log: Occurrence[] = [],
 		frozen: Occurrence[] = [],
 		cursor = 0;
-	const exposed = new Map<number, { stride: number; bits: bigint }>();
+	let exposed: {
+		start: number;
+		end: number;
+		cursor: number;
+		stride: number;
+		before: DataView;
+	}[] = [];
+	let held = false;
 	let sourceId = 2,
 		low = 0;
 	let queue: Int32Array<SharedArrayBuffer> | undefined;
@@ -237,14 +297,14 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 	function worker(address: number, length: number): OperatorWritePort {
 		if (typeof SharedArrayBuffer === 'undefined' || !(memory() instanceof SharedArrayBuffer))
 			throw new Error('A worker observer requires shared Wasm memory');
-		if (!Number.isSafeInteger(length) || length <= 0 || length > 4096)
-			throw new RangeError('Worker observation window must be 1 to 4096 bytes');
-		view(address, length);
-		queue ??= new Int32Array(new SharedArrayBuffer((1 + 5 * historyLimit) * 4));
-		const live = new Int32Array(new SharedArrayBuffer(4));
+		if (!length) throw new RangeError('Empty worker range');
+		checked(address, length);
+		queue ??= new Int32Array(new SharedArrayBuffer((2 + 5 * historyLimit) * 4));
+		const live = new Int32Array(new SharedArrayBuffer(8));
+		const dirty = new Int32Array(new SharedArrayBuffer(4 * Math.ceil(length / (4096 * 32))));
 		live[0] = 1;
 		const start = address >>> 0;
-		const port = { writer: ++sourceId, start, end: start + length, queue, live };
+		const port = { writer: ++sourceId, start, end: start + length, queue, live, dirty };
 		ports.set(port.writer, port);
 		return port;
 	}
@@ -256,7 +316,7 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 			overflow = count - historyLimit;
 		}
 		while (next < Math.min(count, historyLimit)) {
-			const offset = 1 + next * 5;
+			const offset = 2 + next * 5;
 			const writer = Atomics.load(queue, offset);
 			if (!writer) break;
 			++next;
@@ -264,7 +324,7 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 			const address = queue[offset + 1] >>> 0;
 			const width = queue[offset + 2];
 			const bits = BigInt(queue[offset + 3] >>> 0) | (BigInt(queue[offset + 4] >>> 0) << 32n);
-			record(address, width, writer, bits, true);
+			record(address, width, writer, bits, true, true);
 		}
 	}
 	function memory() {
@@ -295,7 +355,14 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 						Atomics.store(port.live, 0, 0);
 						ports.delete(id);
 					}
-				for (const address of exposed.keys()) if (retired(address)) exposed.delete(address);
+				exposed = exposed.filter((slice) => {
+					if (retired(slice.start)) return false;
+					if (slice.start < p + n && slice.end > p + n) {
+						slice.end = p + n;
+						if (slice.cursor >= slice.end) slice.cursor = slice.start;
+					}
+					return true;
+				});
 				log = log.filter((entry) => !retired(entry.address));
 				for (const address of pending.keys())
 					if (address >= p + n && address < prior.end) pending.delete(address);
@@ -306,7 +373,14 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 		const gate = instance.current!.exports.__wi_watching as WebAssembly.Global;
 		gate.value = Number(ranges.length > 0);
 	}
-	function record(p: number, n: number, writer: number, operand?: bigint, fromWorker = false) {
+	function record(
+		p: number,
+		n: number,
+		writer: number,
+		operand?: bigint,
+		fromWorker = false,
+		ordered = false
+	) {
 		if (!n || !ranges.length) return;
 		const first = find(p);
 		if (!ranges[first] || ranges[first].start >= p + n) return;
@@ -323,7 +397,7 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 						log.push({
 							address,
 							bits: exact ? BigInt.asUintN(8 * stride, operand) : bits,
-							source: writer * 2 + Number(exact)
+							source: writer * 4 + 2 * Number(ordered && exact) + Number(exact)
 						});
 						recorded++;
 					} else missed++;
@@ -340,29 +414,36 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 	function writes(op: number, a: number, b: number) {
 		const p = a >>> 0,
 			n = b >>> 0;
-		if (op === 38) low = n;
-		else if (op === 40) record(p, 8, 1, (BigInt(n) << 32n) | BigInt(low));
-		else if (op === 33 || op === 34 || op === 36) record(p, op - 32, 1, BigInt(n));
+		if (op === 10 || op === 11) {
+			const range = queue && ranges[find(p)];
+			if (
+				queue &&
+				range &&
+				range.start < p + n &&
+				p + n <= memory().byteLength &&
+				(op !== 11 || p % n === 0)
+			) {
+				acquire(queue);
+				held = true;
+			}
+		} else if (op === 12) {
+			if (held && queue) release(queue);
+			held = false;
+		} else if (op === 38) low = n;
+		else if (op === 40)
+			record(p, 8, 1, (BigInt(n) << 32n) | BigInt(low), false, !queue || held);
+		else if (op === 33 || op === 34 || op === 36)
+			record(p, op - 32, 1, BigInt(n), false, !queue || held);
 		else if (op === 0 || op === 1) record(p, n, op === 0 ? 1 : 0);
 		else if (op > 16 && op <= 24) resize(p, n, op - 16);
 		else if (op === 3) {
-			drain();
-			if (exposed.size) {
-				const data = new DataView(memory());
-				for (const [address, cell] of exposed) {
-					const bits = sampleBits(data, address, cell.stride);
-					const sample = pending.get(address);
-					if (bits !== (sample?.bits ?? cell.bits)) {
-						pending.set(address, {
-							address,
-							bits,
-							writer: 0,
-							multiple: sample?.multiple ?? false,
-							passive: true
-						});
-					}
-					cell.bits = bits;
-				}
+			if (queue) acquire(queue);
+			try {
+				drain();
+				checkDirty();
+				checkExposed();
+			} finally {
+				if (queue) release(queue);
 			}
 			frozen = log;
 			log = [];
@@ -404,29 +485,131 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 			throw new RangeError('Host write outside a live operator buffer');
 		return new Uint8Array(buffer, p, length);
 	}
+	// A raw typed array can be handed directly to a browser API. It has
+	// no mutation callbacks. Keep disjoint snapshots only for the exposed
+	// bytes, aligned outwards to the containing values. Visit a bounded
+	// slice per stop, and always check the first and last exposed values.
 	function view(address: number, length: number) {
 		const bytes = checked(address, length),
 			p = address >>> 0;
-		const range = ranges[find(p)];
-		// Raw host views can outlive the call. Only inspect their explicit
-		// window, never the rest of the backing buffer.
-		if (length && length <= 4096) {
-			const data = new DataView(memory());
-			const { start, stride } = range;
-			for (let a = p - ((p - start) % stride); a < p + length; a += stride) {
-				if (!exposed.has(a)) exposed.set(a, { stride, bits: sampleBits(data, a, stride) });
+		if (!length) return bytes;
+		const { start, stride } = ranges[find(p)];
+		let next = p - ((p - start) % stride);
+		const end = start + Math.ceil((p + length - start) / stride) * stride;
+		function add(a: number, b: number) {
+			const snapshot = new Uint8Array(bytes.buffer, a, b - a).slice();
+			exposed.push({
+				start: a,
+				end: b,
+				stride,
+				cursor: a,
+				before: new DataView(snapshot.buffer)
+			});
+		}
+		const count = exposed.length;
+		for (let i = 0; i < count && next < end; ++i) {
+			const old = exposed[i];
+			if (old.end <= next) continue;
+			if (old.start > next) add(next, Math.min(end, old.start));
+			next = Math.max(next, old.end);
+		}
+		if (next < end) add(next, end);
+		if (count !== exposed.length) exposed.sort((a, b) => a.start - b.start);
+		return bytes;
+	}
+	function checkExposed() {
+		if (!exposed.length) return;
+		const data = new DataView(memory());
+		for (const slice of exposed) {
+			const { start, end, stride, before } = slice;
+			function check(address: number) {
+				const bits = sampleBits(data, address, stride);
+				const offset = address - start;
+				const prior = sampleBits(before, offset, stride);
+				const sample = pending.get(address);
+				if (bits !== (sample?.bits ?? prior)) {
+					pending.set(address, {
+						address,
+						bits,
+						writer: 0,
+						multiple: sample?.multiple ?? false,
+						passive: true
+					});
+				}
+			}
+			const stop = Math.min(end, slice.cursor + 65536);
+			if (slice.cursor !== start) check(start);
+			for (let a = slice.cursor; a < stop; a += stride) check(a);
+			if (stop !== end) check(end - stride);
+			slice.cursor = stop === end ? start : stop;
+		}
+		// A reported store outside this stop's slice must also advance
+		// the baseline. Otherwise an unreported restoration can look
+		// unchanged by the time the cursor reaches that location.
+		for (const { address, bits } of pending.values()) {
+			let lo = 0,
+				hi = exposed.length;
+			while (lo < hi) {
+				const mid = (lo + hi) >>> 1;
+				if (exposed[mid].end <= address) lo = mid + 1;
+				else hi = mid;
+			}
+			const slice = exposed[lo];
+			if (!slice || slice.start > address) continue;
+			const { before, stride } = slice,
+				offset = address - slice.start;
+			if (stride === 8) before.setBigUint64(offset, bits, true);
+			else if (stride === 4) before.setUint32(offset, Number(bits), true);
+			else if (stride === 2) before.setUint16(offset, Number(bits), true);
+			else before.setUint8(offset, Number(bits));
+		}
+	}
+	function checkDirty() {
+		if (!ports.size) return;
+		const data = new DataView(memory());
+		for (const { start, end, dirty, live } of ports.values()) {
+			if (!Atomics.exchange(live, 1, 0)) continue;
+			const r = ranges[find(start)];
+			for (let word = 0; word < dirty.length; ++word) {
+				let mask = Atomics.exchange(dirty, word, 0);
+				while (mask) {
+					const bit = 31 - Math.clz32(mask);
+					mask &= ~(1 << bit);
+					const at = start + (word * 32 + bit) * 4096;
+					for (
+						let a = at - ((at - r.start) % r.stride);
+						a < Math.min(at + 4096, end);
+						a += r.stride
+					) {
+						const bits = sampleBits(data, a, r.stride);
+						const prev = pending.get(a);
+						if (bits !== prev?.bits)
+							pending.set(a, {
+								address: a,
+								bits,
+								writer: 0,
+								multiple: prev?.multiple ?? false,
+								passive: true
+							});
+					}
+				}
 			}
 		}
-		return bytes;
 	}
 	function producer(writer: number) {
 		return (address: number, bytes: Uint8Array) => {
-			checked(address, bytes.length).set(bytes);
-			const operand =
-				bytes.length <= 8
-					? bytes.reduceRight((v, b) => (v << 8n) | BigInt(b), 0n)
-					: undefined;
-			record(address >>> 0, bytes.length, writer, operand);
+			const target = checked(address, bytes.length);
+			if (queue) acquire(queue);
+			try {
+				const operand =
+					bytes.length <= 8
+						? bytes.reduceRight((v, b) => (v << 8n) | BigInt(b), 0n)
+						: undefined;
+				target.set(bytes);
+				record(address >>> 0, bytes.length, writer, operand, false, true);
+			} finally {
+				if (queue) release(queue);
+			}
 		};
 	}
 	const write = producer(2);
@@ -443,7 +626,7 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 			ranges.length = 0;
 			pending.clear();
 			delivery = [];
-			exposed.clear();
+			exposed = [];
 			for (const port of ports.values()) Atomics.store(port.live, 0, 0);
 			ports.clear();
 			queue = undefined;

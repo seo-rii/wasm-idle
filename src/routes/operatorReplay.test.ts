@@ -36,8 +36,8 @@ describe('operator replay', () => {
 		const events = recording.events.map((e) => ({ ...e }));
 		events[1].multiWriter = 1;
 		events[1].writes = [
-			{ order: 1, writer: 2, target: 'v[92]', value: 7, exact: true },
-			{ order: 2, writer: 1, target: 'v[92]', value: 2, exact: false }
+			{ order: 1, writer: 2, target: 'v[92]', value: 7, exact: true, ordered: true },
+			{ order: 2, writer: 1, target: 'v[92]', value: 2, exact: false, ordered: false }
 		];
 		events[1].discovered = 1;
 		events[1].skippedWrites = 12;

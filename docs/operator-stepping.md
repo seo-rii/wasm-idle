@@ -209,7 +209,7 @@ and then uses the operation selected by Clang to identify changes.
   after their initial snapshot. For other mutable arguments it starts at
   escape. Relocation, destruction and shrinkage retire obsolete ranges.
 - The step has two views. Variables show the last sampled value per element.
-  **Observed writes** lets you move through individual observations in the
+  **Write history** lets you move through individual observations in the
   step, including repeated values and writes that restore the original value.
   Each observation has a sequence number and writer ID. Whole scalar stores
   carry their input bits. Atomic read-modify-write instructions supply the
@@ -217,9 +217,12 @@ and then uses the operation selected by Clang to identify changes.
   Bulk and partial writes can only report a sampled element value. A competing
   writer can intervene before the sample. The history retains up to 131,072
   observations per recording. Omitted entries are counted separately and
-  final snapshots continue. The sequence is collector order. It does not
-  establish hardware completion order, detect C++ races or guarantee replay
-  of concurrent code.
+  final snapshots continue. **Execution order** marks a store that was
+  serialized with its log entry. Entries carrying that mark are ordered
+  relative to each other in this debug run. **Observation order** and
+  **sampled value** describe weaker evidence. Neither a late memory check
+  nor a sample can identify the original store order. Instrumentation
+  affects scheduling. It cannot recover a different, uninstrumented run.
 - The same address tracking works for small buffers, local `std::array`
   objects and contiguous containers with a custom allocator. It requires
   neither a particular allocation function nor a minimum buffer size.
@@ -237,23 +240,31 @@ and then uses the operation selected by Clang to identify changes.
   before the buffer expires. Call `host.changed(address, bytesWritten)` after
   a raw update to report only the affected bytes. These APIs are for trusted
   embedders. A typed array view is not a security boundary.
-- The recorder remembers each exposed window of up to 4,096 bytes until the
-  range retires. At a step boundary it compares just the overlapping scalars,
-  even without a callback or guest load. This costs time proportional to
-  the union of those windows. A difference reports discovery at that step
-  without inventing an order or a writer. Larger views, arbitrary aliases
-  outside those windows and stores restored between checks can be missed.
-  An observed load can still recover a change later.
-- Call `host.writer()` for a distinct in-process writer. For embedders
-  running instrumented workers over shared Wasm memory, clone the result of
-  `host.worker(address, length)` into each worker, once per writer. The
-  window must be live and at most 4,096 bytes. Use
+- Raw views can span any part of a live buffer. The recorder copies newly
+  exposed bytes once, aligned to element boundaries. Overlapping views
+  share their baseline. It checks both ends of each disjoint range and
+  advances through up to 64 KiB per range per stop. Silent changes can
+  take several stops to appear. A full pass takes as many stops as there
+  are slices. A store outside those windows, a value restored before
+  detection or a last-minute change can be missed. A subsequent guest
+  load can also reveal changes. Use the write callback for immediate
+  delivery and to avoid copying a large raw view.
+- Call `host.writer()` for a distinct in-process writer. For instrumented
+  workers over shared Wasm memory, create one `host.worker(address, length)`
+  per writer and clone the resulting port into that worker. The entire
+  range must be live, with no separate size limit. Use
   `createOperatorWorkerObserver(port)` for its `wasm_idle_step.writes`
-  import and set its exported `__wi_watching.value` to 1. Scalar stores in
-  the window publish their operands into one shared queue. A step consumes
-  only the ready prefix in reservation order. A delayed producer can defer
-  later entries. No worker queue is allocated during ordinary playback.
-  The playground does not start pthreads.
+  import and set its exported `__wi_watching.value` to 1. Import the
+  observer and recorder from `@wasm-idle/llvm-core/clang/operators`.
+- Participating scalar stores and atomic read-modify-write operations
+  take a shared lock before execution and release it after logging the
+  operand. A failed compare-exchange releases the lock without an entry.
+  The host write callback uses the same lock. A stalled writer can cause a
+  timeout. Uninstrumented code, raw views and partial or bulk transfers
+  have no such ordering guarantee. Worker ranges use sparse notifications.
+  Bulk transfers and overflow use a dirty bitmap to check affected blocks.
+  Explicitly request a raw view for additional passive checks. The
+  playground itself does not start pthreads.
 
 Each version uses a balanced tree of slices into 50-element blocks. An
 individual write copies the affected slice and its index path. Previous
@@ -295,8 +306,10 @@ registered contiguous buffer. Node-based containers expose individual values.
 The shared-memory tests check two independent cases. An uninstrumented
 worker changes 19 to 91 in an exposed window. The frozen sample stays
 19, then the following boundary detects 91 before any guest read.
-Two instrumented workers each store 80 values to the same element.
-All 160 operands are checked, including each writer's program order.
+Two instrumented workers each perform 80 atomic exchanges near the end of
+an 80,000-byte range. Each returned value must equal the preceding recorded
+operand. The raw-view test covers 199,999 bytes, overlapping ranges, delayed
+detection, a silent restoration following a notified write and shrinkage.
 
 ## Implementation and limits
 

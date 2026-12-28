@@ -4403,7 +4403,7 @@
 							{@const entries = operatorPosition.writes}
 							{@const entry = entries[writeIndex]}
 							<div class="operator-track">
-								<strong>Observed writes {writeIndex + 1} / {entries.length}</strong>
+								<strong>Write history {writeIndex + 1} / {entries.length}</strong>
 								{#if entries.length > 1}
 									<input
 										type="range"
@@ -4416,7 +4416,11 @@
 							</div>
 							<code
 								>#{entry.order} · Writer {entry.writer} · {entry.target} ← {entry.value}
-								({entry.exact ? 'store operand' : 'sampled value'})</code
+								({entry.ordered
+									? 'execution order · store operand'
+									: entry.exact
+										? 'observation order · store operand'
+										: 'sampled value'})</code
 							>
 						{/if}
 						{#if !operatorRange}<span
@@ -7913,10 +7917,24 @@
 		font: inherit;
 		padding: 6px;
 	}
+	/* Reserve room for Variables below the expression and write history.
+	   Long change lists scroll independently of the sticky panel headers. */
+	.debug-shell:has(.operator-replay) {
+		max-height: 86%;
+	}
+	.debug-shell:has(.operator-replay) .debug-panels {
+		flex: 1 1 180px;
+		min-height: min(136px, 32%);
+		scroll-padding-top: 40px;
+	}
 	.operator-replay {
 		display: grid;
-		padding: 10px 12px;
-		margin-block: 8px;
+		grid-auto-rows: max-content;
+		max-height: 44%;
+		min-height: 0;
+		overflow-y: auto;
+		padding: 8px 12px;
+		margin-block: 2px 6px;
 		gap: 6px;
 		min-width: 0;
 		background: var(--surface);

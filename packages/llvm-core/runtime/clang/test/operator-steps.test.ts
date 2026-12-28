@@ -1017,7 +1017,7 @@ it('freezes atomic observations before competing worker stores and checks the ne
 	expect(result(0)).toBe(19);
 	expect(log.writes(7, 32, 0)).toBe(4100);
 	expect(new DataView(buffer).getBigUint64(32, true)).toBe(19n);
-	expect(new DataView(buffer).getBigUint64(40, true)).toBe(3n);
+	expect(new DataView(buffer).getBigUint64(40, true)).toBe(7n);
 	log.writes(3, 0, 0);
 	expect(result(4)).toBe(91);
 	expect(log.writes(7, 32, 0)).toBe(0);
@@ -1029,7 +1029,7 @@ it('freezes atomic observations before competing worker stores and checks the ne
 	expect(result(0)).toBe(92);
 	expect(log.writes(7, 32, 0)).toBe(4100);
 	expect(new DataView(buffer).getBigUint64(32, true)).toBe(92n);
-	expect(new DataView(buffer).getBigUint64(40, true)).toBe(3n);
+	expect(new DataView(buffer).getBigUint64(40, true)).toBe(7n);
 	const cas = api.cas as (a: number, b: number) => number;
 	expect(cas(91, 13)).toBe(92);
 	log.writes(3, 0, 0);
@@ -1043,7 +1043,7 @@ it('freezes atomic observations before competing worker stores and checks the ne
 	log.writes(3, 0, 0);
 	expect(log.writes(7, 32, 0)).toBe(4104);
 	expect(new DataView(buffer).getBigUint64(32, true)).toBe(0xdeadbeef10302040n);
-	expect(new DataView(buffer).getBigUint64(40, true)).toBe(3n);
+	expect(new DataView(buffer).getBigUint64(40, true)).toBe(7n);
 	log.writes(24, 4104, 0);
 	(api.store as (n?: number) => number)(9);
 	log.writes(20, 4096, 0);
@@ -1053,7 +1053,7 @@ it('freezes atomic observations before competing worker stores and checks the ne
 	log.close();
 }, 30000);
 
-it('keeps each operand from two shared-memory Wasm workers in observation order', async () => {
+it('records actual exchange order across two Wasm workers in a large range', async () => {
 	const wabt = await (await import('wabt')).default();
 	const parsed = wabt.parseWat(
 		'worker.wat',
@@ -1061,8 +1061,11 @@ it('keeps each operand from two shared-memory Wasm workers in observation order'
         (import "wasm_idle_step" "writes" (func (param i32 i32 i32) (result i32)))
         (import "env" "memory" (memory 2 2 shared))
         (export "memory" (memory 0))
-        (func (export "store") (param i32)
-            i32.const 4096 local.get 0 i32.atomic.store))`,
+        (func (export "store") (param i32) (result i32)
+            i32.const 80000 local.get 0 i32.atomic.rmw.xchg)
+        (func (export "compare") (result i32)
+            i32.const 80000 i32.const -1 i32.const 0 i32.atomic.rmw.cmpxchg)
+        (func (export "bad") i32.const 80001 i32.const 9 i32.atomic.store))`,
 		{ threads: true }
 	);
 	const artifact = await observeLinkedWrites({
@@ -1080,20 +1083,37 @@ it('keeps each operand from two shared-memory Wasm workers in observation order'
 		wasm_idle_step: { writes: log.writes }
 	});
 	log.writes(20, 4096, 80000);
-	const ports = [log.host.worker(4096, 4), log.host.worker(4096, 4)];
+	const ports = [log.host.worker(4096, 80000), log.host.worker(4096, 80000)];
+	const previous = new Int32Array(new SharedArrayBuffer(4 * 2080));
+	const sourceURL = new URL('../src/debug/operator-writes.ts', import.meta.url).href;
 	const barrier = new Int32Array(new SharedArrayBuffer(4));
 	const jobs = ports.map((port, i) => {
 		const worker = new Worker(
 			`
-            const {workerData:{port,memory,module,base,barrier}}=require('node:worker_threads');
-            const writes=(${createOperatorWorkerObserver.toString()})(port);
+            const {workerData:{port,memory,module,base,barrier,previous,sourceURL}}=require('node:worker_threads');
+            import(sourceURL).then(({createOperatorWorkerObserver})=>{
+            const writes=createOperatorWorkerObserver(port);
             const api=new WebAssembly.Instance(module,{env:{memory},wasm_idle_step:{writes}}).exports;
             api.__wi_watching.value=1;
             if(Atomics.add(barrier,0,1)===0)Atomics.wait(barrier,0,1,5000);
             else Atomics.notify(barrier,0);
-            for(let j=0;j<80;++j)api.store(base+j);
+            try {api.bad();throw Error('Missing unaligned trap');}catch(e){if(!(e instanceof WebAssembly.RuntimeError))throw e;}
+            api.compare();
+            for(let j=0;j<80;++j)previous[base+j]=api.store(base+j);
+            });
         `,
-			{ eval: true, workerData: { module, memory, port, base: 1000 * (i + 1), barrier } }
+			{
+				eval: true,
+				workerData: {
+					module,
+					memory,
+					port,
+					base: 1000 * (i + 1),
+					barrier,
+					previous,
+					sourceURL
+				}
+			}
 		);
 		return new Promise((resolve, reject) => {
 			worker.once('error', reject);
@@ -1104,20 +1124,26 @@ it('keeps each operand from two shared-memory Wasm workers in observation order'
 	log.writes(3, 0, 0);
 	const data = new DataView(memory.buffer);
 	const observed = ports.map(() => [] as number[]);
+	let last = 0;
 	for (let k = 0; k < 160; ++k) {
-		expect(log.writes(7, 16, 0)).toBe(4096);
+		expect(log.writes(7, 16, 0)).toBe(80000);
+		const value = data.getUint32(16, true);
+		expect(previous[value]).toBe(last);
+		last = value;
 		const source = data.getUint32(24, true);
-		expect(source % 2).toBe(1);
-		observed[ports.findIndex((p) => p.writer === Math.floor(source / 2))].push(
+		expect(source % 4).toBe(3);
+		observed[ports.findIndex((p) => p.writer === Math.floor(source / 4))].push(
 			data.getUint32(16, true)
 		);
 	}
 	expect(log.writes(7, 16, 0)).toBe(0);
 	for (const [i, values] of observed.entries())
 		expect(values).toEqual(Array.from({ length: 80 }, (_, j) => 1000 * (i + 1) + j));
-	expect(log.writes(4, 0, 0)).toBe(4096);
+	expect(log.writes(4, 0, 0)).toBe(80000);
 	expect(log.writes(5, 16, 0)).toBe(2);
-	expect(data.getUint32(16, true)).toBe(data.getUint32(4096, true));
+	expect(data.getUint32(16, true)).toBe(last);
+	expect(data.getUint32(80000, true)).toBe(last);
+	expect(log.writes(4, 0, 0)).toBe(0);
 	log.writes(20, 4096, 0);
 	expect(ports.every((port) => !Atomics.load(port.live, 0))).toBe(true);
 	log.close();
@@ -1151,5 +1177,96 @@ it('keeps final values after the history budget fills and forgets retired raw vi
 	view[0] = 31;
 	log.writes(3, 0, 0);
 	expect(log.writes(4, 0, 0)).toBe(0);
+	log.close();
+});
+
+it('discovers silent edits beyond 4 KiB in overlapping raw views without a guest read', () => {
+	const memory = new WebAssembly.Memory({ initial: 4 });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	log.writes(20, 4096, 200000);
+	const bytes = log.host.view(4097, 199999);
+	const data = new DataView(memory.buffer);
+	bytes[8191] = 33;
+	bytes[148003] = 45;
+	bytes[199995] = 61;
+	log.host.view(4096, 12000);
+	const values = new Map<number, number>();
+	for (let k = 0; k < 4; ++k) {
+		log.writes(3, 0, 0);
+		for (let p = log.writes(4, 0, 0); p; p = log.writes(4, 0, 0)) {
+			expect(log.writes(5, 16, 0)).toBe(4);
+			values.set(p, data.getUint32(16, true));
+		}
+	}
+	expect(values).toEqual(
+		new Map([
+			[12288, 33],
+			[152100, 45],
+			[204092, 61]
+		])
+	);
+	log.write(152100, Uint8Array.of(55, 0, 0, 0));
+	log.writes(3, 0, 0);
+	expect(log.writes(5, 16, 0)).toBe(0);
+	bytes[148003] = 45;
+	log.writes(3, 0, 0);
+	expect(log.writes(4, 0, 0)).toBe(0);
+	log.writes(3, 0, 0);
+	expect(log.writes(4, 0, 0)).toBe(152100);
+	expect(log.writes(5, 16, 0)).toBe(4);
+	expect(data.getUint32(16, true)).toBe(45);
+	log.writes(20, 4096, 32);
+	bytes[199995] = 11;
+	log.writes(3, 0, 0);
+	expect(log.writes(4, 0, 0)).toBe(0);
+	log.close();
+});
+
+it('limits bulk and overflow fallback to dirty worker blocks', () => {
+	const memory = new WebAssembly.Memory({ initial: 10, maximum: 10, shared: true });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	log.writes(20, 4096, 400000);
+	const port = log.host.worker(4096, 400000);
+	const notify = createOperatorWorkerObserver(port);
+	const bytes = new Uint8Array(memory.buffer);
+	const data = new DataView(memory.buffer);
+	const boundary = 4096 * 52;
+	bytes.fill(42, boundary - 4, boundary + 4);
+	notify(0, boundary - 4, 8);
+	log.writes(3, 0, 0);
+	let count = 0;
+	for (let p = log.writes(4, 0, 0); p; p = log.writes(4, 0, 0)) {
+		expect(p).toBeGreaterThanOrEqual(boundary - 4096);
+		expect(p).toBeLessThan(boundary + 4096);
+		expect(log.writes(5, 16, 0)).toBe(4);
+		++count;
+	}
+	expect(count).toBe(2048);
+	log.writes(3, 0, 0);
+	expect(log.writes(4, 0, 0)).toBe(0);
+	const slot = 323840;
+	for (let i = 0; i < 131073; ++i) {
+		notify(11, slot, 4);
+		Atomics.store(new Uint32Array(memory.buffer), slot / 4, i);
+		notify(36, slot, i);
+		notify(12, slot, 0);
+	}
+	log.writes(3, 0, 0);
+	expect(log.writes(8, 0, 0)).toBe(1);
+	let value;
+	count = 0;
+	for (let p = log.writes(4, 0, 0); p; p = log.writes(4, 0, 0)) {
+		log.writes(5, 16, 0);
+		if (p === slot) value = data.getUint32(16, true);
+		++count;
+	}
+	expect(count).toBe(1024);
+	expect(value).toBe(131072);
 	log.close();
 });
