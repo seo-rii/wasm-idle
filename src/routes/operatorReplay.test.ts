@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DebugSessionEvent } from '@wasm-idle/core';
-import { createOperatorReplay, type OperatorPosition, type Recording } from './operatorReplay';
+import {
+	createOperatorReplay,
+	writeEvidence,
+	type OperatorPosition,
+	type Recording
+} from './operatorReplay';
 
 const source = '// 계산 🧮\nf(n-1)\nx++';
 const path = '/workspace/main.cpp';
@@ -32,6 +37,23 @@ function start(input: Recording = recording) {
 }
 
 describe('operator replay', () => {
+	it('distinguishes page observations, passive samples and inferred store sequences', () => {
+		const word = { order: 1, writer: 2, target: 'v[0]', value: 5, exact: false };
+		expect(writeEvidence({ ...word, pageObserved: true })).toBe(
+			'page watch · value after instruction'
+		);
+		expect(writeEvidence({ ...word, overlap: { count: 3, positions: [1, 2] } })).toBe(
+			'possible position 1 or 2 of 3 overlapping stores'
+		);
+		expect(writeEvidence({ ...word, sampled: true })).toBe('memory sample · time unknown');
+		expect(writeEvidence({ ...word, exact: true, inferred: true, ordered: false })).toBe(
+			'inferred order · stored value'
+		);
+		expect(writeEvidence({ ...word, exact: true, ordered: false })).toBe(
+			'order uncertain · stored value'
+		);
+	});
+
 	it('keeps the source of a memory observation attached to its step across seeks', () => {
 		const events = recording.events.map((e) => ({ ...e }));
 		events[1].multiWriter = 1;

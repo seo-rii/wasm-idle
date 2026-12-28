@@ -39,6 +39,8 @@ export interface OperatorStep {
 		inferred?: boolean;
 		external?: boolean;
 		sampled?: boolean;
+		pageObserved?: boolean;
+		overlap?: { count: number; positions: number[] };
 	}[];
 	skippedWrites?: number;
 	discovered?: number;
@@ -146,11 +148,23 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 					}
 			}
 		const inferred = Boolean(Math.floor(source / 2 ** 40) & 1);
+		const candidates = Math.floor(source / 2 ** 43);
+		const count = 31 - Math.clz32(candidates);
+		const overlap = candidates
+			? {
+					count,
+					positions: Array.from({ length: count }, (_, i) => i + 1).filter(
+						(i) => candidates & (1 << (i - 1))
+					)
+				}
+			: undefined;
 		writes.push({
 			order: pages.stats.writes,
 			writer: Math.floor((source % 2 ** 40) / 4),
 			...(inferred ? { inferred: true } : {}),
+			...(overlap ? { overlap } : {}),
 			...(source === 0 ? { sampled: true } : {}),
+			...(Math.floor(source / 2 ** 42) & 1 ? { pageObserved: true } : {}),
 			...(Math.floor(source / 2 ** 41) & 1 ? { external: true } : {}),
 			ordered: !inferred && Boolean(source & 2),
 			exact: Boolean(source % 2),

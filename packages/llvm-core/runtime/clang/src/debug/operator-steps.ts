@@ -1,5 +1,10 @@
 import type { ReadExecutionInput } from '../execution-input.js';
-import { observeLinkedWrites, writeJournal, type OperatorWritePort } from './operator-writes.js';
+import {
+	observeLinkedWrites,
+	writeJournal,
+	type OperatorPageObserver,
+	type OperatorWritePort
+} from './operator-writes.js';
 import { createOperatorTrace } from './operator-trace.js';
 import { definitions, prepare, splitPreamble } from './operator-plan.js';
 export type { OperatorFrame, OperatorStep, OperatorMember } from './operator-trace.js';
@@ -8,7 +13,11 @@ import { executeBrowserClangArtifact } from '../browser-execution.js';
 import { normalizeWorkspacePath } from '../workspace.js';
 import type { BrowserClangWorkspaceFile, BrowserClangRuntimeOptions } from '../types.js';
 
-export { createOperatorWorkerObserver, type OperatorWritePort } from './operator-writes.js';
+export {
+	createOperatorWorkerObserver,
+	type OperatorPageObserver,
+	type OperatorWritePort
+} from './operator-writes.js';
 
 export interface OperatorStepRequest {
 	language: 'C' | 'CPP';
@@ -24,6 +33,9 @@ export interface OperatorStepRequest {
 	/** Temporarily observe typed array, DataView and Atomics methods in
 	 * this dedicated worker. Existing indexed assignments bypass methods. */
 	observeNativeMethods?: boolean;
+	/** Optional desktop backend for unmodified, synchronous host imports.
+	 * Requires private Wasm memory. Never posted to another worker. */
+	observeHostPages?: OperatorPageObserver;
 	/** In-process host integration. Async completions must write before the
 	 * last operator, for example during a JSPI wait. Never sent over postMessage. */
 	hostImports?: (
@@ -148,10 +160,11 @@ export async function recordClangOperators(
 			extraImports: ({ instance }) => {
 				journal = writeJournal(
 					instance,
-					Boolean(request.hostImports && request.observeNativeMethods)
+					Boolean(request.hostImports && request.observeNativeMethods),
+					request.observeHostPages
 				);
 				return {
-					...request.hostImports?.(journal.write, journal.host),
+					...journal.imports(request.hostImports?.(journal.write, journal.host)),
 					wasm_idle_step: { value: trace.value, writes: journal.writes }
 				};
 			}

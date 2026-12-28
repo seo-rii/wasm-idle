@@ -256,6 +256,15 @@ and then uses the operation selected by Clang to identify changes.
     another alias of `.buffer` bypass the proxy. The host APIs are intended
     for trusted embedders.
 
+- For original indexed writes in an isolated Windows x64 Node process,
+  pass the optional `observeHostPages` adapter to `recordClangOperators`.
+  The [build and usage guide](../packages/llvm-core/HOST_WRITES.md)
+  includes a C++ vector example. The adapter watches the data pages of
+  private Wasm memory during synchronous host imports. It reports
+  post-instruction samples without transforming the host code, replacing
+  the view or periodically scanning the buffer. It requires one writer.
+  Outside those calls, another alias has no notification mechanism.
+  A standard browser does not expose the required page protections.
 - To keep native typed arrays and DataViews, see the
   [host writer guide](../packages/llvm-core/HOST_WRITES.md). Set
   `observeNativeMethods: true` in a dedicated recording worker for calls
@@ -268,7 +277,7 @@ and then uses the operation selected by Clang to identify changes.
   nor a baseline copy is required, even for a view created before recording.
   An uninstrumented script, another isolate or native I/O can bypass this
   path. A raw buffer supplies no callback for those writes.
-- Raw views can span any part of a live buffer. The recorder copies newly
+- Raw views can span any part of a live buffer. By default the recorder copies newly
   exposed bytes once, aligned to element boundaries. Overlapping views
   share their baseline. It checks both ends of each disjoint range and
   advances through up to 64 KiB per range per stop. Silent changes can
@@ -284,7 +293,7 @@ and then uses the operation selected by Clang to identify changes.
   `createOperatorWorkerObserver(port, memory)` for its `wasm_idle_step.writes`
   import and set its exported `__wi_watching.value` to 1. Import the
   observer and recorder from `@wasm-idle/llvm-core/clang/operators`.
-  Pass that worker's shared WebAssembly.Memory for post-store samples.
+  Pass that worker's shared WebAssembly.Memory for pre- and post-store samples.
   Omitting it still permits final-value inference for the last pair of stores.
 - Writers run the original scalar stores without a recorder lock. Atomic
   counters timestamp the pre- and post-hooks and reserve queue slots.
@@ -292,11 +301,21 @@ and then uses the operation selected by Clang to identify changes.
   to finish. A failed compare-exchange emits no write.
 - For two overlapping, aligned stores with distinct values at one address,
   the surviving value can identify the last writer. For larger groups, the
-  recorder compares distinct operands with post-store samples and execution
-  intervals. A hidden operand must have exactly one possible position. This
-  inference assumes indivisible writes and complete coverage at that address.
-  The recorder checks any proposed sequence against post-store reads and
-  the surviving value. Contradictory observations rule out verification.
+  recorder compares distinct operands with stable reads immediately before
+  and after stores. A pre-read can reveal a value overwritten before its
+  post-hook. It cannot by itself establish the immediate predecessor.
+  The recorder checks the observations against all execution intervals,
+  exchange return values and the surviving word. This assumes indivisible
+  writes and complete coverage at that address.
+- If a group of two to eight overlapping stores still has no unique solution,
+  the recorder also considers all compatible placements between observations
+  when an initial sample is available. This includes repeated operands.
+  Larger groups retain the general distinct-value analysis. If multiple orders
+  survive, a write can expose `overlap: { count: 3, positions: [1, 2] }`.
+  The positions refer to the overlapping group. For example, if only the
+  last of three stores is identifiable, the first two each have positions 1
+  and 2 as candidates. The slider still follows observation order.
+  Contradictory records have no position or verified-order claim.
   A write marked `inferred` has `ordered: false` in the recording API.
   The inference concerns the visible order at one word, with no claim about CPU
   execution across addresses or C++ data races. Overlapping ordinary

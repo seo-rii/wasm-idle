@@ -1,5 +1,94 @@
 # Recording native JS and TypeScript writes to Wasm memory
 
+## Original indexed writes in Windows x64 Node
+
+Use this optional local adapter for a synchronous host function that already
+has native aliases. It catches direct assignments such as `words[i] = 42`
+without compiling the writer, replacing its arrays or patching JS built-ins.
+It requires a dedicated Windows x64 Node process and private wasm32 memory.
+The browser playground cannot install native page protections.
+
+From `packages/llvm-core`, install matching Node headers with node-gyp and
+build with clang++ and the Windows C++ SDK. The build uses the running
+Node version and writes only to the local dependency cache. Rebuild after
+updating Node. Tested with Node 24 on Windows x64.
+
+```powershell
+node-gyp install --ensure
+node scripts/build-page-watch.mjs
+```
+
+You can also give the script the absolute path to the versioned SDK directory
+containing `include/node` and `x64/node.lib`, followed by the path to
+`clang++.exe`. The adapter is a development tool in this checkout. It is
+not part of the browser bundle or installed by the published package.
+
+```js
+import { createRequire } from 'node:module';
+const { observeHostPages } = createRequire(import.meta.url)(
+	'./node_modules/.cache/operator-page-watch/capture.node'
+);
+
+function edit(words, i) {
+	words[i] = 138;
+	words[i] = 7;
+	words[99111] = 42;
+}
+
+await recordClangOperators(options, {
+	...request,
+	observeHostPages,
+	hostImports(_write, host) {
+		return {
+			native: {
+				touch(base) {
+					edit(new Int32Array(host.buffer(), base, 100000), 98763);
+				}
+			}
+		};
+	}
+});
+```
+
+If the C++ vector starts filled with 7, **Write history** contains all
+three observations. Only element 99111 has a different final value. Test
+the adapter and the actual C++ example after staging the browser compiler.
+
+```powershell
+pnpm exec vitest run runtime/clang/test/operator-page-watch.test.ts
+pnpm exec vitest run runtime/clang/test/operator-steps.test.ts -t "untouched host function"
+```
+
+The adapter pins V8's backing store and temporarily uses
+[read-only pages](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualprotect)
+during each host import. A write fault supplies the address. The handler
+lets the original instruction complete, rearms protection, and records
+the element at the fault and changes within the contiguous store footprint.
+It checks at most 78 bytes including the edges of two partially touched
+elements. It never scans the vector or polls a timer. The recorder drains
+these samples on return from the host function. Entries carry
+`pageObserved: true` and `exact: false`. This is the value immediately
+after a machine instruction. One JS operation can produce several entries.
+An unchanged value at a fault can indicate a same-value write or an attempted
+write. An optimized-away assignment produces no machine write.
+
+Use trusted, synchronous, single-threaded code in this scope. Avoid other
+native debuggers, re-entry into the guest, additional native writers,
+memory growth, asynchronous I/O and shared memory. An OS call that requires
+a writable destination can fail on a protected page. The supported writes
+are ordinary CPU stores of up to 64 contiguous bytes. Hardware scatter and
+other non-contiguous writes are outside this contract. Nested scopes fail
+explicitly. The first 131,072 observations fit in the recording history. After overflow the adapter groups further
+destinations by page and returns only affected ranges and omission counts.
+The final values remain available. Exceptions restore permissions before
+returning to JS. When this mode is active
+`host.rawView` makes no snapshot and does no periodic checking. Writes
+outside the import, including delayed work, have no page observer.
+
+Choose one observer per host operation. Do not also enable
+`observeNativeMethods`, report the same write through another adapter, or
+supply the page backend to browser workers.
+
 ## Already loaded code in a recording worker
 
 Set `observeNativeMethods: true` alongside `hostImports` in the request

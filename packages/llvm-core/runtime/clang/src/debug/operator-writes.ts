@@ -199,204 +199,280 @@ function sampleBits(data: DataView, address: number, stride: number): bigint {
 }
 // Timestamps bracket the original instruction. A writer never waits for a
 // peer. The time at which the post hook runs is not the time of the store.
-type Stamp = { begin: number; end: number; previous?: bigint; width: number; sampled?: bigint };
+type Stamp = {
+	begin: number;
+	end: number;
+	before?: bigint;
+	previous?: bigint;
+	width: number;
+	sampled?: bigint;
+};
 const header = 3,
-	words = 12;
+	words = 14;
 function tick(q: Int32Array<SharedArrayBuffer>) {
 	return Atomics.add(q, 1, 1) >>> 0;
 }
 
-// Distinct, indivisible stores to one location can sometimes be ordered by
-// their readbacks. A sample is useful only if its position in the observer
-// clock is unambiguous. A store hidden before its own post-hook belongs
-// before the value seen there. Accept it only if exactly one gap is possible.
+// A read immediately before a store can expose a value that every post
+// hook missed. It is an observation at a separate time, never the old
+// value returned by an atomic exchange.
 const inferredOrder = 2 ** 40;
-function inferStores(group: Occurrence[], last?: bigint) {
-	const byValue = new Map<bigint, Occurrence>();
-	for (const item of group) {
+function windowOrder(group: Occurrence[], last?: bigint) {
+	const inputs = group.map((entry) => ({
+		entry,
+		stamp: entry.stamp!,
+		seen: Infinity,
+		through: -1,
+		bound: Infinity
+	}));
+	type Input = (typeof inputs)[number];
+	const byValue = new Map<bigint, Input>();
+	let first = inputs[0],
+		plain = 0;
+	for (const item of inputs) {
+		const { entry, stamp } = item;
 		if (
-			item.address !== group[0].address ||
-			byValue.has(item.bits) ||
-			!item.stamp!.width ||
-			item.address % item.stamp!.width
+			entry.address !== group[0].address ||
+			!stamp.width ||
+			entry.address % stamp.width ||
+			stamp.width !== inputs[0].stamp.width ||
+			byValue.has(entry.bits)
 		)
 			return;
-		byValue.set(item.bits, item);
+		if (stamp.begin < first.stamp.begin) first = item;
+		if (stamp.previous === undefined) ++plain;
+		byValue.set(entry.bits, item);
 	}
-	// With one ordinary store and all remaining writers returning their
-	// preceding value, a surviving word may determine the entire chain.
-	if (last !== undefined && group.filter((e) => e.stamp!.previous === undefined).length === 1) {
-		const reversed: Occurrence[] = [];
-		let next: bigint | undefined = last;
-		while (next !== undefined && reversed.length < group.length) {
-			const item = byValue.get(next);
-			if (!item) break;
-			reversed.push(item);
-			next = item.stamp!.previous;
-		}
-		if (next === undefined && reversed.length === group.length) return reversed.reverse();
+
+	function witness(bits: bigint, time: number) {
+		const owner = byValue.get(bits);
+		if (!owner || owner.stamp.begin >= time) return false;
+		owner.seen = Math.min(owner.seen, time);
+		owner.through = Math.max(owner.through, time);
+		return true;
 	}
-	const samples: { visible: Occurrence; time: number; hidden?: Occurrence }[] = [];
-	const ranks = new Map<bigint, number>();
-	for (let i = 0; i < group.length; ++i) {
-		const { sampled, end } = group[i].stamp!;
-		const bits = sampled ?? (group.length === 2 ? last : undefined);
-		if (bits === undefined) return;
-		const visible = byValue.get(bits);
-		if (!visible) return;
-		if (sampled === undefined) {
-			// Without serially observed readbacks only a final pair can
-			// be distinguished, and only in the last window at this address.
-			if (last === undefined) return;
-			const earlier = group.find((item) => item !== visible)!;
-			if (
-				group.some((item) => {
-					const sample = item.stamp!.sampled;
-					return (
-						sample !== undefined &&
-						(!byValue.has(sample) ||
-							(item === visible && sample !== last) ||
-							byValue.get(sample)!.stamp!.begin >= item.stamp!.end)
-					);
-				})
-			)
-				return;
-			if (visible.stamp!.previous !== undefined && visible.stamp!.previous !== earlier.bits)
-				return;
-			return [earlier, visible];
-		}
-		if (visible.stamp!.begin >= end) return;
-		if (samples.at(-1)?.visible === visible) continue;
-		if (ranks.has(bits)) return;
-		ranks.set(bits, samples.length);
-		samples.push({ visible, time: end });
+	// The initial word may also be written later. Ignore leading reads
+	// of that value until a change or the first instruction completion.
+	const initial = first.stamp.before;
+	let changed = inputs[0].stamp.end;
+	for (const { stamp } of inputs) {
+		if (initial !== undefined && stamp.before !== undefined && stamp.before !== initial)
+			changed = Math.min(changed, stamp.begin);
+		if (stamp.sampled !== undefined && !witness(stamp.sampled, stamp.end)) return;
 	}
-	if (last !== undefined && samples.at(-1)?.visible.bits !== last) return;
-	for (const item of group) {
-		const i = ranks.get(item.stamp!.sampled!)!;
-		const rank = ranks.get(item.bits);
-		if (rank !== undefined) {
-			if (rank > i) return;
-			continue;
-		}
+	for (const { stamp } of inputs)
 		if (
-			samples[i].hidden ||
-			item.stamp!.begin >= samples[i].time ||
-			(i && item.stamp!.begin <= samples[i - 1].time)
+			stamp.before !== undefined &&
+			stamp.begin >= changed &&
+			!witness(stamp.before, stamp.begin)
 		)
 			return;
-		samples[i].hidden = item;
+	if (last !== undefined && !witness(last, Number.MAX_SAFE_INTEGER)) return;
+
+	let order: Input[] = [];
+	if (!plain) {
+		// Exchange return values give actual immediate predecessors.
+		const byOld = new Map(inputs.map((item) => [item.stamp.previous!, item]));
+		if (byOld.size !== inputs.length) return;
+		const heads = inputs.filter((item) => !byValue.has(item.stamp.previous!));
+		if (heads.length !== 1) return;
+		let next: Input | undefined = heads[0];
+		while (next && order.length < inputs.length) {
+			order.push(next);
+			next = byOld.get(next.entry.bits);
+		}
+		if (next || order.length !== inputs.length) return;
+	} else {
+		// A single plain store followed by a chain of exchanges can be
+		// reconstructed backwards from the surviving word.
+		if (plain === 1) {
+			let key = last ?? inputs.at(-1)!.stamp.sampled;
+			while (key !== undefined && order.length < inputs.length) {
+				const item = byValue.get(key);
+				if (!item) break;
+				order.push(item);
+				key = item.stamp.previous;
+			}
+			if (key === undefined && order.length === inputs.length) order.reverse();
+			else order = [];
+		}
+		if (!order.length) {
+			// A hidden store precedes the first sighting of the value that
+			// overwrote it. If its post-read raced, use its completion time.
+			for (const item of inputs) {
+				const { sampled, end } = item.stamp;
+				item.bound =
+					item.seen !== Infinity
+						? item.seen
+						: sampled === undefined
+							? end
+							: byValue.get(sampled)!.seen;
+			}
+			order = inputs.sort(
+				(a, b) =>
+					a.bound - b.bound || Number(a.seen !== Infinity) - Number(b.seen !== Infinity)
+			);
+			for (let i = 1; i < order.length; ++i) {
+				if (order[i].seen === Infinity && order[i].stamp.begin <= order[i - 1].bound)
+					return;
+			}
+		}
 	}
-	const order: Occurrence[] = [];
-	for (const { hidden, visible } of samples) {
-		if (hidden) order.push(hidden);
-		order.push(visible);
+	// Check independent evidence before changing order or certainty flags.
+	let latestStart = -1,
+		lastSeen = -1;
+	for (const [i, item] of order.entries()) {
+		const { begin, end, previous } = item.stamp;
+		const predecessor = i ? order[i - 1].entry.bits : initial;
+		if (previous !== undefined && predecessor !== undefined && previous !== predecessor) return;
+		latestStart = Math.max(latestStart, begin);
+		if (latestStart >= end || lastSeen >= end) return;
+		if (item.seen !== Infinity) {
+			if (item.seen <= latestStart || item.seen <= lastSeen) return;
+			lastSeen = item.through;
+		}
 	}
-	for (let i = 1; i < order.length; i++) {
-		const old = order[i].stamp!.previous;
-		if (old !== undefined && old !== order[i - 1].bits) return;
-	}
-	return order;
+	return { order, inferred: plain > 0 };
 }
-function finishStamp(
+
+function readStamp(
 	q: Int32Array<SharedArrayBuffer>,
-	begin: number,
-	previous: bigint | undefined,
 	p: number,
 	width: number,
 	buffer?: ArrayBufferLike
-): Stamp {
+) {
 	const before = Atomics.load(q, 1) >>> 0;
 	const value =
 		buffer && !(p % width) && p + width <= buffer.byteLength
 			? sampleBits(new DataView(buffer), p, width)
 			: undefined;
-	const end = tick(q);
-	return { begin, end, previous, width, sampled: end === before ? value : undefined };
+	const time = tick(q);
+	return { time, value: time === before ? value : undefined };
+}
+function finishStamp(
+	q: Int32Array<SharedArrayBuffer>,
+	start: ReturnType<typeof readStamp>,
+	previous: bigint | undefined,
+	p: number,
+	width: number,
+	buffer?: ArrayBufferLike
+): Stamp {
+	const { time: end, value: sampled } = readStamp(q, p, width, buffer);
+	return { begin: start.time, before: start.value, end, previous, width, sampled };
 }
 
-// Even a unique transition chain can be wrong when an unobserved writer
-// intervenes. Compare it against independent samples, time bounds, and
-// the surviving word before changing publication order or certainty flags.
-function consistent(group: Occurrence[], order: Occurrence[], last?: bigint) {
-	if (last !== undefined && order.at(-1)?.bits !== last) return false;
-	const rank = new Map<bigint, number>();
-	for (const [i, item] of order.entries()) {
-		if (i && item.stamp!.previous !== undefined && item.stamp!.previous !== order[i - 1].bits)
-			return false;
-		rank.set(item.bits, i);
-	}
-	let highest = -1,
-		started = 0;
-	for (const item of group) {
-		const { end, sampled } = item.stamp!;
-		const position = rank.get(item.bits)!;
-		const visible = sampled === undefined ? position : rank.get(sampled);
-		if (visible === undefined || visible < position) return false;
-		if (sampled !== undefined) {
-			if (visible < highest) return false;
-			highest = visible;
+// For a small unresolved group, find all compatible positions, including
+// when different writers stored the same bits. The main resolver has no
+// length limit. This additional search uses a 64-bit position-by-writer set.
+function possiblePositions(group: Occurrence[], last?: bigint): Occurrence[] | undefined {
+	const n = group.length;
+	if (n > 8) return;
+	const boundaries = group
+		.flatMap((entry, i) => {
+			const s = entry.stamp!;
+			return [
+				{ time: s.begin, value: s.before, start: true, i },
+				{ time: s.end, value: s.sampled, start: false, i }
+			];
+		})
+		.sort((a, b) => a.time - b.time);
+	const initial = boundaries[0].value;
+	if (
+		initial === undefined ||
+		boundaries.some((b, i) => i > 0 && boundaries[i - 1].time === b.time) ||
+		group.some(
+			(e) =>
+				e.address !== group[0].address ||
+				!e.stamp!.width ||
+				e.stamp!.width !== group[0].stamp!.width ||
+				e.address % e.stamp!.width
+		)
+	)
+		return;
+	const full = (1 << n) - 1,
+		cols = n + 1;
+	// Histories with the same executed set and last writer have the same
+	// continuations. Keep their union, never the first order found.
+	const paths = new BigUint64Array((full + 1) * cols);
+	paths[0] = 1n; // Sentinel for the initial state.
+	let started = 0,
+		finished = 0;
+	for (const b of boundaries) {
+		for (let mask = finished; mask <= started; mask++) {
+			if ((mask & finished) !== finished || mask & ~started) continue;
+			let rank = 0;
+			for (let bits = mask; bits; bits &= bits - 1) ++rank;
+			for (let tail = 0; tail < cols; tail++) {
+				const idx = mask * cols + tail;
+				const history = paths[idx];
+				if (!history) continue;
+				const word = tail ? group[tail - 1].bits : initial;
+				// Add any eligible stores before applying this observation.
+				// Transitions always increase the mask so one sweep suffices.
+				for (let j = 0; j < n; j++) {
+					const bit = 1 << j,
+						old = group[j].stamp!.previous;
+					if (!(started & ~mask & bit) || (old !== undefined && old !== word)) continue;
+					paths[(mask | bit) * cols + j + 1] |=
+						(mask ? history : 0n) | (1n << BigInt(rank * n + j));
+				}
+				if (
+					(b.value !== undefined && b.value !== word) ||
+					(!b.start && !(mask & (1 << b.i)))
+				)
+					paths[idx] = 0n;
+			}
 		}
-		while (started <= visible) if (order[started++].stamp!.begin >= end) return false;
+		if (b.start) started |= 1 << b.i;
+		else finished |= 1 << b.i;
 	}
-	return true;
+	let feasible = 0n;
+	for (let i = 0; i < n; i++)
+		if (last === undefined || group[i].bits === last) feasible |= paths[full * cols + i + 1];
+	if (!feasible) return;
+	const order: Occurrence[] = [];
+	const options = group.map((entry, i) => {
+		let mask = 0;
+		for (let pos = 0; pos < n; pos++)
+			if (feasible & (1n << BigInt(pos * n + i))) {
+				mask |= 1 << pos;
+				order[pos] = entry;
+			}
+		return mask;
+	});
+	if (options.every((mask) => !(mask & (mask - 1)))) return order;
+	// The highest bit gives the window size. The lower bits identify
+	// possible positions. All tags together still fit in a JS integer.
+	for (const [i, mask] of options.entries())
+		if (mask !== full) group[i].source += ((1 << n) | mask) * 2 ** 43;
 }
-// Keep readback inferences separate from the old values actually
-// returned by atomic instructions. Never promote a guess to verified order.
+
 function resolveOverlap(entries: Occurrence[], start: number, stop: number, last?: bigint) {
 	if (stop === start + 1) {
 		const entry = entries[start];
+		const { sampled, before, previous } = entry.stamp!;
 		if (
 			(last === undefined || last === entry.bits) &&
-			(entry.stamp!.sampled === undefined || entry.stamp!.sampled === entry.bits)
+			(sampled === undefined || sampled === entry.bits) &&
+			(previous === undefined || before === undefined || previous === before)
 		)
 			entry.source |= 2;
 		return;
 	}
 	const group = entries.slice(start, stop);
-	if (group.some((item) => item.stamp!.previous === undefined)) {
-		const sorted = inferStores(group, last);
-		if (sorted && consistent(group, sorted, last))
-			for (const item of sorted) {
-				item.source += 2 + inferredOrder;
-				entries[start++] = item;
+	const result = windowOrder(group, last);
+	if (!result) {
+		const order = possiblePositions(group, last);
+		if (order)
+			for (const entry of order) {
+				entry.source += 2 + inferredOrder;
+				entries[start++] = entry;
 			}
 		return;
 	}
-	const byOld = new Map<bigint, Occurrence>();
-	const results = new Set<bigint>();
-	for (let i = start; i < stop; i++) {
-		const item = entries[i],
-			old = item.stamp!.previous;
-		if (item.address !== entries[start].address || old === undefined || byOld.has(old)) return;
-		byOld.set(old, item);
-		results.add(item.bits);
-	}
-	let first: Occurrence | undefined;
-	for (const [old, item] of byOld)
-		if (!results.has(old)) {
-			if (first) return;
-			first = item;
-		}
-	const sorted: Occurrence[] = [];
-	let latest = 0;
-	while (first) {
-		const { begin, end, previous } = first.stamp!;
-		if (end < latest) return;
-		latest = Math.max(latest, begin);
-		sorted.push(first);
-		byOld.delete(previous!);
-		first = byOld.get(first.bits);
-	}
-	if (
-		sorted.length !== stop - start ||
-		results.size !== sorted.length ||
-		!consistent(group, sorted, last)
-	)
-		return;
-	for (const item of sorted) {
-		item.source |= 2;
-		entries[start++] = item;
+	for (const { entry } of result.order) {
+		entry.source += 2 + (result.inferred ? inferredOrder : 0);
+		entries[start++] = entry;
 	}
 }
 function resolveOrder(
@@ -444,7 +520,7 @@ export type OperatorWritePort = {
 export function createOperatorWorkerObserver(port: OperatorWritePort, memory?: WebAssembly.Memory) {
 	const { queue, live, start, end, writer, dirty } = port;
 	let low = 0,
-		begin: number | undefined,
+		begin: ReturnType<typeof readStamp> | undefined,
 		previous: bigint | undefined;
 	return (op: number, address: number, bits: number) => {
 		const p = address >>> 0;
@@ -457,7 +533,7 @@ export function createOperatorWorkerObserver(port: OperatorWritePort, memory?: W
 		if (op === 10 || op === 11) {
 			if (p >= start && p + bits <= end && (op !== 11 || p % bits === 0)) {
 				Atomics.add(queue, 2, 1);
-				begin = tick(queue);
+				begin = readStamp(queue, p, bits, memory?.buffer);
 			}
 			return 0;
 		}
@@ -479,9 +555,12 @@ export function createOperatorWorkerObserver(port: OperatorWritePort, memory?: W
 				queue[offset + 2] = width;
 				queue[offset + 3] = width === 8 ? low : bits;
 				queue[offset + 4] = width === 8 ? bits : 0;
-				queue[offset + 5] = begin;
+				queue[offset + 5] = begin.time;
 				queue[offset + 6] = stamp.end;
-				queue[offset + 9] = Number(stamp.sampled !== undefined);
+				queue[offset + 9] =
+					Number(stamp.sampled !== undefined) + 2 * Number(stamp.before !== undefined);
+				queue[offset + 12] = Number(BigInt.asUintN(32, stamp.before ?? 0n));
+				queue[offset + 13] = Number((stamp.before ?? 0n) >> 32n);
 				queue[offset + 10] = Number(BigInt.asUintN(32, stamp.sampled ?? 0n));
 				queue[offset + 11] = Number((stamp.sampled ?? 0n) >> 32n);
 				queue[offset + 7] = Number(BigInt.asUintN(32, previous ?? 0n));
@@ -624,10 +703,22 @@ function observeNativeMethods(report: NativeSink) {
 	}
 }
 
+/** Input triples are live byte start, end and stride. Output records
+ * contain a byte address, element width and the low and high words.
+ * An overflow summary uses width 0, byte length and omitted count. */
+export type OperatorPageObserver = (
+	memory: WebAssembly.Memory,
+	ranges: Float64Array,
+	invoke: () => void
+) => Uint32Array;
+
 export function writeJournal(
 	instance: { current: WebAssembly.Instance | null },
-	watchNative = false
+	watchNative = false,
+	observePages?: OperatorPageObserver
 ) {
+	if (observePages && watchNative) throw new Error('Choose a single host observer');
+	let insidePages = false;
 	const ranges: Interval[] = [];
 	let pending = new Map<number, Sample>();
 	let delivery: Sample[] = [];
@@ -649,7 +740,7 @@ export function writeJournal(
 		stride: number;
 		before: DataView;
 	}[] = [];
-	let begin: number | undefined,
+	let begin: ReturnType<typeof readStamp> | undefined,
 		previous: bigint | undefined,
 		since = 0;
 	let sourceId = 2,
@@ -698,9 +789,16 @@ export function writeJournal(
 				end: queue[offset + 6] >>> 0,
 				previous,
 				width,
-				sampled: queue[offset + 9]
-					? BigInt(queue[offset + 10] >>> 0) | (BigInt(queue[offset + 11] >>> 0) << 32n)
-					: undefined
+				before:
+					queue[offset + 9] & 2
+						? BigInt(queue[offset + 12] >>> 0) |
+							(BigInt(queue[offset + 13] >>> 0) << 32n)
+						: undefined,
+				sampled:
+					queue[offset + 9] & 1
+						? BigInt(queue[offset + 10] >>> 0) |
+							(BigInt(queue[offset + 11] >>> 0) << 32n)
+						: undefined
 			});
 		}
 	}
@@ -756,9 +854,10 @@ export function writeJournal(
 		writer: number,
 		operand?: bigint,
 		fromWorker = false,
-		stamp?: Stamp
+		stamp?: Stamp,
+		pageObserved = false
 	) {
-		if (!n || !ranges.length) return;
+		if (!n || !ranges.length || (insidePages && writer >= 2)) return;
 		const first = find(p);
 		if (!ranges[first] || ranges[first].start >= p + n) return;
 		if (queue && !fromWorker) drain();
@@ -768,13 +867,18 @@ export function writeJournal(
 			const at = p <= start ? start : p - ((p - start) % stride);
 			for (let address = at; address < Math.min(p + n, end); address += stride) {
 				const bits = sampleBits(data, address, stride);
-				if (writer) {
-					const exact = operand !== undefined && address === p && stride === n;
+				if (writer && !(pageObserved && operand === undefined)) {
+					const whole = operand !== undefined && address === p && stride === n;
+					const exact = whole && !pageObserved;
 					if (recorded < historyLimit) {
 						log.push({
 							address,
-							bits: exact ? BigInt.asUintN(8 * stride, operand) : bits,
-							source: writer * 4 + 2 * Number(!queue && exact) + Number(exact),
+							bits: whole ? BigInt.asUintN(8 * stride, operand) : bits,
+							source:
+								writer * 4 +
+								(pageObserved
+									? 2 ** 42
+									: 2 * Number(!queue && exact) + Number(exact)),
 							stamp: exact ? stamp : undefined
 						});
 						recorded++;
@@ -822,7 +926,7 @@ export function writeJournal(
 				p + n <= memory().byteLength &&
 				(op !== 11 || p % n === 0)
 			) {
-				begin = tick(queue);
+				begin = readStamp(queue, p, n, memory());
 			}
 		} else if (op === 12) {
 			begin = previous = undefined;
@@ -861,7 +965,7 @@ export function writeJournal(
 			checkTouched();
 			for (const entry of log) {
 				const sample = pending.get(entry.address);
-				if (sample?.passive || sample?.conflict) entry.source &= ~2;
+				if (sample?.passive || sample?.conflict) entry.source -= entry.source & 2;
 			}
 			if (
 				queue &&
@@ -1046,7 +1150,7 @@ export function writeJournal(
 	function rawView(address: number, length: number) {
 		const bytes = checked(address, length),
 			p = address >>> 0;
-		if (!length) return bytes;
+		if (!length || observePages) return bytes;
 		const { start, stride } = ranges[find(p)];
 		let next = p - ((p - start) % stride);
 		const end = start + Math.ceil((p + length - start) / stride) * stride;
@@ -1189,13 +1293,78 @@ export function writeJournal(
 		checked(address, length);
 		record(address >>> 0, length, 2);
 	}
+	// Keep each original view. Arm only for the duration of a synchronous
+	// host call. The JS engine owns the backing store throughout the call.
+	function imports(original?: WebAssembly.Imports) {
+		if (!observePages || !original) return original;
+		const capture = observePages;
+		function invoke(target: CallableFunction, receiver: unknown, args: unknown[]) {
+			if (!ranges.length) return Reflect.apply(target, receiver, args);
+			if (insidePages) throw new Error('Nested host page observation');
+			const wasm = instance.current!.exports.memory as WebAssembly.Memory;
+			if (
+				typeof SharedArrayBuffer !== 'undefined' &&
+				wasm.buffer instanceof SharedArrayBuffer
+			)
+				throw new Error('Page observation requires private Wasm memory');
+			const layout = new Float64Array(ranges.length * 3);
+			for (const [i, r] of ranges.entries()) {
+				layout[3 * i] = r.start;
+				layout[3 * i + 1] = r.end;
+				layout[3 * i + 2] = r.stride;
+			}
+			let result: unknown,
+				exception: unknown,
+				threw = false;
+			let observations: Uint32Array;
+			insidePages = true;
+			try {
+				observations = capture(wasm, layout, () => {
+					try {
+						result = Reflect.apply(target, receiver, args);
+					} catch (error) {
+						threw = true;
+						exception = error;
+					}
+				});
+			} finally {
+				insidePages = false;
+			}
+			if (observations.length % 4) throw new Error('Incomplete page observation');
+			for (let i = 0; i < observations.length; i += 4) {
+				const p = observations[i],
+					size = observations[i + 1];
+				if (!size) {
+					missed += observations[i + 3];
+					record(p, observations[i + 2], 2, undefined, false, undefined, true);
+					continue;
+				}
+				const bits = BigInt(observations[i + 2]) | (BigInt(observations[i + 3]) << 32n);
+				record(p, size, 2, bits, false, undefined, true);
+			}
+			if (threw) throw exception;
+			if (result instanceof Promise)
+				throw new Error('Host page observation requires a synchronous import');
+			return result;
+		}
+		const wrapped: WebAssembly.Imports = Object.create(null);
+		for (const [module, fields] of Object.entries(original)) {
+			const members: WebAssembly.ModuleImports = Object.create(null);
+			for (const [key, value] of Object.entries(fields))
+				members[key] =
+					typeof value === 'function' ? new Proxy(value, { apply: invoke }) : value;
+			wrapped[module] = members;
+		}
+		return wrapped;
+	}
 	const detach = watchNative ? observeNativeMethods(wrote) : undefined;
 	return {
+		imports,
 		writes,
 		write,
 		host: {
 			buffer: () => {
-				bufferExposed = true;
+				if (!observePages) bufferExposed = true;
 				return memory();
 			},
 			view,

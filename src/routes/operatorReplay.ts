@@ -26,6 +26,9 @@ export type RecordedStep = {
 		exact: boolean;
 		ordered?: boolean;
 		inferred?: boolean;
+		sampled?: boolean;
+		pageObserved?: boolean;
+		overlap?: { count: number; positions: number[] };
 	}[];
 	skippedWrites?: number;
 	discovered?: number;
@@ -53,6 +56,20 @@ export type OperatorPosition = {
 	changes: string[];
 	writes?: RecordedStep['writes'];
 };
+
+export function writeEvidence(entry: NonNullable<RecordedStep['writes']>[number]) {
+	if (entry.pageObserved) return 'page watch · value after instruction';
+	if (entry.sampled) return 'memory sample · time unknown';
+	if (entry.overlap) {
+		const { count, positions } = entry.overlap;
+		return (
+			'possible position ' + positions.join(' or ') + ' of ' + count + ' overlapping stores'
+		);
+	}
+	if (entry.inferred) return 'inferred order · stored value';
+	if (entry.ordered) return 'verified order · stored value';
+	return entry.exact ? 'order uncertain · stored value' : 'sampled value';
+}
 
 // The same pause protocol drives Locals, Watches, Call stack and Monaco in both modes.
 export function createOperatorReplay(

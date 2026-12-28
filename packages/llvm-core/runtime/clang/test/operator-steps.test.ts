@@ -1329,7 +1329,7 @@ it('requires unique sample evidence for three overlapping ordinary stores', () =
 		for (let j = 0; j < 3; j++) {
 			expect(log.writes(7, 16, 0)).toBe(p);
 			expect(data.getUint32(24, true) % 4).toBe(visible ? 3 : 1);
-			expect(data.getUint32(28, true)).toBe(visible ? 256 : 0);
+			expect(data.getUint32(28, true)).toBe(visible ? 256 : (j === 2 ? 12 : 11) * 2048);
 		}
 	}
 	log.close();
@@ -1633,6 +1633,219 @@ it('keeps indistinguishable histories unresolved and infers a unique mixed chain
 		expect(data.getUint32(28, true)).toBe(256);
 	}
 	log.close();
+});
+
+it.skipIf(
+	!available ||
+		process.platform !== 'win32' ||
+		!existsSync(
+			new URL(
+				'../../../node_modules/.cache/operator-page-watch/capture.node',
+				import.meta.url
+			)
+		)
+)(
+	'records raw indexed stores from an untouched host function on a real C++ vector',
+	async () => {
+		const { createRequire } = await import('node:module');
+		const { observeHostPages } = createRequire(import.meta.url)(
+			'../../../node_modules/.cache/operator-page-watch/capture.node'
+		);
+		const manifest = JSON.parse(
+			await readFile(new URL('runtime-manifest.v1.json', base), 'utf8')
+		);
+		const code = `#include <vector>
+#include "external.h"
+int main(){
+	std::vector<int> v(100000,7);
+	edit(v.data());
+	int marker=1;
+}`;
+		let words: Int32Array;
+		function edit(i: number) {
+			words[i] = 138;
+			words[i] = 7;
+			words[99111] = 42;
+		}
+		const { events, pages } = await recordClangOperators(
+			{ runtimeBaseUrl, manifest, fetchImpl },
+			{
+				code,
+				language: 'CPP',
+				observeHostPages,
+				workspaceFiles: [
+					{ path: 'external.h', content: 'void edit(int*);' },
+					{
+						path: 'external.cpp',
+						content: `extern "C" __attribute__((import_module("native"),import_name("touch"))) void touch(int*);
+void edit(int* p){touch(p);}`
+					}
+				],
+				hostImports(_write, host) {
+					return {
+						native: {
+							touch(p: number) {
+								words = new Int32Array(host.buffer(), p, 100000);
+								edit(98763);
+							}
+						}
+					};
+				}
+			}
+		);
+		const step = events.find((e) => code.slice(e.start, e.end) === 'edit(v.data())')!;
+		expect(step.writes?.map((w) => [w.target, w.value, w.pageObserved, w.exact])).toEqual([
+			['v[98763]', 138, true, false],
+			['v[98763]', 7, true, false],
+			['v[99111]', 42, true, false]
+		]);
+		expect(step.elementChanges).toEqual(['v[99111] 7 → 42']);
+		expect(pages.stats).toMatchObject({ visited: 100000, transmitted: 1, candidates: 2 });
+	},
+	180000
+);
+
+it('uses early samples even when the three stores all finish before any post-hook', () => {
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	const p = 80000;
+	log.writes(20, p, 4);
+	const observers = [0, 1, 2].map(() =>
+		createOperatorWorkerObserver(log.host.worker(p, 4), memory)
+	);
+	const data = new DataView(memory.buffer);
+	const word = new Int32Array(memory.buffer, p, 1);
+	try {
+		for (const hidden of [false, true]) {
+			word[0] = 0;
+			for (const [i, notify] of observers.entries()) {
+				if (hidden && i === 1) word[0] = 77;
+				notify(10, p, 4);
+				word[0] = i + 1;
+			}
+			for (const i of [2, 1, 0]) {
+				observers[i](36, p, i + 1);
+				observers[i](12, p, 0);
+			}
+			log.writes(3, 0, 0);
+			for (const value of hidden ? [3, 2, 1] : [1, 2, 3]) {
+				expect(log.writes(7, 16, 0)).toBe(p);
+				expect(data.getUint32(16, true)).toBe(value);
+				expect(data.getUint32(24, true) % 4).toBe(hidden ? 1 : 3);
+				expect(data.getUint32(28, true)).toBe(hidden ? 0 : 256);
+			}
+		}
+	} finally {
+		log.close();
+	}
+});
+
+it('checks each resolved position against every three-store schedule including a repeated initial word', () => {
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	const p = 80000;
+	log.writes(20, p, 4);
+	const hooks = [0, 1, 2].map(() => createOperatorWorkerObserver(log.host.worker(p, 4), memory));
+	const data = new DataView(memory.buffer);
+	const word = new Int32Array(memory.buffer, p, 1);
+	let verified = 0,
+		inferred = 0,
+		checked = 0;
+	const steps: number[] = [],
+		phase = [0, 0, 0];
+	function visit() {
+		if (steps.length === 9) {
+			for (const initial of [0, 2]) {
+				word[0] = initial;
+				const actual: number[] = [];
+				for (const action of steps) {
+					const i = Math.floor(action / 3);
+					if (action % 3 === 0) hooks[i](10, p, 4);
+					else if (action % 3 === 1) {
+						word[0] = i + 1;
+						actual.push(i + 1);
+					} else {
+						hooks[i](36, p, i + 1);
+						hooks[i](12, p, 0);
+					}
+				}
+				log.writes(3, 0, 0);
+				++checked;
+				for (const expected of actual) {
+					if (log.writes(7, 16, 0) !== p) throw new Error('Dropped entry');
+					const candidates = data.getUint32(28, true) >>> 11;
+					const rank = actual.indexOf(data.getUint32(16, true));
+					if (candidates && !(candidates & (1 << rank)))
+						throw new Error('True position excluded for ' + steps.join(','));
+					if (data.getUint32(24, true) & 2) {
+						if (data.getUint32(16, true) !== expected)
+							throw new Error('Unexpected order for ' + steps.join(','));
+						if (data.getUint32(28, true) === 256) ++inferred;
+						else ++verified;
+					}
+				}
+			}
+			return;
+		}
+		for (let i = 0; i < 3; ++i)
+			if (phase[i] < 3) {
+				steps.push(i * 3 + phase[i]++);
+				visit();
+				steps.pop();
+				--phase[i];
+			}
+	}
+	try {
+		visit();
+		expect(checked).toBe(3360);
+		expect(verified).toBeGreaterThan(0);
+		expect(inferred).toBeGreaterThan(0);
+		expect(inferred + verified).toBeLessThan(checked * 3);
+	} finally {
+		log.close();
+	}
+}, 30000);
+
+it('distinguishes equal values only when a pre-read proves the first store', () => {
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	const p = 80000;
+	log.writes(20, p, 4);
+	const ports = [log.host.worker(p, 4), log.host.worker(p, 4)];
+	const [a, b] = ports.map((port) => createOperatorWorkerObserver(port, memory));
+	const data = new DataView(memory.buffer);
+	const word = new Int32Array(memory.buffer, p, 1);
+	try {
+		for (const known of [true, false]) {
+			word[0] = 0;
+			a(10, p, 4);
+			if (known) word[0] = 1;
+			b(10, p, 4);
+			word[0] = 1;
+			for (const done of [b, a]) {
+				done(36, p, 1);
+				done(12, p, 0);
+			}
+			log.writes(3, 0, 0);
+			for (const port of known ? ports : [...ports].reverse()) {
+				expect(log.writes(7, 16, 0)).toBe(p);
+				expect(data.getBigUint64(24, true)).toBe(
+					BigInt(port.writer * 4 + (known ? 2 ** 40 + 3 : 1))
+				);
+			}
+		}
+	} finally {
+		log.close();
+	}
 });
 
 it('rechecks only touched words and downgrades a stale exact operand', () => {
