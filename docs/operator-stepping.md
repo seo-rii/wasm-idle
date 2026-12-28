@@ -208,13 +208,18 @@ and then uses the operation selected by Clang to identify changes.
   erased addresses the recorder registers contiguous owners immediately
   after their initial snapshot. For other mutable arguments it starts at
   escape. Relocation, destruction and shrinkage retire obsolete ranges.
-- The observer saves the bits of each overlapping element after the access.
-  Each operator boundary freezes a batch. Stores arriving during delivery
-  stay in the next batch. Multiple observed writers to one element in one
-  batch produce a note. This includes a host and a guest writing the same
-  element. The last observation wins. A competing store can occur between
-  an instruction and its observer. The note cannot establish whether a
-  program has a data race. Access observation costs time and memory.
+- The step has two views. Variables show the last sampled value per element.
+  **Observed writes** lets you move through individual observations in the
+  step, including repeated values and writes that restore the original value.
+  Each observation has a sequence number and writer ID. Whole scalar stores
+  carry their input bits. Atomic read-modify-write instructions supply the
+  previous value and operands, so a failed compare-exchange adds no write.
+  Bulk and partial writes can only report a sampled element value. A competing
+  writer can intervene before the sample. The history retains up to 131,072
+  observations per recording. Omitted entries are counted separately and
+  final snapshots continue. The sequence is collector order. It does not
+  establish hardware completion order, detect C++ races or guarantee replay
+  of concurrent code.
 - The same address tracking works for small buffers, local `std::array`
   objects and contiguous containers with a custom allocator. It requires
   neither a particular allocation function nor a minimum buffer size.
@@ -232,10 +237,23 @@ and then uses the operation selected by Clang to identify changes.
   before the buffer expires. Call `host.changed(address, bytesWritten)` after
   a raw update to report only the affected bytes. These APIs are for trusted
   embedders. A typed array view is not a security boundary.
-- If a writer bypasses both callbacks, the next observed load of that element
-  can discover the difference. **Change first observed on read** marks the
-  discovery step. It cannot date the original store. The debugger never
-  searches the rest of the buffer for unreported changes.
+- The recorder remembers each exposed window of up to 4,096 bytes until the
+  range retires. At a step boundary it compares just the overlapping scalars,
+  even without a callback or guest load. This costs time proportional to
+  the union of those windows. A difference reports discovery at that step
+  without inventing an order or a writer. Larger views, arbitrary aliases
+  outside those windows and stores restored between checks can be missed.
+  An observed load can still recover a change later.
+- Call `host.writer()` for a distinct in-process writer. For embedders
+  running instrumented workers over shared Wasm memory, clone the result of
+  `host.worker(address, length)` into each worker, once per writer. The
+  window must be live and at most 4,096 bytes. Use
+  `createOperatorWorkerObserver(port)` for its `wasm_idle_step.writes`
+  import and set its exported `__wi_watching.value` to 1. Scalar stores in
+  the window publish their operands into one shared queue. A step consumes
+  only the ready prefix in reservation order. A delayed producer can defer
+  later entries. No worker queue is allocated during ordinary playback.
+  The playground does not start pthreads.
 
 Each version uses a balanced tree of slices into 50-element blocks. An
 individual write copies the affected slice and its index path. Previous
@@ -274,12 +292,11 @@ visible nodes), compiler limits, memory and recording timeout still apply.
 The change list shows up to eight changed paths. Unsupported element types
 such as arbitrary user objects show **?**. Offset tracking requires a live
 registered contiguous buffer. Node-based containers expose individual values.
-A write with no observed store, completion or subsequent read can be missed.
-Values restored before a read can also be missed. Only live registered
-ranges participate. The playground does not start additional Wasm threads
-or step inside precompiled code. A separate shared-memory test uses a worker
-that bypasses the observer. A frozen sample remains 19 after the worker
-writes 91. The next atomic load discovers 91 and an atomic add publishes 92.
+The shared-memory tests check two independent cases. An uninstrumented
+worker changes 19 to 91 in an exposed window. The frozen sample stays
+19, then the following boundary detects 91 before any guest read.
+Two instrumented workers each store 80 values to the same element.
+All 160 operands are checked, including each writer's program order.
 
 ## Implementation and limits
 

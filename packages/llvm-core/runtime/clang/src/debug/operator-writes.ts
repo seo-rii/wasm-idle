@@ -83,11 +83,40 @@ export async function observeLinkedWrites(artifact: BrowserClangArtifact) {
 				const length = type
 					? 'i32.const ' + Number(bits ?? type.slice(1)) / 8
 					: 'local.get 2';
+				const width = Number(bits ?? type?.slice(1)) / 8;
+				const rmw = kind === 'rmw';
+				const compare = op.includes('cmpxchg');
+				const scalar = (kind === 'store' || rmw) && type !== 'v128';
+				const integer = type?.replace('f', 'i');
+				const operation = op.match(/\.(add|sub|and|or|xor)(?:_| |$)/u)?.[1];
+				// Atomic operations leave the old value on the stack. Compute the
+				// stored bits from the operands, independent of competing writes.
+				const value = compare
+					? 'local.get 2'
+					: operation
+						? 'local.get $old local.get 1 ' + type + '.' + operation
+						: 'local.get 1' +
+							(type?.startsWith('f') ? ' ' + integer + '.reinterpret_' + type : '');
+				const at = 'local.get 0 i32.const ' + (offset ?? 0) + ' i32.add';
+				const notify = (event: number, payload: string) =>
+					'i32.const ' + event + ' ' + at + ' ' + payload + ' call ' + hook + ' drop';
+				const publish = !scalar
+					? notify(read ? 1 : 0, length)
+					: width === 8
+						? notify(38, value + ' i32.wrap_i64') +
+							' ' +
+							notify(40, value + ' i64.const 32 i64.shr_u i32.wrap_i64')
+						: notify(32 + width, value + (integer === 'i64' ? ' i32.wrap_i64' : ''));
+				const mask = bits
+					? ' ' + type + '.const ' + (2 ** Number(bits) - 1) + ' ' + type + '.and'
+					: '';
 				extra += `(func ${name} (param ${params}) ${returns ? '(result ' + type + ')' : ''}
-                  ${operands} ${op}
+                  ${rmw ? '(local $old ' + type + ')' : ''}
+                  ${operands} ${op} ${rmw ? 'local.tee $old' : ''}
                   global.get $__wi_watching if
-                    i32.const ${read ? 1 : 0} local.get 0 i32.const ${offset ?? 0} i32.add
-                    ${length} call ${hook} drop
+                    ${compare ? 'local.get $old local.get 1' + mask + ' ' + type + '.eq if' : ''}
+                    ${publish}
+                    ${compare ? 'end' : ''}
                   end)\n`;
 			}
 			return indent + 'call ' + name;
@@ -111,7 +140,14 @@ export async function observeLinkedWrites(artifact: BrowserClangArtifact) {
 // Keep a sparse last observation for each touched element. The JS host
 // owns the two batches. No observer reads from live memory during delivery.
 type Interval = { start: number; end: number; stride: number };
-type Sample = { address: number; bits: bigint; writer: number; multiple: boolean };
+type Sample = {
+	address: number;
+	bits: bigint;
+	writer: number;
+	multiple: boolean;
+	passive?: boolean;
+};
+type Occurrence = { address: number; bits: bigint; source: number };
 function sampleBits(data: DataView, address: number, stride: number): bigint {
 	const buffer = data.buffer;
 	if (
@@ -141,11 +177,96 @@ function sampleBits(data: DataView, address: number, stride: number): bigint {
 			return BigInt(data.getUint8(address));
 	}
 }
+// Clone the port into a worker alongside the shared Wasm memory. One
+// queue per recording gives all producers a common reservation order.
+// A worker publishes its ID last, so a paused worker cannot expose half
+// a value or make the recording thread spin at a step boundary.
+export type OperatorWritePort = {
+	writer: number;
+	start: number;
+	end: number;
+	queue: Int32Array<SharedArrayBuffer>;
+	live: Int32Array<SharedArrayBuffer>;
+};
+export function createOperatorWorkerObserver(port: OperatorWritePort) {
+	const { queue, live, start, end, writer } = port;
+	let low = 0;
+	return (op: number, address: number, bits: number) => {
+		const p = address >>> 0;
+		if (p < start || p >= end || !Atomics.load(live, 0)) return 0;
+		if (op === 38) {
+			low = bits;
+			return 0;
+		}
+		if (op !== 33 && op !== 34 && op !== 36 && op !== 40) return 0;
+		const width = op - 32;
+		if (p + width > end) return 0;
+		const index = Atomics.add(queue, 0, 1) >>> 0;
+		const offset = 1 + index * 5;
+		if (offset >= queue.length) return 0;
+		queue[offset + 1] = p;
+		queue[offset + 2] = width;
+		queue[offset + 3] = width === 8 ? low : bits;
+		queue[offset + 4] = width === 8 ? bits : 0;
+		Atomics.store(queue, offset, writer);
+		return 0;
+	};
+}
+
 export function writeJournal(instance: { current: WebAssembly.Instance | null }) {
 	const ranges: Interval[] = [];
 	let pending = new Map<number, Sample>();
 	let delivery: Sample[] = [];
 	let open = true;
+	// A finite byte budget protects the worker from a tight loop with no
+	// operator boundaries. Keep the final values even after it fills.
+	const historyLimit = 131072;
+	let recorded = 0,
+		missed = 0,
+		dropped = 0;
+	let log: Occurrence[] = [],
+		frozen: Occurrence[] = [],
+		cursor = 0;
+	const exposed = new Map<number, { stride: number; bits: bigint }>();
+	let sourceId = 2,
+		low = 0;
+	let queue: Int32Array<SharedArrayBuffer> | undefined;
+	const ports = new Map<number, OperatorWritePort>();
+	let next = 0,
+		overflow = 0;
+	function worker(address: number, length: number): OperatorWritePort {
+		if (typeof SharedArrayBuffer === 'undefined' || !(memory() instanceof SharedArrayBuffer))
+			throw new Error('A worker observer requires shared Wasm memory');
+		if (!Number.isSafeInteger(length) || length <= 0 || length > 4096)
+			throw new RangeError('Worker observation window must be 1 to 4096 bytes');
+		view(address, length);
+		queue ??= new Int32Array(new SharedArrayBuffer((1 + 5 * historyLimit) * 4));
+		const live = new Int32Array(new SharedArrayBuffer(4));
+		live[0] = 1;
+		const start = address >>> 0;
+		const port = { writer: ++sourceId, start, end: start + length, queue, live };
+		ports.set(port.writer, port);
+		return port;
+	}
+	function drain() {
+		if (!queue) return;
+		const count = Atomics.load(queue, 0) >>> 0;
+		if (count > historyLimit) {
+			missed += count - historyLimit - overflow;
+			overflow = count - historyLimit;
+		}
+		while (next < Math.min(count, historyLimit)) {
+			const offset = 1 + next * 5;
+			const writer = Atomics.load(queue, offset);
+			if (!writer) break;
+			++next;
+			if (!ports.has(writer)) continue;
+			const address = queue[offset + 1] >>> 0;
+			const width = queue[offset + 2];
+			const bits = BigInt(queue[offset + 3] >>> 0) | (BigInt(queue[offset + 4] >>> 0) << 32n);
+			record(address, width, writer, bits, true);
+		}
+	}
 	function memory() {
 		if (!open || !instance.current)
 			throw new RangeError('Host write outside a live operator buffer');
@@ -168,6 +289,14 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 			prior = ranges[index];
 		if (prior?.start === p) {
 			if (p + n < prior.end) {
+				const retired = (address: number) => address >= p + n && address < prior.end;
+				for (const [id, port] of ports)
+					if (port.start < prior.end && port.end > p + n) {
+						Atomics.store(port.live, 0, 0);
+						ports.delete(id);
+					}
+				for (const address of exposed.keys()) if (retired(address)) exposed.delete(address);
+				log = log.filter((entry) => !retired(entry.address));
 				for (const address of pending.keys())
 					if (address >= p + n && address < prior.end) pending.delete(address);
 			}
@@ -177,16 +306,28 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 		const gate = instance.current!.exports.__wi_watching as WebAssembly.Global;
 		gate.value = Number(ranges.length > 0);
 	}
-	function record(p: number, n: number, writer: number) {
+	function record(p: number, n: number, writer: number, operand?: bigint, fromWorker = false) {
 		if (!n || !ranges.length) return;
 		const first = find(p);
 		if (!ranges[first] || ranges[first].start >= p + n) return;
+		if (queue && !fromWorker) drain();
 		const data = new DataView(memory());
 		for (let i = first; i < ranges.length && ranges[i].start < p + n; i++) {
 			const { start, end, stride } = ranges[i];
 			const at = p <= start ? start : p - ((p - start) % stride);
 			for (let address = at; address < Math.min(p + n, end); address += stride) {
 				const bits = sampleBits(data, address, stride);
+				if (writer) {
+					const exact = operand !== undefined && address === p && stride === n;
+					if (recorded < historyLimit) {
+						log.push({
+							address,
+							bits: exact ? BigInt.asUintN(8 * stride, operand) : bits,
+							source: writer * 2 + Number(exact)
+						});
+						recorded++;
+					} else missed++;
+				}
 				const prev = pending.get(address);
 				if (prev) {
 					if (writer && prev.writer && prev.writer !== writer) prev.multiple = true;
@@ -199,20 +340,54 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 	function writes(op: number, a: number, b: number) {
 		const p = a >>> 0,
 			n = b >>> 0;
-		if (op === 0 || op === 1) record(p, n, op === 0 ? 1 : 0);
+		if (op === 38) low = n;
+		else if (op === 40) record(p, 8, 1, (BigInt(n) << 32n) | BigInt(low));
+		else if (op === 33 || op === 34 || op === 36) record(p, op - 32, 1, BigInt(n));
+		else if (op === 0 || op === 1) record(p, n, op === 0 ? 1 : 0);
 		else if (op > 16 && op <= 24) resize(p, n, op - 16);
 		else if (op === 3) {
+			drain();
+			if (exposed.size) {
+				const data = new DataView(memory());
+				for (const [address, cell] of exposed) {
+					const bits = sampleBits(data, address, cell.stride);
+					const sample = pending.get(address);
+					if (bits !== (sample?.bits ?? cell.bits)) {
+						pending.set(address, {
+							address,
+							bits,
+							writer: 0,
+							multiple: sample?.multiple ?? false,
+							passive: true
+						});
+					}
+					cell.bits = bits;
+				}
+			}
+			frozen = log;
+			log = [];
+			cursor = 0;
+			dropped = missed;
+			missed = 0;
 			delivery = [...pending.values()];
 			pending = new Map();
 		} else if (op === 4) return delivery.at(-1)?.address ?? 0;
 		else if (op === 5) {
 			const sample = delivery.pop()!;
 			new DataView(memory()).setBigUint64(p, sample.bits, true);
-			return (sample.writer ? 0 : 1) | (sample.multiple ? 2 : 0);
+			return (sample.passive ? 4 : sample.writer ? 0 : 1) | (sample.multiple ? 2 : 0);
 		}
+		if (op === 7 && cursor < frozen.length) {
+			const occurrence = frozen[cursor++];
+			const data = new DataView(memory());
+			data.setBigUint64(p, occurrence.bits, true);
+			data.setBigUint64(p + 8, BigInt(occurrence.source), true);
+			return occurrence.address;
+		}
+		if (op === 8) return dropped;
 		return 0;
 	}
-	function view(address: number, length: number) {
+	function checked(address: number, length: number) {
 		const buffer = memory();
 		const p = address >>> 0;
 		const range = ranges[find(p)];
@@ -229,23 +404,51 @@ export function writeJournal(instance: { current: WebAssembly.Instance | null })
 			throw new RangeError('Host write outside a live operator buffer');
 		return new Uint8Array(buffer, p, length);
 	}
-	function write(address: number, bytes: Uint8Array) {
-		view(address, bytes.length).set(bytes);
-		record(address >>> 0, bytes.length, 2);
+	function view(address: number, length: number) {
+		const bytes = checked(address, length),
+			p = address >>> 0;
+		const range = ranges[find(p)];
+		// Raw host views can outlive the call. Only inspect their explicit
+		// window, never the rest of the backing buffer.
+		if (length && length <= 4096) {
+			const data = new DataView(memory());
+			const { start, stride } = range;
+			for (let a = p - ((p - start) % stride); a < p + length; a += stride) {
+				if (!exposed.has(a)) exposed.set(a, { stride, bits: sampleBits(data, a, stride) });
+			}
+		}
+		return bytes;
 	}
+	function producer(writer: number) {
+		return (address: number, bytes: Uint8Array) => {
+			checked(address, bytes.length).set(bytes);
+			const operand =
+				bytes.length <= 8
+					? bytes.reduceRight((v, b) => (v << 8n) | BigInt(b), 0n)
+					: undefined;
+			record(address >>> 0, bytes.length, writer, operand);
+		};
+	}
+	const write = producer(2);
 	function changed(address: number, length: number) {
-		view(address, length);
+		checked(address, length);
 		record(address >>> 0, length, 2);
 	}
 	return {
 		writes,
 		write,
-		host: { view, changed },
+		host: { view, changed, worker, writer: () => producer(++sourceId) },
 		close() {
 			open = false;
 			ranges.length = 0;
 			pending.clear();
 			delivery = [];
+			exposed.clear();
+			for (const port of ports.values()) Atomics.store(port.live, 0, 0);
+			ports.clear();
+			queue = undefined;
+			log = [];
+			frozen = [];
 		}
 	};
 }

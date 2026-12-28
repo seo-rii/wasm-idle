@@ -951,6 +951,7 @@
 	const operatorMode = $derived(canRecordOperators && stepMode === 'operator');
 	let operatorDebug = $state.raw<ReturnType<typeof createOperatorDebug> | null>(null);
 	let operatorPosition = $state.raw<OperatorPosition | null>(null);
+	let writeIndex = $state(0);
 	const debugTransportAvailable = $derived(
 		operatorMode ||
 			sharedBufferAvailable ||
@@ -3372,7 +3373,10 @@
 			const recording =
 				enableDebug && operatorMode && debugLanguage
 					? createOperatorDebug(runtimeAssets, debugLanguage, (position) => {
-							if (generation === executionGeneration) operatorPosition = position;
+							if (generation === executionGeneration) {
+								writeIndex = 0;
+								operatorPosition = position;
+							}
 						})
 					: null;
 			operatorDebug = recording;
@@ -4395,6 +4399,26 @@
 						>
 						{#each operatorPosition.changes as change (change)}<code>{change}</code
 							>{/each}
+						{#if operatorPosition.writes?.length}
+							{@const entries = operatorPosition.writes}
+							{@const entry = entries[writeIndex]}
+							<div class="operator-track">
+								<strong>Observed writes {writeIndex + 1} / {entries.length}</strong>
+								{#if entries.length > 1}
+									<input
+										type="range"
+										aria-label="Write observation"
+										min="0"
+										max={entries.length - 1}
+										bind:value={writeIndex}
+									/>
+								{/if}
+							</div>
+							<code
+								>#{entry.order} · Writer {entry.writer} · {entry.target} ← {entry.value}
+								({entry.exact ? 'store operand' : 'sampled value'})</code
+							>
+						{/if}
 						{#if !operatorRange}<span
 								>Showing the recorded expression from the active call.</span
 							>{/if}

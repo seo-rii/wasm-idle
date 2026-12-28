@@ -57,7 +57,7 @@ function sourceFor(language: string) {
 					'    std::string word="cat"; word[0]=\'b\';',
 					'    std::vector<int> big(1205,7); big[1103]=42;',
 					'    static int* kept;',
-					'    auto hold=[](int* p){ kept=p; p[1100]=43; };',
+					'    auto hold=[](int* p){ kept=p; p[1100]=41; p[1100]=43; };',
 					'    auto later=[](){ kept[1100]=44; };',
 					'    hold(big.data()+3); later();'
 				]
@@ -75,7 +75,7 @@ describe('playground operator mode', () => {
 			language + ' records the active file and replays recursive calls in the debugger',
 			{
 				skip: !enabled,
-				timeout: 120_000,
+				timeout: language === 'CPP' ? 240_000 : 120_000,
 				meta: { browser: true, requiredBrowser: enabled }
 			},
 			async () => {
@@ -128,6 +128,16 @@ describe('playground operator mode', () => {
 						const edit = edits.get(observed.at(-1)!);
 						if (edit) {
 							const [name, key, before, after] = edit;
+							if (observed.at(-1) === 'hold(big.data()+3) → void') {
+								const slider = page.getByLabel('Write observation');
+								const entry = page.locator('.operator-replay code').last();
+								expect(await slider.inputValue()).toBe('0');
+								expect(await entry.innerText()).toContain('big[1103] ← 41');
+								await slider.fill('1');
+								await entry
+									.filter({ hasText: 'big[1103] ← 43' })
+									.waitFor({ timeout: 4000 });
+							}
 							const delta = name + key + ' ' + before + ' → ' + after;
 							await page
 								.getByText(delta, { exact: true })
@@ -158,6 +168,10 @@ describe('playground operator mode', () => {
 							await checkElement(before);
 							await button('Next Operator').click();
 							await checkElement(after);
+							if (observed.at(-1) === 'hold(big.data()+3) → void')
+								expect(
+									await page.getByLabel('Write observation').inputValue()
+								).toBe('0');
 							edits.delete(observed.at(-1)!);
 						}
 						if (observed.at(-1) === 'copy.p.x=addOne(x) → 26') {

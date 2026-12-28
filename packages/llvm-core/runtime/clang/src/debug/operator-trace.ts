@@ -29,6 +29,15 @@ export interface OperatorStep {
 	/** Innermost first. Each invocation has its own id, including recursive calls. */
 	frames: OperatorFrame[];
 	elementChanges?: string[];
+	writes?: {
+		order: number;
+		writer: number;
+		target: string;
+		value: number | string;
+		exact: boolean;
+	}[];
+	skippedWrites?: number;
+	discovered?: number;
 	multiWriter?: number;
 	recovered?: number;
 	locals: Record<string, number | string>;
@@ -118,7 +127,28 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 	const events: OperatorStep[] = [];
 	const pending = new Map<number, number>();
 	const pages = new CollectionPages();
-	const readCollection = collectionReader(pages);
+	let writes: NonNullable<OperatorStep['writes']> = [];
+	let skipped = 0,
+		discovered = 0;
+	const readCollection = collectionReader(pages, (type, address, index, source, value) => {
+		const object = objects.get(type + ':' + address);
+		let label = object?.label ?? type;
+		if (object)
+			search: for (let j = stack.length - 1; j >= 0; --j) {
+				for (const [name, key] of stack[j].scope)
+					if (stack[j].values.get(key) === object) {
+						label = name;
+						break search;
+					}
+			}
+		writes.push({
+			order: pages.stats.writes,
+			writer: Math.floor(source / 2),
+			exact: Boolean(source % 2),
+			target: label + '[' + index + ']',
+			value
+		});
+	});
 	let multiWriter = 0,
 		recovered = 0;
 	let updated: ObjectValue | undefined;
@@ -187,6 +217,16 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 			elementChanges: elementChanges(previous, active.frame, pages),
 			frames: stack.map((s) => s.frame).reverse()
 		};
+		if (writes.length) {
+			step.writes = writes;
+			writes = [];
+		}
+		if (pages.stats.skippedWrites > skipped)
+			step.skippedWrites = pages.stats.skippedWrites - skipped;
+		if (pages.stats.discovered > discovered)
+			step.discovered = pages.stats.discovered - discovered;
+		skipped = pages.stats.skippedWrites;
+		discovered = pages.stats.discovered;
 		if (pages.stats.multiWriter > multiWriter)
 			step.multiWriter = pages.stats.multiWriter - multiWriter;
 		if (pages.stats.recovered > recovered) step.recovered = pages.stats.recovered - recovered;

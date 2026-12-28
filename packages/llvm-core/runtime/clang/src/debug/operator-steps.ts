@@ -1,5 +1,5 @@
 import type { ReadExecutionInput } from '../execution-input.js';
-import { observeLinkedWrites, writeJournal } from './operator-writes.js';
+import { observeLinkedWrites, writeJournal, type OperatorWritePort } from './operator-writes.js';
 import { createOperatorTrace } from './operator-trace.js';
 import { definitions, prepare, splitPreamble } from './operator-plan.js';
 export type { OperatorFrame, OperatorStep, OperatorMember } from './operator-trace.js';
@@ -26,6 +26,8 @@ export interface OperatorStepRequest {
 		host: {
 			view: (address: number, length: number) => Uint8Array;
 			changed: (address: number, length: number) => void;
+			writer: () => (address: number, bytes: Uint8Array) => void;
+			worker: (address: number, length: number) => OperatorWritePort;
 		}
 	) => WebAssembly.Imports;
 }

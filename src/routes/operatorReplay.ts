@@ -18,6 +18,15 @@ export type RecordedStep = {
 	elementChanges?: string[];
 	recovered?: number;
 	multiWriter?: number;
+	writes?: {
+		order: number;
+		writer: number;
+		target: string;
+		value: number | string;
+		exact: boolean;
+	}[];
+	skippedWrites?: number;
+	discovered?: number;
 };
 export type Recording = {
 	events: RecordedStep[];
@@ -40,6 +49,7 @@ export type OperatorPosition = {
 	expression: string;
 	value: string;
 	changes: string[];
+	writes?: RecordedStep['writes'];
 };
 
 // The same pause protocol drives Locals, Watches, Call stack and Monaco in both modes.
@@ -196,6 +206,14 @@ export function createOperatorReplay(
 		const notes: string[] = [];
 		if (events[index].multiWriter)
 			notes.push('Multiple writers touched the same element. Showing the last observation.');
+		if (events[index].discovered)
+			notes.push('Change detected while checking exposed memory. Writer and time unknown.');
+		if (events[index].skippedWrites)
+			notes.push(
+				'Write history limit reached. Omitted ' +
+					events[index].skippedWrites +
+					' observations.'
+			);
 		if (events[index].recovered) notes.push('Change first observed on read.');
 		display({
 			index,
@@ -215,6 +233,7 @@ export function createOperatorReplay(
 						: operator.startsWith('implicit ')
 							? operator + ' constructor · ' + value
 							: String(value),
+			writes: events[index].writes,
 			changes: notes.length ? [...notes, ...changes] : changes
 		});
 		const locals = scopes(selected);

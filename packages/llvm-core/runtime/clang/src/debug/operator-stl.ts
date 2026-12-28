@@ -57,7 +57,11 @@ const tag = {
 	probed: -4034,
 	sample: -4035,
 	verify: -4036,
-	multiple: -4037
+	multiple: -4037,
+	journal: -4038,
+	writer: -4039,
+	missed: -4040,
+	passive: -4041
 } as const;
 export const collectionStart = tag.root;
 export function collectionType(spelling: string): Collection | undefined {
@@ -646,12 +650,17 @@ extern "C" __wi_addr __wi_writes(int,__wi_addr,__wi_size)
     __attribute__((import_module("wasm_idle_step"),import_name("writes")));
 #elif defined(_WIN32)
 static __wi_addr __wi_writes(int,__wi_addr,__wi_size);
+static void __wi_pages(__wi_addr,__wi_size,bool);
 #endif
 // Install a live interval with its element width. 3 exchanges the pending
 // table with a frozen batch. 4 and 5 deliver an address and a copy of its
 // observed bits. Updates arriving during delivery belong to the next batch.
 static void __wi_resize_watch(const __wi_region& r,__wi_size size){
-    if(r.flat)__wi_writes(16+(int)r.stride,r.begin,size);
+    if(!r.flat)return;
+    __wi_writes(16+(int)r.stride,r.begin,size);
+#if defined(_WIN32)
+    __wi_pages(r.begin,size,true);
+#endif
 }
 // Retire handles before any later opaque call can inspect a destroyed
 // object, removed node, or a child whose position has been invalidated.
@@ -687,7 +696,7 @@ struct __wi_lifetime {
 
 struct __wi_sample {
     unsigned long long bits;
-    bool read;
+    int source;
 };
 #if defined(_WIN32)
 template<class T> static T& __wi_checked(T& value){
@@ -697,12 +706,37 @@ template<class T> static T& __wi_checked(T& value){
 #endif
 static void __wi_poll(){
     if(__wi_retained.empty())return;
+#if defined(_WIN32)
+    for(const auto& pair:__wi_retained){
+        const auto& r=pair.second;
+        if(r.flat)__wi_pages(r.begin,r.end-r.begin,false);
+    }
+#endif
     __wi_writes(3,0,0);
+    // Drain observations in insertion order, separately from the sorted
+    // edit set below. A repeated store still belongs to the history.
+    unsigned long long occurrence[2];
+    while(auto a=__wi_writes(7,(__wi_addr)occurrence,0)){
+        auto region=__wi_retained.upper_bound(a);
+        if(region==__wi_retained.begin())continue;
+        const auto& r=(--region)->second;
+        if(!r.flat || a>=r.end || (a-r.begin)%r.stride)continue;
+        __wi_emit(${tag.root},r.owner);
+        __wi_emit(${tag.history},(__wi_addr)r.history);
+        __wi_emit(${tag.writer},(double)occurrence[1]);
+        __wi_emit(${tag.journal},(a-r.begin)/r.stride);
+        __wi_writer out{nullptr};
+        out.depth=1;
+        r.read(out,(__wi_addr)occurrence);
+        for(const auto& word:out.scratch)__wi_emit(word.kind,word.value);
+        __wi_emit(${tag.finish},0);
+    }
+    if(auto missed=__wi_writes(8,0,0))__wi_emit(${tag.missed},missed);
     std::map<__wi_addr,__wi_sample> samples;
     while(auto p=__wi_writes(4,0,0)){
         auto& item=samples[p];
         const auto flags=__wi_writes(5,(__wi_addr)&item.bits,0);
-        item.read=(flags&1)!=0;
+        item.source=(flags&4)?${tag.passive}:(flags&1)?${tag.verify}:${tag.sample};
         if(flags&2)__wi_emit(${tag.multiple},1);
     }
     for(auto it=samples.begin();it!=samples.end();){
@@ -712,13 +746,13 @@ static void __wi_poll(){
         const auto& r=(--region)->second;
         if(!r.flat || address>=r.end || r.begin!=r.history->base || r.end!=r.history->limit ||
            (address-r.begin)%r.stride){++it;continue;}
-        const auto read=it->second.read;
+        const auto source=it->second.source;
         r.history->valid=0;
         __wi_emit(${tag.root},r.owner);
         __wi_emit(${tag.history},(__wi_addr)r.history);
         __wi_emit(${tag.data},r.begin);
         __wi_emit(${tag.stride},r.stride);
-        __wi_emit(read?${tag.verify}:${tag.sample},(address-r.begin)/r.stride);
+        __wi_emit(source,(address-r.begin)/r.stride);
         __wi_writer out{nullptr};
         out.depth=1;
         auto p=address;
@@ -728,7 +762,7 @@ static void __wi_poll(){
             out.scratch.clear();
             p+=r.stride;
             ++it;
-        }while(it!=samples.end() && it->first==p && p<r.end && it->second.read==read);
+        }while(it!=samples.end() && it->first==p && p<r.end && it->second.source==source);
         __wi_emit(${tag.finish},0);
     }
 }
@@ -945,7 +979,11 @@ export class CollectionPages extends Sequence<Row> {
 		spans: 0,
 		verified: 0,
 		recovered: 0,
-		multiWriter: 0
+		multiWriter: 0,
+		writes: 0,
+		skippedWrites: 0,
+		checked: 0,
+		discovered: 0
 	};
 	hasPages = false;
 	create(name: Container, size: number, blocks: number[], keys: number[] = []) {
@@ -1169,7 +1207,17 @@ export class CollectionPages extends Sequence<Row> {
 		return { before, after };
 	}
 }
-export function collectionReader(pages: CollectionPages) {
+export function collectionReader(
+	pages: CollectionPages,
+	onWrite?: (
+		type: Collection,
+		address: number,
+		index: number,
+		writer: number,
+		value: string | number
+	) => void
+) {
+	let writer = 0;
 	let history = 0;
 	const latest = new Map<number, number>();
 	let savedBlocks = 0,
@@ -1336,6 +1384,14 @@ export function collectionReader(pages: CollectionPages) {
 			}
 			return;
 		}
+		if (kind === tag.writer) {
+			writer = value;
+			return;
+		}
+		if (kind === tag.missed) {
+			pages.stats.skippedWrites += value;
+			return;
+		}
 		if (kind === tag.multiple) {
 			pages.stats.multiWriter += value;
 			return;
@@ -1426,6 +1482,8 @@ export function collectionReader(pages: CollectionPages) {
 			kind === tag.scatter ||
 			kind === tag.sample ||
 			kind === tag.verify ||
+			kind === tag.journal ||
+			kind === tag.passive ||
 			kind === tag.order
 		) {
 			delta = kind;
@@ -1448,6 +1506,23 @@ export function collectionReader(pages: CollectionPages) {
 				if (base === undefined || !payload) throw new Error('Missing collection baseline');
 				let patch: { ref: number; selected?: string };
 				const old = pages.versions[base];
+				if (delta === tag.journal) {
+					const item = payload.rows[0];
+					if (
+						payload.rows.length !== 1 ||
+						(typeof item !== 'string' && typeof item !== 'number')
+					)
+						throw new Error('Bad write value');
+					pages.stats.writes++;
+					onWrite?.(
+						('std::' + old.name) as Collection,
+						address,
+						payload.size,
+						writer,
+						item
+					);
+					return;
+				}
 				if (delta === tag.splice || delta === tag.order) {
 					const at =
 						before === undefined
@@ -1469,7 +1544,7 @@ export function collectionReader(pages: CollectionPages) {
 								? entry[1].value
 								: undefined
 					};
-				} else if (delta === tag.sample || delta === tag.verify) {
+				} else if (delta === tag.sample || delta === tag.verify || delta === tag.passive) {
 					const start = payload.size;
 					if (
 						!Number.isSafeInteger(start) ||
@@ -1477,7 +1552,8 @@ export function collectionReader(pages: CollectionPages) {
 						start + payload.rows.length > old.size
 					)
 						throw new Error('Invalid observed write');
-					if (delta === tag.verify) pages.stats.verified += payload.rows.length;
+					if (delta === tag.passive) pages.stats.checked += payload.rows.length;
+					else if (delta === tag.verify) pages.stats.verified += payload.rows.length;
 					else pages.stats.candidates += payload.rows.length;
 					pages.stats.spans++;
 					const changed: Row[] = [];
@@ -1486,6 +1562,7 @@ export function collectionReader(pages: CollectionPages) {
 						path.push(start + i);
 						changed.push(row);
 					}
+					if (delta === tag.passive) pages.stats.discovered += changed.length;
 					if (delta === tag.verify) pages.stats.recovered += changed.length;
 					payload.rows = changed;
 					patch = { ref: pages.scatter(base, path, changed) };

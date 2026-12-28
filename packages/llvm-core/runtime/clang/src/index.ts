@@ -134,4 +134,5 @@ export {
 	type OperatorStepRequest
 } from './debug/operator-steps.js';
 
+export { createOperatorWorkerObserver, type OperatorWritePort } from './debug/operator-writes.js';
 export { supportsJspi } from './jspi.js';

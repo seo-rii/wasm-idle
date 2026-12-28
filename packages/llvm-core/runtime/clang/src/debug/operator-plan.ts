@@ -1462,6 +1462,7 @@ export function prepare(
 	return {
 		sites,
 		watchWrites: usesCollections && watchWrites,
+		customNew: found.some((f) => !f.owner && /^operator (?:new|delete)/u.test(f.name)),
 		traceStores,
 		code: aliasBinders + header + '#line 1\n' + render(0, code.length)
 	};

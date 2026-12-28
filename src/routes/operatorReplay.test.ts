@@ -35,6 +35,12 @@ describe('operator replay', () => {
 	it('keeps the source of a memory observation attached to its step across seeks', () => {
 		const events = recording.events.map((e) => ({ ...e }));
 		events[1].multiWriter = 1;
+		events[1].writes = [
+			{ order: 1, writer: 2, target: 'v[92]', value: 7, exact: true },
+			{ order: 2, writer: 1, target: 'v[92]', value: 2, exact: false }
+		];
+		events[1].discovered = 1;
+		events[1].skippedWrites = 12;
 		events[2].recovered = 1;
 		events[2].elementChanges = ['v[92] 2 → 5'];
 		const { session, display } = start({ ...recording, events });
@@ -45,7 +51,11 @@ describe('operator replay', () => {
 		]);
 		session.seek(1);
 		expect(display.mock.lastCall?.[0].changes[0]).toContain('Multiple writers');
+		expect(display.mock.lastCall?.[0].changes[1]).toContain('Writer and time unknown');
+		expect(display.mock.lastCall?.[0].changes[2]).toContain('Omitted 12');
+		expect(display.mock.lastCall?.[0].writes).toEqual(events[1].writes);
 		session.seek(2);
+		expect(display.mock.lastCall?.[0].writes).toBeUndefined();
 		expect(display.mock.lastCall?.[0].changes).toHaveLength(2);
 		expect(events[2].elementChanges).toEqual(['v[92] 2 → 5']);
 	});
