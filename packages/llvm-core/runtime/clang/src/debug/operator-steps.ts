@@ -26,12 +26,16 @@ export interface OperatorStepRequest {
 	hostImports?: (
 		write: (address: number, bytes: Uint8Array) => void,
 		host: {
+			/** Current Wasm buffer for trusted native imports. Reacquire after growth. */
+			buffer: () => ArrayBufferLike;
 			/** Tracked indexed writes and mutating methods. */
 			view: (address: number, length: number) => Uint8Array;
 			/** Wrap an existing typed array or DataView over this memory. */
 			track: <T extends ArrayBufferView>(target: T) => T;
 			/** Native view for browser APIs. Report completions with changed. */
 			rawView: (address: number, length: number) => Uint8Array;
+			/** Called by instrumented native view writers after a successful store. */
+			wrote: (view: ArrayBufferView, byteOffset: number, byteLength: number) => void;
 			changed: (address: number, length: number) => void;
 			writer: () => (address: number, bytes: Uint8Array) => void;
 			worker: (address: number, length: number) => OperatorWritePort;

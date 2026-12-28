@@ -1238,6 +1238,103 @@ it('tracks existing typed arrays and DataViews across disjoint watched ranges wi
 		words[42000] = 4;
 	}).toThrow(/Retired/);
 });
+it('uses the surviving word to order two plain Wasm stores whose callbacks arrive backwards', async () => {
+	const wabt = await (await import('wabt')).default();
+	const parsed = wabt.parseWat(
+		'plain.wat',
+		`(module
+		(import "wasm_idle_step" "writes" (func (param i32 i32 i32) (result i32)))
+		(import "env" "memory" (memory 2 2 shared))
+		(export "memory" (memory 0))
+		(func (export "store") (param i32) i32.const 80000 local.get 0 i32.store))`,
+		{ threads: true }
+	);
+	const artifact = await observeLinkedWrites({
+		bytes: Uint8Array.from(parsed.toBinary({}).buffer),
+		target: 'wasm32-wasi',
+		format: 'wasi-core-wasm'
+	});
+	parsed.destroy();
+	const module = await WebAssembly.compile(Uint8Array.from(new Uint8Array(artifact.bytes)));
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const instance: { current: WebAssembly.Instance | null } = { current: null };
+	const log = writeJournal(instance);
+	instance.current = new WebAssembly.Instance(module, {
+		env: { memory },
+		wasm_idle_step: { writes: log.writes }
+	});
+	log.writes(20, 80000, 4);
+	const ports = [log.host.worker(80000, 4), log.host.worker(80000, 4)];
+	const sync = new Int32Array(new SharedArrayBuffer(8));
+	const sourceURL = new URL('../src/debug/operator-writes.ts', import.meta.url).href;
+	const jobs = ports.map((port, i) => {
+		const worker = new Worker(
+			`
+			const {workerData:{memory,module,port,sync,i,sourceURL}}=require('node:worker_threads');
+			import(sourceURL).then(({createOperatorWorkerObserver})=>{
+				const observe=createOperatorWorkerObserver(port);
+				const wait=slot=>{if(Atomics.wait(sync,slot,0,6000)==='timed-out')throw Error('A store was blocked');};
+				function writes(op,p,n){
+					if(!i && op===36){
+						Atomics.store(sync,0,1);Atomics.notify(sync,0);wait(1);
+					}
+					return observe(op,p,n);
+				}
+				const api=new WebAssembly.Instance(module,{env:{memory},wasm_idle_step:{writes}}).exports;
+				api.__wi_watching.value=1;
+				if(i)wait(0);
+				api.store(i?72:41);
+				if(i){Atomics.store(sync,1,1);Atomics.notify(sync,1);}
+			});
+		`,
+			{ eval: true, workerData: { memory, module, port, sync, i, sourceURL } }
+		);
+		return new Promise((resolve, reject) => {
+			worker.once('error', reject);
+			worker.once('exit', resolve);
+		});
+	});
+	expect(await Promise.all(jobs)).toEqual([0, 0]);
+	log.writes(3, 0, 0);
+	const data = new DataView(memory.buffer);
+	for (const [i, expected] of [41, 72].entries()) {
+		expect(log.writes(7, 16, 0)).toBe(80000);
+		expect(data.getUint32(16, true)).toBe(expected);
+		expect(data.getBigUint64(24, true)).toBe(BigInt(2 ** 40 + ports[i].writer * 4 + 3));
+	}
+	expect(log.writes(7, 16, 0)).toBe(0);
+	log.close();
+}, 30000);
+
+it('requires unique sample evidence for three overlapping ordinary stores', () => {
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	const p = 80000;
+	log.writes(20, p, 4);
+	const observers = [0, 1, 2].map(() =>
+		createOperatorWorkerObserver(log.host.worker(p, 4), memory)
+	);
+	const data = new DataView(memory.buffer);
+	for (const visible of [true, false]) {
+		for (const notify of observers) notify(10, p, 4);
+		for (const [i, notify] of observers.entries()) {
+			data.setUint32(p, visible ? i + 1 : 3, true);
+			notify(36, p, i + 1);
+			notify(12, p, 0);
+		}
+		log.writes(3, 0, 0);
+		for (let j = 0; j < 3; j++) {
+			expect(log.writes(7, 16, 0)).toBe(p);
+			expect(data.getUint32(24, true) % 4).toBe(visible ? 3 : 1);
+			expect(data.getUint32(28, true)).toBe(visible ? 256 : 0);
+		}
+	}
+	log.close();
+});
+
 it('leaves overlapping plain stores and repeated exchanges in observation order', () => {
 	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
 	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);

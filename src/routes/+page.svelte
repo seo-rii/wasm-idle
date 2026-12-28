@@ -4416,11 +4416,13 @@
 							</div>
 							<code
 								>#{entry.order} · Writer {entry.writer} · {entry.target} ← {entry.value}
-								({entry.ordered
-									? 'verified order · stored value'
-									: entry.exact
-										? 'order uncertain · stored value'
-										: 'sampled value'})</code
+								({entry.inferred
+									? 'inferred order · stored value'
+									: entry.ordered
+										? 'verified order · stored value'
+										: entry.exact
+											? 'order uncertain · stored value'
+											: 'sampled value'})</code
 							>
 						{/if}
 						{#if !operatorRange}<span

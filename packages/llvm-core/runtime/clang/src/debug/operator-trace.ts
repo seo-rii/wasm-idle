@@ -36,6 +36,8 @@ export interface OperatorStep {
 		value: number | string;
 		exact: boolean;
 		ordered: boolean;
+		inferred?: boolean;
+		external?: boolean;
 	}[];
 	skippedWrites?: number;
 	discovered?: number;
@@ -144,7 +146,9 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 			}
 		writes.push({
 			order: pages.stats.writes,
-			writer: Math.floor(source / 4),
+			writer: Math.floor((source % 2 ** 40) / 4),
+			...(Math.floor(source / 2 ** 40) & 1 ? { inferred: true } : {}),
+			...(Math.floor(source / 2 ** 41) & 1 ? { external: true } : {}),
 			ordered: Boolean(source & 2),
 			exact: Boolean(source % 2),
 			target: label + '[' + index + ']',

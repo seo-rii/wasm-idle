@@ -220,7 +220,7 @@ and then uses the operation selected by Clang to identify changes.
   final snapshots continue. **Verified order** means disjoint execution
   intervals or a unique sequence established by the actual return values
   of overlapping atomic operations on one word. **Order uncertain** keeps
-  the stored values in observation order. **Sampled value** shows what was
+  the stored values in observation order. **Inferred order** uses the values visible after ordinary stores, under the conditions below. **Sampled value** shows what was
   visible at the post hook. Instrumentation affects scheduling.
 - The same address tracking works for small buffers, local `std::array`
   objects and contiguous containers with a custom allocator. It requires
@@ -256,6 +256,14 @@ and then uses the operation selected by Clang to identify changes.
     another alias of `.buffer` bypass the proxy. The host APIs are intended
     for trusted embedders.
 
+- To keep native typed arrays and DataViews, instrument the JavaScript or
+  TypeScript writer at build time. The [host writer guide](../packages/llvm-core/HOST_WRITES.md)
+  shows how to build a debug module and connect `observeHostWrites(host)`.
+  Indexed assignments, increments, DataView setters and `Atomics.store`
+  report touched bytes synchronously through `host.wrote`. Neither a proxy
+  nor a baseline copy is required, even for a view created before recording.
+  An uninstrumented script, another isolate or native I/O can bypass this
+  path. A raw buffer supplies no callback for those writes.
 - Raw views can span any part of a live buffer. The recorder copies newly
   exposed bytes once, aligned to element boundaries. Overlapping views
   share their baseline. It checks both ends of each disjoint range and
@@ -269,13 +277,22 @@ and then uses the operation selected by Clang to identify changes.
   workers over shared Wasm memory, create one `host.worker(address, length)`
   per writer and clone the resulting port into that worker. The entire
   range must be live, with no separate size limit. Use
-  `createOperatorWorkerObserver(port)` for its `wasm_idle_step.writes`
+  `createOperatorWorkerObserver(port, memory)` for its `wasm_idle_step.writes`
   import and set its exported `__wi_watching.value` to 1. Import the
   observer and recorder from `@wasm-idle/llvm-core/clang/operators`.
+  Pass that worker's shared WebAssembly.Memory for post-store samples.
+  Omitting it still permits final-value inference for the last pair of stores.
 - Writers run the original scalar stores without a recorder lock. Atomic
   counters timestamp the pre- and post-hooks and reserve queue slots.
   The reader only consumes published entries. It does not wait for a worker
-  to finish. A failed compare-exchange emits no write. Overlapping ordinary
+  to finish. A failed compare-exchange emits no write.
+- For two overlapping, aligned stores with distinct values at one address,
+  the surviving value can identify the last writer. For larger groups, the
+  recorder compares distinct operands with post-store samples and execution
+  intervals. A hidden operand must have exactly one possible position. This
+  inference assumes indivisible writes and complete coverage at that address.
+  It concerns the visible order at one word, with no claim about CPU
+  execution across addresses or C++ data races. Overlapping ordinary
   stores, ambiguous value chains, an incomplete batch or a history gap can
   leave the order unresolved. Only participating writers can be compared.
   An unobserved writer can invalidate the evidence. A callback sequence
