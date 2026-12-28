@@ -329,6 +329,19 @@ export const supportMatrixRows = [
 		}
 	},
 	{
+		language: 'Blood',
+		ids: ['BLOOD'],
+		runtime: 'Blood 0.0.23 (WASI) + LLVM/Clang',
+		stdin: 'Yes',
+		editorSupport: 'Rust syntax highlighting',
+		debug: '-',
+		browserTest: {
+			file: 'src/lib/playground/blood.playwright.test.ts',
+			env: 'WASM_IDLE_RUN_REAL_BROWSER_BLOOD',
+			marker: 'real BLOOD browser compiler'
+		}
+	},
+	{
 		language: 'MiniZinc',
 		ids: ['MINIZINC'],
 		runtime: 'Official MiniZinc 2.11.0 / minizinc-js Wasm',
@@ -1521,6 +1534,17 @@ const runtimeDetailsByLanguage = new Map([
 				'Experimental local compilation with --unproved and one thread, then native ELF execution inside the same WebAssembly guest. Requires JSPI, up to 836 MiB of Wasm memory and about 68 MiB of downloads. Initial compilation can take several minutes.',
 			customization:
 				'Use runtimeAssets.rattle.baseUrl, rootUrl, streaming stdin, programArgs and workspaceFiles. See [setup and limitations](docs/language-ports/rattle.md).'
+		}
+	],
+	[
+		'Blood',
+		{
+			packageBase:
+				'Official anomalyco/blood 0.0.23 source (MIT) with a small patch, compiled to WASI by the official release. Inputs and outputs are SHA-256 pinned.',
+			execution:
+				'The upstream compiler emits LLVM IR, then the Clang and LLD of the C/C++ runtime build a WASI program. Needs at least 256 MiB of Wasm memory and downloads about 106 MiB plus Clang and LLD.',
+			customization:
+				'Use runtimeAssets.blood.baseUrl, runtimeAssets.clang.baseUrl, rootUrl, streaming stdin and workspaceFiles. See [setup and limitations](docs/language-ports/blood.md).'
 		}
 	],
 	[

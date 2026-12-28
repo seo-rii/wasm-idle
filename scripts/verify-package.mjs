@@ -108,7 +108,8 @@ export const scenarios = [
 		// PureScript and Rattle each add three JS/declaration pairs and asset receipts.
 		// Minified modules reduce the pinned install to 5,943,790 bytes. Keep 2 KiB of headroom.
 		// This includes the Elixir receipts and the Haskell workspace helper that two Workers import.
-		budget: { maxBytes: 5946368, maxFiles: 1004, maxPackages: 6 },
+		// Blood adds three JS/declaration pairs and seven asset receipts. The root install measures 5,959,666 bytes.
+		budget: { maxBytes: 5961728, maxFiles: 1010, maxPackages: 6 },
 		absentPackageNames: [
 			'@katana-project/asm',
 			'java-parser',
@@ -366,7 +367,8 @@ void [request, compiler, host, target, workerFactory, wasiRequest, wasiTarget, s
 		// its fflate dependency hold most of it. The guest assets are deployed separately.
 		// With the bundled guest Worker and judge options, the pinned install measures
 		// 2,203,916 bytes in 184 files. Round up to KiB and keep 2 KiB of headroom.
-		budget: { maxBytes: 2206720, maxFiles: 184, maxPackages: 3 },
+		// The Blood asset receipts bring the pinned install to 2,207,522 bytes.
+		budget: { maxBytes: 2209792, maxFiles: 184, maxPackages: 3 },
 		absentPackageNames: ['wasm-idle', '@wasm-idle/gcc', '@wasm-idle/llvm-core', 'svelte'],
 		browserImports: ['@wasm-idle/unkernel'],
 		imports: [
@@ -405,7 +407,8 @@ void [load, run, invalid];
 		// PureScript and Rattle each add three JS/declaration pairs and asset receipts.
 		// Minified modules reduce the pinned install to 6,325,957 bytes. Keep 2 KiB of headroom.
 		// This includes the Elixir receipts and the Haskell workspace helper that two Workers import.
-		budget: { maxBytes: 6328320, maxFiles: 1122, maxPackages: 7 },
+		// Blood adds the same files as in the root install, which brings this one to 6,341,833 bytes.
+		budget: { maxBytes: 6344704, maxFiles: 1128, maxPackages: 7 },
 		absentPackageNames: [
 			'@wasm-idle/terminal',
 			'@wasm-idle/debug',
@@ -643,7 +646,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The container's late-input fix adds 392 bytes to wasm-idle, for 44,275,774 bytes in total.
 		// The unkernel update adds 20,390 bytes to the minified install, bringing it to
 		// 40,796,238 bytes in 3,638 files. Round up to KiB and keep 2 KiB of headroom.
-		budget: { maxBytes: 40799232, maxFiles: 3638, maxPackages: 70 },
+		// With Blood, the pinned aggregate measures 40,813,742 bytes in 3,644 files.
+		budget: { maxBytes: 40816640, maxFiles: 3644, maxPackages: 70 },
 		browserImports: ['wasm-idle', '@wasm-idle/react', '@wasm-idle/svelte', '@wasm-idle/vue'],
 		imports: [
 			"await import('@wasm-idle/core');",

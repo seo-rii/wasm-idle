@@ -1,0 +1,15 @@
+{
+	"version": "0.0.23",
+	"revision": "f3fc22cb0beab5bef698feaf274a7d472deb61af",
+	"source": {
+		"url": "https://codeload.github.com/anomalyco/blood/tar.gz/f3fc22cb0beab5bef698feaf274a7d472deb61af",
+		"bytes": 52187076,
+		"sha256": "c60354962c04f70e8a442c07977edf244d5383e2d626469df023f9e4fc55b4f9"
+	},
+	"release": {
+		"url": "https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz",
+		"bytes": 134322005,
+		"sha256": "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+	},
+	"llvm": "18.1.3"
+}

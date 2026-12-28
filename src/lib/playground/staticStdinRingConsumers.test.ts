@@ -12,6 +12,7 @@ const workers = fileURLToPath(new URL('../../../scripts/runtime-workers/', impor
 const readers = {
 	awk: 'createStdinReader',
 	'awk-v1': 'createStdinReader',
+	blood: 'createSharedStdinReader',
 	bqn: 'createSharedInputReader',
 	c3: 'c3Stdin',
 	clojurescript: 'createSharedByteReader',
