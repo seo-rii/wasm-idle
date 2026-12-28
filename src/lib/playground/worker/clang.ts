@@ -154,36 +154,9 @@ async function loadClang(
 	await clang.ready;
 }
 
-// The operator worker belongs to exactly one replay. Only its immutable block
-// store survives compilation. A seek asks for slices of an existing version.
-let operatorPages: { read(ref: number, start: number, count: number): unknown[] } | undefined;
 self.onmessage = async (event: { data: any }) => {
 	if (handleWorkerAssetMessage(event.data)) return;
 	const data = event.data;
-	if (data.operatorPage) {
-		const { id, ref, start, count } = data.operatorPage;
-		postMessage({ id, members: operatorPages?.read(ref, start, Math.min(count, 50)) ?? [] });
-		return;
-	}
-	if (data.operatorRecording) {
-		try {
-			configureWorkerRuntimeAssets(data.assets);
-			const { recordClangOperators } = await import('@wasm-idle/llvm-core/clang/operators');
-			const { loadRuntimeManifest, resolveRuntimeManifestUrl } =
-				await import('@wasm-idle/llvm-core/clang');
-			const runtimeBaseUrl = data.assets.baseUrl;
-			const manifest = await loadRuntimeManifest(resolveRuntimeManifestUrl(runtimeBaseUrl));
-			const { pages, ...recording } = await recordClangOperators(
-				{ runtimeBaseUrl, manifest },
-				data
-			);
-			operatorPages = pages.hasPages ? pages : undefined;
-			postMessage({ recording, paged: !!operatorPages });
-		} catch (error) {
-			postMessage({ error: String(error) });
-		}
-		return;
-	}
 	if (data.control) {
 		if (data.runId !== runId) return;
 		switch (data.control) {

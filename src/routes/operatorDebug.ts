@@ -24,7 +24,7 @@ async function record(
 	const config = resolveRuntimeAssetConfig(runtime, assets, window.location.href);
 	const WorkerClass = python
 		? (await import('$lib/playground/worker/python?worker')).default
-		: (await import('$lib/playground/worker/clang?worker')).default;
+		: (await import('./operatorClang.worker?worker')).default;
 	signal.throwIfAborted();
 	const worker = new WorkerClass();
 	let retained = false;
