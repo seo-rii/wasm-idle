@@ -1335,6 +1335,138 @@ it('requires unique sample evidence for three overlapping ordinary stores', () =
 	log.close();
 });
 
+it('uses both surviving words when the first and last hook samples are missing', () => {
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	const p = 80000;
+	log.writes(24, p, 16);
+	const words = new BigUint64Array(memory.buffer, p, 2);
+	const data = new DataView(memory.buffer);
+	const values = [11n, 0n, 0n, 0xffffffffffffffffn];
+	// Without a memory argument the worker only sends its operand and times.
+	const hooks = values.map(() => createOperatorWorkerObserver(log.host.worker(p, 16)));
+	try {
+		for (const [i, hook] of hooks.entries()) hook(10, p + 8 * (i % 2), 8);
+		for (const [i, v] of values.entries()) words[i % 2] = v;
+		for (const [i, hook] of hooks.entries()) {
+			const address = p + 8 * (i % 2);
+			hook(38, address, Number(values[i] & 0xffffffffn));
+			hook(40, address, Number(values[i] >> 32n));
+			hook(12, address, 0);
+		}
+		log.writes(3, 0, 0);
+		for (const [i, v] of values.entries()) {
+			expect(log.writes(7, 16, 0)).toBe(p + 8 * (i % 2));
+			expect(data.getBigUint64(16, true)).toBe(v);
+			const source = data.getBigUint64(24, true);
+			expect(source & 3n).toBe(1n);
+			// The first store to each word can be in position 1, 2 or 3.
+			// Each surviving store can be in position 2, 3 or 4.
+			expect(source >> 43n).toBe(i < 2 ? 23n : 30n);
+		}
+		expect(log.writes(7, 16, 0)).toBe(0);
+	} finally {
+		log.close();
+	}
+});
+
+it('keeps six possible interleavings when four Wasm workers store to two words together', async () => {
+	const { once } = await import('node:events');
+	const wabt = await (await import('wabt')).default();
+	const parsed = wabt.parseWat(
+		'overlap.wat',
+		`(module
+		(import "wasm_idle_step" "writes" (func (param i32 i32 i32) (result i32)))
+		(import "env" "memory" (memory 2 2 shared))
+		(export "memory" (memory 0))
+		(func (export "store") (param i32 i32) local.get 0 local.get 1 i32.store))`,
+		{ threads: true }
+	);
+	const artifact = await observeLinkedWrites({
+		bytes: Uint8Array.from(parsed.toBinary({}).buffer),
+		target: 'wasm32-wasi',
+		format: 'wasi-core-wasm'
+	});
+	parsed.destroy();
+	const module = await WebAssembly.compile(Uint8Array.from(new Uint8Array(artifact.bytes)));
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const instance: { current: WebAssembly.Instance | null } = { current: null };
+	const log = writeJournal(instance);
+	instance.current = new WebAssembly.Instance(module, {
+		env: { memory },
+		wasm_idle_step: { writes: log.writes }
+	});
+	const p = 80000;
+	log.writes(20, p, 8);
+	const ports = Array.from({ length: 4 }, () => log.host.worker(p, 8));
+	const sourceURL = new URL('../src/debug/operator-writes.ts', import.meta.url).href;
+	const sync = new Int32Array(new SharedArrayBuffer(8));
+	const workers = ports.map(
+		(port, i) =>
+			new Worker(
+				`
+		const {workerData:{port,i,module,memory,p,sourceURL,sync},parentPort}=require('node:worker_threads');
+		import(sourceURL).then(({createOperatorWorkerObserver})=>{
+			const notify=createOperatorWorkerObserver(port,memory);
+			function meet(pos) {
+				if(Atomics.add(sync,pos,1)===3) return Atomics.notify(sync,pos);
+				let count;
+				while((count=Atomics.load(sync,pos))!==4)
+					if(Atomics.wait(sync,pos,count,10000)==='timed-out')
+						throw Error('A recorder lock blocked a competing store');
+			}
+			function writes(op,address,bits) {
+				// Release the four unmodified stores together. Do not let any
+				// post-hook read until all four stores have executed.
+				if(op===36) meet(1);
+				const result=notify(op,address,bits);
+				if(op===10) meet(0);
+				return result;
+			}
+			const api=new WebAssembly.Instance(module,{env:{memory},wasm_idle_step:{writes}}).exports;
+			api.__wi_watching.value=1;
+			parentPort.on('message',base=>{
+				api.store(p+4*(i%2),base+i);
+				parentPort.postMessage('done');
+			});
+		});`,
+				{ eval: true, workerData: { port, i, module, memory, p, sourceURL, sync } }
+			)
+	);
+	try {
+		const words = new Uint32Array(memory.buffer, p, 2);
+		const data = new DataView(memory.buffer);
+		for (let base = 4; base <= 128; base += 4) {
+			sync.fill(0);
+			const done = workers.map((w) => once(w, 'message'));
+			for (const worker of workers) worker.postMessage(base);
+			await Promise.all(done);
+			expect([...sync]).toEqual([4, 4]);
+			log.writes(3, 0, 0);
+			let seen = 0;
+			for (let j = 0; j < 4; ++j) {
+				const address = log.writes(7, 16, 0);
+				const value = data.getUint32(16, true);
+				const i = value - base;
+				expect(address).toBe(p + 4 * (i % 2));
+				seen |= 1 << i;
+				const tag = words[i % 2] === value ? 30n : 23n;
+				expect(data.getBigUint64(24, true)).toBe(
+					BigInt(ports[i].writer * 4 + 1) | (tag << 43n)
+				);
+			}
+			expect(seen).toBe(15);
+			expect(log.writes(7, 16, 0)).toBe(0);
+		}
+	} finally {
+		await Promise.all(workers.map((w) => w.terminate()));
+		log.close();
+	}
+}, 30000);
+
 it('leaves overlapping plain stores and repeated exchanges in observation order', () => {
 	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
 	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);

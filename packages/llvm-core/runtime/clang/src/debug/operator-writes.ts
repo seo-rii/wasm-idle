@@ -386,15 +386,15 @@ function possiblePositions(group: Occurrence[], latest: (address: number) => big
 		.sort((a, b) => a.time - b.time);
 	if (edges.some((b, i) => i > 0 && edges[i - 1].time === b.time)) return;
 
-	// Each field in the packed key is XOR-relative to the initial read.
-	// A field is zero at entry. Once the last pending store has finished
-	// and a stable sample agrees, the field can be reused for another word.
-	type Field = { base: bigint; shift: bigint; mask: bigint; active: number };
+	// Zero means that the initial read raced. Encode every real operand,
+	// including 0 and UINT64_MAX, as bits + 1. A stable read can bind an
+	// unknown word until a store or exchange replaces it.
+	type Field = { shift: bigint; mask: bigint; active: number };
 	const known = new Map<number, bigint>();
 	const fields = new Map<number, Field>();
 	const free: bigint[] = [];
 	const inputs: { mask: bigint; bits: bigint; old?: bigint }[] = [];
-	const fieldMask = (1n << 64n) - 1n;
+	const fieldMask = (1n << 65n) - 1n;
 	type Path = { event?: number; prev?: Path };
 	type State = { mask: bigint; word: bigint; path: Path | null; options: bigint };
 	const slots: number[] = [];
@@ -413,14 +413,16 @@ function possiblePositions(group: Occurrence[], latest: (address: number) => big
 		const flag = 1n << BigInt(index);
 		let field = fields.get(address);
 		if (!field) {
-			const base = known.get(address) ?? edge.value;
-			if (!edge.start || base === undefined || fields.size >= 64) return;
-			const shift = free.pop() ?? BigInt(fields.size * 64);
-			field = { base, shift, mask: fieldMask << shift, active: 0 };
+			if (!edge.start || fields.size >= 64) return;
+			const prior = known.get(address);
+			if (prior !== undefined && edge.value !== undefined && edge.value !== prior) return;
+			edge.value ??= prior;
+			const shift = free.pop() ?? BigInt(fields.size * 65);
+			field = { shift, mask: fieldMask << shift, active: 0 };
 			fields.set(address, field);
 		}
-		const { base, shift, mask: select } = field;
-		const encode = (value: bigint) => (value ^ base) << shift;
+		const { shift, mask: select } = field;
+		const encode = (value: bigint) => (value + 1n) << shift;
 		if (edge.start) {
 			inputs[edge.i] = {
 				mask: select,
@@ -453,8 +455,8 @@ function possiblePositions(group: Occurrence[], latest: (address: number) => big
 					if (--work < 0) return;
 					const event = slots[j],
 						input = inputs[event];
-					if (input.old !== undefined && (state.word & input.mask) !== input.old)
-						continue;
+					const current = state.word & input.mask;
+					if (input.old !== undefined && current && current !== input.old) continue;
 					const mask = state.mask ^ (1n << BigInt(j));
 					const word = (state.word & ~input.mask) | input.bits;
 					const key = (word << 64n) | mask;
@@ -483,8 +485,12 @@ function possiblePositions(group: Occurrence[], latest: (address: number) => big
 						}
 					}
 				}
-				if (observed !== undefined && (state.word & select) !== observed) continue;
 				if (!edge.start && state.mask & flag) continue;
+				if (observed !== undefined) {
+					const current = state.word & select;
+					if (current && current !== observed) continue;
+					state.word |= observed;
+				}
 				if (edge.start) state.mask |= flag;
 				if (retire) state.word &= ~select;
 				live.push(state);

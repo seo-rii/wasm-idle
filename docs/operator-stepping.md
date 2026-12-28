@@ -313,9 +313,12 @@ and then uses the operation selected by Clang to identify changes.
   The recorder checks the observations against all execution intervals,
   exchange return values and the surviving word. This assumes indivisible
   writes and complete coverage at that address.
-- When a group still has no unique solution, the recorder uses the initial
-  samples to try compatible placements between observations. It tracks the
-  outstanding instructions and the current value of each active address.
+- When a group still has no unique solution, the recorder tries the
+  compatible placements between observations. A missing or unstable
+  initial read leaves that word unknown. A subsequent read or exchange
+  can constrain it. A gap in the store history disables inference.
+  The recorder tracks the outstanding instructions and the current value
+  of each active address.
   The same operand at two addresses is evidence only for its own address.
   A delayed post-hook can overlap 4,096 stores to one element or to 4,096
   separate elements. A stable final read releases that element's slot.
@@ -394,7 +397,10 @@ The mixed-address check enumerates 369,600 schedules for four stores to two
 elements. It compares 28,000 distinct sets of visible reads against the
 compatible store orders. Exactly 7,776 have one solution. For all others,
 the test compares every position displayed by the recorder with the full set
-of possible positions.
+of possible positions. A second test releases four Wasm workers together
+and holds back their post-hooks until all four ordinary stores complete.
+The two surviving words constrain the writers to six possible sequences.
+None of the four stores has a unique position.
 
 ## Implementation and limits
 
