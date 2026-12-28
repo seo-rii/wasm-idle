@@ -260,9 +260,12 @@ and then uses the operation selected by Clang to identify changes.
   pass the optional `observeHostPages` adapter to `recordClangOperators`.
   The [build and usage guide](../packages/llvm-core/HOST_WRITES.md)
   includes a C++ vector example. The adapter watches the data pages of
-  private Wasm memory during synchronous host imports. It reports
-  post-instruction samples without transforming the host code, replacing
-  the view or periodically scanning the buffer. It requires one writer.
+  private Wasm memory during host imports. On JSPI engines this includes
+  writes after `await` until the returned promise settles. Return the ordinary
+  function from `hostImports` and let the recorder install the suspending import.
+  The adapter collects post-instruction samples without transforming the host
+  code or periodically scanning the buffer. It requires one writer per view.
+  Independent Workers can observe their own private memories concurrently.
   Outside those calls, another alias has no notification mechanism.
   A standard browser does not expose the required page protections.
 - To keep native typed arrays and DataViews, see the
@@ -310,8 +313,15 @@ and then uses the operation selected by Clang to identify changes.
 - If a group of two to eight overlapping stores still has no unique solution,
   the recorder also considers all compatible placements between observations
   when an initial sample is available. This includes repeated operands.
-  Larger groups retain the general distinct-value analysis. If multiple orders
-  survive, a write can expose `overlap: { count: 3, positions: [1, 2] }`.
+  Longer groups can also resolve repeated operands. For example, a slow
+  post-hook can overlap 4,096 writes by a second thread. The search tracks
+  pending instructions and the current word at each observation. Two distinct
+  histories that reach the same state remain ambiguous. The extra search
+  stops at 64 in-flight instructions, 8,192 states per observation or its
+  work budget. An exhausted search preserves publication order. The general
+  distinct-value analysis runs first and has no such window limit.
+  In groups of up to eight, a write can expose
+  `overlap: { count: 3, positions: [1, 2] }`.
   The positions refer to the overlapping group. For example, if only the
   last of three stores is identifiable, the first two each have positions 1
   and 2 as candidates. The slider still follows observation order.

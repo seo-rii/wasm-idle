@@ -2,7 +2,7 @@
 
 ## Original indexed writes in Windows x64 Node
 
-Use this optional local adapter for a synchronous host function that already
+Use this optional local adapter for a host function that already
 has native aliases. It catches direct assignments such as `words[i] = 42`
 without compiling the writer, replacing its arrays or patching JS built-ins.
 It requires a dedicated Windows x64 Node process and private wasm32 memory.
@@ -56,8 +56,38 @@ the adapter and the actual C++ example after staging the browser compiler.
 
 ```powershell
 pnpm exec vitest run runtime/clang/test/operator-page-watch.test.ts
-pnpm exec vitest run runtime/clang/test/operator-steps.test.ts -t "untouched host function"
+pnpm exec vitest run runtime/clang/test/operator-steps.test.ts -t "untouched"
 ```
+
+For asynchronous work, return the promise from a normal host import. On
+engines with WebAssembly JSPI the recorder keeps the pages protected until
+that promise settles, drains the samples and then lets the guest resume.
+For example, the host can save an alias in one import and use it in another.
+
+```js
+let saved;
+function save(p) {
+	saved = new Int32Array(host.buffer(), p, 100000);
+}
+async function finish() {
+	await new Promise((resolve) => setImmediate(resolve));
+	saved[98763] = 123;
+	await Promise.resolve();
+	saved[98763] = 7;
+	saved[99111] = 42;
+	return 19;
+}
+return { native: { save, finish } };
+```
+
+Use this code inside `hostImports(_write, host)`. Supply the plain function
+so the recorder can install the JSPI wrapper. An existing opaque
+`WebAssembly.Suspending` object cannot be intercepted. Work scheduled for
+after the promise settles falls outside the protected call. The recorder
+restores protection on rejection, cancellation via the runtime signal, close
+and Node Worker shutdown. Calls on different private memories may overlap in one
+event loop or in separate Workers. The recorder
+only protects pages containing live ranges, leaving gaps writable.
 
 The adapter pins V8's backing store and temporarily uses
 [read-only pages](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualprotect)
@@ -72,18 +102,18 @@ after a machine instruction. One JS operation can produce several entries.
 An unchanged value at a fault can indicate a same-value write or an attempted
 write. An optimized-away assignment produces no machine write.
 
-Use trusted, synchronous, single-threaded code in this scope. Avoid other
+Use trusted JS running on the owning thread in this scope. Avoid other
 native debuggers, re-entry into the guest, additional native writers,
-memory growth, asynchronous I/O and shared memory. An OS call that requires
+memory growth, kernel I/O into the protected buffer and shared memory. An OS call that requires
 a writable destination can fail on a protected page. The supported writes
 are ordinary CPU stores of up to 64 contiguous bytes. Hardware scatter and
-other non-contiguous writes are outside this contract. Nested scopes fail
+other non-contiguous writes are outside this contract. Nested scopes on the same memory fail
 explicitly. The first 131,072 observations fit in the recording history. After overflow the adapter groups further
 destinations by page and returns only affected ranges and omission counts.
 The final values remain available. Exceptions restore permissions before
 returning to JS. When this mode is active
 `host.rawView` makes no snapshot and does no periodic checking. Writes
-outside the import, including delayed work, have no page observer.
+after the import completes have no page observer.
 
 Choose one observer per host operation. Do not also enable
 `observeNativeMethods`, report the same write through another adapter, or

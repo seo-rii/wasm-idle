@@ -48,57 +48,117 @@ struct History {
     }
 };
 
-void Capture(const FunctionCallbackInfo<Value>& args) {
-    Isolate* isolate = args.GetIsolate();
-    auto fail = [isolate](const char* reason) {
-        isolate->ThrowException(Exception::Error(
-            String::NewFromUtf8(isolate, reason).ToLocalChecked()));
-    };
-    if (args.Length() != 3 || !args[0]->IsWasmMemoryObject() ||
-        !args[1]->IsFloat64Array() || !args[2]->IsFunction())
-        return fail("Expected Wasm memory, live ranges and a synchronous host callback");
-    Local<WasmMemoryObject> memory = args[0].As<WasmMemoryObject>();
-    auto backing = memory->Buffer()->GetBackingStore();
-    const size_t length = backing->ByteLength();
-    if (backing->IsShared() || !length || length > 0x100000000ULL)
-        return fail("Page observation requires private wasm32 memory");
-    auto layout = args[1].As<Float64Array>();
-    const size_t n = layout->Length() / 3;
-    if (!n || layout->Length() != n*3 || n > length)
-        return fail("Invalid page observation ranges");
-    // Snapshot metadata only. JS cannot change the registered data pages
-    // or their stride by mutating the layout inside the callback.
-    std::unique_ptr<double[]> values(new(std::nothrow) double[n*3]);
-    std::unique_ptr<Span[]> spans(new(std::nothrow) Span[n]);
-    if (!values || !spans || layout->CopyContents(values.get(), n*3*sizeof(double)) != n*3*sizeof(double))
-        return fail("Cannot snapshot live ranges");
-    for (size_t i = 0; i < n*3; ++i) {
-        double d = values[i];
-        if (!(d >= 0 && d <= length) || size_t(d) != d) return fail("Invalid range value");
-    }
-    for (size_t i = 0; i < n; ++i) {
-        spans[i] = {size_t(values[i*3]), size_t(values[i*3+1]), size_t(values[i*3+2])};
-    }
-    History history((length+4095)/4096);
+// An awaited import can return to the event loop. Pin its memory and
+// metadata until the recording is drained, cancelled or the Worker exits.
+// Destroy the watch first so no fault can outlive its destination.
+struct Session {
+    Session* next = nullptr;
+    Isolate* owner = nullptr;
+    Global<Object> token;
+    Global<WasmMemoryObject> memory;
+    std::shared_ptr<BackingStore> backing;
+    std::unique_ptr<Span[]> spans;
+    size_t length;
+    History history;
     operator_debug::PageWatch watch;
-    if (!history.data || !history.slots || !watch.open(backing->Data(), length, MEM_PRIVATE,
-            spans.get(), n, History::add, &history))
-        return fail("Cannot arm Wasm page observation in this process");
-    auto result = args[2].As<Function>()->Call(isolate->GetCurrentContext(),
-        Undefined(isolate), 0, nullptr);
-    const bool ok = watch.close();
-    if (result.IsEmpty()) return;
-    if (!ok) return fail("Could not restore page observation state");
-    if (memory->Buffer()->GetBackingStore()->Data() != backing->Data() ||
-        memory->Buffer()->ByteLength() != length)
-        return fail("Wasm memory grew during host page observation");
+    explicit Session(size_t bytes): length(bytes), history((bytes+4095)/4096) {}
+};
+static thread_local Session* pending = nullptr;
+
+void fail(Isolate* isolate, const char* reason) {
+    isolate->ThrowException(Exception::Error(String::NewFromUtf8(isolate, reason).ToLocalChecked()));
+}
+
+void deliver(const FunctionCallbackInfo<Value>& args, Session& s) {
+    Isolate* isolate = args.GetIsolate();
+    if (!s.watch.close()) return fail(isolate, "Could not restore page observation state");
+    auto memory = s.memory.Get(isolate);
+    if (memory->Buffer()->GetBackingStore()->Data() != s.backing->Data() ||
+        memory->Buffer()->ByteLength() != s.length)
+        return fail(isolate, "Wasm memory grew during host page observation");
+    const History& history = s.history;
     auto output = ArrayBuffer::New(isolate, history.used * sizeof(Entry));
     if (history.used)
         std::memcpy(output->Data(), history.data.get(), history.used * sizeof(Entry));
     args.GetReturnValue().Set(Uint32Array::New(output, 0, history.used * 4));
 }
+void cleanup(void* value) {
+    auto* session = static_cast<Session*>(value);
+    auto** p = &pending;
+    while (*p && *p != session) p = &(*p)->next;
+    if (*p) *p = session->next;
+    delete session;
+}
+void Finish(const FunctionCallbackInfo<Value>& args) {
+    Isolate* isolate = args.GetIsolate();
+    auto** p = &pending;
+    while (*p && ((*p)->owner != isolate || (*p)->token.Get(isolate) != args.Data()))
+        p = &(*p)->next;
+    if (!*p) return fail(isolate, "Page observation has already ended");
+    std::unique_ptr<Session> session(*p);
+    *p = session->next;
+    node::RemoveEnvironmentCleanupHook(isolate, cleanup, session.get());
+    deliver(args, *session);
+}
+
+void observe(const FunctionCallbackInfo<Value>& args, bool deferred) {
+    Isolate* isolate = args.GetIsolate();
+    if (args.Length() != (deferred ? 2 : 3) || !args[0]->IsWasmMemoryObject() ||
+        !args[1]->IsFloat64Array() || (!deferred && !args[2]->IsFunction()))
+        return fail(isolate, "Expected Wasm memory, live ranges and a valid page callback");
+    Local<WasmMemoryObject> memory = args[0].As<WasmMemoryObject>();
+    auto backing = memory->Buffer()->GetBackingStore();
+    const size_t length = backing->ByteLength();
+    if (backing->IsShared() || !length || length > 0x100000000ULL)
+        return fail(isolate, "Page observation requires private wasm32 memory");
+    auto layout = args[1].As<Float64Array>();
+    const size_t n = layout->Length() / 3;
+    if (!n || layout->Length() != n*3 || n > length)
+        return fail(isolate, "Invalid page observation ranges");
+    // Snapshot metadata only. JS cannot change the registered data pages
+    // or their stride by mutating the layout inside the callback.
+    std::unique_ptr<double[]> values(new(std::nothrow) double[n*3]);
+    std::unique_ptr<Span[]> spans(new(std::nothrow) Span[n]);
+    if (!values || !spans || layout->CopyContents(values.get(), n*3*sizeof(double)) != n*3*sizeof(double))
+        return fail(isolate, "Cannot snapshot live ranges");
+    for (size_t i = 0; i < n*3; ++i) {
+        double d = values[i];
+        if (!(d >= 0 && d <= length) || size_t(d) != d) return fail(isolate, "Invalid range value");
+    }
+    for (size_t i = 0; i < n; ++i) {
+        spans[i] = {size_t(values[i*3]), size_t(values[i*3+1]), size_t(values[i*3+2])};
+    }
+    std::unique_ptr<Session> s(new(std::nothrow) Session(length));
+    if (!s || !s->history.data || !s->history.slots)
+        return fail(isolate, "Cannot allocate the page history");
+    s->memory.Reset(isolate, memory);
+    s->backing = std::move(backing);
+    s->spans = std::move(spans);
+    if (!s->watch.open(s->backing->Data(), length, MEM_PRIVATE, s->spans.get(), n,
+            History::add, &s->history))
+        return fail(isolate, "Cannot arm Wasm page observation in this worker");
+    if (deferred) {
+        auto token = Object::New(isolate);
+        Local<Function> finish;
+        if (!Function::New(isolate->GetCurrentContext(), Finish, token).ToLocal(&finish)) return;
+        s->owner = isolate;
+        s->token.Reset(isolate, token);
+        s->next = pending;
+        pending = s.release();
+        node::AddEnvironmentCleanupHook(isolate, cleanup, pending);
+        args.GetReturnValue().Set(finish);
+        return;
+    }
+    auto result = args[2].As<Function>()->Call(isolate->GetCurrentContext(),
+        Undefined(isolate), 0, nullptr);
+    if (!result.IsEmpty()) deliver(args, *s);
+}
+void Capture(const FunctionCallbackInfo<Value>& args) { observe(args, false); }
+void Begin(const FunctionCallbackInfo<Value>& args) { observe(args, true); }
 } // namespace
 
 NODE_MODULE_INIT() {
-    NODE_SET_METHOD(exports, "observeHostPages", Capture);
+    auto fn = Function::New(context, Capture).ToLocalChecked();
+    NODE_SET_METHOD(fn.As<Object>(), "begin", Begin);
+    exports->Set(context, String::NewFromUtf8Literal(context->GetIsolate(), "observeHostPages"), fn).Check();
 }

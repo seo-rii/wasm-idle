@@ -1,3 +1,5 @@
+import { waitForRuntimeAssetOperation } from '@wasm-idle/core';
+import { getJspi } from '@wasm-idle/core/jspi';
 import type { BrowserClangArtifact } from '../types.js';
 
 // Instrument accesses in the linked program, including sibling objects.
@@ -367,12 +369,88 @@ function finishStamp(
 	return { begin: start.time, before: start.value, end, previous, width, sampled };
 }
 
-// For a small unresolved group, find all compatible positions, including
-// when different writers stored the same bits. The main resolver has no
-// length limit. This additional search uses a 64-bit position-by-writer set.
+type Boundary = { time: number; value?: bigint; start: boolean; i: number };
+
+// Reuse a bit when an instruction completes. A long chain with two writers
+// in flight needs just two bits, including when the same value recurs.
+// null means at least two distinct orders reached this state. Interleavings
+// of the same order around a sample are equivalent.
+function slidingOrder(group: Occurrence[], edges: Boundary[], initial: bigint, last?: bigint) {
+	type Path = { event?: number; prev?: Path };
+	type State = { mask: bigint; word: bigint; path: Path | null };
+	const slots: number[] = [];
+	const root: Path = {};
+	let live: State[] = [{ mask: 0n, word: initial, path: root }];
+	let work = 262144 + group.length * 96;
+	for (const edge of edges) {
+		const slot = slots.indexOf(edge.start ? -1 : edge.i);
+		const index = slot < 0 ? slots.length : slot;
+		if (index >= 64 || (!edge.start && slot < 0)) return;
+		const flag = 1n << BigInt(index);
+		// Descending number of outstanding stores is a topological order.
+		// A state may merge histories only if the word and pending set agree.
+		const layers: State[][] = Array.from({ length: slots.length + 1 }, () => []);
+		const states = new Map<bigint, State>();
+		for (const state of live) {
+			let count = 0;
+			for (let bits = state.mask; bits; bits &= bits - 1n) ++count;
+			layers[count].push(state);
+			states.set((state.mask << 64n) | state.word, state);
+		}
+		live = [];
+		for (let depth = slots.length; depth >= 0; --depth) {
+			for (const state of layers[depth]) {
+				if (--work < 0) return;
+				for (let bits = state.mask, j = 0; bits; bits >>= 1n, ++j) {
+					if (!(bits & 1n)) continue;
+					if (--work < 0) return;
+					const event = slots[j],
+						entry = group[event];
+					if (entry.stamp!.previous !== undefined && entry.stamp!.previous !== state.word)
+						continue;
+					const mask = state.mask ^ (1n << BigInt(j));
+					const key = (mask << 64n) | entry.bits;
+					const hit = states.get(key);
+					if (!hit) {
+						if (states.size === 8192) return;
+						const path = state.path && { event, prev: state.path };
+						const next = { mask, word: entry.bits, path };
+						states.set(key, next);
+						layers[depth - 1].push(next);
+					} else if (hit.path) {
+						if (!state.path || hit.path.event !== event) hit.path = null;
+						else {
+							let a = hit.path.prev,
+								b: Path | undefined = state.path;
+							while (a !== b && a && b && a.event === b.event) {
+								if (--work < 0) return;
+								a = a.prev;
+								b = b.prev;
+							}
+							if (a !== b) hit.path = null;
+						}
+					}
+				}
+				if (edge.value !== undefined && state.word !== edge.value) continue;
+				if (!edge.start && state.mask & flag) continue;
+				if (edge.start) state.mask |= flag;
+				live.push(state);
+			}
+		}
+		if (!live.length) return;
+		slots[index] = edge.start ? edge.i : -1;
+	}
+	const final = live.filter((s) => !s.mask && (last === undefined || s.word === last));
+	if (final.length !== 1 || !final[0].path) return;
+	const order: Occurrence[] = [];
+	for (let p: Path | undefined = final[0].path; p && p !== root; p = p.prev)
+		order.push(group[p.event!]);
+	if (order.length === group.length) return order.reverse();
+}
+
+// Small groups also fit a complete 64-bit position-by-writer set.
 function possiblePositions(group: Occurrence[], last?: bigint): Occurrence[] | undefined {
 	const n = group.length;
-	if (n > 8) return;
 	const boundaries = group
 		.flatMap((entry, i) => {
 			const s = entry.stamp!;
@@ -395,6 +473,7 @@ function possiblePositions(group: Occurrence[], last?: bigint): Occurrence[] | u
 		)
 	)
 		return;
+	if (n > 8) return slidingOrder(group, boundaries, initial, last);
 	const full = (1 << n) - 1,
 		cols = n + 1;
 	// Histories with the same executed set and last writer have the same
@@ -712,19 +791,21 @@ function observeNativeMethods(report: NativeSink) {
 /** Input triples are live byte start, end and stride. Output records
  * contain a byte address, element width and the low and high words.
  * An overflow summary uses width 0, byte length and omitted count. */
-export type OperatorPageObserver = (
-	memory: WebAssembly.Memory,
-	ranges: Float64Array,
-	invoke: () => void
-) => Uint32Array;
+export type OperatorPageObserver = {
+	(memory: WebAssembly.Memory, ranges: Float64Array, invoke: () => void): Uint32Array;
+	/** Hold private pages while a JSPI import is suspended. Call its result once to drain and restore. */
+	begin?(memory: WebAssembly.Memory, ranges: Float64Array): () => Uint32Array;
+};
 
 export function writeJournal(
 	instance: { current: WebAssembly.Instance | null },
 	watchNative = false,
-	observePages?: OperatorPageObserver
+	observePages?: OperatorPageObserver,
+	signal?: AbortSignal
 ) {
 	if (observePages && watchNative) throw new Error('Choose a single host observer');
 	let insidePages = false;
+	let finishPages: (() => Uint32Array) | undefined;
 	const ranges: Interval[] = [];
 	let pending = new Map<number, Sample>();
 	let delivery: Sample[] = [];
@@ -1299,13 +1380,45 @@ export function writeJournal(
 		checked(address, length);
 		record(address >>> 0, length, 2);
 	}
-	// Keep each original view. Arm only for the duration of a synchronous
-	// host call. The JS engine owns the backing store throughout the call.
-	function imports(original?: WebAssembly.Imports) {
+	function deliverPages(observations: Uint32Array) {
+		if (observations.length % 4) throw new Error('Incomplete page observation');
+		for (let i = 0; i < observations.length; i += 4) {
+			const p = observations[i],
+				size = observations[i + 1];
+			if (!size) {
+				missed += observations[i + 3];
+				record(p, observations[i + 2], 2, undefined, false, undefined, true);
+				continue;
+			}
+			const bits = BigInt(observations[i + 2]) | (BigInt(observations[i + 3]) << 32n);
+			record(p, size, 2, bits, false, undefined, true);
+		}
+	}
+	function endPages() {
+		const finish = finishPages;
+		if (!finish) return;
+		finishPages = undefined;
+		insidePages = false;
+		const entries = finish();
+		if (open) deliverPages(entries);
+	}
+	// JSPI resumes the guest after the finally handler drains the samples.
+	// Synchronous adapters continue to work without a session or JSPI.
+	function imports(original?: WebAssembly.Imports, asGuest = false) {
 		if (!observePages || !original) return original;
 		const capture = observePages;
+		const jspi = asGuest && capture.begin ? getJspi() : undefined;
+		function hostResult(value: unknown) {
+			if (!(value instanceof Promise)) return value;
+			if (asGuest && !jspi) {
+				void value.catch(() => {});
+				throw new Error('Asynchronous page observation requires WebAssembly JSPI');
+			}
+			return waitForRuntimeAssetOperation(value, signal);
+		}
 		function invoke(target: CallableFunction, receiver: unknown, args: unknown[]) {
-			if (!ranges.length) return Reflect.apply(target, receiver, args);
+			signal?.throwIfAborted();
+			if (!ranges.length) return hostResult(Reflect.apply(target, receiver, args));
 			if (insidePages) throw new Error('Nested host page observation');
 			const wasm = instance.current!.exports.memory as WebAssembly.Memory;
 			if (
@@ -1318,6 +1431,20 @@ export function writeJournal(
 				layout[3 * i] = r.start;
 				layout[3 * i + 1] = r.end;
 				layout[3 * i + 2] = r.stride;
+			}
+			if (capture.begin) {
+				finishPages = capture.begin(wasm, layout);
+				insidePages = true;
+				let deferred = false;
+				try {
+					const result = hostResult(Reflect.apply(target, receiver, args));
+					if (!(result instanceof Promise)) return result;
+					const completion = result.finally(endPages);
+					deferred = true;
+					return completion;
+				} finally {
+					if (!deferred) endPages();
+				}
 			}
 			let result: unknown,
 				exception: unknown,
@@ -1336,29 +1463,24 @@ export function writeJournal(
 			} finally {
 				insidePages = false;
 			}
-			if (observations.length % 4) throw new Error('Incomplete page observation');
-			for (let i = 0; i < observations.length; i += 4) {
-				const p = observations[i],
-					size = observations[i + 1];
-				if (!size) {
-					missed += observations[i + 3];
-					record(p, observations[i + 2], 2, undefined, false, undefined, true);
-					continue;
-				}
-				const bits = BigInt(observations[i + 2]) | (BigInt(observations[i + 3]) << 32n);
-				record(p, size, 2, bits, false, undefined, true);
-			}
+			deliverPages(observations);
 			if (threw) throw exception;
-			if (result instanceof Promise)
-				throw new Error('Host page observation requires a synchronous import');
+			if (result instanceof Promise) {
+				void result.catch(() => {});
+				throw new Error('This page observer requires a synchronous import');
+			}
 			return result;
 		}
 		const wrapped: WebAssembly.Imports = Object.create(null);
 		for (const [module, fields] of Object.entries(original)) {
 			const members: WebAssembly.ModuleImports = Object.create(null);
-			for (const [key, value] of Object.entries(fields))
-				members[key] =
-					typeof value === 'function' ? new Proxy(value, { apply: invoke }) : value;
+			for (const [key, value] of Object.entries(fields)) {
+				if (typeof value !== 'function') members[key] = value;
+				else {
+					const fn = new Proxy(value, { apply: invoke });
+					members[key] = jspi ? new jspi.Suspending((...args) => fn(...args)) : fn;
+				}
+			}
 			wrapped[module] = members;
 		}
 		return wrapped;
@@ -1394,6 +1516,7 @@ export function writeJournal(
 			queue = undefined;
 			log = [];
 			frozen = [];
+			endPages();
 		}
 	};
 }

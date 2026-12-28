@@ -15,16 +15,26 @@ using Sink = void (*)(void*, size_t, size_t, uint64_t) noexcept;
 class PageWatch final {
     static constexpr size_t page = 4096;
     static constexpr DWORD trap = 0x100;
-    static inline volatile LONG busy = 0;
+    // Registration is infrequent. There is no lock in the fault handler
+    // or across the original instruction. A worker owns its private view.
+    static inline SRWLOCK registry = SRWLOCK_INIT;
+    struct Registration {
+        Registration() { AcquireSRWLockExclusive(&registry); }
+        ~Registration() { ReleaseSRWLockExclusive(&registry); }
+    };
     static inline thread_local PageWatch* current = nullptr;
+    static inline thread_local PageWatch* stepping = nullptr;
+    static inline PageWatch* active = nullptr;
+    static inline void* handler = nullptr;
+    PageWatch* next = nullptr;
+    PageWatch* localNext = nullptr;
     unsigned char* base = nullptr;
     size_t limit = 0, first = 0, extent = 0;
     const Span* spans = nullptr;
     size_t count = 0;
     Sink sink = nullptr;
     void* userdata = nullptr;
-    void* handler = nullptr;
-    bool step = false, failed = false;
+    bool registered = false, failed = false;
     size_t at = 0, lo = 0, hi = 0, start = 0, size = 0;
     // One contiguous scalar or SIMD store plus both boundary elements.
     unsigned char before[7 + 64 + 7];
@@ -33,29 +43,68 @@ class PageWatch final {
         DWORD old = 0;
         return VirtualProtect(base + off, bytes, mode, &old) != FALSE;
     }
+    size_t lower(size_t off) const noexcept {
+        size_t left = 0, right = count;
+        while (left < right) {
+            const size_t mid = left + (right - left) / 2;
+            if (spans[mid].end <= off) left = mid + 1;
+            else right = mid;
+        }
+        return left;
+    }
+    bool watches(size_t aligned) const noexcept {
+        size_t i = lower(aligned);
+        return i < count && spans[i].begin < aligned + page;
+    }
+    // Coalesce adjacent and overlapping pages. Never protect the space
+    // separating two buffers, even when they are megabytes apart.
+    bool setRanges(DWORD mode, size_t through) noexcept {
+        bool ok = true;
+        for (size_t i = 0; i < through;) {
+            const size_t prior = i, begin = spans[i].begin & ~(page - 1);
+            size_t end;
+            do {
+                end = (spans[i++].end + page - 1) & ~(page - 1);
+            } while (i < through && (spans[i].begin & ~(page - 1)) <= end);
+            if (protect(begin, end - begin, mode)) continue;
+            if (mode == PAGE_READONLY) {
+                setRanges(PAGE_READWRITE, prior);
+                return false;
+            }
+            ok = false;
+        }
+        return ok;
+    }
     static LONG CALLBACK fault(EXCEPTION_POINTERS* info) noexcept {
         PageWatch* self = current;
         if (!self) return EXCEPTION_CONTINUE_SEARCH;
         EXCEPTION_RECORD& ex = *info->ExceptionRecord;
         CONTEXT& regs = *info->ContextRecord;
-        if (ex.ExceptionCode == EXCEPTION_SINGLE_STEP && self->step) {
+        if (ex.ExceptionCode == EXCEPTION_SINGLE_STEP && stepping) {
+            self = stepping;
             regs.EFlags &= ~trap;
-            self->step = false;
+            stepping = nullptr;
             if (!self->protect(self->start, self->size, PAGE_READONLY)) self->failed = true;
             self->collect();
             return EXCEPTION_CONTINUE_EXECUTION;
         }
         if (ex.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || ex.NumberParameters < 2 ||
-            ex.ExceptionInformation[0] != 1 || (regs.EFlags & trap) || self->step)
+            ex.ExceptionInformation[0] != 1 || (regs.EFlags & trap) || stepping)
             return EXCEPTION_CONTINUE_SEARCH;
-        const auto off = ex.ExceptionInformation[1] - reinterpret_cast<uintptr_t>(self->base);
-        if (off < self->first || off >= self->first + self->extent)
-            return EXCEPTION_CONTINUE_SEARCH;
+        size_t off;
+        for (;;) {
+            off = ex.ExceptionInformation[1] - reinterpret_cast<uintptr_t>(self->base);
+            if (off >= self->first && off < self->first + self->extent) break;
+            self = self->localNext;
+            if (!self) return EXCEPTION_CONTINUE_SEARCH;
+        }
         self->at = off;
         self->start = off & ~(page - 1);
-        // Include a possible second page of a straddling store.
+        if (!self->watches(self->start)) return EXCEPTION_CONTINUE_SEARCH;
+        // Temporarily allow a straddling store on its second page only
+        // when that page belongs to this observer.
         self->size = off + 64 > self->start + page &&
-            self->start + page < self->first + self->extent ? 2 * page : page;
+            self->watches(self->start + page) ? 2 * page : page;
         self->lo = off >= 7 ? off - 7 : 0;
         self->hi = off + 71 < self->limit ? off + 71 : self->limit;
         // Read only bytes belonging to this allocation, including the
@@ -63,18 +112,12 @@ class PageWatch final {
         for (size_t i = self->lo; i < self->hi; ++i) self->before[i-self->lo] = self->base[i];
         if (!self->protect(self->start, self->size, PAGE_READWRITE))
             return EXCEPTION_CONTINUE_SEARCH;
-        self->step = true;
+        stepping = self;
         regs.EFlags |= trap;
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     void collect() noexcept {
-        size_t left = 0, right = count;
-        while (left < right) {
-            const size_t mid = left + (right - left) / 2;
-            if (spans[mid].end <= at) left = mid + 1;
-            else right = mid;
-        }
-        for (size_t i = left; i < count && spans[i].begin < at + 64; ++i) {
+        for (size_t i = lower(at); i < count && spans[i].begin < at + 64; ++i) {
             const auto& r = spans[i];
             size_t p = at <= r.begin ? r.begin : at - (at - r.begin) % r.width;
             for (; p < r.end && p < at + 64; p += r.width) {
@@ -99,7 +142,7 @@ public:
 
     bool open(void* data, size_t length, DWORD kind, const Span* regions, size_t n,
               Sink report, void* context) noexcept {
-        if (handler || !data || !report || !length || length > SIZE_MAX - 2*page ||
+        if (registered || !data || !report || !length || length > SIZE_MAX - 2*page ||
             (reinterpret_cast<uintptr_t>(data) & (page - 1)) || !regions || !n ||
             (kind != MEM_MAPPED && kind != MEM_PRIVATE)) return false;
         for (size_t i = 0; i < n; ++i) {
@@ -116,32 +159,55 @@ public:
         extent = ((regions[n-1].end + page-1) & ~(page-1)) - first;
         // Refuse code, guard pages, private copies of a mapped section, or
         // another reservation. Never change protections of unrelated data.
+        Registration registration;
+        const auto low = reinterpret_cast<uintptr_t>(base) + first;
+        for (PageWatch* w = active; w; w = w->next) {
+            const auto other = reinterpret_cast<uintptr_t>(w->base) + w->first;
+            // VirtualQuery alone could see a write-enabled page while
+            // another thread is in the middle of its single instruction.
+            if (low < other + w->extent && other < low + extent) return false;
+        }
         MEMORY_BASIC_INFORMATION info{};
         if (!VirtualQuery(base, &info, sizeof(info)) || info.Type != kind ||
             info.State != MEM_COMMIT || info.Protect != PAGE_READWRITE ||
             reinterpret_cast<uintptr_t>(base) - reinterpret_cast<uintptr_t>(info.BaseAddress) >
                 info.RegionSize || length > info.RegionSize -
                 (reinterpret_cast<uintptr_t>(base) - reinterpret_cast<uintptr_t>(info.BaseAddress))) return false;
-        if (InterlockedCompareExchange(&busy, 1, 0)) return false;
         sink = report;
         userdata = context;
-        failed = step = false;
+        failed = false;
+        if (!handler) handler = AddVectoredExceptionHandler(1, fault);
+        if (!handler) return false;
+        if (!setRanges(PAGE_READONLY, count)) {
+            if (!active && RemoveVectoredExceptionHandler(handler)) handler = nullptr;
+            return false;
+        }
+        next = active;
+        active = this;
+        localNext = current;
         current = this;
-        handler = AddVectoredExceptionHandler(1, fault);
-        if (handler && protect(first, extent, PAGE_READONLY)) return true;
-        if (handler) RemoveVectoredExceptionHandler(handler);
-        handler = nullptr;
-        current = nullptr;
-        InterlockedExchange(&busy, 0);
-        return false;
+        registered = true;
+        return true;
     }
     bool close() noexcept {
-        if (!handler) return !failed;
-        if (!protect(first, extent, PAGE_READWRITE) || step) failed = true;
-        if (!RemoveVectoredExceptionHandler(handler)) failed = true;
-        handler = nullptr;
-        current = nullptr;
-        InterlockedExchange(&busy, 0);
+        if (!registered) return !failed;
+        Registration registration;
+        PageWatch** local = &current;
+        while (*local && *local != this) local = &(*local)->localNext;
+        if (!*local) return false; // The owning thread must release the view.
+        if (!setRanges(PAGE_READWRITE, count) || stepping == this) failed = true;
+        if (stepping == this) stepping = nullptr;
+        *local = localNext;
+        localNext = nullptr;
+        PageWatch** link = &active;
+        while (*link && *link != this) link = &(*link)->next;
+        if (*link) *link = next;
+        next = nullptr;
+        registered = false;
+        if (!active) {
+            if (RemoveVectoredExceptionHandler(handler)) handler = nullptr;
+            else failed = true;
+        }
         return !failed;
     }
 };

@@ -109,9 +109,9 @@ export const scenarios = [
 		// Minified modules reduce the pinned install to 5,943,790 bytes. Keep 2 KiB of headroom.
 		// This includes the Elixir receipts and the Haskell workspace helper that two Workers import.
 		// Blood adds three JS/declaration pairs and seven asset receipts. The root install measures 5,959,666 bytes.
-		// The seven clang/operators JS/declaration pairs measure 135,584 compacted bytes.
-		// Include the manifest, docs and preamble option in a 134 KiB increment. WABT is optional.
-		budget: { maxBytes: 6098944, maxFiles: 1024, maxPackages: 6 },
+		// The seven clang/operators JS/declaration pairs measure 138,056 compacted bytes.
+		// Include the manifest, docs and preamble option in a 137 KiB increment. WABT is optional.
+		budget: { maxBytes: 6102016, maxFiles: 1024, maxPackages: 6 },
 		absentPackageNames: [
 			'wabt',
 			'@katana-project/asm',
@@ -413,8 +413,8 @@ void [load, run, invalid];
 		// Minified modules reduce the pinned install to 6,325,957 bytes. Keep 2 KiB of headroom.
 		// This includes the Elixir receipts and the Haskell workspace helper that two Workers import.
 		// Blood adds the same files as in the root install, which brings this one to 6,341,833 bytes.
-		// Includes the same 134 KiB and 14 files for clang/operators.
-		budget: { maxBytes: 6481920, maxFiles: 1142, maxPackages: 7 },
+		// Includes the same 137 KiB and 14 files for clang/operators.
+		budget: { maxBytes: 6484992, maxFiles: 1142, maxPackages: 7 },
 		absentPackageNames: [
 			'wabt',
 			'@wasm-idle/terminal',
@@ -535,8 +535,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// Teal, Coconut, jq and MiniZinc grow the shared core by at most about 6 KiB (language metadata and lock entries); no files.
 		// Allow 3 KiB for the PureScript and Rattle registry entries and shared delivery receipts.
 		// Minified modules reduce the pinned install to 4,988,820 bytes. Keep 2 KiB of headroom.
-		// Includes the same 134 KiB and 14 files for clang/operators.
-		budget: { maxBytes: 5128192, maxFiles: 1064, maxPackages: 10 },
+		// Includes the same 137 KiB and 14 files for clang/operators.
+		budget: { maxBytes: 5131264, maxFiles: 1064, maxPackages: 10 },
 		absentPackageNames: [
 			'wabt',
 			'@lezer/rust',
@@ -656,8 +656,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// The unkernel update adds 20,390 bytes to the minified install, bringing it to
 		// 40,796,238 bytes in 3,638 files. Round up to KiB and keep 2 KiB of headroom.
 		// With Blood, the pinned aggregate measures 40,813,742 bytes in 3,644 files.
-		// Includes the same 134 KiB and 14 files for clang/operators.
-		budget: { maxBytes: 40953856, maxFiles: 3658, maxPackages: 70 },
+		// Includes the same 137 KiB and 14 files for clang/operators.
+		budget: { maxBytes: 40956928, maxFiles: 3658, maxPackages: 70 },
 		absentPackageNames: ['wabt'],
 		browserImports: ['wasm-idle', '@wasm-idle/react', '@wasm-idle/svelte', '@wasm-idle/vue'],
 		imports: [

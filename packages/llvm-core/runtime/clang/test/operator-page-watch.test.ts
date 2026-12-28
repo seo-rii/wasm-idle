@@ -13,14 +13,15 @@ function pages(): OperatorPageObserver {
 		'../../../node_modules/.cache/operator-page-watch/capture.node'
 	).observeHostPages;
 }
-function start(memory: WebAssembly.Memory, capture: OperatorPageObserver) {
+function start(memory: WebAssembly.Memory, capture: OperatorPageObserver, signal?: AbortSignal) {
 	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
 	return writeJournal(
 		{
 			current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
 		},
 		false,
-		capture
+		capture,
+		signal
 	);
 }
 function history(memory: WebAssembly.Memory, log: ReturnType<typeof writeJournal>) {
@@ -199,4 +200,176 @@ it.skipIf(!enabled)(
 		}
 	},
 	60000
+);
+
+it('keeps a deferred adapter active until fulfillment or rejection and never double-drains', async () => {
+	const m = new WebAssembly.Memory({ initial: 2 });
+	let armed = false,
+		drains = 0;
+	const capture: OperatorPageObserver = () => {
+		throw new Error('Unexpected synchronous fallback');
+	};
+	capture.begin = (memory, layout) => {
+		expect(memory).toBe(m);
+		expect([...layout]).toEqual([4096, 8192, 4]);
+		armed = true;
+		return () => {
+			armed = false;
+			++drains;
+			return Uint32Array.of(4096, 4, drains, 0);
+		};
+	};
+	const log = start(m, capture);
+	log.writes(20, 4096, 4096);
+	const failure = new Error('reject');
+	const run = log.imports({
+		native: {
+			async edit(ok: boolean) {
+				expect(armed).toBe(true);
+				await Promise.resolve();
+				expect(armed).toBe(true);
+				if (!ok) throw failure;
+				return 81;
+			}
+		}
+	})!.native.edit as (ok: boolean) => Promise<number>;
+	try {
+		const pending = run(true);
+		expect(() => run(true)).toThrow(/nested/i);
+		await expect(pending).resolves.toBe(81);
+		expect(armed).toBe(false);
+		await expect(run(false)).rejects.toBe(failure);
+		expect(armed).toBe(false);
+		expect(history(m, log).map((row) => row[1])).toEqual([1n, 2n]);
+		expect(drains).toBe(2);
+	} finally {
+		log.close();
+	}
+});
+
+it.skipIf(!enabled)(
+	'restores pending page scopes on cancellation and rejects stale finish handles',
+	async () => {
+		const m = new WebAssembly.Memory({ initial: 2 });
+		const v = new Uint32Array(m.buffer);
+		const capture = pages();
+		const layout = Float64Array.of(4096, 8192, 4);
+		const log = start(m, capture);
+		log.writes(20, 4096, 4096);
+		let resume!: () => void;
+		const wait = new Promise<void>((resolve) => {
+			resume = resolve;
+		});
+		const suspended = log.imports({
+			h: {
+				async run() {
+					v[1234] = 11;
+					await wait;
+					v[1234] = 22;
+				}
+			}
+		})!.h.run as () => Promise<void>;
+		const pending = suspended();
+		log.close();
+		const previous = capture.begin!(m, layout);
+		v[1234] = 33;
+		expect([...previous()]).toEqual([4936, 4, 33, 0]);
+		const current = capture.begin!(m, layout);
+		expect(previous).toThrow(/ended/);
+		try {
+			resume();
+			await pending;
+			v[1234] = 44;
+		} finally {
+			expect([...current()]).toEqual([4936, 4, 22, 0, 4936, 4, 44, 0]);
+		}
+	}
+);
+
+it.skipIf(!enabled)(
+	'cleans up an armed worker independently of another Node isolate',
+	async () => {
+		const { Worker } = await import('node:worker_threads');
+		const { fileURLToPath } = await import('node:url');
+		const { once } = await import('node:events');
+		const m = new WebAssembly.Memory({ initial: 2 });
+		const v = new Uint32Array(m.buffer);
+		const finish = pages().begin!(m, Float64Array.of(4096, 8192, 4));
+		const worker = new Worker(
+			`
+	    const {parentPort,workerData}=require('node:worker_threads');
+	    const {observeHostPages}=require(workerData);
+	    const m=new WebAssembly.Memory({initial:2});
+	    const v=new Uint32Array(m.buffer);
+	    const close=observeHostPages.begin(m,Float64Array.of(4096,8192,4));
+	    v[1234]=19;
+	    parentPort.on('message',()=>close());
+	    parentPort.postMessage(v[1234]);
+	`,
+			{ eval: true, workerData: fileURLToPath(nativeFile) }
+		);
+		try {
+			expect(await once(worker, 'message')).toEqual([19]);
+			v[1234] = 88;
+		} finally {
+			await worker.terminate();
+			v[1234] = 99;
+			expect([...finish()]).toEqual([4936, 4, 88, 0, 4936, 4, 99, 0]);
+		}
+	},
+	15000
+);
+
+it.skipIf(!enabled)(
+	'cancels one never-settling import without releasing another memory on the same thread',
+	async () => {
+		const first = new WebAssembly.Memory({ initial: 2 });
+		const second = new WebAssembly.Memory({ initial: 2 });
+		const controller = new AbortController();
+		const capture = pages();
+		const a = start(first, capture, controller.signal);
+		const b = start(second, capture);
+		const left = new Uint32Array(first.buffer);
+		const right = new Uint32Array(second.buffer);
+		a.writes(20, 4096, 4096);
+		b.writes(20, 4096, 4096);
+		let release!: () => void;
+		const wait = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const standby = a.imports({
+			h: {
+				edit() {
+					return new Promise<never>(() => {});
+				}
+			}
+		})!.h.edit as () => Promise<void>;
+		const other = b.imports({
+			h: {
+				async edit() {
+					right[1234] = 45;
+					await wait;
+					right[1234] = 46;
+				}
+			}
+		})!.h.edit as () => Promise<void>;
+		try {
+			const hung = standby();
+			const running = other();
+			left[1234] = 1;
+			controller.abort(new Error('cancel stalled host'));
+			await expect(hung).rejects.toThrow(/cancel stalled host/);
+			const separate = capture.begin!(first, Float64Array.of(4096, 8192, 4));
+			left[1234] = 77;
+			expect([...separate()]).toEqual([4936, 4, 77, 0]);
+			release();
+			await running;
+			expect(history(second, b).map((r) => r[1])).toEqual([45n, 46n]);
+			expect(history(first, a).map((r) => r[1])).toEqual([1n]);
+		} finally {
+			release();
+			a.close();
+			b.close();
+		}
+	}
 );

@@ -33,7 +33,7 @@ export interface OperatorStepRequest {
 	/** Temporarily observe typed array, DataView and Atomics methods in
 	 * this dedicated worker. Existing indexed assignments bypass methods. */
 	observeNativeMethods?: boolean;
-	/** Optional desktop backend for unmodified, synchronous host imports.
+	/** Optional desktop backend for unmodified host imports. Awaited imports need JSPI and a session-capable observer.
 	 * Requires private Wasm memory. Never posted to another worker. */
 	observeHostPages?: OperatorPageObserver;
 	/** In-process host integration. Async completions must write before the
@@ -161,10 +161,11 @@ export async function recordClangOperators(
 				journal = writeJournal(
 					instance,
 					Boolean(request.hostImports && request.observeNativeMethods),
-					request.observeHostPages
+					request.observeHostPages,
+					options.signal
 				);
 				return {
-					...journal.imports(request.hostImports?.(journal.write, journal.host)),
+					...journal.imports(request.hostImports?.(journal.write, journal.host), true),
 					wasm_idle_step: { value: trace.value, writes: journal.writes }
 				};
 			}

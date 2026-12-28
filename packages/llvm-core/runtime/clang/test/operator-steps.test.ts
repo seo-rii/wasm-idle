@@ -1870,3 +1870,219 @@ it('rechecks only touched words and downgrades a stale exact operand', () => {
 	expect(log.writes(4, 0, 0)).toBe(0);
 	log.close();
 });
+
+it('recycles pending slots across 4097 overlapping, repeated writes without guessing ties', () => {
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	const p = 80000;
+	log.writes(20, p, 4);
+	const ports = [log.host.worker(p, 4), log.host.worker(p, 4)];
+	const [slow, fast] = ports.map((port) => createOperatorWorkerObserver(port, memory));
+	const word = new Int32Array(memory.buffer, p, 1);
+	const data = new DataView(memory.buffer);
+	try {
+		for (const mode of ['proved', 'indistinguishable', 'unseen', 'wrong-predecessor']) {
+			word[0] = 0;
+			slow(10, p, 4);
+			if (mode !== 'indistinguishable') word[0] = 1;
+			for (let i = 0; i < 4096; i++) {
+				if (mode === 'unseen' && i === 2048) word[0] = 42;
+				fast(10, p, 4);
+				if (mode === 'indistinguishable' && !i) word[0] = 1;
+				word[0] = i % 2 ? 2 : 1;
+				if (mode === 'wrong-predecessor' && i === 3751) fast(42, p, 2);
+				fast(36, p, word[0]);
+				fast(12, p, 0);
+			}
+			slow(36, p, 1);
+			slow(12, p, 0);
+			log.writes(3, 0, 0);
+			for (let i = 0; i < 4097; ++i) {
+				if (log.writes(7, 16, 0) !== p) throw new Error('Missing entry ' + i);
+				const proved = mode === 'proved';
+				const delayed = proved ? i === 0 : i === 4096;
+				const id = ports[delayed ? 0 : 1].writer;
+				const expected = BigInt(id * 4 + (proved ? 2 ** 40 + 3 : 1));
+				if (data.getBigUint64(24, true) !== expected)
+					throw new Error(
+						mode + ' has incorrect order at ' + i + ' ' + data.getBigUint64(24, true)
+					);
+			}
+			expect(log.writes(7, 16, 0)).toBe(0);
+		}
+	} finally {
+		log.close();
+	}
+});
+
+it('distinguishes orders exactly when all schedules with the same visible reads agree', () => {
+	// The first writer posts late, keeping the three writers below and five
+	// subsequent stores in the same window. This exercises the sliding search.
+	const values = [1, 1, 2];
+	const cases = new Map<string, { steps: number[]; orders: Set<string> }>();
+	const steps: number[] = [],
+		phase = [0, 0, 0];
+	function enumerate() {
+		if (steps.length === 9) {
+			let word = 9,
+				key = '',
+				order = '';
+			for (const op of steps) {
+				const writer = Math.floor(op / 3);
+				if (op % 3 === 1) {
+					word = values[writer];
+					order += writer;
+				} else key += String(op) + word;
+			}
+			if (!cases.has(key)) cases.set(key, { steps: [...steps], orders: new Set() });
+			cases.get(key)!.orders.add(order);
+			return;
+		}
+		for (let i = 0; i < 3; ++i)
+			if (phase[i] < 3) {
+				steps.push(i * 3 + phase[i]++);
+				enumerate();
+				steps.pop();
+				--phase[i];
+			}
+	}
+	enumerate();
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	const p = 80000;
+	log.writes(20, p, 4);
+	const ports = Array.from({ length: 4 }, () => log.host.worker(p, 4));
+	const hooks = ports.map((port) => createOperatorWorkerObserver(port, memory));
+	const word = new Int32Array(memory.buffer, p, 1);
+	const data = new DataView(memory.buffer);
+	let unique = 0;
+	try {
+		for (const [key, example] of cases) {
+			word[0] = 0;
+			hooks[3](10, p, 4);
+			word[0] = 9;
+			const observed = [];
+			for (const op of example.steps) {
+				const i = Math.floor(op / 3);
+				if (op % 3 === 0) hooks[i](10, p, 4);
+				else if (op % 3 === 1) word[0] = values[i];
+				else {
+					hooks[i](36, p, values[i]);
+					hooks[i](12, p, 0);
+					observed.push(i);
+				}
+			}
+			for (let i = 0; i < 5; ++i) {
+				hooks[0](10, p, 4);
+				word[0] = i + 11;
+				hooks[0](36, p, word[0]);
+				hooks[0](12, p, 0);
+			}
+			hooks[3](36, p, 9);
+			hooks[3](12, p, 0);
+			log.writes(3, 0, 0);
+			const proved = example.orders.size === 1;
+			if (proved) ++unique;
+			const tail = [0, 0, 0, 0, 0];
+			const order = proved
+				? [3, ...Array.from([...example.orders][0], Number), ...tail]
+				: [...observed, ...tail, 3];
+			for (const i of order) {
+				if (log.writes(7, 16, 0) !== p) throw new Error('Missing store in ' + key);
+				const expected = BigInt(ports[i].writer * 4 + (proved ? 2 ** 40 + 3 : 1));
+				if (data.getBigUint64(24, true) !== expected)
+					throw new Error('Order mismatch for ' + key);
+			}
+			if (log.writes(7, 16, 0)) throw new Error('Unexpected store in ' + key);
+		}
+		expect(unique).toBeGreaterThan(0);
+		expect(unique).toBeLessThan(cases.size);
+	} finally {
+		log.close();
+	}
+}, 30000);
+
+it.skipIf(
+	!available ||
+		!getJspi() ||
+		process.platform !== 'win32' ||
+		!existsSync(
+			new URL(
+				'../../../node_modules/.cache/operator-page-watch/capture.node',
+				import.meta.url
+			)
+		)
+)(
+	'records untouched asynchronous imports on a C++ vector before JSPI resumes',
+	async () => {
+		const { createRequire } = await import('node:module');
+		const { observeHostPages } = createRequire(import.meta.url)(
+			'../../../node_modules/.cache/operator-page-watch/capture.node'
+		);
+		const manifest = JSON.parse(
+			await readFile(new URL('runtime-manifest.v1.json', base), 'utf8')
+		);
+		const code = `#include <vector>
+#include "external.h"
+int main(){
+    std::vector<int> v(100000,7);
+    remember(v.data());
+    int result=finish(v.data());
+    return result==19 ? 0 : 1;
+}`;
+		let saved: Int32Array;
+		async function finish() {
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			saved[98763] = 123;
+			await Promise.resolve();
+			saved[98763] = 7;
+			await new Promise<void>((resolve) => setTimeout(resolve, 1));
+			saved[99111] = 42;
+			return 19;
+		}
+		const { events, pages, exitCode } = await recordClangOperators(
+			{ runtimeBaseUrl, manifest, fetchImpl },
+			{
+				code,
+				language: 'CPP',
+				observeHostPages,
+				workspaceFiles: [
+					{ path: 'external.h', content: 'void remember(int*); int finish(int*);' },
+					{
+						path: 'external.cpp',
+						content: `extern "C" __attribute__((import_module("native"),import_name("save"))) void save(int*);
+extern "C" __attribute__((import_module("native"),import_name("finish"))) int waitForHost();
+void remember(int* p){save(p);}
+int finish(int*){return waitForHost();}`
+					}
+				],
+				hostImports(_write, host) {
+					return {
+						native: {
+							save(p: number) {
+								saved = new Int32Array(host.buffer(), p, 100000);
+							},
+							finish
+						}
+					};
+				}
+			}
+		);
+		expect(exitCode).toBe(0);
+		const step = events.find((e) => code.slice(e.start, e.end) === 'finish(v.data())')!;
+		expect(step.writes?.map((w) => [w.target, w.value, w.pageObserved, w.exact])).toEqual([
+			['v[98763]', 123, true, false],
+			['v[98763]', 7, true, false],
+			['v[99111]', 42, true, false]
+		]);
+		expect(step.elementChanges).toEqual(['v[99111] 7 → 42']);
+		expect(pages.stats).toMatchObject({ visited: 100000, transmitted: 1, candidates: 2 });
+	},
+	180000
+);
