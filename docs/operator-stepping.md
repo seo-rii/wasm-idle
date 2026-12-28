@@ -256,9 +256,13 @@ and then uses the operation selected by Clang to identify changes.
     another alias of `.buffer` bypass the proxy. The host APIs are intended
     for trusted embedders.
 
-- To keep native typed arrays and DataViews, instrument the JavaScript or
-  TypeScript writer at build time. The [host writer guide](../packages/llvm-core/HOST_WRITES.md)
-  shows how to build a debug module and connect `observeHostWrites(host)`.
+- To keep native typed arrays and DataViews, see the
+  [host writer guide](../packages/llvm-core/HOST_WRITES.md). Set
+  `observeNativeMethods: true` in a dedicated recording worker for calls
+  through built-in methods, including existing aliases. Plain `words[i] = x`
+  calls no method. In Node, `loadHostWriter(file)` can instrument a local
+  JS or TS file as it loads, with no preliminary build or output file.
+  The existing build tool remains available for browser modules.
   Indexed assignments, increments, DataView setters and `Atomics.store`
   report touched bytes synchronously through `host.wrote`. Neither a proxy
   nor a baseline copy is required, even for a view created before recording.
@@ -291,7 +295,10 @@ and then uses the operation selected by Clang to identify changes.
   recorder compares distinct operands with post-store samples and execution
   intervals. A hidden operand must have exactly one possible position. This
   inference assumes indivisible writes and complete coverage at that address.
-  It concerns the visible order at one word, with no claim about CPU
+  The recorder checks any proposed sequence against post-store reads and
+  the surviving value. Contradictory observations rule out verification.
+  A write marked `inferred` has `ordered: false` in the recording API.
+  The inference concerns the visible order at one word, with no claim about CPU
   execution across addresses or C++ data races. Overlapping ordinary
   stores, ambiguous value chains, an incomplete batch or a history gap can
   leave the order unresolved. Only participating writers can be compared.

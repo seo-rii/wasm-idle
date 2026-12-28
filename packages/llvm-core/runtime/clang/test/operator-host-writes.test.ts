@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { createRequire } from 'node:module';
 import { instrumentHostWrites } from '../../../scripts/instrument-host-writes.mjs';
 import { writeJournal } from '../src/debug/operator-writes.js';
 
@@ -154,4 +155,105 @@ it('reports only the destination of native bulk methods, including negative indi
 		[52, 6]
 	]);
 	expect([...a]).toEqual([0, 4, 7, 7, 4, 0, 6, 0, 0, 0]);
+});
+it('observes native methods on pre-existing aliases without rewriting the writer and restores builtins', () => {
+	const memory = new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const instance = {
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	};
+	const p = 399148;
+	const words = new Int32Array(memory.buffer, p, 4);
+	const bytes = new DataView(memory.buffer, p);
+	const arraySet = words.set,
+		dataSet = bytes.setInt32,
+		store = Atomics.store;
+	function external() {
+		words.set([17], 0);
+		words.subarray(0, 2).fill(33, 0, 1);
+		bytes.setInt32(0, 51, true);
+		Atomics.store(words, 0, 99);
+		expect(Atomics.compareExchange(words, 0, 77, 12)).toBe(99);
+		expect(Atomics.compareExchange(words, 0, 99, 23)).toBe(99);
+		expect(Atomics.add(words, 0, 2)).toBe(23);
+		words.copyWithin(0, 1, 2);
+		expect(() => bytes.setInt32(-1, 99)).toThrow(RangeError);
+	}
+	const raw = writeJournal(instance, true);
+	const values = [];
+	try {
+		raw.writes(20, 4096, 400000);
+		expect(ArrayBuffer.isView(words)).toBe(true);
+		expect(() => writeJournal(instance, true)).toThrow(/already active/);
+		external();
+		raw.host.track(words).fill(7, 0, 1);
+		raw.write(p, Uint8Array.of(8, 0, 0, 0));
+		raw.writes(3, 0, 0);
+		const data = new DataView(memory.buffer);
+		for (let at = raw.writes(7, 16, 0); at; at = raw.writes(7, 16, 0)) {
+			expect(at).toBe(p);
+			values.push(data.getUint32(16, true));
+		}
+		// No scan is implied by the option. Pure indexed assignments
+		// in an already loaded script do not invoke a built-in method.
+		words[0] = 21;
+		words[0] = 8;
+		raw.writes(3, 0, 0);
+		expect(raw.writes(7, 16, 0)).toBe(0);
+	} finally {
+		raw.close();
+	}
+	expect(values).toEqual([17, 33, 51, 99, 23, 25, 0, 7, 8]);
+	expect(words.set).toBe(arraySet);
+	expect(bytes.setInt32).toBe(dataSet);
+	expect(Atomics.store).toBe(store);
+});
+
+it('loads unbuilt TypeScript and JavaScript writers from disk without changing their source', async () => {
+	const { mkdtemp, writeFile, readFile, readdir, rm } = await import('node:fs/promises');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	// Exercise the real Node module loader outside Vite's virtual resolver.
+	const { loadHostWriter } = createRequire(import.meta.url)(
+		'../../../scripts/instrument-host-writes.mjs'
+	);
+	const folder = await mkdtemp(join(tmpdir(), 'operator-host-'));
+	try {
+		await writeFile(join(folder, 'dep.mjs'), 'export const value=15;');
+		for (const ext of ['ts', 'mjs']) {
+			const name = join(folder, 'source.' + ext);
+			const source = `import {value} from './dep.mjs';
+				export function run(x${ext === 'ts' ? ':Int32Array' : ''}){
+					x[80125]=value;
+					x[80125]++;
+					x[80125]=0;
+				}`;
+			await writeFile(name, source);
+			const writer = await loadHostWriter(name);
+			const memory = new WebAssembly.Memory({ initial: 6 });
+			const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+			const log = writeJournal({
+				current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+			});
+			const detach = writer.observeHostWrites(log.host);
+			try {
+				log.writes(20, 4096, 350000);
+				writer.run(new Int32Array(memory.buffer));
+				log.writes(3, 0, 0);
+				const data = new DataView(memory.buffer);
+				for (const v of [15, 16, 0]) {
+					expect(log.writes(7, 16, 0)).toBe(80125 * 4);
+					expect(data.getUint32(16, true)).toBe(v);
+				}
+				expect(log.writes(7, 16, 0)).toBe(0);
+			} finally {
+				detach();
+				log.close();
+			}
+			expect(await readFile(name, 'utf8')).toBe(source);
+		}
+		expect((await readdir(folder)).sort()).toEqual(['dep.mjs', 'source.mjs', 'source.ts']);
+	} finally {
+		await rm(folder, { recursive: true, force: true });
+	}
 });

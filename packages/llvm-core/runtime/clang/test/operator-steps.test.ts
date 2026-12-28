@@ -1552,3 +1552,108 @@ it('limits bulk and overflow fallback to dirty worker blocks', () => {
 	expect(value).toBe(131072);
 	log.close();
 });
+
+it('rejects an apparent exchange chain contradicted by a hidden store', () => {
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	const p = 80000;
+	const data = new DataView(memory.buffer);
+	log.writes(20, p, 4);
+	const a = createOperatorWorkerObserver(log.host.worker(p, 4));
+	const b = createOperatorWorkerObserver(log.host.worker(p, 4));
+	const word = new Int32Array(memory.buffer, p, 1);
+	Atomics.store(word, 0, 22);
+	a(11, p, 4);
+	b(11, p, 4);
+	const oldA = Atomics.exchange(word, 0, 11);
+	Atomics.store(word, 0, 0); // Not part of this observer's log.
+	const oldB = Atomics.exchange(word, 0, 22);
+	a(42, p, oldA);
+	a(36, p, 11);
+	a(12, p, 0);
+	b(42, p, oldB);
+	b(36, p, 22);
+	b(12, p, 0);
+	// 0 -> 22 -> 11 would be a unique chain, but the surviving word is 22.
+	log.writes(3, 0, 0);
+	for (const expected of [11, 22]) {
+		expect(log.writes(7, 16, 0)).toBe(p);
+		expect(data.getUint32(16, true)).toBe(expected);
+		expect(data.getUint32(24, true) % 4).toBe(1);
+	}
+	log.close();
+});
+
+it('keeps indistinguishable histories unresolved and infers a unique mixed chain', () => {
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	const p = 80000;
+	const data = new DataView(memory.buffer);
+	log.writes(20, p, 4);
+	const writers = [0, 1, 2].map(() =>
+		createOperatorWorkerObserver(log.host.worker(p, 4), memory)
+	);
+	const word = new Int32Array(memory.buffer, p, 1);
+	for (const schedule of [
+		[0, 1, 2],
+		[1, 0, 2]
+	]) {
+		for (const notify of writers) notify(10, p, 4);
+		for (const i of schedule) word[0] = i + 1;
+		for (const [i, notify] of writers.entries()) {
+			notify(36, p, i + 1);
+			notify(12, p, 0);
+		}
+		log.writes(3, 0, 0);
+		for (let i = 0; i < 3; ++i) {
+			expect(log.writes(7, 16, 0)).toBe(p);
+			expect(data.getUint32(16, true)).toBe(i + 1);
+			expect(data.getUint32(24, true) % 4).toBe(1);
+		}
+	}
+	for (const [i, notify] of writers.entries()) notify(i === 1 ? 10 : 11, p, 4);
+	word[0] = 2;
+	const before = [Atomics.exchange(word, 0, 1), undefined, Atomics.exchange(word, 0, 3)];
+	for (const i of [2, 0, 1]) {
+		const notify = writers[i];
+		if (before[i] !== undefined) notify(42, p, before[i]!);
+		notify(36, p, i + 1);
+		notify(12, p, 0);
+	}
+	log.writes(3, 0, 0);
+	for (const value of [2, 1, 3]) {
+		expect(log.writes(7, 16, 0)).toBe(p);
+		expect(data.getUint32(16, true)).toBe(value);
+		expect(data.getUint32(28, true)).toBe(256);
+	}
+	log.close();
+});
+
+it('rechecks only touched words and downgrades a stale exact operand', () => {
+	const memory = new WebAssembly.Memory({ initial: 2 });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	const p = 80000;
+	const data = new DataView(log.host.buffer());
+	log.writes(20, 4096, 80000);
+	data.setUint32(p, 1, true);
+	log.writes(36, p, 1);
+	data.setUint32(p, 2, true);
+	data.setUint32(p + 4, 3, true);
+	log.writes(3, 0, 0);
+	expect(log.writes(7, 16, 0)).toBe(p);
+	expect(data.getUint32(24, true) % 4).toBe(1);
+	expect(log.writes(4, 0, 0)).toBe(p);
+	expect(log.writes(5, 16, 0)).toBe(4);
+	expect(data.getUint32(16, true)).toBe(2);
+	expect(log.writes(4, 0, 0)).toBe(0);
+	log.close();
+});

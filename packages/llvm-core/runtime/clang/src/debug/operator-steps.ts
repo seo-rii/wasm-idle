@@ -21,6 +21,9 @@ export interface OperatorStepRequest {
 	compileArgs?: string[];
 	activePath?: string;
 	workspaceFiles?: BrowserClangWorkspaceFile[];
+	/** Temporarily observe typed array, DataView and Atomics methods in
+	 * this dedicated worker. Existing indexed assignments bypass methods. */
+	observeNativeMethods?: boolean;
 	/** In-process host integration. Async completions must write before the
 	 * last operator, for example during a JSPI wait. Never sent over postMessage. */
 	hostImports?: (
@@ -143,7 +146,10 @@ export async function recordClangOperators(
 							return chunk || null;
 						},
 			extraImports: ({ instance }) => {
-				journal = writeJournal(instance);
+				journal = writeJournal(
+					instance,
+					Boolean(request.hostImports && request.observeNativeMethods)
+				);
 				return {
 					...request.hostImports?.(journal.write, journal.host),
 					wasm_idle_step: { value: trace.value, writes: journal.writes }

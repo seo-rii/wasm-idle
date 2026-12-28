@@ -38,6 +38,7 @@ export interface OperatorStep {
 		ordered: boolean;
 		inferred?: boolean;
 		external?: boolean;
+		sampled?: boolean;
 	}[];
 	skippedWrites?: number;
 	discovered?: number;
@@ -144,12 +145,14 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 						break search;
 					}
 			}
+		const inferred = Boolean(Math.floor(source / 2 ** 40) & 1);
 		writes.push({
 			order: pages.stats.writes,
 			writer: Math.floor((source % 2 ** 40) / 4),
-			...(Math.floor(source / 2 ** 40) & 1 ? { inferred: true } : {}),
+			...(inferred ? { inferred: true } : {}),
+			...(source === 0 ? { sampled: true } : {}),
 			...(Math.floor(source / 2 ** 41) & 1 ? { external: true } : {}),
-			ordered: Boolean(source & 2),
+			ordered: !inferred && Boolean(source & 2),
 			exact: Boolean(source % 2),
 			target: label + '[' + index + ']',
 			value

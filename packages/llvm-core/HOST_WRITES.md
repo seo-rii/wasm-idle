@@ -1,5 +1,68 @@
 # Recording native JS and TypeScript writes to Wasm memory
 
+## Already loaded code in a recording worker
+
+Set `observeNativeMethods: true` alongside `hostImports` in the request
+passed to `recordClangOperators`. This option is for a dedicated, disposable
+JavaScript worker or isolated Node process. It is off by default and
+rejects browser window contexts. Use trusted modules with standard built-ins.
+
+```js
+await recordClangOperators(options, {
+	...request,
+	observeNativeMethods: true,
+	hostImports(_write, host) {
+		return {
+			example: {
+				touch(address) {
+					const data = new DataView(host.buffer());
+					data.setInt32(address, 42, true);
+					data.setInt32(address, 0, true);
+				}
+			}
+		};
+	}
+});
+```
+
+The recorder temporarily intercepts calls to this realm's typed array
+`set`, `fill`, `copyWithin`, `reverse` and `sort`, DataView numeric setters
+and Atomics store and read-modify-write methods. It restores the methods
+when recording ends, including on errors. The views retain their identity.
+Only the current Wasm buffer and registered destinations contribute entries.
+Use integer indices and ordinary arrays or typed arrays as sources.
+A failed compare-exchange produces no event. Bulk calls report their
+destination once. These are post-call samples. A competing store may
+intervene before the observer reads the value.
+
+Direct indexed assignments, saved function references from before setup,
+another JS realm and native I/O can bypass the method hooks. For exposed
+buffers the recorder also rechecks words already written in the current
+step before freezing them. An unseen, untouched offset has no such check.
+Do not combine automatic and explicit reporting for the same operation.
+
+## Loading an original file on demand in Node
+
+With the repository development dependencies installed, pass an original
+JS or TS file to `loadHostWriter`. Use a Node release with
+[`module.registerHooks`](https://nodejs.org/api/module.html#moduleregisterhooksoptions).
+The loader creates a fresh module instance and instruments that one file
+in memory. The original file and previously imported functions are unchanged.
+Relative dependencies resolve normally and are not instrumented by this call.
+The loader removes its temporary hook even if import fails.
+
+```js
+import { loadHostWriter } from './scripts/instrument-host-writes.mjs';
+
+const { edit, observeHostWrites } = await loadHostWriter('./writer.ts');
+```
+
+Use the recording setup below with these two functions in place of the
+static import. This path also observes indexed assignments like
+`bytes[index] = 42`. No generated file is needed.
+
+## Building a debug module ahead of time
+
 For a host module you build yourself, compile the **writer** with this
 repository's Node tool. The views stay native. Existing references, including
 references made before recording starts, keep their identity. The host
