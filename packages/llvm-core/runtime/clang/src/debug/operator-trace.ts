@@ -41,6 +41,8 @@ export interface OperatorStep {
 		sampled?: boolean;
 		pageObserved?: boolean;
 		overlap?: { count: number; positions: number[] };
+		/** Unique rank among stores to this element in this overlap only. */
+		elementOrder?: { position: number; count: number };
 	}[];
 	skippedWrites?: number;
 	discovered?: number;
@@ -136,7 +138,7 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 	let writes: NonNullable<OperatorStep['writes']> = [];
 	let skipped = 0,
 		discovered = 0;
-	const readCollection = collectionReader(pages, (type, address, index, source, value) => {
+	const readCollection = collectionReader(pages, (type, address, index, source, value, local) => {
 		const object = objects.get(type + ':' + address);
 		let label = object?.label ?? type;
 		if (object)
@@ -163,6 +165,14 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 			writer: Math.floor((source % 2 ** 40) / 4),
 			...(inferred ? { inferred: true } : {}),
 			...(overlap ? { overlap } : {}),
+			...(local
+				? {
+						elementOrder: {
+							position: local % 2 ** 18,
+							count: Math.floor(local / 2 ** 18)
+						}
+					}
+				: {}),
 			...(source === 0 ? { sampled: true } : {}),
 			...(Math.floor(source / 2 ** 42) & 1 ? { pageObserved: true } : {}),
 			...(Math.floor(source / 2 ** 41) & 1 ? { external: true } : {}),

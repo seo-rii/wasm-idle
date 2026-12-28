@@ -175,7 +175,13 @@ type Sample = {
 	passive?: boolean;
 	conflict?: boolean;
 };
-type Occurrence = { address: number; bits: bigint; source: number; stamp?: Stamp };
+type Occurrence = {
+	address: number;
+	bits: bigint;
+	source: number;
+	stamp?: Stamp;
+	elementOrder?: number;
+};
 function sampleBits(data: DataView, address: number, stride: number): bigint {
 	const buffer = data.buffer;
 	if (
@@ -372,7 +378,13 @@ function finishStamp(
 // Reuse a slot on completion. A state remembers the instructions still
 // to execute and the current value of each active destination. The same
 // ordering around two different read boundaries is one history.
-function possiblePositions(group: Occurrence[], latest: (address: number) => bigint | undefined) {
+// A null result permits trying each destination independently. Undefined
+// means that observations conflicted or the input was invalid.
+function possiblePositions(
+	group: Occurrence[],
+	latest: (address: number) => bigint | undefined,
+	localBudget?: { left: number }
+) {
 	const n = group.length;
 	const last = new Map<number, number>();
 	const edges = group
@@ -400,8 +412,8 @@ function possiblePositions(group: Occurrence[], latest: (address: number) => big
 	const slots: number[] = [];
 	const root: Path = {};
 	let live: State[] = [{ mask: 0n, word: 0n, path: root, options: 0n }];
-	let work = 262144 + n * 96,
-		opened = 0;
+	const budget = localBudget ?? { left: 262144 + n * 96 };
+	let opened = 0;
 	for (const edge of edges) {
 		const entry = group[edge.i],
 			address = entry.address;
@@ -409,7 +421,8 @@ function possiblePositions(group: Occurrence[], latest: (address: number) => big
 		if (!width || address % width) return;
 		const slot = slots.indexOf(edge.start ? -1 : edge.i);
 		const index = slot < 0 ? slots.length : slot;
-		if (index >= 64 || (!edge.start && slot < 0)) return;
+		if (index >= 64) return null;
+		if (!edge.start && slot < 0) return;
 		const flag = 1n << BigInt(index);
 		let field = fields.get(address);
 		if (!field) {
@@ -449,10 +462,10 @@ function possiblePositions(group: Occurrence[], latest: (address: number) => big
 		live = [];
 		for (let depth = slots.length; depth >= 0; --depth) {
 			for (const state of layers[depth]) {
-				if (--work < 0) return;
+				if (--budget.left < 0) return null;
 				for (let bits = state.mask, j = 0; bits; bits >>= 1n, ++j) {
 					if (!(bits & 1n)) continue;
-					if (--work < 0) return;
+					if (--budget.left < 0) return null;
 					const event = slots[j],
 						input = inputs[event];
 					const current = state.word & input.mask;
@@ -464,7 +477,7 @@ function possiblePositions(group: Occurrence[], latest: (address: number) => big
 					const options =
 						n <= 8 ? state.options | (1n << BigInt((opened - depth) * n + event)) : 0n;
 					if (!hit) {
-						if (states.size === 8192) return;
+						if (states.size === 8192) return null;
 						const path = state.path && { event, prev: state.path };
 						const next = { mask, word, path, options };
 						states.set(key, next);
@@ -477,7 +490,7 @@ function possiblePositions(group: Occurrence[], latest: (address: number) => big
 							let a = hit.path.prev,
 								b: Path | undefined = state.path;
 							while (a !== b && a && b && a.event === b.event) {
-								if (--work < 0) return;
+								if (--budget.left < 0) return null;
 								a = a.prev;
 								b = b.prev;
 							}
@@ -511,7 +524,7 @@ function possiblePositions(group: Occurrence[], latest: (address: number) => big
 			result.push(group[p.event!]);
 		if (result.length === n) return result.reverse();
 	}
-	if (n > 8) return;
+	if (n > 8) return null;
 	// Small groups fit all feasible (position, writer) pairs in one mask.
 	const feasible = live.reduce((all, s) => all | s.options, 0n);
 	const full = (1 << n) - 1;
@@ -527,10 +540,36 @@ function possiblePositions(group: Occurrence[], latest: (address: number) => big
 		return mask;
 	});
 	if (options.every((mask) => !(mask & (mask - 1)))) return order;
+	if (localBudget) return null;
 	// The highest bit gives the window size. The lower bits identify
 	// possible positions. All tags together still fit in a JS integer.
 	for (const [i, mask] of options.entries())
 		if (mask !== full) group[i].source += ((1 << n) | mask) * 2 ** 43;
+	return null;
+}
+
+// Project just this overlap onto each word. Keep the global journal, its
+// possible positions and writer ids intact. All projections share a budget.
+function elementOrders(group: Occurrence[], latest: (address: number) => bigint | undefined) {
+	if (group.length < 3 || group.every((e) => e.address === group[0].address)) return;
+	const words = new Map<number, Occurrence[]>();
+	for (const e of group) {
+		const entries = words.get(e.address);
+		if (entries) entries.push(e);
+		else words.set(e.address, [e]);
+	}
+	const budget = { left: 262144 + group.length * 96 };
+	for (const [address, entries] of words) {
+		if (entries.length < 2) continue;
+		const order =
+			windowOrder(entries, latest(address))?.order.map((x) => x.entry) ??
+			possiblePositions(entries, latest, budget);
+		// The largest journal contains 131072 writes. Use 18 bits per
+		// one-based field so the pair survives a double-valued trace event.
+		if (order)
+			for (const [i, entry] of order.entries())
+				entry.elementOrder = order.length * 2 ** 18 + i + 1;
+	}
 }
 
 function resolveOverlap(
@@ -555,6 +594,7 @@ function resolveOverlap(
 	const result = windowOrder(group, last);
 	if (!result) {
 		const order = possiblePositions(group, latest);
+		if (order === null) elementOrders(group, latest);
 		if (order)
 			for (const entry of order) {
 				entry.source += 2 + inferredOrder;
@@ -1094,6 +1134,7 @@ export function writeJournal(
 			const data = new DataView(memory());
 			data.setBigUint64(p, occurrence.bits, true);
 			data.setBigUint64(p + 8, BigInt(occurrence.source), true);
+			if (n >= 24) data.setBigUint64(p + 16, BigInt(occurrence.elementOrder ?? 0), true);
 			return occurrence.address;
 		}
 		if (op === 8) return dropped;

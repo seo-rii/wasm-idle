@@ -109,7 +109,7 @@ export const scenarios = [
 		// Minified modules reduce the pinned install to 5,943,790 bytes. Keep 2 KiB of headroom.
 		// This includes the Elixir receipts and the Haskell workspace helper that two Workers import.
 		// Blood adds three JS/declaration pairs and seven asset receipts. The root install measures 5,959,666 bytes.
-		// The seven clang/operators JS/declaration pairs measure 138,435 compacted bytes.
+		// The seven clang/operators JS/declaration pairs measure 139,426 compacted bytes.
 		// Include the manifest, docs and preamble option in a 137 KiB increment. WABT is optional.
 		budget: { maxBytes: 6102016, maxFiles: 1024, maxPackages: 6 },
 		absentPackageNames: [

@@ -29,6 +29,7 @@ export type RecordedStep = {
 		sampled?: boolean;
 		pageObserved?: boolean;
 		overlap?: { count: number; positions: number[] };
+		elementOrder?: { position: number; count: number };
 	}[];
 	skippedWrites?: number;
 	discovered?: number;
@@ -60,14 +61,22 @@ export type OperatorPosition = {
 export function writeEvidence(entry: NonNullable<RecordedStep['writes']>[number]) {
 	if (entry.pageObserved) return 'page watch · value after instruction';
 	if (entry.sampled) return 'memory sample · time unknown';
+	const rank = entry.elementOrder;
+	const local = rank ? `store ${rank.position} of ${rank.count} to this element · ` : '';
 	if (entry.overlap) {
 		const { count, positions } = entry.overlap;
 		return (
-			'possible position ' + positions.join(' or ') + ' of ' + count + ' overlapping stores'
+			local +
+			'possible position ' +
+			positions.join(' or ') +
+			' of ' +
+			count +
+			' overlapping stores'
 		);
 	}
 	if (entry.inferred) return 'inferred order · stored value';
 	if (entry.ordered) return 'verified order · stored value';
+	if (local) return local + 'overall order uncertain';
 	return entry.exact ? 'order uncertain · stored value' : 'sampled value';
 }
 

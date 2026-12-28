@@ -1359,7 +1359,8 @@ it('uses both surviving words when the first and last hook samples are missing',
 		}
 		log.writes(3, 0, 0);
 		for (const [i, v] of values.entries()) {
-			expect(log.writes(7, 16, 0)).toBe(p + 8 * (i % 2));
+			expect(log.writes(7, 16, 24)).toBe(p + 8 * (i % 2));
+			expect(data.getBigUint64(32, true)).toBe((2n << 18n) | (i < 2 ? 1n : 2n));
 			expect(data.getBigUint64(16, true)).toBe(v);
 			const source = data.getBigUint64(24, true);
 			expect(source & 3n).toBe(1n);
@@ -1448,12 +1449,13 @@ it('keeps six possible interleavings when four Wasm workers store to two words t
 			log.writes(3, 0, 0);
 			let seen = 0;
 			for (let j = 0; j < 4; ++j) {
-				const address = log.writes(7, 16, 0);
+				const address = log.writes(7, 16, 24);
 				const value = data.getUint32(16, true);
 				const i = value - base;
 				expect(address).toBe(p + 4 * (i % 2));
 				seen |= 1 << i;
 				const tag = words[i % 2] === value ? 30n : 23n;
+				expect(data.getBigUint64(32, true)).toBe((2n << 18n) | (tag === 30n ? 2n : 1n));
 				expect(data.getBigUint64(24, true)).toBe(
 					BigInt(ports[i].writer * 4 + 1) | (tag << 43n)
 				);
@@ -1466,6 +1468,45 @@ it('keeps six possible interleavings when four Wasm workers store to two words t
 		log.close();
 	}
 }, 30000);
+
+it('keeps per-element ranks when 130 overlapping stores exceed the global search budget', () => {
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	const p = 80000;
+	log.writes(20, p, 65 * 4);
+	const words = new Uint32Array(memory.buffer, p, 65);
+	const data = new DataView(memory.buffer);
+	const hooks = Array.from({ length: 130 }, () =>
+		createOperatorWorkerObserver(log.host.worker(p, 65 * 4), memory)
+	);
+	const address = (i: number) => p + 4 * (i % 65);
+	// The two writes to word zero are indistinguishable. All other
+	// words have a unique local order opposite to publication order.
+	const value = (i: number) => (i % 65 ? i + 1 : 66);
+	try {
+		for (const [i, h] of hooks.entries()) h(10, address(i), 4);
+		for (let i = 0; i < 130; i++) words[i % 65] = value(i);
+		for (let i = 129; i >= 0; --i) {
+			hooks[i](36, address(i), value(i));
+			hooks[i](12, address(i), 0);
+		}
+		log.writes(3, 0, 0);
+		for (let i = 129; i >= 0; --i) {
+			expect(log.writes(7, 16, 24)).toBe(address(i));
+			expect(data.getUint32(16, true)).toBe(value(i));
+			expect(data.getBigUint64(24, true) & 3n).toBe(1n);
+			expect(data.getBigUint64(32, true)).toBe(
+				i % 65 ? (2n << 18n) | (i >= 65 ? 2n : 1n) : 0n
+			);
+		}
+		expect(log.writes(7, 16, 24)).toBe(0);
+	} finally {
+		log.close();
+	}
+});
 
 it('leaves overlapping plain stores and repeated exchanges in observation order', () => {
 	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
@@ -2151,8 +2192,25 @@ it.each([1, 2])(
 						? [n, 0, ...Array.from([...example.orders][0], Number), ...tail]
 						: [0, ...observed, ...tail, n];
 					for (const [position, i] of order.entries()) {
-						if (log.writes(7, 16, 0) !== p + 4 * at(i))
+						if (log.writes(7, 16, 24) !== p + 4 * at(i))
 							throw new Error('Missing store in ' + key);
+						// Compare every rank to the projection of all actual schedules,
+						// accounting for the two initial writes to element zero.
+						let rank = 0;
+						if (!proved && n === 4) {
+							for (const seq of example.orders) {
+								const local = [n, 0, ...Array.from(seq, Number)].filter(
+									(w) => at(w) === at(i)
+								);
+								const index = position === 0 ? 1 : local.lastIndexOf(i);
+								const candidate = (local.length << 18) | (index + 1);
+								if (rank && rank !== candidate)
+									throw new Error('Ambiguous projection in ' + key);
+								rank = candidate;
+							}
+						}
+						if (data.getBigUint64(32, true) !== BigInt(rank))
+							throw new Error('Wrong per-element rank in ' + key);
 						let expected = BigInt(ports[i].writer * 4 + (proved ? 2 ** 40 + 3 : 1));
 						if (!proved && n === 4) {
 							let mask = position === 0 ? 2 : i === n ? 1 : 0;

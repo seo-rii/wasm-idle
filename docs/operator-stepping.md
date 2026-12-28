@@ -333,6 +333,16 @@ and then uses the operation selected by Clang to identify changes.
   last of three stores is identifiable, the first two each have positions 1
   and 2 as candidates. The slider still follows observation order.
   Contradictory records have no position or verified-order claim.
+- When the overall order is unresolved, the recorder checks each element
+  with at least two writes in the same mixed group. If that element has
+  a single compatible sequence, the slider shows its local rank as well.
+  For example, `elementOrder: { position: 2, count: 2 }` means the second
+  of two writes to that element within this group. It may still occupy
+  positions 2, 3 or 4 among four writes to two elements. This preserves
+  observation order and leaves `ordered` false. The check operates on the
+  recorded writes, even when the combined search exceeded its budget.
+  All elements share a separate work budget for the additional search.
+  A single write or an ambiguous local sequence has no local rank.
   A write marked `inferred` has `ordered: false` in the recording API.
   A mixed group needs a single compatible sequence across all participating
   elements, assuming indivisible writes and complete observations. This
@@ -400,7 +410,10 @@ the test compares every position displayed by the recorder with the full set
 of possible positions. A second test releases four Wasm workers together
 and holds back their post-hooks until all four ordinary stores complete.
 The two surviving words constrain the writers to six possible sequences.
-None of the four stores has a unique position.
+None of the four stores has a unique global position. All four have a unique
+rank on their own element. A separate test holds back 130 callbacks on 65
+elements. The first element has two indistinguishable writes. The other 64
+have a unique local order opposite to callback order.
 
 ## Implementation and limits
 

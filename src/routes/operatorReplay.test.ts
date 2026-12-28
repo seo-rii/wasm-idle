@@ -54,6 +54,22 @@ describe('operator replay', () => {
 		);
 	});
 
+	it('separates the order on one element from the possible positions across elements', () => {
+		const w = {
+			order: 1,
+			writer: 2,
+			target: 'v[0]',
+			value: 5,
+			exact: true,
+			ordered: false,
+			elementOrder: { position: 2, count: 2 }
+		};
+		expect(writeEvidence({ ...w, overlap: { count: 4, positions: [2, 3, 4] } })).toBe(
+			'store 2 of 2 to this element · possible position 2 or 3 or 4 of 4 overlapping stores'
+		);
+		expect(writeEvidence(w)).toBe('store 2 of 2 to this element · overall order uncertain');
+	});
+
 	it('keeps the source of a memory observation attached to its step across seeks', () => {
 		const events = recording.events.map((e) => ({ ...e }));
 		events[1].multiWriter = 1;

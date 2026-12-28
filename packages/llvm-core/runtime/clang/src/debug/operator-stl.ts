@@ -61,7 +61,8 @@ const tag = {
 	journal: -4038,
 	writer: -4039,
 	missed: -4040,
-	passive: -4041
+	passive: -4041,
+	elementOrder: -4042
 } as const;
 export const collectionStart = tag.root;
 export function collectionType(spelling: string): Collection | undefined {
@@ -715,8 +716,8 @@ static void __wi_poll(){
     __wi_writes(3,0,0);
     // Drain observations in insertion order, separately from the sorted
     // edit set below. A repeated store still belongs to the history.
-    unsigned long long occurrence[2];
-    while(auto a=__wi_writes(7,(__wi_addr)occurrence,0)){
+    unsigned long long occurrence[3]={};
+    while(auto a=__wi_writes(7,(__wi_addr)occurrence,sizeof(occurrence))){
         auto region=__wi_retained.upper_bound(a);
         if(region==__wi_retained.begin())continue;
         const auto& r=(--region)->second;
@@ -724,6 +725,7 @@ static void __wi_poll(){
         __wi_emit(${tag.root},r.owner);
         __wi_emit(${tag.history},(__wi_addr)r.history);
         __wi_emit(${tag.writer},(double)occurrence[1]);
+        if(occurrence[2])__wi_emit(${tag.elementOrder},(double)occurrence[2]);
         __wi_emit(${tag.journal},(a-r.begin)/r.stride);
         __wi_writer out{nullptr};
         out.depth=1;
@@ -1217,10 +1219,12 @@ export function collectionReader(
 		address: number,
 		index: number,
 		writer: number,
-		value: string | number
+		value: string | number,
+		elementOrder: number
 	) => void
 ) {
-	let writer = 0;
+	let writer = 0,
+		elementOrder = 0;
 	let history = 0;
 	const latest = new Map<number, number>();
 	let savedBlocks = 0,
@@ -1389,6 +1393,11 @@ export function collectionReader(
 		}
 		if (kind === tag.writer) {
 			writer = value;
+			elementOrder = 0;
+			return;
+		}
+		if (kind === tag.elementOrder) {
+			elementOrder = value;
 			return;
 		}
 		if (kind === tag.missed) {
@@ -1522,7 +1531,8 @@ export function collectionReader(
 						address,
 						payload.size,
 						writer,
-						item
+						item,
+						elementOrder
 					);
 					return;
 				}
