@@ -1,6 +1,7 @@
 export { createUnkernelRunner } from './runner.js';
 export type {
 	AonohakoOptions,
+	DuranteMeasurement,
 	UnkernelInput,
 	UnkernelLoadOptions,
 	UnkernelOperationOptions,

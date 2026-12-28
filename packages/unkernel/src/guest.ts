@@ -115,7 +115,9 @@ export class Guests {
 			const result = await running;
 			if (warmed || !program.snapshot) this.#end(thread);
 			else this.#prepare(program, thread);
-			return result;
+			if (this.#files.durante === undefined) return result;
+			const { measuredRun } = await import('./durante.js');
+			return measuredRun(result, this.#files.durante);
 		});
 	}
 

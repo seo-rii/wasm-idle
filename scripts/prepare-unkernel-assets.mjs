@@ -30,6 +30,7 @@ const { values } = parseArgs({
 	options: {
 		from: { type: 'string' },
 		'time-zones': { type: 'boolean' },
+		durante: { type: 'boolean' },
 		iconv: { type: 'boolean' },
 		out: { type: 'string' },
 		help: { type: 'boolean' }
@@ -78,7 +79,7 @@ if (values.iconv) {
 }
 if (values.help) {
 	console.log(
-		'Usage: node scripts/prepare-unkernel-assets.mjs [--from DIRECTORY] [--out DIRECTORY] [--time-zones] [--iconv]'
+		'Usage: node scripts/prepare-unkernel-assets.mjs [--from DIRECTORY] [--out DIRECTORY] [--time-zones] [--iconv] [--durante]'
 	);
 	console.log('Offline inputs:', assets.map(({ name }) => name).join(', '));
 	process.exit(0);
@@ -229,6 +230,15 @@ try {
 	for (const [name, asset] of Object.entries(guestPrograms)) {
 		const bytes = gunzipSync(await readFile(path.join(prebuilt, `${name}.gz`)));
 		await writeFile(path.join(stage, asset.path), bytes);
+	}
+	if (values.durante) {
+		const { duranteDelta } = await import('../packages/unkernel/src/durante.ts');
+		await copyFile(
+			path.join(prebuilt, 'qemu-x86_64-durante.gz'),
+			path.join(stage, duranteDelta.path)
+		);
+		await verifyLock(duranteDelta);
+		await copyFile(path.join(prebuilt, 'DURANTE.txt'), path.join(stage, 'DURANTE.txt'));
 	}
 	for (const name of ['NOTICE.txt', 'COPYING', 'COPYING.LIB'])
 		await copyFile(path.join(prebuilt, name), path.join(stage, name));

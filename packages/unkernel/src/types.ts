@@ -37,6 +37,9 @@ export interface UnkernelRunnerOptions {
 	timeZones?: boolean;
 	/** Load glibc 2.41 iconv modules for the Aonohako GCC bundle. Requires `--iconv`. Default off. */
 	iconv?: boolean;
+	/** Count guest x86-64 work. Requires assets prepared with `--durante`. Default off.
+	 * An optional unsigned 64-bit budget stops a run when work strictly exceeds it. */
+	durante?: boolean | { workBudget: bigint | number };
 	/** Cancels the start. */
 	signal?: AbortSignal;
 	/** Time allowed for asset downloads and the initial boot only. Default 60 seconds. */
@@ -69,6 +72,21 @@ export interface UnkernelRunOptions extends UnkernelOperationOptions {
 	onStderr?(text: string): void;
 }
 
+/** Diagnostic guest work, including initialization before the snapshot. Not CPU time. */
+export type DuranteMeasurement =
+	| { backend: 'qemu'; status: 'unavailable' }
+	| {
+			backend: 'qemu';
+			status: 'complete' | 'work_budget_exceeded';
+			/** Guest instructions charged on entry to each translated block. */
+			instructions: bigint;
+			/** Bytes requested by REP MOVS and REP STOS. */
+			movsBytes: bigint;
+			stosBytes: bigint;
+			/** Sum of the three counters. On a budget stop this covers the observed prefix. */
+			work: bigint;
+	  };
+
 export interface UnkernelRunResult {
 	/** `null` when a signal ended the program. */
 	exitCode: number | null;
@@ -79,6 +97,8 @@ export interface UnkernelRunResult {
 	/** Only with `aonohako`: output was dropped at its limit or at invalid UTF-8. */
 	stdoutTruncated?: boolean;
 	stderrTruncated?: boolean;
+	/** Present only on runners with Durante enabled. */
+	durante?: DuranteMeasurement;
 }
 
 /** A program that waits in a snapshot just before its first visible action. */

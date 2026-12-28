@@ -79,6 +79,10 @@
 		"guest-run": {
 			"bytes": 73568,
 			"sha256": "edfcd4769f462578a512969dca3c7462b7e0eb41be92b03cf8951d749b297c3f"
+		},
+		"qemu-x86_64-durante": {
+			"bytes": 3597128,
+			"sha256": "f530bbf3451215356455e0eafa03ca2c98d1d6c802ff8fa5e6621b6d4e07af2c"
 		}
 	}
 }

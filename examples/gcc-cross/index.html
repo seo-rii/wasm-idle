@@ -290,10 +290,12 @@ int main() {
 			<div class="actions">
 				<button id="run" type="button" disabled>Run compiled executable</button>
 				<label><input id="interactive" type="checkbox" /> Enter input while running</label>
+				<label><input id="durante" type="checkbox" /> Measure work with Durante</label>
 				<button id="send-input" type="button" hidden>Send line</button>
 				<button id="end-input" type="button" hidden>End input</button>
 			</div>
 			<p id="run-status" role="status"></p>
+			<p id="durante-result" role="status" hidden></p>
 			<div id="output" hidden>
 				<h2>Standard output</h2>
 				<pre id="stdout" aria-label="Standard output"></pre>

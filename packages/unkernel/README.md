@@ -46,7 +46,7 @@ whose snapshot exceeds 128 MiB is not kept and starts again for each run after t
 
 ## API
 
-- `createUnkernelRunner({ assetBaseUrl, memoryMiB, signal, timeoutMs })` rejects when the
+- `createUnkernelRunner({ assetBaseUrl, memoryMiB, durante, signal, timeoutMs })` rejects when the
   browser lacks [JSPI](https://webassembly.org/features/) or a file differs from the version
   it needs. Set `timeoutMs` here to allow more or less time for asset downloads and the first
   guest boot. Later calls to `load` and `run` have their own timeouts.
@@ -65,6 +65,49 @@ usable.
 
 Without `aonohako`, the program runs as an ordinary user with pipes for its streams, 64 KiB
 of input and 1 MiB per output stream.
+
+### Durante metering
+
+Prepare the guest files with `node scripts/prepare-unkernel-assets.mjs --durante`.
+Omitting `durante` or passing `false` keeps the original emulator, makes no metering
+request and leaves the result unchanged. Enable it once per runner for both ordinary
+and Aonohako runs.
+
+```ts
+const runner = await createUnkernelRunner({ assetBaseUrl: '/unkernel/', durante: true });
+try {
+	const { durante } = await runner.run(elf, { stdin: '3 4\n' });
+	if (durante && durante.status !== 'unavailable') {
+		console.log(durante.status, durante.work.toString());
+	}
+} finally {
+	runner.dispose();
+}
+```
+
+The QEMU backend uses the Durante v1 work formula. `work` is the sum of
+`instructions`, `movsBytes` and `stosBytes`, all `bigint`. It charges guest x86-64
+instructions on entry to each translated block and the requested bytes of REP MOVS
+and REP STOS once per operation. Each run includes the startup prefix saved in its
+snapshot. Translating blocks ahead of time adds no work.
+
+Use `durante: { workBudget: 10_000_000n }` for a per-run limit. It accepts an
+unsigned 64-bit `bigint` or a nonnegative safe integer, including zero. A charge that
+takes work **above** the budget stops execution with exit code 123 and status
+`work_budget_exceeded`. Child processes share the budget. A child that crosses it
+stops the entire job, even if the parent is waiting in a system call.
+The counts include the triggering charge. A normal application exit,
+even with code 123, gives `complete`. A signal, counter overflow or invalid report
+gives `unavailable` without counts.
+
+Use this for local diagnostics. Block boundaries, faults and concurrent execution
+can give different counts from native Durante. The report comes from the disposable
+guest. Keep wall timeouts for blocked programs and use the judge for verdicts and CPU time.
+
+The runner downloads an extra 84 KiB compressed delta once, checks its digest and
+reconstructs the metered emulator from the regular one. It verifies the final digest
+before starting any guest. A missing or mismatched file fails startup. Serve the
+`.bin` as raw bytes without `Content-Encoding: gzip` and keep `DURANTE.txt` with it.
 
 ### Guest memory
 

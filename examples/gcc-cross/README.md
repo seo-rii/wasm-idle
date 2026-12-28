@@ -37,6 +37,19 @@ on each output stream. The Aonohako profile below has separate limits.
 The page keeps one runner and one loaded program. See the package for the API, its limits
 and how the snapshots work.
 
+## Optional Durante metering
+
+To enable metering, prepare the guest assets with
+`node scripts/prepare-unkernel-assets.mjs --durante`. Select **Measure work with Durante**
+before choosing **Run compiled executable**. The checkbox is off by default. Only a
+metered run requests the 84 KiB patch for the existing emulator. You can switch modes without
+recompiling. Switching discards the current guest and program snapshots.
+
+After a run, the page shows the QEMU metering status, instruction count, bytes
+requested by REP MOVS and REP STOS, and total work. An incomplete measurement
+shows only the status. The [runner API](../../packages/unkernel/README.md#durante-metering)
+also accepts an optional work budget.
+
 ## The Aonohako profile
 
 Select **Aonohako** in the compiler menu and choose a language standard. C defaults

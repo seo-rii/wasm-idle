@@ -22,8 +22,12 @@ export async function loadGuestFiles({
 	assetBaseUrl,
 	signal,
 	timeZones,
-	iconv
+	iconv,
+	durante
 }: UnkernelRunnerOptions): Promise<GuestFiles> {
+	const meter =
+		durante === undefined || durante === false ? undefined : await import('./durante.js');
+	const mode = meter?.meterMode(durante);
 	const load = async ({ path, integrity }: { path: string; integrity: string }) => {
 		const response = await requestAsset(new URL(path, assetBaseUrl).href, integrity, signal);
 		return response.blob();
@@ -33,7 +37,7 @@ export async function loadGuestFiles({
 		const stream = archive.stream().pipeThrough(new DecompressionStream('gzip'), { signal });
 		return new Response(stream).blob();
 	};
-	const [distro, emulator, launcher, locale, zones, modules] = await Promise.all([
+	const [distro, emulator, launcher, locale, zones, modules, delta] = await Promise.all([
 		load(unkernelAssets.distro),
 		load(unkernelAssets.emulator),
 		load(unkernelAssets.launcher),
@@ -44,13 +48,15 @@ export async function loadGuestFiles({
 			])
 		),
 		timeZones ? loadArchive(zoneinfo) : undefined,
-		iconv ? loadArchive(gconv) : undefined
+		iconv ? loadArchive(gconv) : undefined,
+		meter ? loadArchive(meter.duranteDelta) : undefined
 	]);
 	const sdkUrl = new URL(unkernelAssets.sdk.path, assetBaseUrl).href;
 	return {
 		sdkUrl,
 		distro,
-		emulator,
+		emulator: meter && delta ? await meter.meteredEmulator(emulator, delta) : emulator,
+		durante: mode,
 		launcher,
 		locale: new Map(locale),
 		zoneinfo: zones,

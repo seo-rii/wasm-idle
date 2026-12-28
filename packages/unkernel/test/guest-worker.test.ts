@@ -25,7 +25,7 @@ async function request(data: GuestRequest) {
 	await receive(new MessageEvent('message', { data }));
 }
 
-async function restoredGuest(cpus: number) {
+async function restoredGuest(cpus: number, durante?: true | bigint) {
 	vi.resetModules();
 	const replies: GuestResponse[] = [];
 	vi.stubGlobal('postMessage', (reply: GuestResponse) => replies.push(reply));
@@ -41,6 +41,7 @@ async function restoredGuest(cpus: number) {
 			sdkUrl: './sdk.js',
 			distro: blob,
 			emulator: blob,
+			durante,
 			launcher: blob,
 			locale: new Map()
 		}
@@ -72,6 +73,14 @@ it('warms the SMP guest on a different port from start and resume', async () => 
 	expect(close).toHaveBeenCalledBefore(vm.snapshot);
 	expect(vm.snapshot).toHaveBeenCalledOnce();
 	expect(replies.at(-1)).toEqual({ type: 'done', result: new Uint8Array([42]) });
+});
+
+it('also skips the port used to protect the Durante report on SMP', async () => {
+	await restoredGuest(2, 0n);
+	await warm();
+	expect(vm.vsock.listen.mock.calls).toEqual([[49152], [49153], [49154]]);
+	expect(close).toHaveBeenCalledTimes(3);
+	expect(close).toHaveBeenCalledBefore(vm.snapshot);
 });
 
 it('releases the port and keeps the good checkpoint if translation disconnects', async () => {
