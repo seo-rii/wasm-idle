@@ -8,6 +8,8 @@ import { executeBrowserClangArtifact } from '../browser-execution.js';
 import { normalizeWorkspacePath } from '../workspace.js';
 import type { BrowserClangWorkspaceFile, BrowserClangRuntimeOptions } from '../types.js';
 
+export { createOperatorWorkerObserver, type OperatorWritePort } from './operator-writes.js';
+
 export interface OperatorStepRequest {
 	language: 'C' | 'CPP';
 	code: string;

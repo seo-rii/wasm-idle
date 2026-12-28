@@ -168,7 +168,8 @@ self.onmessage = async (event: { data: any }) => {
 	if (data.operatorRecording) {
 		try {
 			configureWorkerRuntimeAssets(data.assets);
-			const { recordClangOperators, loadRuntimeManifest, resolveRuntimeManifestUrl } =
+			const { recordClangOperators } = await import('@wasm-idle/llvm-core/clang/operators');
+			const { loadRuntimeManifest, resolveRuntimeManifestUrl } =
 				await import('@wasm-idle/llvm-core/clang');
 			const runtimeBaseUrl = data.assets.baseUrl;
 			const manifest = await loadRuntimeManifest(resolveRuntimeManifestUrl(runtimeBaseUrl));

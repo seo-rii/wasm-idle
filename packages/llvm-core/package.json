@@ -26,6 +26,11 @@
 			"import": "./dist/clang/src/index.js",
 			"default": "./dist/clang/src/index.js"
 		},
+		"./clang/operators": {
+			"types": "./dist/clang/src/debug/operator-steps.d.ts",
+			"import": "./dist/clang/src/debug/operator-steps.js",
+			"default": "./dist/clang/src/debug/operator-steps.js"
+		},
 		"./clang/jspi": {
 			"types": "./dist/clang/src/jspi.d.ts",
 			"import": "./dist/clang/src/jspi.js",

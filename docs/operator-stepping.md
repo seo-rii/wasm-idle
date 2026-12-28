@@ -304,8 +304,9 @@ All 160 operands are checked, including each writer's program order.
   pause events, scopes and breakpoints. When the recording has container pages,
   the worker serves them until the session ends. Ordinary trace and LLDB sessions
   skip recording.
-- `recordClangOperators` in `@wasm-idle/llvm-core/clang` uses the configured Clang
-  distribution. It can precompile leading includes to exclude system declarations
+- `recordClangOperators` in `@wasm-idle/llvm-core/clang/operators` uses the configured Clang
+  distribution. This separate entry point keeps WABT out of ordinary compiler
+  bundles. It can precompile leading includes to exclude system declarations
   from the JSON AST. It then instruments a copy of the active file and compiles at
   `-O0`. A Wasm import records values independently of stdout. A scope cleanup hook
   pops each invocation on return, including early returns. The unmodified compiler
