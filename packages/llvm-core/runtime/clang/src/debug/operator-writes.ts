@@ -176,6 +176,7 @@ type Sample = {
 	conflict?: boolean;
 };
 type Occurrence = {
+	serial: number;
 	address: number;
 	bits: bigint;
 	source: number;
@@ -564,11 +565,12 @@ function elementOrders(group: Occurrence[], latest: (address: number) => bigint 
 		const order =
 			windowOrder(entries, latest(address))?.order.map((x) => x.entry) ??
 			possiblePositions(entries, latest, budget);
-		// The largest journal contains 131072 writes. Use 18 bits per
-		// one-based field so the pair survives a double-valued trace event.
+		// The first published entry's serial identifies this group even
+		// when two windows touch the same element. 17 bits for the serial
+		// plus two 18-bit one-based fields fit an exact trace double.
 		if (order)
 			for (const [i, entry] of order.entries())
-				entry.elementOrder = order.length * 2 ** 18 + i + 1;
+				entry.elementOrder = entries[0].serial * 2 ** 36 + order.length * 2 ** 18 + i + 1;
 	}
 }
 
@@ -1012,6 +1014,7 @@ export function writeJournal(
 					const exact = whole && !pageObserved;
 					if (recorded < historyLimit) {
 						log.push({
+							serial: recorded,
 							address,
 							bits: whole ? BigInt.asUintN(8 * stride, operand) : bits,
 							source:

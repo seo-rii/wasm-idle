@@ -41,8 +41,11 @@ export interface OperatorStep {
 		sampled?: boolean;
 		pageObserved?: boolean;
 		overlap?: { count: number; positions: number[] };
-		/** Unique rank among stores to this element in this overlap only. */
+		/** Unique rank in this overlap only. */
 		elementOrder?: { position: number; count: number };
+		/** Adjacent writes to this element. Both are indices into this step's writes. */
+		previousWrite?: number;
+		nextWrite?: number;
 	}[];
 	skippedWrites?: number;
 	discovered?: number;
@@ -136,6 +139,14 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 	const pending = new Map<number, number>();
 	const pages = new CollectionPages();
 	let writes: NonNullable<OperatorStep['writes']> = [];
+	const sequences = new Map<number, number[]>();
+	const latestWrite = new Map<string, number>();
+	function link(a: number | undefined, b: number | undefined) {
+		if (a !== undefined && b !== undefined) {
+			writes[a].nextWrite = b;
+			writes[b].previousWrite = a;
+		}
+	}
 	let skipped = 0,
 		discovered = 0;
 	const readCollection = collectionReader(pages, (type, address, index, source, value, local) => {
@@ -160,6 +171,7 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 					)
 				}
 			: undefined;
+		const at = writes.length;
 		writes.push({
 			order: pages.stats.writes,
 			writer: Math.floor((source % 2 ** 40) / 4),
@@ -169,7 +181,7 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 				? {
 						elementOrder: {
 							position: local % 2 ** 18,
-							count: Math.floor(local / 2 ** 18)
+							count: Math.floor(local / 2 ** 18) % 2 ** 18
 						}
 					}
 				: {}),
@@ -181,6 +193,24 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 			target: label + '[' + index + ']',
 			value
 		});
+		// Match the owner and subscript rather than a potentially shadowed
+		// display name. An unresolved record ends an ordered run.
+		const location = address + ':' + index;
+		if (source & 2) {
+			link(latestWrite.get(location), at);
+			latestWrite.set(location, at);
+		} else latestWrite.delete(location);
+		if (local) {
+			// A locally unique sequence can arrive in reverse. Connect only
+			// adjacent ranks from this overlap, preserving publication order.
+			const group = Math.floor(local / 2 ** 36);
+			const sequence = sequences.get(group) ?? [];
+			const i = (local % 2 ** 18) - 1;
+			sequence[i] = at;
+			sequences.set(group, sequence);
+			link(sequence[i - 1], at);
+			link(at, sequence[i + 1]);
+		}
 	});
 	let multiWriter = 0,
 		recovered = 0;
@@ -251,6 +281,8 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 			frames: stack.map((s) => s.frame).reverse()
 		};
 		if (writes.length) {
+			latestWrite.clear();
+			sequences.clear();
 			step.writes = writes;
 			writes = [];
 		}

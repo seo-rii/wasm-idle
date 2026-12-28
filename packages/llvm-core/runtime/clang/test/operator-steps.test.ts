@@ -10,6 +10,7 @@ import { expect, it } from 'vitest';
 import { getJspi } from '../src/jspi.js';
 import Runtime from '../src/artifact-runtime.js';
 import { executeBrowserClangArtifact } from '../src/browser-execution.js';
+import { createOperatorTrace } from '../src/debug/operator-trace.js';
 import { recordClangOperators } from '../src/debug/operator-steps.js';
 
 const base = new URL('../../../../../static/clang/', import.meta.url);
@@ -1335,6 +1336,74 @@ it('requires unique sample evidence for three overlapping ordinary stores', () =
 	log.close();
 });
 
+it('links only neighboring ranks in each overlap and breaks a run at an unresolved store', () => {
+	const site = { start: 0, end: 1, scope: new Map<string, string>() };
+	const { value, events } = createOperatorTrace(
+		[
+			{ ...site, operator: 'call', fn: 'main' },
+			{ ...site, operator: '=' }
+		],
+		5
+	);
+	value(0, 0);
+	// Feed two tiny vectors through the same wire format as the C++ helper.
+	function root(owner: number) {
+		value(-4000, owner);
+		value(-4014, owner + 4);
+	}
+	for (const owner of [1000, 2000]) {
+		root(owner);
+		value(-4100, 2);
+		value(-4004, 0);
+		value(-4004, 0);
+		value(-4008, 0);
+		value(-4009, 0);
+	}
+	function write(
+		index: number,
+		operand: number,
+		rank = 0,
+		group = 0,
+		source = rank ? 5 : 7,
+		owner = 1000
+	) {
+		root(owner);
+		value(-4039, source);
+		if (rank) value(-4042, group * 2 ** 36 + 2 * 2 ** 18 + rank);
+		value(-4038, index);
+		value(-4004, operand);
+		value(-4009, 0);
+	}
+	// The first local pair arrives backwards. An intervening store is to
+	// a different element. The next pair has the same owner and index.
+	write(0, 2, 2);
+	write(1, 12);
+	write(0, 1, 1);
+	write(0, 3, 1, 131070);
+	write(0, 4, 2, 131070);
+	write(1, 62, 0, 0, 7, 2000);
+	write(1, 13);
+	write(1, 14, 0, 0, 5);
+	write(1, 15);
+	value(1, 0);
+	write(1, 16);
+	value(1, 0);
+	expect(events[1].writes?.map((w) => [w.previousWrite, w.nextWrite])).toEqual([
+		[2, undefined],
+		[undefined, 6],
+		[undefined, 0],
+		[undefined, 4],
+		[3, undefined],
+		[undefined, undefined],
+		[1, undefined],
+		[undefined, undefined],
+		[undefined, undefined]
+	]);
+	expect(events[1].writes?.[3].elementOrder).toEqual({ position: 1, count: 2 });
+	expect(events[1].writes?.[5].elementOrder).toBeUndefined();
+	expect(events[2].writes?.[0].previousWrite).toBeUndefined();
+});
+
 it('uses both surviving words when the first and last hook samples are missing', () => {
 	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
 	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
@@ -1360,7 +1429,9 @@ it('uses both surviving words when the first and last hook samples are missing',
 		log.writes(3, 0, 0);
 		for (const [i, v] of values.entries()) {
 			expect(log.writes(7, 16, 24)).toBe(p + 8 * (i % 2));
-			expect(data.getBigUint64(32, true)).toBe((2n << 18n) | (i < 2 ? 1n : 2n));
+			expect(data.getBigUint64(32, true)).toBe(
+				(BigInt(i % 2) << 36n) | (2n << 18n) | (i < 2 ? 1n : 2n)
+			);
 			expect(data.getBigUint64(16, true)).toBe(v);
 			const source = data.getBigUint64(24, true);
 			expect(source & 3n).toBe(1n);
@@ -1455,7 +1526,9 @@ it('keeps six possible interleavings when four Wasm workers store to two words t
 				expect(address).toBe(p + 4 * (i % 2));
 				seen |= 1 << i;
 				const tag = words[i % 2] === value ? 30n : 23n;
-				expect(data.getBigUint64(32, true)).toBe((2n << 18n) | (tag === 30n ? 2n : 1n));
+				expect(BigInt.asUintN(36, data.getBigUint64(32, true))).toBe(
+					(2n << 18n) | (tag === 30n ? 2n : 1n)
+				);
 				expect(data.getBigUint64(24, true)).toBe(
 					BigInt(ports[i].writer * 4 + 1) | (tag << 43n)
 				);
@@ -1499,7 +1572,7 @@ it('keeps per-element ranks when 130 overlapping stores exceed the global search
 			expect(data.getUint32(16, true)).toBe(value(i));
 			expect(data.getBigUint64(24, true) & 3n).toBe(1n);
 			expect(data.getBigUint64(32, true)).toBe(
-				i % 65 ? (2n << 18n) | (i >= 65 ? 2n : 1n) : 0n
+				i % 65 ? (BigInt(64 - (i % 65)) << 36n) | (2n << 18n) | (i >= 65 ? 2n : 1n) : 0n
 			);
 		}
 		expect(log.writes(7, 16, 24)).toBe(0);
@@ -2209,7 +2282,7 @@ it.each([1, 2])(
 								rank = candidate;
 							}
 						}
-						if (data.getBigUint64(32, true) !== BigInt(rank))
+						if (BigInt.asUintN(36, data.getBigUint64(32, true)) !== BigInt(rank))
 							throw new Error('Wrong per-element rank in ' + key);
 						let expected = BigInt(ports[i].writer * 4 + (proved ? 2 ** 40 + 3 : 1));
 						if (!proved && n === 4) {

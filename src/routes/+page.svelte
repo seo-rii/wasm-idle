@@ -4423,6 +4423,34 @@
 									: 'Writer ' + entry.writer} · {entry.target} ← {entry.value}
 								({writeEvidence(entry)})</code
 							>
+							{#if entry.previousWrite !== undefined || entry.nextWrite !== undefined}
+								<div class="operator-track">
+									<span>Same element</span>
+									<button
+										class="action-button action-button--icon"
+										title="Previous write to this element"
+										aria-label="Previous write to this element"
+										disabled={entry.previousWrite === undefined}
+										onclick={() =>
+											(writeIndex = entry.previousWrite ?? writeIndex)}
+									>
+										<span class="material-symbols-outlined" aria-hidden="true"
+											>chevron_left</span
+										>
+									</button>
+									<button
+										class="action-button action-button--icon"
+										title="Next write to this element"
+										aria-label="Next write to this element"
+										disabled={entry.nextWrite === undefined}
+										onclick={() => (writeIndex = entry.nextWrite ?? writeIndex)}
+									>
+										<span class="material-symbols-outlined" aria-hidden="true"
+											>chevron_right</span
+										>
+									</button>
+								</div>
+							{/if}
 						{/if}
 						{#if !operatorRange}<span
 								>Showing the recorded expression from the active call.</span

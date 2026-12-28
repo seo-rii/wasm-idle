@@ -30,6 +30,9 @@ export type RecordedStep = {
 		pageObserved?: boolean;
 		overlap?: { count: number; positions: number[] };
 		elementOrder?: { position: number; count: number };
+		/** Adjacent writes to this element. Both are indices into this step's writes. */
+		previousWrite?: number;
+		nextWrite?: number;
 	}[];
 	skippedWrites?: number;
 	discovered?: number;

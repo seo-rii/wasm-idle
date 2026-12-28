@@ -133,6 +133,15 @@ describe('playground operator mode', () => {
 								const entry = page.locator('.operator-replay code').last();
 								expect(await slider.inputValue()).toBe('0');
 								expect(await entry.innerText()).toContain('big[1103] ← 41');
+								const previous = button('Previous write to this element');
+								const next = button('Next write to this element');
+								expect(await previous.isDisabled()).toBe(true);
+								await next.click({ timeout: 4000 });
+								expect(await slider.inputValue()).toBe('1');
+								expect(await next.isDisabled()).toBe(true);
+								await previous.click({ timeout: 4000 });
+								expect(await slider.inputValue()).toBe('0');
+								expect(await entry.innerText()).toContain('big[1103] ← 41');
 								await slider.fill('1');
 								await entry
 									.filter({ hasText: 'big[1103] ← 43' })

@@ -629,13 +629,15 @@ static inline T __wi_changed_value(int id,T value,const C&... roots) {
 `;
 }
 
+// At opaque calls only registered live destinations are eligible. Their
+// owner supplies the element type, even for void*. Spare capacity and
+// arbitrary pointers cannot be treated as candidate elements.
+// Operation 3 freezes a batch. Writes arriving during delivery go to the
+// next one. Operations 4 and 5 deliver the address and snapshot. Operation
+// 7 delivers every individual write, including restorations and repeats.
 function externalObservers(watch: boolean, threaded: boolean) {
 	return `
 #define __WI_WATCH_WRITES ${watch ? 1 : 0}
-// At an opaque call boundary inspect only registered mutable destinations.
-// The owner supplies the element type even if the function accepts void*.
-// Never probe a buffer's capacity, a neighbouring allocation or an arbitrary
-// pointer merely because its type looks like a possible output argument.
 struct __wi_region {
     __wi_history* history;
     __wi_addr owner,begin,end;
@@ -653,9 +655,6 @@ extern "C" __wi_addr __wi_writes(int,__wi_addr,__wi_size)
 static __wi_addr __wi_writes(int,__wi_addr,__wi_size);
 static void __wi_pages(__wi_addr,__wi_size,bool);
 #endif
-// Install a live interval with its element width. 3 exchanges the pending
-// table with a frozen batch. 4 and 5 deliver an address and a copy of its
-// observed bits. Updates arriving during delivery belong to the next batch.
 static void __wi_resize_watch(const __wi_region& r,__wi_size size){
     if(!r.flat)return;
     __wi_writes(16+(int)r.stride,r.begin,size);
@@ -714,8 +713,7 @@ static void __wi_poll(){
     }
 #endif
     __wi_writes(3,0,0);
-    // Drain observations in insertion order, separately from the sorted
-    // edit set below. A repeated store still belongs to the history.
+    // Each record carries bits, writer flags and the optional local rank.
     unsigned long long occurrence[3]={};
     while(auto a=__wi_writes(7,(__wi_addr)occurrence,sizeof(occurrence))){
         auto region=__wi_retained.upper_bound(a);

@@ -211,6 +211,13 @@ and then uses the operation selected by Clang to identify changes.
 - The step has two views. Variables show the last sampled value per element.
   **Write history** lets you move through individual observations in the
   step, including repeated values and writes that restore the original value.
+  Use **Same element** to jump directly to the previous or next write at
+  that index. This skips writes to other elements. In an overlap with a
+  unique local sequence the slider can move backwards when you click
+  **Next write to this element** because it still shows observation order.
+  The recording API exposes `previousWrite` and `nextWrite` as zero-based
+  indices into the same step's `writes`. Links stop at unresolved writes
+  and never cross from one local overlap to another.
   Each observation has a sequence number and writer ID. Whole scalar stores
   carry their input bits. Atomic read-modify-write instructions supply the
   previous value and operands, so a failed compare-exchange adds no write.
