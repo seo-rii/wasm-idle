@@ -264,7 +264,10 @@ and then uses the operation selected by Clang to identify changes.
   writes after `await` until the returned promise settles. Return the ordinary
   function from `hostImports` and let the recorder install the suspending import.
   The adapter collects post-instruction samples without transforming the host
-  code or periodically scanning the buffer. It requires one writer per view.
+  code or periodically scanning the buffer. A protected page has one writer.
+  Separate scopes in one private memory can cover disjoint page runs with
+  a gap of at least one unprotected page. The adapter also waits for a
+  native Promise returned by a different JS realm on the same thread.
   Independent Workers can observe their own private memories concurrently.
   Outside those calls, another alias has no notification mechanism.
   A standard browser does not expose the required page protections.
@@ -310,16 +313,17 @@ and then uses the operation selected by Clang to identify changes.
   The recorder checks the observations against all execution intervals,
   exchange return values and the surviving word. This assumes indivisible
   writes and complete coverage at that address.
-- If a group of two to eight overlapping stores still has no unique solution,
-  the recorder also considers all compatible placements between observations
-  when an initial sample is available. This includes repeated operands.
-  Longer groups can also resolve repeated operands. For example, a slow
-  post-hook can overlap 4,096 writes by a second thread. The search tracks
-  pending instructions and the current word at each observation. Two distinct
-  histories that reach the same state remain ambiguous. The extra search
-  stops at 64 in-flight instructions, 8,192 states per observation or its
-  work budget. An exhausted search preserves publication order. The general
-  distinct-value analysis runs first and has no such window limit.
+- When a group still has no unique solution, the recorder uses the initial
+  samples to try compatible placements between observations. It tracks the
+  outstanding instructions and the current value of each active address.
+  The same operand at two addresses is evidence only for its own address.
+  A delayed post-hook can overlap 4,096 stores to one element or to 4,096
+  separate elements. A stable final read releases that element's slot.
+  Two different store orders that reach the same state remain ambiguous.
+  The search stops at 64 in-flight instructions or active word slots,
+  8,192 states per observation or its work budget. An exhausted search
+  preserves publication order. The initial distinct-value analysis at one
+  address has no such window limit.
   In groups of up to eight, a write can expose
   `overlap: { count: 3, positions: [1, 2] }`.
   The positions refer to the overlapping group. For example, if only the
@@ -327,8 +331,11 @@ and then uses the operation selected by Clang to identify changes.
   and 2 as candidates. The slider still follows observation order.
   Contradictory records have no position or verified-order claim.
   A write marked `inferred` has `ordered: false` in the recording API.
-  The inference concerns the visible order at one word, with no claim about CPU
-  execution across addresses or C++ data races. Overlapping ordinary
+  A mixed group needs a single compatible sequence across all participating
+  elements, assuming indivisible writes and complete observations. This
+  concerns what the recorder can observe. It cannot identify CPU retirement
+  order, establish the order of arbitrary racing stores or diagnose C++
+  data races. Overlapping ordinary
   stores, ambiguous value chains, an incomplete batch or a history gap can
   leave the order unresolved. Only participating writers can be compared.
   An unobserved writer can invalidate the evidence. A callback sequence
@@ -383,6 +390,11 @@ worker has published its exchange. Each returned value must equal the
 preceding recorded operand. Tests also cover ambiguous overlaps and a
 restoration at a distant index through a tracked view. The raw-view test covers 199,999 bytes, overlapping ranges, delayed
 detection, a silent restoration following a notified write and shrinkage.
+The mixed-address check enumerates 369,600 schedules for four stores to two
+elements. It compares 28,000 distinct sets of visible reads against the
+compatible store orders. Exactly 7,776 have one solution. For all others,
+the test compares every position displayed by the recorder with the full set
+of possible positions.
 
 ## Implementation and limits
 

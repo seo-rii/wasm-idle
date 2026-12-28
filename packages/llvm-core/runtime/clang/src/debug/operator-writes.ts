@@ -369,33 +369,80 @@ function finishStamp(
 	return { begin: start.time, before: start.value, end, previous, width, sampled };
 }
 
-type Boundary = { time: number; value?: bigint; start: boolean; i: number };
+// Reuse a slot on completion. A state remembers the instructions still
+// to execute and the current value of each active destination. The same
+// ordering around two different read boundaries is one history.
+function possiblePositions(group: Occurrence[], latest: (address: number) => bigint | undefined) {
+	const n = group.length;
+	const last = new Map<number, number>();
+	const edges = group
+		.flatMap(({ address, stamp }, i) => {
+			last.set(address, i);
+			return [
+				{ time: stamp!.begin, value: stamp!.before, start: true, i },
+				{ time: stamp!.end, value: stamp!.sampled, start: false, i }
+			];
+		})
+		.sort((a, b) => a.time - b.time);
+	if (edges.some((b, i) => i > 0 && edges[i - 1].time === b.time)) return;
 
-// Reuse a bit when an instruction completes. A long chain with two writers
-// in flight needs just two bits, including when the same value recurs.
-// null means at least two distinct orders reached this state. Interleavings
-// of the same order around a sample are equivalent.
-function slidingOrder(group: Occurrence[], edges: Boundary[], initial: bigint, last?: bigint) {
+	// Each field in the packed key is XOR-relative to the initial read.
+	// A field is zero at entry. Once the last pending store has finished
+	// and a stable sample agrees, the field can be reused for another word.
+	type Field = { base: bigint; shift: bigint; mask: bigint; active: number };
+	const known = new Map<number, bigint>();
+	const fields = new Map<number, Field>();
+	const free: bigint[] = [];
+	const inputs: { mask: bigint; bits: bigint; old?: bigint }[] = [];
+	const fieldMask = (1n << 64n) - 1n;
 	type Path = { event?: number; prev?: Path };
-	type State = { mask: bigint; word: bigint; path: Path | null };
+	type State = { mask: bigint; word: bigint; path: Path | null; options: bigint };
 	const slots: number[] = [];
 	const root: Path = {};
-	let live: State[] = [{ mask: 0n, word: initial, path: root }];
-	let work = 262144 + group.length * 96;
+	let live: State[] = [{ mask: 0n, word: 0n, path: root, options: 0n }];
+	let work = 262144 + n * 96,
+		opened = 0;
 	for (const edge of edges) {
+		const entry = group[edge.i],
+			address = entry.address;
+		const { width, previous } = entry.stamp!;
+		if (!width || address % width) return;
 		const slot = slots.indexOf(edge.start ? -1 : edge.i);
 		const index = slot < 0 ? slots.length : slot;
 		if (index >= 64 || (!edge.start && slot < 0)) return;
 		const flag = 1n << BigInt(index);
+		let field = fields.get(address);
+		if (!field) {
+			const base = known.get(address) ?? edge.value;
+			if (!edge.start || base === undefined || fields.size >= 64) return;
+			const shift = free.pop() ?? BigInt(fields.size * 64);
+			field = { base, shift, mask: fieldMask << shift, active: 0 };
+			fields.set(address, field);
+		}
+		const { base, shift, mask: select } = field;
+		const encode = (value: bigint) => (value ^ base) << shift;
+		if (edge.start) {
+			inputs[edge.i] = {
+				mask: select,
+				bits: encode(entry.bits),
+				old: previous === undefined ? undefined : encode(previous)
+			};
+			field.active++;
+		} else if (last.get(address) === edge.i) {
+			const final = latest(address);
+			if (final !== undefined && edge.value !== undefined && final !== edge.value) return;
+			edge.value ??= final;
+		}
+		const observed = edge.value === undefined ? undefined : encode(edge.value);
+		const retire = !edge.start && --field.active === 0 && edge.value !== undefined;
 		// Descending number of outstanding stores is a topological order.
-		// A state may merge histories only if the word and pending set agree.
 		const layers: State[][] = Array.from({ length: slots.length + 1 }, () => []);
 		const states = new Map<bigint, State>();
 		for (const state of live) {
 			let count = 0;
 			for (let bits = state.mask; bits; bits &= bits - 1n) ++count;
 			layers[count].push(state);
-			states.set((state.mask << 64n) | state.word, state);
+			states.set((state.word << 64n) | state.mask, state);
 		}
 		live = [];
 		for (let depth = slots.length; depth >= 0; --depth) {
@@ -405,19 +452,24 @@ function slidingOrder(group: Occurrence[], edges: Boundary[], initial: bigint, l
 					if (!(bits & 1n)) continue;
 					if (--work < 0) return;
 					const event = slots[j],
-						entry = group[event];
-					if (entry.stamp!.previous !== undefined && entry.stamp!.previous !== state.word)
+						input = inputs[event];
+					if (input.old !== undefined && (state.word & input.mask) !== input.old)
 						continue;
 					const mask = state.mask ^ (1n << BigInt(j));
-					const key = (mask << 64n) | entry.bits;
+					const word = (state.word & ~input.mask) | input.bits;
+					const key = (word << 64n) | mask;
 					const hit = states.get(key);
+					const options =
+						n <= 8 ? state.options | (1n << BigInt((opened - depth) * n + event)) : 0n;
 					if (!hit) {
 						if (states.size === 8192) return;
 						const path = state.path && { event, prev: state.path };
-						const next = { mask, word: entry.bits, path };
+						const next = { mask, word, path, options };
 						states.set(key, next);
 						layers[depth - 1].push(next);
-					} else if (hit.path) {
+					} else {
+						hit.options |= options;
+						if (!hit.path) continue;
 						if (!state.path || hit.path.event !== event) hit.path = null;
 						else {
 							let a = hit.path.prev,
@@ -431,89 +483,32 @@ function slidingOrder(group: Occurrence[], edges: Boundary[], initial: bigint, l
 						}
 					}
 				}
-				if (edge.value !== undefined && state.word !== edge.value) continue;
+				if (observed !== undefined && (state.word & select) !== observed) continue;
 				if (!edge.start && state.mask & flag) continue;
 				if (edge.start) state.mask |= flag;
+				if (retire) state.word &= ~select;
 				live.push(state);
 			}
 		}
 		if (!live.length) return;
+		if (retire) {
+			known.set(address, edge.value!);
+			fields.delete(address);
+			free.push(shift);
+		}
+		if (edge.start) ++opened;
 		slots[index] = edge.start ? edge.i : -1;
 	}
-	const final = live.filter((s) => !s.mask && (last === undefined || s.word === last));
-	if (final.length !== 1 || !final[0].path) return;
-	const order: Occurrence[] = [];
-	for (let p: Path | undefined = final[0].path; p && p !== root; p = p.prev)
-		order.push(group[p.event!]);
-	if (order.length === group.length) return order.reverse();
-}
-
-// Small groups also fit a complete 64-bit position-by-writer set.
-function possiblePositions(group: Occurrence[], last?: bigint): Occurrence[] | undefined {
-	const n = group.length;
-	const boundaries = group
-		.flatMap((entry, i) => {
-			const s = entry.stamp!;
-			return [
-				{ time: s.begin, value: s.before, start: true, i },
-				{ time: s.end, value: s.sampled, start: false, i }
-			];
-		})
-		.sort((a, b) => a.time - b.time);
-	const initial = boundaries[0].value;
-	if (
-		initial === undefined ||
-		boundaries.some((b, i) => i > 0 && boundaries[i - 1].time === b.time) ||
-		group.some(
-			(e) =>
-				e.address !== group[0].address ||
-				!e.stamp!.width ||
-				e.stamp!.width !== group[0].stamp!.width ||
-				e.address % e.stamp!.width
-		)
-	)
-		return;
-	if (n > 8) return slidingOrder(group, boundaries, initial, last);
-	const full = (1 << n) - 1,
-		cols = n + 1;
-	// Histories with the same executed set and last writer have the same
-	// continuations. Keep their union, never the first order found.
-	const paths = new BigUint64Array((full + 1) * cols);
-	paths[0] = 1n; // Sentinel for the initial state.
-	let started = 0,
-		finished = 0;
-	for (const b of boundaries) {
-		for (let mask = finished; mask <= started; mask++) {
-			if ((mask & finished) !== finished || mask & ~started) continue;
-			let rank = 0;
-			for (let bits = mask; bits; bits &= bits - 1) ++rank;
-			for (let tail = 0; tail < cols; tail++) {
-				const idx = mask * cols + tail;
-				const history = paths[idx];
-				if (!history) continue;
-				const word = tail ? group[tail - 1].bits : initial;
-				// Add any eligible stores before applying this observation.
-				// Transitions always increase the mask so one sweep suffices.
-				for (let j = 0; j < n; j++) {
-					const bit = 1 << j,
-						old = group[j].stamp!.previous;
-					if (!(started & ~mask & bit) || (old !== undefined && old !== word)) continue;
-					paths[(mask | bit) * cols + j + 1] |=
-						(mask ? history : 0n) | (1n << BigInt(rank * n + j));
-				}
-				if (
-					(b.value !== undefined && b.value !== word) ||
-					(!b.start && !(mask & (1 << b.i)))
-				)
-					paths[idx] = 0n;
-			}
-		}
-		if (b.start) started |= 1 << b.i;
-		else finished |= 1 << b.i;
+	if (live.length === 1 && live[0].path) {
+		const result: Occurrence[] = [];
+		for (let p: Path | undefined = live[0].path; p && p !== root; p = p.prev)
+			result.push(group[p.event!]);
+		if (result.length === n) return result.reverse();
 	}
-	let feasible = 0n;
-	for (let i = 0; i < n; i++)
-		if (last === undefined || group[i].bits === last) feasible |= paths[full * cols + i + 1];
+	if (n > 8) return;
+	// Small groups fit all feasible (position, writer) pairs in one mask.
+	const feasible = live.reduce((all, s) => all | s.options, 0n);
+	const full = (1 << n) - 1;
 	if (!feasible) return;
 	const order: Occurrence[] = [];
 	const options = group.map((entry, i) => {
@@ -532,7 +527,13 @@ function possiblePositions(group: Occurrence[], last?: bigint): Occurrence[] | u
 		if (mask !== full) group[i].source += ((1 << n) | mask) * 2 ** 43;
 }
 
-function resolveOverlap(entries: Occurrence[], start: number, stop: number, last?: bigint) {
+function resolveOverlap(
+	entries: Occurrence[],
+	start: number,
+	stop: number,
+	latest: (address: number) => bigint | undefined
+) {
+	const last = latest(entries[start].address);
 	if (stop === start + 1) {
 		const entry = entries[start];
 		const { sampled, before, previous } = entry.stamp!;
@@ -547,7 +548,7 @@ function resolveOverlap(entries: Occurrence[], start: number, stop: number, last
 	const group = entries.slice(start, stop);
 	const result = windowOrder(group, last);
 	if (!result) {
-		const order = possiblePositions(group, last);
+		const order = possiblePositions(group, latest);
 		if (order)
 			for (const entry of order) {
 				entry.source += 2 + inferredOrder;
@@ -586,10 +587,15 @@ function resolveOrder(
 		while (start && entries[start - 1].stamp!.end > begin) {
 			begin = Math.min(begin, entries[--start].stamp!.begin);
 		}
-		const p = entries[start].address,
-			sample = pending.get(p);
-		if (!sample?.passive && !sample?.conflict)
-			resolveOverlap(entries, start, stop, later.has(p) ? undefined : sample?.bits);
+		let complete = true;
+		for (let i = start; i < stop; ++i) {
+			const sample = pending.get(entries[i].address);
+			if (sample?.passive || sample?.conflict) complete = false;
+		}
+		if (complete)
+			resolveOverlap(entries, start, stop, (p) =>
+				later.has(p) ? undefined : pending.get(p)?.bits
+			);
 		for (let i = start; i < stop; i++) later.add(entries[i].address);
 		stop = start;
 	}
@@ -795,6 +801,7 @@ export type OperatorPageObserver = {
 	(memory: WebAssembly.Memory, ranges: Float64Array, invoke: () => void): Uint32Array;
 	/** Hold private pages while a JSPI import is suspended. Call its result once to drain and restore. */
 	begin?(memory: WebAssembly.Memory, ranges: Float64Array): () => Uint32Array;
+	isPromise?(value: unknown): boolean;
 };
 
 export function writeJournal(
@@ -1408,7 +1415,13 @@ export function writeJournal(
 		if (!observePages || !original) return original;
 		const capture = observePages;
 		const jspi = asGuest && capture.begin ? getJspi() : undefined;
-		function hostResult(value: unknown) {
+		// A host can return a native Promise from another JS realm. Bring
+		// it into this realm before deciding whether to release the pages.
+		function localPromise(value: unknown) {
+			return capture.isPromise?.(value) ? Promise.resolve(value) : value;
+		}
+		function hostResult(raw: unknown) {
+			const value = localPromise(raw);
 			if (!(value instanceof Promise)) return value;
 			if (asGuest && !jspi) {
 				void value.catch(() => {});
@@ -1465,6 +1478,7 @@ export function writeJournal(
 			}
 			deliverPages(observations);
 			if (threw) throw exception;
+			result = localPromise(result);
 			if (result instanceof Promise) {
 				void result.catch(() => {});
 				throw new Error('This page observer requires a synchronous import');

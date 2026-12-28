@@ -373,3 +373,113 @@ it.skipIf(!enabled)(
 		}
 	}
 );
+
+it.skipIf(!enabled)(
+	'partitions one backing store between disjoint page owners and closes them in either order',
+	async () => {
+		const memory = new WebAssembly.Memory({ initial: 8 });
+		const words = new Uint32Array(memory.buffer);
+		const begin = pages().begin!;
+		const side = Float64Array.of(0, 4096, 4, 126 * 4096, 127 * 4096, 4);
+		const middle = Float64Array.of(63 * 4096, 64 * 4096, 4);
+		const i = 63 * 1024 + 43,
+			j = 126 * 1024 + 33;
+		const saved = words.subarray(i);
+		for (const sideFirst of [false, true]) {
+			const finishSide = begin(memory, side);
+			const finishMiddle = begin(memory, middle);
+			let a: Uint32Array | undefined, b: Uint32Array | undefined;
+			try {
+				expect(() => begin(memory, Float64Array.of(i * 4, i * 4 + 4, 4))).toThrow(/arm/);
+				expect(() => begin(memory, Float64Array.of(4096, 8192, 4))).toThrow(/arm/);
+				words[13] = 1;
+				saved[0] = 2;
+				await Promise.resolve();
+				words[j] = 3;
+				words[15 * 1024] = 4;
+				if (sideFirst) a = finishSide();
+				else b = finishMiddle();
+				words[13] = 5;
+				saved[0] = 6;
+			} finally {
+				a ??= finishSide();
+				b ??= finishMiddle();
+			}
+			expect([...a]).toEqual([
+				52,
+				4,
+				1,
+				0,
+				j * 4,
+				4,
+				3,
+				0,
+				...(sideFirst ? [] : [52, 4, 5, 0])
+			]);
+			expect([...b]).toEqual([i * 4, 4, 2, 0, ...(sideFirst ? [i * 4, 4, 6, 0] : [])]);
+			expect(words[15 * 1024]).toBe(4);
+		}
+	}
+);
+
+it.skipIf(!enabled)(
+	'holds original foreign-realm views until their own promises settle',
+	async () => {
+		const { runInNewContext } = await import('node:vm');
+		const memory = new WebAssembly.Memory({ initial: 8 });
+		const log = start(memory, pages());
+		log.writes(20, 4096, 400000);
+		const p = 4096 + 4 * 98763;
+		const foreign = runInNewContext(
+			`(() => {
+		const saved=new Uint32Array(buffer,4096);
+		return async function edit(fail){
+			await 0;
+			saved[98763]=123;
+			await 0;
+			saved[98763]=7;
+			if(fail) throw new Error('foreign rejection');
+			return 52;
+		};
+	})()`,
+			{ buffer: memory.buffer }
+		) as (fail: boolean) => Promise<number>;
+		const edit = log.imports({ native: { foreign } })!.native.foreign as typeof foreign;
+		try {
+			await expect(edit(false)).resolves.toBe(52);
+			await expect(edit(true)).rejects.toThrow('foreign rejection');
+			const tag = 2n ** 42n + 8n;
+			expect(history(memory, log)).toEqual([
+				[p, 123n, tag],
+				[p, 7n, tag],
+				[p, 123n, tag],
+				[p, 7n, tag]
+			]);
+		} finally {
+			log.close();
+		}
+	}
+);
+
+it.skipIf(!enabled)(
+	'passes ordinary reference results through without reading promise-like properties',
+	() => {
+		const memory = new WebAssembly.Memory({ initial: 2 });
+		const log = start(memory, pages());
+		log.writes(20, 4096, 4000);
+		const ref = {
+			get [Symbol.toStringTag]() {
+				throw new Error('unexpected tag read');
+			},
+			get then() {
+				throw new Error('unexpected then read');
+			}
+		};
+		const get = log.imports({ native: { get: () => ref } })!.native.get as () => unknown;
+		try {
+			expect(get() === ref).toBe(true);
+		} finally {
+			log.close();
+		}
+	}
+);

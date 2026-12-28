@@ -155,10 +155,16 @@ void observe(const FunctionCallbackInfo<Value>& args, bool deferred) {
 }
 void Capture(const FunctionCallbackInfo<Value>& args) { observe(args, false); }
 void Begin(const FunctionCallbackInfo<Value>& args) { observe(args, true); }
+// Native promises can belong to another realm. Do not inspect then or
+// Symbol.toStringTag on arbitrary externref values returned by the host.
+void IsHostPromise(const FunctionCallbackInfo<Value>& args) {
+    args.GetReturnValue().Set(args.Length() && args[0]->IsPromise());
+}
 } // namespace
 
 NODE_MODULE_INIT() {
     auto fn = Function::New(context, Capture).ToLocalChecked();
     NODE_SET_METHOD(fn.As<Object>(), "begin", Begin);
+    NODE_SET_METHOD(fn.As<Object>(), "isPromise", IsHostPromise);
     exports->Set(context, String::NewFromUtf8Literal(context->GetIsolate(), "observeHostPages"), fn).Check();
 }

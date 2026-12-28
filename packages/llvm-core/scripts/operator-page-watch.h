@@ -1,5 +1,5 @@
 // Windows x64 only. Observe stores to this thread's own data mapping.
-// The mapping must have one writer while this object is active. No user
+// A protected page must have one writer while this object is active. No user
 // callbacks, heap allocation, or JS execution inside an exception handler.
 #pragma once
 #include <windows.h>
@@ -29,6 +29,7 @@ class PageWatch final {
     PageWatch* next = nullptr;
     PageWatch* localNext = nullptr;
     unsigned char* base = nullptr;
+    void* allocation = nullptr;
     size_t limit = 0, first = 0, extent = 0;
     const Span* spans = nullptr;
     size_t count = 0;
@@ -56,16 +57,52 @@ class PageWatch final {
         size_t i = lower(aligned);
         return i < count && spans[i].begin < aligned + page;
     }
-    // Coalesce adjacent and overlapping pages. Never protect the space
-    // separating two buffers, even when they are megabytes apart.
+    // Compare page runs, not the bounding boxes of sparse registrations.
+    // Leave a page between owners: one unaligned instruction must not
+    // require two independent fault handlers to disarm neighboring pages.
+    bool conflicts(const PageWatch& other) const noexcept {
+        if (allocation != other.allocation) return false;
+        size_t i = 0, j = 0;
+        const auto a = reinterpret_cast<uintptr_t>(base);
+        const auto b = reinterpret_cast<uintptr_t>(other.base);
+        while (i < count && j < other.count) {
+            const auto& left = spans[i];
+            const auto& right = other.spans[j];
+            if (((a + left.end + page - 1) & ~(page - 1)) < ((b + right.begin) & ~(page - 1))) ++i;
+            else if (((b + right.end + page - 1) & ~(page - 1)) < ((a + left.begin) & ~(page - 1))) ++j;
+            else return true;
+        }
+        return false;
+    }
+    size_t runEnd(size_t& i, size_t through) const noexcept {
+        size_t end;
+        do {
+            end = (spans[i++].end + page - 1) & ~(page - 1);
+        } while (i < through && (spans[i].begin & ~(page - 1)) <= end);
+        return end;
+    }
+    // Query one region per coalesced run. A gap can belong to another
+    // observer, or be inaccessible. Never probe it to validate the run.
+    bool writable(DWORD kind) noexcept {
+        MEMORY_BASIC_INFORMATION info{};
+        if (!VirtualQuery(base, &info, sizeof(info)) || info.Type != kind ||
+            info.State != MEM_COMMIT || !info.AllocationBase) return false;
+        allocation = info.AllocationBase;
+        for (size_t i = 0; i < count;) {
+            const size_t begin = spans[i].begin & ~(page - 1);
+            const size_t end = runEnd(i, count);
+            if (!VirtualQuery(base + begin, &info, sizeof(info)) ||
+                info.AllocationBase != allocation || info.BaseAddress != base + begin ||
+                info.Type != kind || info.State != MEM_COMMIT ||
+                info.Protect != PAGE_READWRITE || end - begin > info.RegionSize) return false;
+        }
+        return true;
+    }
     bool setRanges(DWORD mode, size_t through) noexcept {
         bool ok = true;
         for (size_t i = 0; i < through;) {
             const size_t prior = i, begin = spans[i].begin & ~(page - 1);
-            size_t end;
-            do {
-                end = (spans[i++].end + page - 1) & ~(page - 1);
-            } while (i < through && (spans[i].begin & ~(page - 1)) <= end);
+            const size_t end = runEnd(i, through);
             if (protect(begin, end - begin, mode)) continue;
             if (mode == PAGE_READONLY) {
                 setRanges(PAGE_READWRITE, prior);
@@ -94,21 +131,25 @@ class PageWatch final {
         size_t off;
         for (;;) {
             off = ex.ExceptionInformation[1] - reinterpret_cast<uintptr_t>(self->base);
-            if (off >= self->first && off < self->first + self->extent) break;
+            if (off >= self->first && off < self->first + self->extent &&
+                self->watches(off & ~(page - 1))) break;
             self = self->localNext;
             if (!self) return EXCEPTION_CONTINUE_SEARCH;
         }
         self->at = off;
         self->start = off & ~(page - 1);
-        if (!self->watches(self->start)) return EXCEPTION_CONTINUE_SEARCH;
         // Temporarily allow a straddling store on its second page only
         // when that page belongs to this observer.
         self->size = off + 64 > self->start + page &&
             self->watches(self->start + page) ? 2 * page : page;
         self->lo = off >= 7 ? off - 7 : 0;
         self->hi = off + 71 < self->limit ? off + 71 : self->limit;
-        // Read only bytes belonging to this allocation, including the
-        // complete element containing an unaligned or subword write.
+        // Never sample an unrelated or inaccessible neighboring page.
+        if (self->lo < self->start && !self->watches(self->start - page))
+            self->lo = self->start;
+        if (self->hi > self->start + page && !self->watches(self->start + page))
+            self->hi = self->start + page;
+        // Include the complete element containing an unaligned or subword write.
         for (size_t i = self->lo; i < self->hi; ++i) self->before[i-self->lo] = self->base[i];
         if (!self->protect(self->start, self->size, PAGE_READWRITE))
             return EXCEPTION_CONTINUE_SEARCH;
@@ -160,19 +201,11 @@ public:
         // Refuse code, guard pages, private copies of a mapped section, or
         // another reservation. Never change protections of unrelated data.
         Registration registration;
-        const auto low = reinterpret_cast<uintptr_t>(base) + first;
-        for (PageWatch* w = active; w; w = w->next) {
-            const auto other = reinterpret_cast<uintptr_t>(w->base) + w->first;
-            // VirtualQuery alone could see a write-enabled page while
-            // another thread is in the middle of its single instruction.
-            if (low < other + w->extent && other < low + extent) return false;
-        }
-        MEMORY_BASIC_INFORMATION info{};
-        if (!VirtualQuery(base, &info, sizeof(info)) || info.Type != kind ||
-            info.State != MEM_COMMIT || info.Protect != PAGE_READWRITE ||
-            reinterpret_cast<uintptr_t>(base) - reinterpret_cast<uintptr_t>(info.BaseAddress) >
-                info.RegionSize || length > info.RegionSize -
-                (reinterpret_cast<uintptr_t>(base) - reinterpret_cast<uintptr_t>(info.BaseAddress))) return false;
+        if (!writable(kind)) return false;
+        // VirtualQuery can see a temporarily writable page while another
+        // thread is stepping an instruction. Check its registration too.
+        for (PageWatch* w = active; w; w = w->next)
+            if (conflicts(*w)) return false;
         sink = report;
         userdata = context;
         failed = false;

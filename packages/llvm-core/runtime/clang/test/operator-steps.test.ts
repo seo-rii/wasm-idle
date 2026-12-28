@@ -1878,31 +1878,40 @@ it('recycles pending slots across 4097 overlapping, repeated writes without gues
 		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
 	});
 	const p = 80000;
-	log.writes(20, p, 4);
-	const ports = [log.host.worker(p, 4), log.host.worker(p, 4)];
+	log.writes(20, p, 16384);
+	const ports = [log.host.worker(p, 16384), log.host.worker(p, 16384)];
 	const [slow, fast] = ports.map((port) => createOperatorWorkerObserver(port, memory));
-	const word = new Int32Array(memory.buffer, p, 1);
+	const word = new Int32Array(memory.buffer, p, 4096);
 	const data = new DataView(memory.buffer);
 	try {
-		for (const mode of ['proved', 'indistinguishable', 'unseen', 'wrong-predecessor']) {
+		for (const mode of [
+			'proved',
+			'disjoint',
+			'indistinguishable',
+			'unseen',
+			'wrong-predecessor'
+		]) {
 			word[0] = 0;
 			slow(10, p, 4);
 			if (mode !== 'indistinguishable') word[0] = 1;
 			for (let i = 0; i < 4096; i++) {
 				if (mode === 'unseen' && i === 2048) word[0] = 42;
-				fast(10, p, 4);
+				const k = mode === 'disjoint' ? i : 0,
+					ptr = p + 4 * k;
+				fast(10, ptr, 4);
 				if (mode === 'indistinguishable' && !i) word[0] = 1;
-				word[0] = i % 2 ? 2 : 1;
+				word[k] = i % 2 ? 2 : 1;
 				if (mode === 'wrong-predecessor' && i === 3751) fast(42, p, 2);
-				fast(36, p, word[0]);
-				fast(12, p, 0);
+				fast(36, ptr, word[k]);
+				fast(12, ptr, 0);
 			}
 			slow(36, p, 1);
 			slow(12, p, 0);
 			log.writes(3, 0, 0);
 			for (let i = 0; i < 4097; ++i) {
-				if (log.writes(7, 16, 0) !== p) throw new Error('Missing entry ' + i);
-				const proved = mode === 'proved';
+				const expectedAddress = mode === 'disjoint' && i ? p + 4 * (i - 1) : p;
+				if (log.writes(7, 16, 0) !== expectedAddress) throw new Error('Missing entry ' + i);
+				const proved = mode === 'proved' || mode === 'disjoint';
 				const delayed = proved ? i === 0 : i === 4096;
 				const id = ports[delayed ? 0 : 1].writer;
 				const expected = BigInt(id * 4 + (proved ? 2 ** 40 + 3 : 1));
@@ -1918,95 +1927,123 @@ it('recycles pending slots across 4097 overlapping, repeated writes without gues
 	}
 });
 
-it('distinguishes orders exactly when all schedules with the same visible reads agree', () => {
-	// The first writer posts late, keeping the three writers below and five
-	// subsequent stores in the same window. This exercises the sliding search.
-	const values = [1, 1, 2];
-	const cases = new Map<string, { steps: number[]; orders: Set<string> }>();
-	const steps: number[] = [],
-		phase = [0, 0, 0];
-	function enumerate() {
-		if (steps.length === 9) {
-			let word = 9,
-				key = '',
-				order = '';
-			for (const op of steps) {
-				const writer = Math.floor(op / 3);
-				if (op % 3 === 1) {
-					word = values[writer];
-					order += writer;
-				} else key += String(op) + word;
-			}
-			if (!cases.has(key)) cases.set(key, { steps: [...steps], orders: new Set() });
-			cases.get(key)!.orders.add(order);
-			return;
-		}
-		for (let i = 0; i < 3; ++i)
-			if (phase[i] < 3) {
-				steps.push(i * 3 + phase[i]++);
-				enumerate();
-				steps.pop();
-				--phase[i];
-			}
-	}
-	enumerate();
-	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
-	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
-	const log = writeJournal({
-		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
-	});
-	const p = 80000;
-	log.writes(20, p, 4);
-	const ports = Array.from({ length: 4 }, () => log.host.worker(p, 4));
-	const hooks = ports.map((port) => createOperatorWorkerObserver(port, memory));
-	const word = new Int32Array(memory.buffer, p, 1);
-	const data = new DataView(memory.buffer);
-	let unique = 0;
-	try {
-		for (const [key, example] of cases) {
-			word[0] = 0;
-			hooks[3](10, p, 4);
-			word[0] = 9;
-			const observed = [];
-			for (const op of example.steps) {
-				const i = Math.floor(op / 3);
-				if (op % 3 === 0) hooks[i](10, p, 4);
-				else if (op % 3 === 1) word[0] = values[i];
-				else {
-					hooks[i](36, p, values[i]);
-					hooks[i](12, p, 0);
-					observed.push(i);
+it.each([1, 2])(
+	'matches all visible reads and possible ranks across %i destination(s)',
+	(destinations) => {
+		// The separate reference enumerates every begin / store / end schedule.
+		// Keep only what a recorder could observe and the orders consistent with it.
+		const n = destinations === 1 ? 3 : 4;
+		const values = [1, 1, 2, 2];
+		const cases = new Map<string, { steps: number[]; orders: Set<string> }>();
+		const steps: number[] = [],
+			phase = Array<number>(n).fill(0);
+		const at = (i: number) => i % destinations;
+		let schedules = 0;
+		function enumerate() {
+			if (steps.length === 3 * n) {
+				++schedules;
+				const words = [0, 0];
+				let key = '',
+					order = '';
+				for (const op of steps) {
+					const i = Math.floor(op / 3);
+					if (op % 3 === 1) {
+						words[at(i)] = values[i];
+						order += i;
+					} else key += op.toString(16) + words[at(i)];
 				}
+				if (!cases.has(key)) cases.set(key, { steps: [...steps], orders: new Set() });
+				cases.get(key)!.orders.add(order);
+				return;
 			}
-			for (let i = 0; i < 5; ++i) {
+			for (let i = 0; i < n; ++i)
+				if (phase[i] < 3) {
+					steps.push(i * 3 + phase[i]++);
+					enumerate();
+					steps.pop();
+					--phase[i];
+				}
+		}
+		enumerate();
+		expect(schedules).toBe(n === 3 ? 1680 : 369600);
+		const p = 80000;
+		let unique = 0;
+		const batch = cases.entries();
+		for (let left = cases.size; left > 0; left -= 12000) {
+			// A delayed post keeps every schedule in one overlap group. A second
+			// writer first reads its 9 and resets the word, fixing the first two
+			// positions. Four additional stores exercise the long, single-word path.
+			const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+			const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+			const log = writeJournal({
+				current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+			});
+			log.writes(20, p, 4 * destinations);
+			const ports = Array.from({ length: n + 1 }, () => log.host.worker(p, 4 * destinations));
+			const hooks = ports.map((port) => createOperatorWorkerObserver(port, memory));
+			const word = new Int32Array(memory.buffer, p, destinations);
+			const data = new DataView(memory.buffer);
+			const tail = destinations === 1 ? [0, 0, 0, 0] : [];
+			function store(value: number) {
 				hooks[0](10, p, 4);
-				word[0] = i + 11;
-				hooks[0](36, p, word[0]);
+				word[0] = value;
+				hooks[0](36, p, value);
 				hooks[0](12, p, 0);
 			}
-			hooks[3](36, p, 9);
-			hooks[3](12, p, 0);
-			log.writes(3, 0, 0);
-			const proved = example.orders.size === 1;
-			if (proved) ++unique;
-			const tail = [0, 0, 0, 0, 0];
-			const order = proved
-				? [3, ...Array.from([...example.orders][0], Number), ...tail]
-				: [...observed, ...tail, 3];
-			for (const i of order) {
-				if (log.writes(7, 16, 0) !== p) throw new Error('Missing store in ' + key);
-				const expected = BigInt(ports[i].writer * 4 + (proved ? 2 ** 40 + 3 : 1));
-				if (data.getBigUint64(24, true) !== expected)
-					throw new Error('Order mismatch for ' + key);
+			try {
+				for (let row = 0; row < Math.min(left, 12000); ++row) {
+					const [key, example] = batch.next().value!;
+					word.fill(0);
+					hooks[n](10, p, 4);
+					word[0] = 9;
+					store(0);
+					const observed = [];
+					for (const op of example.steps) {
+						const i = Math.floor(op / 3),
+							ptr = p + 4 * at(i);
+						if (op % 3 === 0) hooks[i](10, ptr, 4);
+						else if (op % 3 === 1) word[at(i)] = values[i];
+						else {
+							hooks[i](36, ptr, values[i]);
+							hooks[i](12, ptr, 0);
+							observed.push(i);
+						}
+					}
+					for (let i = 0; i < tail.length; ++i) store(i + 11);
+					hooks[n](36, p, 9);
+					hooks[n](12, p, 0);
+					log.writes(3, 0, 0);
+					const proved = example.orders.size === 1;
+					if (proved) ++unique;
+					const order = proved
+						? [n, 0, ...Array.from([...example.orders][0], Number), ...tail]
+						: [0, ...observed, ...tail, n];
+					for (const [position, i] of order.entries()) {
+						if (log.writes(7, 16, 0) !== p + 4 * at(i))
+							throw new Error('Missing store in ' + key);
+						let expected = BigInt(ports[i].writer * 4 + (proved ? 2 ** 40 + 3 : 1));
+						if (!proved && n === 4) {
+							let mask = position === 0 ? 2 : i === n ? 1 : 0;
+							if (!mask)
+								for (const seq of example.orders)
+									mask |= 1 << (2 + seq.indexOf(String(i)));
+							expected |= BigInt((1 << order.length) | mask) << 43n;
+						}
+						if (data.getBigUint64(24, true) !== expected)
+							throw new Error('Order mismatch for ' + key + ' at ' + position);
+					}
+					if (log.writes(7, 16, 0)) throw new Error('Unexpected store in ' + key);
+				}
+			} finally {
+				log.close();
 			}
-			if (log.writes(7, 16, 0)) throw new Error('Unexpected store in ' + key);
 		}
 		expect(unique).toBeGreaterThan(0);
 		expect(unique).toBeLessThan(cases.size);
-	} finally {
-		log.close();
-	}
-}, 30000);
+		if (destinations === 2) expect([cases.size, unique]).toEqual([28000, 7776]);
+	},
+	30000
+);
 
 it.skipIf(
 	!available ||

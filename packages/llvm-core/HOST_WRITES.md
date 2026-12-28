@@ -85,9 +85,16 @@ so the recorder can install the JSPI wrapper. An existing opaque
 `WebAssembly.Suspending` object cannot be intercepted. Work scheduled for
 after the promise settles falls outside the protected call. The recorder
 restores protection on rejection, cancellation via the runtime signal, close
-and Node Worker shutdown. Calls on different private memories may overlap in one
-event loop or in separate Workers. The recorder
-only protects pages containing live ranges, leaving gaps writable.
+and Node Worker shutdown. Native promises returned by another JS realm on
+the same thread are awaited as well. Calls on different private memories
+may overlap in one event loop or in separate Workers.
+
+The observer only protects pages containing live ranges. Independent sessions
+may also use disjoint regions of the same private memory on the owning
+thread. Leave at least one unprotected page between their page runs so an
+unaligned store cannot span two owners. They can close in either order.
+Re-entry into a single journal and overlapping or adjacent page reservations
+are rejected. A gap keeps its original protections.
 
 The adapter pins V8's backing store and temporarily uses
 [read-only pages](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualprotect)
@@ -107,8 +114,8 @@ native debuggers, re-entry into the guest, additional native writers,
 memory growth, kernel I/O into the protected buffer and shared memory. An OS call that requires
 a writable destination can fail on a protected page. The supported writes
 are ordinary CPU stores of up to 64 contiguous bytes. Hardware scatter and
-other non-contiguous writes are outside this contract. Nested scopes on the same memory fail
-explicitly. The first 131,072 observations fit in the recording history. After overflow the adapter groups further
+other non-contiguous writes are outside this contract.
+The first 131,072 observations fit in the recording history. After overflow the adapter groups further
 destinations by page and returns only affected ranges and omission counts.
 The final values remain available. Exceptions restore permissions before
 returning to JS. When this mode is active
