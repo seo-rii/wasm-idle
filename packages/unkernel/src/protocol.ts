@@ -12,6 +12,8 @@ export interface GuestFiles {
 	sdkUrl: string;
 	distro: Blob;
 	emulator: Blob;
+	/** Metered emulator, with no limit (true) or the same per-run limit on every restore. */
+	durante?: true | bigint;
 	launcher: Blob;
 	/** Paths below /usr/lib/locale. */
 	locale: Map<string, Blob>;

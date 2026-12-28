@@ -73,6 +73,7 @@ for (const path of paths) {
 const thread = readFileSync(new URL('dist/guest-thread.js', root), 'utf8');
 assert.match(thread, /new URL\(['"]\.\/guest-worker\.js['"],\s*import\.meta\.url\)/u);
 // An asset without a digest would load unchecked.
+const { duranteDelta } = await import(new URL('dist/durante.js', root));
 const { gconv, localeFiles, unkernelAssets, zoneinfo } = await import(
 	new URL('dist/asset-lock.js', root)
 );
@@ -82,6 +83,8 @@ for (const integrity of [
 	...Object.values(pinned).map((asset) => asset.integrity),
 	zoneinfo.integrity,
 	gconv.integrity,
+	duranteDelta.integrity,
+	duranteDelta.emulatorIntegrity,
 	...Object.values(localeFiles)
 ])
 	assert.match(integrity, /^sha256-[A-Za-z0-9+/]{43}=$/u);

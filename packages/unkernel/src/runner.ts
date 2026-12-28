@@ -266,6 +266,7 @@ export async function createUnkernelRunner({
 	memoryMiB,
 	timeZones,
 	iconv,
+	durante,
 	signal,
 	timeoutMs
 }: UnkernelRunnerOptions): Promise<UnkernelRunner> {
@@ -278,6 +279,10 @@ export async function createUnkernelRunner({
 			memoryMiB,
 			timeZones,
 			iconv,
+			durante:
+				typeof durante === 'object' && durante
+					? { workBudget: durante.workBudget }
+					: durante,
 			signal,
 			timeoutMs
 		});

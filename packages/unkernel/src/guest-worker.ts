@@ -6,6 +6,7 @@ import {
 } from './aonohako.js';
 import { unkernelAssets } from './asset-lock.js';
 import { requestAsset } from './assets.js';
+import { measurement } from './measurement.js';
 import { forwardOutput } from './output.js';
 import untar from '@wasm-idle/core/runtime-tar';
 import type {
@@ -51,7 +52,7 @@ const ordinaryUser = {
 	}
 };
 
-let prepared: { distro: Uint8Array; mounts: Record<string, GuestMount> };
+let prepared: { distro: Uint8Array; mounts: Record<string, GuestMount>; durante?: true | bigint };
 let sdk: UnkernelSdk;
 let vm: GuestMachine;
 /** The host side of /input. */
@@ -107,12 +108,12 @@ async function prepare(files: GuestFiles) {
 	};
 	if (files.zoneinfo) mounts['/usr/share/zoneinfo'] = await mountArchive(files.zoneinfo);
 	if (files.gconv) mounts['/usr/lib/x86_64-linux-gnu'] = await mountArchive(files.gconv);
-	return { distro, mounts };
+	return { distro, mounts, durante: files.durante };
 }
 
 async function open(source: GuestSource): Promise<OpenedGuest> {
 	const { kernelUrl, cpus, memoryMiB, module, snapshot, elf } = source;
-	const { distro, mounts } = prepared;
+	const { distro, mounts, durante } = prepared;
 	// This copies the snapshot.
 	const restore = snapshot && sdk.decodeSnapshot(snapshot);
 	if (snapshot) scope.postMessage({ type: 'returned', snapshot }, [snapshot.buffer]);
@@ -151,7 +152,9 @@ async function open(source: GuestSource): Promise<OpenedGuest> {
 		cd ${control}
 		mkfifo events resume stdout stderr
 		: > blocks
-		chmod 666 *`
+		${durante === undefined ? '' : 'printf "%-32s" "$1" > durante'}
+		chmod 666 *`,
+		durante === undefined ? [] : [durante === true ? '-' : String(durante)]
 	);
 	return { module: vm.module, snapshot: await capture() };
 }
@@ -188,6 +191,9 @@ async function load(elf: Bytes, job: JudgeJob | undefined, once: boolean) {
 			);
 	if (exitCode !== 0)
 		throw new Error(`Could not start the program: ${(stderr || stdout).trim()}`);
+	// QEMU mapped the report before the checkpoint. Keep the program from opening
+	// the file itself once we resume, including on every restore of this snapshot.
+	if (prepared.durante !== undefined) await setup(`chmod 600 ${control}/durante`);
 	return once ? undefined : capture();
 }
 
@@ -268,12 +274,29 @@ async function run(stdin: Uint8Array | null, job?: JudgeJob): Promise<UnkernelRu
 	]);
 	if (end.type !== 'exit' && end.type !== 'signal')
 		throw new Error('The guest disconnected before the program exited.');
+	const exitCode = end.type === 'exit' ? end.code : null;
+	const { durante } = prepared;
 	return {
-		exitCode: end.type === 'exit' ? end.code : null,
+		exitCode,
 		signal: end.type === 'signal' ? end.signal : null,
 		...output,
+		...(durante !== undefined && { durante: await readMeasurement(durante, exitCode) }),
 		...(job && { stdoutTruncated, stderrTruncated })
 	};
+}
+
+async function readMeasurement(mode: true | bigint, exitCode: number | null) {
+	// The measurement must not consume the program's stdout/stderr quotas. Bound even
+	// a guest-modified file and reject extra bytes, including on a warm snapshot.
+	const report = await vm.spawn('/bin/busybox', ['head', '-c', '33', `${control}/durante`], {
+		pty: false,
+		user: 'root'
+	});
+	const [end, bytes] = await Promise.all([
+		report.ended,
+		new Response(report.stdout).arrayBuffer()
+	]);
+	return measurement(bytes, mode, end.type === 'exit' && end.code === 0 ? exitCode : null);
 }
 
 /** Never resolves. Rejects unless the program merely closed its input. */
@@ -316,6 +339,8 @@ async function warm(blocks: Bytes) {
 		if ((vm.stats().cpus ?? 1) > 1) {
 			reserved.push(vm.vsock.listen(49152));
 			reserved.push(vm.vsock.listen(49153));
+			// Loading a metered program also closes access to its report.
+			if (prepared.durante !== undefined) reserved.push(vm.vsock.listen(49154));
 		}
 		const { exitCode } = await vm.exec(launcher, ['warm', control], {
 			user: 'root',
