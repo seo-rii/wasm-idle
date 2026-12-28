@@ -17,6 +17,7 @@
 		"dist/*.js",
 		"!dist/{measurement,output,protocol,sdk,types}.js",
 		"dist/{index,runner,types}.d.ts",
+		"!dist/**/*.map",
 		"README.md"
 	],
 	"publishConfig": {
