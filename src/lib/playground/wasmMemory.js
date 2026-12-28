@@ -4,15 +4,11 @@ import { limitC3WasmMemory } from './c3Memory.js';
 /**
  * @param {Uint8Array<ArrayBuffer>} bytes
  * @param {number} maximumBytes
- * @param {{runtimeLabel?: string, verifyModules?: boolean}} [options]
+ * @param {{runtimeLabel?: string}} [options]
  */
-export async function limitWasmMemory(
-	bytes,
-	maximumBytes,
-	{ runtimeLabel = 'Interpreter', verifyModules = true } = {}
-) {
+export async function limitWasmMemory(bytes, maximumBytes, { runtimeLabel = 'Interpreter' } = {}) {
 	try {
-		return await limitC3WasmMemory(bytes, maximumBytes, { verifyModules });
+		return await limitC3WasmMemory(bytes, maximumBytes);
 	} catch (error) {
 		if (error instanceof Error) error.message = error.message.replace(/\bC3\b/gu, runtimeLabel);
 		throw error;

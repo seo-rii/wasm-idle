@@ -10,9 +10,9 @@ import {
 } from '@wasm-idle/core';
 import { decompressGzip } from '@wasm-idle/core/runtime-asset-loader';
 import { resolveRuntimeAssetConfig, type PlaygroundRuntimeAssets } from './assets';
+import { limitC3WasmMemory } from './c3Memory.js';
 import { BUNDLED_CLANG_ASSET_INTEGRITY } from './clangAssetIntegrity';
 import { WASM_BLOOD_PROFILE as profile } from './wasmBloodVersion';
-import { limitWasmMemory } from './wasmMemory.js';
 import { fetchRuntimeAssetBytes } from './worker/runtimeAssetFetch';
 
 const runtimeId = 'BLOOD';
@@ -159,8 +159,8 @@ async function loadTool(name: string, baseUrl: string, options: PreflightOptions
 }
 
 async function compileTool(bytes: Uint8Array<ArrayBuffer>, limits: ExecutionLimits) {
-	const limited = await limitWasmMemory(bytes, limits.maxWasmMemoryBytes, {
-		runtimeLabel: 'Blood',
+	// The digests are already verified, so skip compiling each tool two more times.
+	const limited = await limitC3WasmMemory(bytes, limits.maxWasmMemoryBytes, {
 		verifyModules: false
 	});
 	return WebAssembly.compile(limited.bytes);
