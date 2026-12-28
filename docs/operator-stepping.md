@@ -10,14 +10,14 @@ event. The editor highlights the source expression and the debugger shows its re
 changed locals and call stack. Selecting a caller shows that invocation's variables.
 Editing the source hides the expression highlight until the source matches the recording.
 
-| Control | Behavior during replay |
-| --- | --- |
-| Previous Operator / Next Operator | Move one event, including calls and returns |
-| Step Over | Move to the next event at the same or shallower call depth |
-| Step Out | Move to the event after the current invocation returns |
-| Slider | Seek to a recorded event in either direction |
-| Continue / Run to Cursor | Jump to the next matching line or the last event. Continue again at the end to finish |
-| Stop Debug / Restart Debug | Discard the recording or run the current source again |
+| Control                           | Behavior during replay                                                                |
+| --------------------------------- | ------------------------------------------------------------------------------------- |
+| Previous Operator / Next Operator | Move one event, including calls and returns                                           |
+| Step Over                         | Move to the next event at the same or shallower call depth                            |
+| Step Out                          | Move to the event after the current invocation returns                                |
+| Slider                            | Seek to a recorded event in either direction                                          |
+| Continue / Run to Cursor          | Jump to the next matching line or the last event. Continue again at the end to finish |
+| Stop Debug / Restart Debug        | Discard the recording or run the current source again                                 |
 
 For example, run the following C program with input `4`.
 
@@ -217,12 +217,11 @@ and then uses the operation selected by Clang to identify changes.
   Bulk and partial writes can only report a sampled element value. A competing
   writer can intervene before the sample. The history retains up to 131,072
   observations per recording. Omitted entries are counted separately and
-  final snapshots continue. **Execution order** marks a store that was
-  serialized with its log entry. Entries carrying that mark are ordered
-  relative to each other in this debug run. **Observation order** and
-  **sampled value** describe weaker evidence. Neither a late memory check
-  nor a sample can identify the original store order. Instrumentation
-  affects scheduling. It cannot recover a different, uninstrumented run.
+  final snapshots continue. **Verified order** means disjoint execution
+  intervals or a unique sequence established by the actual return values
+  of overlapping atomic operations on one word. **Order uncertain** keeps
+  the stored values in observation order. **Sampled value** shows what was
+  visible at the post hook. Instrumentation affects scheduling.
 - The same address tracking works for small buffers, local `std::array`
   objects and contiguous containers with a custom allocator. It requires
   neither a particular allocation function nor a minimum buffer size.
@@ -235,11 +234,28 @@ and then uses the operation selected by Clang to identify changes.
   wait. Late writes after execution and out-of-range writes are rejected.
   The playground uses preloaded stdin and does not accept host functions
   from editor text.
-- For existing in-process producers, `host.view(address, length)` returns a
-  view of a registered span. Reacquire it after memory growth and discard it
-  before the buffer expires. Call `host.changed(address, bytesWritten)` after
-  a raw update to report only the affected bytes. These APIs are for trusted
-  embedders. A typed array view is not a security boundary.
+- `host.view(address, length)` returns a tracked byte view over a live span.
+  To work with an existing typed array or DataView, use the object returned by
+  `host.track(existingView)`. It can span the entire current Wasm memory, even
+  when only a few elements are registered. Indexed writes, subarrays, typed
+  array mutation methods and DataView setters report the destination bytes
+  before returning. They require no initial copy or periodic scan. A bulk
+  operation reports its destination range once. For example, this records
+  both changes even if the guest never reads the value.
+
+    ```ts
+    const words = host.track(new Int32Array(memory.buffer));
+    words[42000] = 19;
+    words[42000] = 0;
+    ```
+
+    These objects are proxies. Use `host.rawView(address, length)` for APIs
+    requiring a native Uint8Array, including browser I/O and Atomics. Pass the
+    actual completed range to `host.changed(address, bytesWritten)`. Reacquire
+    views after growth or relocation. Writes through the original object or
+    another alias of `.buffer` bypass the proxy. The host APIs are intended
+    for trusted embedders.
+
 - Raw views can span any part of a live buffer. The recorder copies newly
   exposed bytes once, aligned to element boundaries. Overlapping views
   share their baseline. It checks both ends of each disjoint range and
@@ -256,15 +272,17 @@ and then uses the operation selected by Clang to identify changes.
   `createOperatorWorkerObserver(port)` for its `wasm_idle_step.writes`
   import and set its exported `__wi_watching.value` to 1. Import the
   observer and recorder from `@wasm-idle/llvm-core/clang/operators`.
-- Participating scalar stores and atomic read-modify-write operations
-  take a shared lock before execution and release it after logging the
-  operand. A failed compare-exchange releases the lock without an entry.
-  The host write callback uses the same lock. A stalled writer can cause a
-  timeout. Uninstrumented code, raw views and partial or bulk transfers
-  have no such ordering guarantee. Worker ranges use sparse notifications.
-  Bulk transfers and overflow use a dirty bitmap to check affected blocks.
-  Explicitly request a raw view for additional passive checks. The
-  playground itself does not start pthreads.
+- Writers run the original scalar stores without a recorder lock. Atomic
+  counters timestamp the pre- and post-hooks and reserve queue slots.
+  The reader only consumes published entries. It does not wait for a worker
+  to finish. A failed compare-exchange emits no write. Overlapping ordinary
+  stores, ambiguous value chains, an incomplete batch or a history gap can
+  leave the order unresolved. Only participating writers can be compared.
+  An unobserved writer can invalidate the evidence. A callback sequence
+  alone cannot establish a global order of arbitrary concurrent stores.
+  Worker ranges use sparse notifications. Bulk transfers and overflow use
+  a dirty bitmap to check affected blocks. The playground itself does not
+  start pthreads.
 
 Each version uses a balanced tree of slices into 50-element blocks. An
 individual write copies the affected slice and its index path. Previous
@@ -307,8 +325,10 @@ The shared-memory tests check two independent cases. An uninstrumented
 worker changes 19 to 91 in an exposed window. The frozen sample stays
 19, then the following boundary detects 91 before any guest read.
 Two instrumented workers each perform 80 atomic exchanges near the end of
-an 80,000-byte range. Each returned value must equal the preceding recorded
-operand. The raw-view test covers 199,999 bytes, overlapping ranges, delayed
+an 80,000-byte range. The first worker delays publication until the second
+worker has published its exchange. Each returned value must equal the
+preceding recorded operand. Tests also cover ambiguous overlaps and a
+restoration at a distant index through a tracked view. The raw-view test covers 199,999 bytes, overlapping ranges, delayed
 detection, a silent restoration following a notified write and shrinkage.
 
 ## Implementation and limits

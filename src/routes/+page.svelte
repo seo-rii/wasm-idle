@@ -4417,9 +4417,9 @@
 							<code
 								>#{entry.order} · Writer {entry.writer} · {entry.target} ← {entry.value}
 								({entry.ordered
-									? 'execution order · store operand'
+									? 'verified order · stored value'
 									: entry.exact
-										? 'observation order · store operand'
+										? 'order uncertain · stored value'
 										: 'sampled value'})</code
 							>
 						{/if}

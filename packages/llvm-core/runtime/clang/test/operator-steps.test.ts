@@ -909,7 +909,7 @@ void edit(int* p){ p[21]=8; touch(p); }
 int peek(int *p){return *p;}`
 					}
 				],
-				hostImports(write, { view, changed, writer }) {
+				hostImports(write, { rawView: view, changed, writer }) {
 					return {
 						test: {
 							touch(base: number) {
@@ -991,7 +991,7 @@ it('freezes atomic observations before competing worker stores and checks the ne
 	const api = instance.current.exports;
 	const buffer = (api.memory as WebAssembly.Memory).buffer;
 	log.writes(20, 4096, 80000);
-	log.host.view(4100, 4);
+	log.host.rawView(4100, 4);
 	(api.store as (n?: number) => number)(19);
 	log.writes(3, 0, 0);
 	// No host hook or journal is installed in this other JS isolate.
@@ -1086,20 +1086,32 @@ it('records actual exchange order across two Wasm workers in a large range', asy
 	const ports = [log.host.worker(4096, 80000), log.host.worker(4096, 80000)];
 	const previous = new Int32Array(new SharedArrayBuffer(4 * 2080));
 	const sourceURL = new URL('../src/debug/operator-writes.ts', import.meta.url).href;
-	const barrier = new Int32Array(new SharedArrayBuffer(4));
+	const barrier = new Int32Array(new SharedArrayBuffer(12));
 	const jobs = ports.map((port, i) => {
 		const worker = new Worker(
 			`
             const {workerData:{port,memory,module,base,barrier,previous,sourceURL}}=require('node:worker_threads');
             import(sourceURL).then(({createOperatorWorkerObserver})=>{
-            const writes=createOperatorWorkerObserver(port);
+            const notify=createOperatorWorkerObserver(port);
+            // Force the first post hook to arrive after the second one.
+            // A recorder that holds a lock over the guest operation deadlocks here.
+            function writes(op,p,n){
+                if(op===36 && n===1000){
+                    Atomics.store(barrier,1,1); Atomics.notify(barrier,1);
+                    if(Atomics.wait(barrier,2,0,5000)==='timed-out')throw Error('Serialized stores');
+                }
+                return notify(op,p,n);
+            }
             const api=new WebAssembly.Instance(module,{env:{memory},wasm_idle_step:{writes}}).exports;
             api.__wi_watching.value=1;
             if(Atomics.add(barrier,0,1)===0)Atomics.wait(barrier,0,1,5000);
             else Atomics.notify(barrier,0);
             try {api.bad();throw Error('Missing unaligned trap');}catch(e){if(!(e instanceof WebAssembly.RuntimeError))throw e;}
             api.compare();
-            for(let j=0;j<80;++j)previous[base+j]=api.store(base+j);
+            if(base===2000 && Atomics.wait(barrier,1,0,5000)==='timed-out')throw Error('First store missing');
+            previous[base]=api.store(base);
+            if(base===2000){Atomics.store(barrier,2,1);Atomics.notify(barrier,2);}
+            for(let j=1;j<80;++j)previous[base+j]=api.store(base+j);
             });
         `,
 			{
@@ -1121,6 +1133,7 @@ it('records actual exchange order across two Wasm workers in a large range', asy
 		});
 	});
 	expect(await Promise.all(jobs)).toEqual([0, 0]);
+	expect(previous[2000]).toBe(1000);
 	log.writes(3, 0, 0);
 	const data = new DataView(memory.buffer);
 	const observed = ports.map(() => [] as number[]);
@@ -1149,6 +1162,178 @@ it('records actual exchange order across two Wasm workers in a large range', asy
 	log.close();
 }, 30000);
 
+it('journals indexed writes, restorations and subview mutators immediately at arbitrary offsets', () => {
+	const memory = new WebAssembly.Memory({ initial: 4 });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	log.writes(17, 4096, 200000);
+	const view = log.host.view(4096, 200000),
+		data = new DataView(memory.buffer);
+	const i = 148003;
+	view[i] = 52;
+	view[i] = 0;
+	const sub = view.subarray(i, i + 5);
+	sub.set([10, 20], 1);
+	sub.fill(30, -2, -1).copyWithin(4, 2, 3);
+	Object.defineProperty(sub, '0', { value: 7 });
+	log.writes(3, 0, 0);
+	const received = [];
+	for (let p = log.writes(7, 16, 0); p; p = log.writes(7, 16, 0))
+		received.push([p - 4096 - i, data.getUint8(16)]);
+	expect(received).toEqual([
+		[0, 52],
+		[0, 0],
+		[1, 10],
+		[2, 20],
+		[3, 30],
+		[4, 20],
+		[0, 7]
+	]);
+	expect([...sub]).toEqual([7, 10, 20, 30, 20]);
+	log.writes(17, 4096, 0);
+	log.writes(17, 4096, 200000);
+	expect(() => {
+		sub[0] = 9;
+	}).toThrow(/Retired/);
+	expect(() => sub.set([8])).toThrow(/Retired/);
+	log.close();
+});
+it('tracks existing typed arrays and DataViews across disjoint watched ranges without a baseline', () => {
+	const memory = new WebAssembly.Memory({ initial: 5 });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	const words = log.host.track(new Int32Array(memory.buffer));
+	const data = log.host.track(new DataView(memory.buffer, 128));
+	const big = log.host.track(new BigUint64Array(memory.buffer, 240000, 2));
+	expect(() => log.host.track(new Int32Array(8))).toThrow(/Wasm memory/);
+	log.writes(20, 8192, 180000);
+	log.writes(24, 240000, 16);
+	words[4] = 22;
+	words[42000] = 19;
+	words.subarray(42000, 42001).forEach((v, i, a) => {
+		a[i] = v + 4;
+	});
+	data.setInt32(168000 - 128, 0, true);
+	big.set([9007199254740993n], 1);
+	data.setBigUint64(240008 - 128, 0n, true);
+	expect(() => data.setUint32(-1, 10)).toThrow(RangeError);
+	log.writes(3, 0, 0);
+	const out = new DataView(memory.buffer);
+	const received = [];
+	for (let p = log.writes(7, 16, 0); p; p = log.writes(7, 16, 0))
+		received.push([p, out.getBigUint64(16, true)]);
+	expect(received).toEqual([
+		[168000, 19n],
+		[168000, 23n],
+		[168000, 0n],
+		[240008, 9007199254740993n],
+		[240008, 0n]
+	]);
+	log.close();
+	expect(() => {
+		words[42000] = 4;
+	}).toThrow(/Retired/);
+});
+it('leaves overlapping plain stores and repeated exchanges in observation order', () => {
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal({
+		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
+	});
+	log.writes(20, 4096, 80000);
+	const a = createOperatorWorkerObserver(log.host.worker(4096, 80000));
+	const b = createOperatorWorkerObserver(log.host.worker(4096, 80000));
+	const data = new DataView(memory.buffer);
+	const p = 80000;
+	for (const exchange of [false, true]) {
+		a(11, p, 4);
+		b(11, p, 4);
+		for (const notify of [b, a]) {
+			data.setUint32(p, 99, true);
+			if (exchange) notify(42, p, 99);
+			notify(36, p, 99);
+			notify(12, p, 0);
+		}
+		log.writes(3, 0, 0);
+		for (let j = 0; j < 2; j++) {
+			expect(log.writes(7, 16, 0)).toBe(p);
+			expect(data.getUint32(24, true) % 4).toBe(1);
+		}
+	}
+	log.close();
+});
+
+it('resolves reversed i64 notifications but leaves exchanges spanning a stop uncertain', async () => {
+	const wabt = await (await import('wabt')).default();
+	const parsed = wabt.parseWat(
+		'wide.wat',
+		`(module
+		(import "wasm_idle_step" "writes" (func (param i32 i32 i32) (result i32)))
+		(import "env" "memory" (memory 2 2 shared))
+		(export "memory" (memory 0))
+		(func (export "swap") (param i64) (result i64)
+			i32.const 80000 local.get 0 i64.atomic.rmw.xchg))`,
+		{ threads: true }
+	);
+	const artifact = await observeLinkedWrites({
+		bytes: Uint8Array.from(parsed.toBinary({}).buffer),
+		target: 'wasm32-wasi',
+		format: 'wasi-core-wasm'
+	});
+	parsed.destroy();
+	const module = await WebAssembly.compile(Uint8Array.from(new Uint8Array(artifact.bytes)));
+	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+	const instance: { current: WebAssembly.Instance | null } = { current: null };
+	const log = writeJournal(instance);
+	instance.current = new WebAssembly.Instance(module, {
+		env: { memory },
+		wasm_idle_step: { writes: log.writes }
+	});
+	log.writes(24, 80000, 8);
+	const port = log.host.worker(80000, 8);
+	const notify = createOperatorWorkerObserver(port);
+	const data = new DataView(memory.buffer);
+	const swap = instance.current.exports.swap as (value: bigint) => bigint;
+	let split = false;
+	const first = 0x1188888888n,
+		second = 0x2288888888n;
+	function readEntry(flag: number, value: bigint) {
+		expect(log.writes(7, 16, 0)).toBe(80000);
+		expect(data.getBigUint64(16, true)).toBe(value);
+		expect(data.getUint32(24, true) % 4).toBe(flag);
+	}
+	function writes(op: number, p: number, n: number) {
+		if (op === 42) {
+			expect(swap(second)).toBe(first);
+			if (split) {
+				log.writes(3, 0, 0);
+				readEntry(1, second);
+				expect(log.writes(7, 16, 0)).toBe(0);
+			}
+		}
+		return notify(op, p, n);
+	}
+	const peer = new WebAssembly.Instance(module, { env: { memory }, wasm_idle_step: { writes } });
+	(peer.exports.__wi_watching as WebAssembly.Global).value = 1;
+	const run = peer.exports.swap as (value: bigint) => bigint;
+	expect(run(first)).toBe(0n);
+	log.writes(3, 0, 0);
+	readEntry(3, first);
+	readEntry(3, second);
+	split = true;
+	expect(run(first)).toBe(second);
+	log.writes(3, 0, 0);
+	readEntry(1, first);
+	expect(log.writes(7, 16, 0)).toBe(0);
+	expect(log.writes(5, 16, 0)).toBe(0);
+	expect(data.getBigUint64(16, true)).toBe(second);
+	log.close();
+});
+
 it('keeps final values after the history budget fills and forgets retired raw views', () => {
 	const memory = new WebAssembly.Memory({ initial: 2 });
 	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
@@ -1157,7 +1342,7 @@ it('keeps final values after the history budget fills and forgets retired raw vi
 	});
 	const data = new DataView(memory.buffer);
 	log.writes(20, 4096, 80000);
-	const view = log.host.view(4096, 1);
+	const view = log.host.rawView(4096, 1);
 	for (let i = 0; i < 131075; ++i) {
 		data.setUint32(4096, i, true);
 		log.writes(36, 4096, i);
@@ -1187,12 +1372,12 @@ it('discovers silent edits beyond 4 KiB in overlapping raw views without a guest
 		current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance
 	});
 	log.writes(20, 4096, 200000);
-	const bytes = log.host.view(4097, 199999);
+	const bytes = log.host.rawView(4097, 199999);
 	const data = new DataView(memory.buffer);
 	bytes[8191] = 33;
 	bytes[148003] = 45;
 	bytes[199995] = 61;
-	log.host.view(4096, 12000);
+	log.host.rawView(4096, 12000);
 	const values = new Map<number, number>();
 	for (let k = 0; k < 4; ++k) {
 		log.writes(3, 0, 0);

@@ -26,7 +26,12 @@ export interface OperatorStepRequest {
 	hostImports?: (
 		write: (address: number, bytes: Uint8Array) => void,
 		host: {
+			/** Tracked indexed writes and mutating methods. */
 			view: (address: number, length: number) => Uint8Array;
+			/** Wrap an existing typed array or DataView over this memory. */
+			track: <T extends ArrayBufferView>(target: T) => T;
+			/** Native view for browser APIs. Report completions with changed. */
+			rawView: (address: number, length: number) => Uint8Array;
 			changed: (address: number, length: number) => void;
 			writer: () => (address: number, bytes: Uint8Array) => void;
 			worker: (address: number, length: number) => OperatorWritePort;
