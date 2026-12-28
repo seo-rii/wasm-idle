@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { build } from 'esbuild';
 import { chromium, type Browser } from 'playwright-core';
 import {
 	shouldReuseProvidedBrowserUrl,
@@ -87,10 +88,25 @@ describe.skipIf(!enabled)('real BLOOD browser compiler', () => {
 						}
 					})
 				);
+				// A release build does not serve source modules, so bundle the adapter for the page.
+				const { outputFiles } = await build({
+					entryPoints: ['src/lib/playground/blood.ts'],
+					alias: { '@wasm-idle/core': './packages/core/src', $lib: './src/lib' },
+					// The adapter imports the source of its service channel Worker with ?raw.
+					loader: { '.worker.js': 'text' },
+					bundle: true,
+					format: 'esm',
+					target: 'es2022',
+					write: false,
+					tsconfigRaw: {}
+				});
+				await context.route(harness + '/blood.mjs', (route) =>
+					route.fulfill({ contentType: 'text/javascript', body: outputFiles[0].text })
+				);
 				await page.goto(harness);
 				await page.addScriptTag({
 					type: 'module',
-					content: `import Blood from ${JSON.stringify(base + 'src/lib/playground/blood.ts')};globalThis.__Blood=Blood;`
+					content: `import Blood from ${JSON.stringify(harness + '/blood.mjs')};globalThis.__Blood=Blood;`
 				});
 				await page.waitForFunction(() => Boolean((globalThis as any).__Blood));
 				const result = await page.evaluate(
