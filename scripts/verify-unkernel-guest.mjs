@@ -175,7 +175,7 @@ async function checkDurante(browser, url) {
 	const main = await assemble('_start');
 
 	// A fresh context per runner keeps the asset checks independent of the browser cache.
-	async function run(options, aonohako, stdin, inputs = [], elf = main) {
+	async function run(options, aonohako, stdin, inputs = [], elf = main, timeoutMs) {
 		const page = await browser.newPage();
 		const assets = [];
 		page.on('request', (request) => {
@@ -185,7 +185,7 @@ async function checkDurante(browser, url) {
 		});
 		await page.goto(url);
 		const results = await page.evaluate(
-			async ({ elf, options, aonohako, stdin, inputs }) => {
+			async ({ elf, options, aonohako, stdin, inputs, timeoutMs }) => {
 				const { createUnkernelRunner } = await import('/packages/unkernel/src/index.ts');
 				const runner = await createUnkernelRunner({
 					assetBaseUrl: '/unkernel/',
@@ -198,11 +198,11 @@ async function checkDurante(browser, url) {
 					for (const input of inputs) runs.push(await program.run({ stdin: input }));
 					program.dispose();
 				}
-				const once = await runner.run(bytes, { aonohako, stdin });
+				const once = await runner.run(bytes, { aonohako, stdin, timeoutMs });
 				runner.dispose();
 				return { runs, once };
 			},
-			{ elf, options, aonohako, stdin, inputs }
+			{ elf, options, aonohako, stdin, inputs, timeoutMs }
 		);
 		await page.close();
 		assert.equal(
@@ -210,7 +210,10 @@ async function checkDurante(browser, url) {
 			Number(!!options.durante),
 			assets.join('\n')
 		);
-		if (!options.durante) assert(!assets.some((name) => name.endsWith('/durante.ts')));
+		assert.equal(
+			assets.filter((name) => name.endsWith('/durante.ts')).length,
+			Number(!!options.durante)
+		);
 		assert.equal(assets.filter((name) => name.includes('qemu-x86_64.')).length, 1);
 		return results;
 	}
@@ -224,6 +227,7 @@ async function checkDurante(browser, url) {
 
 	function checkComplete(result, stdin) {
 		checkOutput(result, stdin);
+		assert(!('report' in result));
 		const bytes = Buffer.from(stdin);
 		const n = BigInt(bytes.length);
 		assert.equal(result.durante?.status, 'complete');
@@ -322,6 +326,19 @@ async function checkDurante(browser, url) {
 		work: 131092n
 	});
 	console.log('durante: SMP with output limits, tight loop, signal and REP continuation');
+
+	// Give the parent time to enter pause(). Only the child keeps charging work.
+	const forkSpin = await assemble('fork_spin');
+	const workBudget = 100_000n;
+	for (const aonohako of [undefined, { allowProcesses: true }]) {
+		const { once } = await run({ durante: { workBudget } }, aonohako, '', [], forkSpin, 10_000);
+		checkExceeded(once, workBudget);
+	}
+	const killed = await run({ durante: { workBudget } }, {}, '', [], await assemble('self_kill'));
+	assert.equal(killed.once.signal, 9);
+	assert.equal(killed.once.exitCode, null);
+	assert.deepEqual(killed.once.durante, { backend: 'qemu', status: 'unavailable' });
+	console.log('durante: child budget overrun stops the paused parent in both modes');
 }
 
 let server, browser;

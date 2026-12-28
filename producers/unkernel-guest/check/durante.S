@@ -50,6 +50,31 @@ _start:
 spin:
 	jmp spin
 
+	.globl fork_spin
+fork_spin:
+	mov $57, %eax		/* fork */
+	syscall
+	test %rax, %rax
+	js trap
+	jnz .Lparent
+	mov $24, %eax		/* sched_yield if the child ran first */
+	syscall
+	jmp spin
+
+.Lparent:
+	mov $34, %eax		/* pause */
+	syscall
+	jmp .Lparent
+
+	.globl self_kill
+self_kill:
+	mov $39, %eax		/* getpid */
+	syscall
+	mov %eax, %edi
+	mov $9, %esi
+	mov $62, %eax		/* kill(getpid(), SIGKILL) */
+	syscall
+
 	.globl trap
 trap:
 	ud2
