@@ -78,6 +78,7 @@ async function prepareHeader({ cpu, optimization, reference, standard }, signal)
 function updateControls() {
 	element('compiler').disabled = Boolean(activeController);
 	element('run-options').disabled = Boolean(activeController);
+	element('durante').disabled = Boolean(activeController);
 	const button = element('prepare-header');
 	button.hidden = element('language').value !== 'cpp';
 	button.disabled = Boolean(activeController);
@@ -100,7 +101,9 @@ function clearDownload() {
 }
 
 function clearRunOutput() {
-	for (const id of ['run-status', 'stdout', 'stderr']) element(id).textContent = '';
+	for (const id of ['run-status', 'durante-result', 'stdout', 'stderr'])
+		element(id).textContent = '';
+	element('durante-result').hidden = true;
 	element('output').hidden = true;
 }
 
@@ -125,14 +128,47 @@ function showOutput(id, text) {
 	element('output').hidden = false;
 }
 
+function showDurante(meter) {
+	const output = element('durante-result');
+	if (meter.status === 'unavailable') {
+		output.textContent = 'Durante (QEMU) unavailable.';
+	} else {
+		output.textContent = [
+			'Durante (QEMU)',
+			meter.status === 'work_budget_exceeded' ? 'Work budget exceeded' : 'Complete',
+			`${meter.instructions} instructions`,
+			`${meter.movsBytes} MOVS bytes`,
+			`${meter.stosBytes} STOS bytes`,
+			`${meter.work} work units`
+		].join(' · ');
+	}
+	output.hidden = false;
+}
+
+function releaseProgram() {
+	loaded?.program.dispose();
+	loaded = undefined;
+}
+
+function releaseRunner() {
+	releaseProgram();
+	runner?.dispose();
+	runner = undefined;
+}
+
+element('durante').addEventListener('change', () => {
+	releaseRunner();
+	clearRunOutput();
+});
+
 /** The runner keeps a booted guest. A loaded program makes further runs start at once. */
 async function loadProgram({ bytes }, aonohako, signal) {
 	const key = JSON.stringify(aonohako);
 	if (loaded?.bytes === bytes && loaded.key === key) return loaded.program;
-	loaded?.program.dispose();
-	loaded = undefined;
+	releaseProgram();
 	runner ??= await createUnkernelRunner({
 		assetBaseUrl: new URL(`${import.meta.env.BASE_URL}unkernel/`, location.href),
+		durante: element('durante').checked,
 		signal
 	});
 	const program = await runner.load(bytes, { aonohako, signal });
@@ -199,6 +235,7 @@ element('run').addEventListener('click', async () => {
 				: `Exited with code ${result.exitCode}.`;
 		if (result.stdoutTruncated || result.stderrTruncated)
 			element('run-status').textContent += ' Output was truncated.';
+		if (result.durante) showDurante(result.durante);
 	} catch (error) {
 		element('run-status').textContent = controller.signal.aborted
 			? 'Execution cancelled.'
@@ -330,6 +367,7 @@ element('form').addEventListener('submit', async (event) => {
 
 window.addEventListener('beforeunload', () => {
 	activeController?.abort();
+	releaseRunner();
 	releaseCompiler();
 	clearDownload();
 });
