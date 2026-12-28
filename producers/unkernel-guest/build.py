@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the two programs that @wasm-idle/unkernel runs inside its aarch64 guest."""
+"""Build the guest launcher, stock emulator and optional Durante emulator."""
 
 import argparse
 import gzip
@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,42 @@ ROOT = HERE.parents[1]
 LOCK = HERE / "inputs.lock.json"
 PREBUILT = HERE / "prebuilt"
 OUTPUTS = ("qemu-x86_64", "guest-run")
+DURANTE = "qemu-x86_64-durante"
+
+
+def emulator_delta(original, metered):
+    """Offsets followed by word differences for the fixed little-endian ELFs.
+
+    Most code simply moved at link time. Keep the displacement across blocks
+    until the bits start to differ, then look for a better nearby alignment.
+    A poor match only costs compressed bytes. All differences are stored.
+    """
+    offsets = bytearray()
+    aligned = bytearray()
+    shift = 0
+    for start in range(0, len(metered), 256):
+        block = metered[start:start + 256]
+        n = len(block)
+        value = int.from_bytes(block, "little")
+
+        def distance(pos):
+            return (value ^ int.from_bytes(original[pos:pos + n], "little")).bit_count()
+
+        offset = min(max(0, start + shift), len(original) - n)
+        if distance(offset) > n // 2:
+            nearby = range(max(0, offset - 1024), min(len(original) - n, offset + 1024) + 1, 4)
+            best = min(nearby, key=distance)
+            if distance(best) + n // 4 < distance(offset):
+                offset = best
+                shift = offset - start
+        offsets.extend(struct.pack("<i", offset - start))
+        aligned.extend(original[offset:offset + n])
+
+    # Subtract whole instructions so carries in relocated addresses disappear.
+    words = memoryview(aligned).cast("I")
+    for index, word in enumerate(memoryview(metered).cast("I")):
+        words[index] = (word - words[index]) & 0xffffffff
+    return bytes(offsets + aligned)
 
 
 def receipt(data):
@@ -112,7 +149,14 @@ def build(lock, cache, work, jobs):
         log=cache / "ninja.log")
     subprocess.run([tools / "cc", "-static", "-s", "-o", output / "guest-run",
                     HERE / "guest-run.c"], env=environment, check=True)
-    return {name: (output / name).read_bytes() for name in OUTPUTS}
+    programs = {name: (output / name).read_bytes() for name in OUTPUTS}
+    # Reuse the same configured tree. No metering code runs in the default emulator.
+    subprocess.run(["patch", "-s", "-p1", "-i", HERE / "qemu-durante.patch"],
+                   cwd=source, check=True)
+    run([ninja, f"-j{jobs}", "qemu-x86_64"], cwd=output, environment=environment,
+        log=cache / "durante.log")
+    programs[DURANTE] = (output / "qemu-x86_64").read_bytes()
+    return programs
 
 
 def main():
@@ -134,14 +178,20 @@ def main():
     finally:
         shutil.rmtree(work)
     receipts = {name: receipt(data) for name, data in outputs.items()}
+    outputs[DURANTE] = emulator_delta(outputs["qemu-x86_64"], outputs[DURANTE])
     if options.update:
         PREBUILT.mkdir(exist_ok=True)
         for name, data in outputs.items():
-            (PREBUILT / f"{name}.gz").write_bytes(gzip.compress(data, 9, mtime=0))
+            path = PREBUILT / f"{name}.gz"
+            if not path.exists() or gzip.decompress(path.read_bytes()) != data:
+                path.write_bytes(gzip.compress(data, 9, mtime=0))
         lock["outputs"] = receipts
         LOCK.write_text(json.dumps(lock, indent="\t") + "\n")
     elif receipts != lock["outputs"]:
         raise SystemExit(f"The build differs from the committed programs:\n{receipts}")
+    for name, data in outputs.items():
+        if gzip.decompress((PREBUILT / f"{name}.gz").read_bytes()) != data:
+            raise SystemExit(f"The build differs from prebuilt/{name}.gz")
     print(json.dumps(receipts, indent=2))
 
 

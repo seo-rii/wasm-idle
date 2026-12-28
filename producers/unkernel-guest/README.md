@@ -1,10 +1,12 @@
 # unkernel guest programs
 
-Two static aarch64 Linux programs that `@wasm-idle/unkernel` runs inside its guest.
+Static aarch64 Linux programs that `@wasm-idle/unkernel` runs inside its guest.
 
 - `qemu-x86_64` is QEMU 11.0.5's user-mode emulator with `qemu-checkpoint.patch`,
   `qemu-fast-user.patch`, `qemu-judge-signals.patch`, `qemu-simd-exceptions.patch`,
   `qemu-x87-exceptions.patch`, `qemu-judge-processes.patch` and `qemu-mmx.patch`.
+- The optional metered build adds `qemu-durante.patch` after saving the regular
+  emulator. Both builds use the same launcher.
 - `guest-run` (`guest-run.c`) starts the emulator as the program's user, connects a run's
   streams to it and passes on its exit status. It stays root itself, so the program cannot
   stop it.
@@ -16,13 +18,15 @@ python3 build.py          # compares the result with the digests in inputs.lock.
 python3 build.py --update # replaces prebuilt/ and the digests
 ```
 
-The build needs Python 3 (tested with 3.13), `tar` with xz support, a native C compiler,
+The build needs Python 3.10 or newer, `tar` with xz support, a native C compiler,
 `pkg-config` and about 2 GiB of disk space. QEMU configures its Python environment offline,
 so install `pip`, `setuptools` and `wheel` in the build environment first.
 
 The script downloads the pinned QEMU source, Zig, Ninja and Alpine packages to
 `.cache/unkernel-guest` and checks each against its digest. After an update, set the new
-digests in `packages/unkernel/src/asset-lock.ts`.
+digests in `packages/unkernel/src/asset-lock.ts`. Update the compressed delta's
+digest and filename and the metered ELF's size and digest in
+`packages/unkernel/src/durante.ts` as well.
 
 Then compare the emulator with a real processor. The programs in `check/` print what
 random instruction sequences, floating-point operations, faults, signals, changing code
@@ -32,6 +36,33 @@ because it kills every process of its user.
 ```sh
 node scripts/prepare-unkernel-assets.mjs
 node scripts/verify-unkernel-guest.mjs # needs an x86-64 computer with g++
+```
+
+## qemu-durante.patch
+
+This implements Durante v1 work accounting in QEMU for the guest's x86-64 program.
+The translator emits an instruction charge at each block's entry and a separate
+charge before REP MOVS and REP STOS change the count register. A long REP that
+resumes with the resume flag set keeps its original charge. The emulator can stop
+before the first I/O on a budget overrun. It still waits for the host to resume
+the checkpoint so that the runner can reuse it.
+
+Before taking the boot snapshot, the Worker creates a 32-byte file in the control
+directory with a decimal budget or `-` for count-only runs. QEMU reads it and shares
+the mapping across threads and forks. Four little-endian 64-bit words hold the
+instruction count, requested MOVS and STOS bytes and status flags. The Worker reads
+them separately from program output after exit.
+
+`inputs.lock.json` pins the **complete** metered ELF. To keep the optional download
+small, `prebuilt/qemu-x86_64-durante.gz` stores a delta from the regular ELF.
+After decompression it contains a signed 32-bit displacement per 256-byte block,
+then the word differences in little-endian order. Add each difference modulo
+2³² to the word at the displaced address in the original. The build checks the
+committed delta and the browser checks the reconstructed ELF.
+
+```sh
+node scripts/prepare-unkernel-assets.mjs --durante
+node scripts/verify-unkernel-guest.mjs --durante
 ```
 
 ## qemu-checkpoint.patch

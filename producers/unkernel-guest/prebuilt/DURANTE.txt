@@ -1,0 +1,12 @@
+Optional metered qemu-x86_64 for @wasm-idle/unkernel
+=====================================================
+
+The durante.*.gz.bin file contains the changes from the qemu-x86_64 program
+described in NOTICE.txt to a build with guest work accounting. The same QEMU
+and library licenses apply, including the GNU General Public License version 2
+for QEMU as a whole. See COPYING, COPYING.LIB and NOTICE.txt.
+
+The source, toolchain and patches listed in NOTICE.txt are also used here.
+The additional patch is qemu-durante.patch. The corresponding build recipe,
+input digests and patches are in producers/unkernel-guest in
+https://github.com/seo-rii/wasm-idle. No DynamoRIO runtime is required.
