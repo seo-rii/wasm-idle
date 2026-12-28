@@ -805,13 +805,6 @@ self.onmessage = async (event: any) => {
 			configureSnapshotCache(event.data.persistentCache);
 			postProgress(2, 'Loading Pyodide module');
 			await loadPyodide(baseUrl);
-			if (event.data.operatorRecording) {
-				const { default: tracer } = await import('./operatorSteps.py?raw');
-				pyodide.globals.set('_source_text', code);
-				pyodide.globals.set('_input_text', stdin);
-				self.postMessage({ recording: JSON.parse(pyodide.runPython(tracer)) });
-				return;
-			}
 			// Snapshot the base interpreter before any extension is installed.
 			const snapshotKey =
 				loadedSnapshot && !loadedSnapshot.restored ? loadedSnapshot.key : undefined;

@@ -19,12 +19,41 @@ async function record(
 	signal: AbortSignal,
 	progress?: ProgressLike
 ): Promise<Recording> {
-	const python = language === 'PYTHON';
-	const runtime = python ? 'python' : 'clang';
+	if (language === 'PYTHON') {
+		// Only operator mode needs this program. Keep the shared Python worker
+		// and standalone language adapters independent of the debugger.
+		const [{ createPythonSession }, { default: tracer }] = await Promise.all([
+			import('$lib/pythonSession'),
+			import('./operatorSteps.py?raw')
+		]);
+		const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+		const session = await createPythonSession({
+			runtimeAssets: assets,
+			progress,
+			signal: deadline
+		});
+		try {
+			const result = await session.execute(tracer, {
+				stdin: JSON.stringify([code, options.stdin ?? '']),
+				signal: deadline
+			});
+			deadline.throwIfAborted();
+			if (result.status !== 'ok')
+				throw new Error(
+					result.error?.traceback.join('') || 'Python recording interrupted.'
+				);
+			const bytes = await session.readFile('operator-trace.json', {
+				maxBytes: Number.MAX_SAFE_INTEGER
+			});
+			deadline.throwIfAborted();
+			return JSON.parse(new TextDecoder().decode(bytes));
+		} finally {
+			await session.dispose();
+		}
+	}
+	const runtime = 'clang';
 	const config = resolveRuntimeAssetConfig(runtime, assets, window.location.href);
-	const WorkerClass = python
-		? (await import('$lib/playground/worker/python?worker')).default
-		: (await import('./operatorClang.worker?worker')).default;
+	const { default: WorkerClass } = await import('./operatorClang.worker?worker');
 	signal.throwIfAborted();
 	const worker = new WorkerClass();
 	let retained = false;
@@ -81,7 +110,7 @@ async function record(
 					? { activePath: options.activePath, workspaceFiles: options.workspaceFiles }
 					: {}),
 				code,
-				language: python ? 'python' : language,
+				language,
 				assets: {
 					baseUrl: config.baseUrl,
 					useAssetBridge: config.useAssetBridge,

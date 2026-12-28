@@ -1,6 +1,6 @@
 // Runtime helpers for Clang's trace-stores instrumentation. Only user
 // operations explicitly armed by the AST planner collect write addresses.
-export const observer = `
+export const observer: string = `
 #include <algorithm>
 #include <optional>
 #include <type_traits>
@@ -95,7 +95,7 @@ template<class C,class It> static __wi_addr __wi_register(__wi_tracking& h,const
 }
 `;
 
-export const observation = `
+export const observation: string = `
 // A random-access adapter keeps std::sort instantiated in the observed TU.
 // In particular, libc++ otherwise dispatches int* to prebuilt, uninstrumented
 // routines. References, values and the comparator are the program's own.

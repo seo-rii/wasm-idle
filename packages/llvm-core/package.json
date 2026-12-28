@@ -94,12 +94,20 @@
 	"dependencies": {
 		"@wasm-idle/core": "workspace:*",
 		"@bjorn3/browser_wasi_shim": "^0.4.2",
-		"fflate": "0.8.3",
+		"fflate": "0.8.3"
+	},
+	"peerDependencies": {
 		"wabt": "^1.0.39"
+	},
+	"peerDependenciesMeta": {
+		"wabt": {
+			"optional": true
+		}
 	},
 	"devDependencies": {
 		"@types/node": "^24.19.2",
 		"typescript": "^6.0.3",
-		"vitest": "^5.0.5"
+		"vitest": "^5.0.5",
+		"wabt": "^1.0.39"
 	}
 }

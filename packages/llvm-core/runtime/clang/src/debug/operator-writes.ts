@@ -9,7 +9,13 @@ export async function observeLinkedWrites(artifact: BrowserClangArtifact) {
 	const imports = WebAssembly.Module.imports(module).filter((i) => i.kind === 'function');
 	const hook = imports.findIndex((i) => i.module === 'wasm_idle_step' && i.name === 'writes');
 	if (hook < 0) return artifact;
-	const wabt = await (await import('wabt')).default();
+	const factory = await import('wabt').catch((cause) => {
+		throw new Error(
+			'Linked memory observation requires the optional peer wabt. Install wabt@^1.0.39 in the host project.',
+			{ cause }
+		);
+	});
+	const wabt = await factory.default();
 	const binary = wabt.readWasm(bytes, { readDebugNames: false, threads: true });
 	let listing: string;
 	try {

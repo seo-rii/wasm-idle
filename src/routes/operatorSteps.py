@@ -5,6 +5,7 @@ import io
 import json
 import sys
 
+_source_text, _input_text = json.load(sys.stdin)
 _bytes = _source_text.encode("utf8")
 _positions = [0]
 for _i, _byte in enumerate(_bytes):
@@ -128,5 +129,8 @@ except BaseException as error:
     traceback.print_exception(error, file=_stderr)
 finally:
     sys.stdin = _original
-json.dumps(dict(events=_steps, stdout=_stdout.getvalue(), stderr=_stderr.getvalue(),
-                exitCode=_exit, truncated=_truncated))
+# The disposable worker owns this file. Keep the trace separate from user
+# output, display hooks and any writes to the original file descriptors.
+with open("operator-trace.json", "w", encoding="utf-8") as _result:
+    _result.write(json.dumps(dict(events=_steps, stdout=_stdout.getvalue(),
+                                  stderr=_stderr.getvalue(), exitCode=_exit, truncated=_truncated)))
