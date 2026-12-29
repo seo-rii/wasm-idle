@@ -483,3 +483,291 @@ it.skipIf(!enabled)(
 		}
 	}
 );
+
+function sharedObserver(name: 'observeHostLines' | 'observeHostWords'): OperatorPageObserver {
+	return createRequire(import.meta.url)(
+		'../../../node_modules/.cache/operator-page-watch/capture.node'
+	)[name];
+}
+
+it.skipIf(!enabled)(
+	'records multiple writers to one shared Wasm page including the same address',
+	async () => {
+		const { Worker } = await import('node:worker_threads');
+		const { fileURLToPath } = await import('node:url');
+		const { once } = await import('node:events');
+		const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+		const workers = Array.from(
+			{ length: 3 },
+			(_, i) =>
+				new Worker(
+					`
+        const {parentPort,workerData}=require('node:worker_threads');
+        const {file,memory,i}=workerData;
+        const {observeHostWords}=require(file);
+        const v=new Int32Array(memory.buffer);
+        const done=observeHostWords.begin(memory,Float64Array.of(4096+i*4,4100+i*4,4,4108,4116,4));
+        if(Atomics.add(v,0,1)===2)Atomics.notify(v,0);
+        for(let n;(n=Atomics.load(v,0))<3;) {
+            if(Atomics.wait(v,0,n,4000)==='timed-out')throw Error('start barrier');
+        }
+        for(let j=0;j<512;j++) {
+            v[1024+i]=j;
+            Atomics.add(v,1027,1);
+            v[1028]=1000*(i+1)+j;
+        }
+        parentPort.postMessage(done());
+    `,
+					{ eval: true, workerData: { file: fileURLToPath(nativeFile), memory, i } }
+				)
+		);
+		try {
+			const results = await Promise.all(workers.map((w) => once(w, 'message')));
+			for (const [i, [records]] of results.entries()) {
+				let cursor = 0;
+				for (let j = 0; j < 512; j++) {
+					expect([...records.slice(cursor, cursor + 4)]).toEqual([4096 + i * 4, 4, j, 0]);
+					cursor += 4;
+					// One Atomics.add can run several compare-exchange
+					// attempts on x64. Each is a real data breakpoint hit.
+					do {
+						expect([...records.slice(cursor, cursor + 2)]).toEqual([4108, 4]);
+						expect(records[cursor + 2]).toBeGreaterThanOrEqual(1);
+						expect(records[cursor + 2]).toBeLessThanOrEqual(1536);
+						cursor += 4;
+					} while (records[cursor] === 4108);
+					// Both plain indexed stores must each hit exactly once.
+					expect([...records.slice(cursor, cursor + 2)]).toEqual([4112, 4]);
+					expect(records[cursor + 2]).toBeGreaterThanOrEqual(1000);
+					expect(records[cursor + 2]).toBeLessThanOrEqual(3511);
+					cursor += 4;
+				}
+				expect(cursor).toBe(records.length);
+			}
+			expect(new Int32Array(memory.buffer)[1027]).toBe(1536);
+		} finally {
+			await Promise.all(workers.map((w) => w.terminate()));
+		}
+	},
+	15000
+);
+
+it.skipIf(!enabled)(
+	'keeps word hits distinct from page faults and refuses misaligned or excessive layouts',
+	() => {
+		const capture = sharedObserver('observeHostWords');
+		const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+		const v = new BigUint64Array(memory.buffer);
+		for (const bad of [
+			[4097, 4101, 4],
+			[4096, 4116, 4],
+			[4096, 4098, 0]
+		]) {
+			expect(() => capture.begin!(memory, Float64Array.from(bad))).toThrow(/aligned/);
+		}
+		const log = start(memory, capture);
+		try {
+			log.writes(24, 4096, 8);
+			const run = log.imports({
+				a: {
+					run() {
+						v[512] = 0xaaaaaaaabbbbbbbbn;
+						v[512] = 0n;
+						v[512] = 0n;
+					}
+				}
+			})!.a.run as () => void;
+			run();
+			const source = 2n ** 52n + 8n;
+			expect(history(memory, log)).toEqual([
+				[4096, 0xaaaaaaaabbbbbbbbn, source],
+				[4096, 0n, source],
+				[4096, 0n, source]
+			]);
+			expect(() =>
+				capture(memory, Float64Array.of(4096, 4104, 8), () => {
+					throw Error('body');
+				})
+			).toThrow('body');
+			run();
+			expect(history(memory, log)).toHaveLength(3);
+		} finally {
+			log.close();
+		}
+	}
+);
+
+it.skipIf(!enabled)(
+	'observes a raw, nonparticipating worker via a hardware line and keeps the restored intermediate value',
+	async ({ skip }) => {
+		const capture = sharedObserver('observeHostLines');
+		const memory = new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true });
+		try {
+			capture.begin!(memory, Float64Array.of(4096, 4100, 4))();
+		} catch (e) {
+			if (String(e).includes('WAITPKG unavailable')) return skip();
+			throw e;
+		}
+		expect(() => capture.begin!(memory, Float64Array.of(4096, 4356, 4))).toThrow(
+			/four aligned/
+		);
+		const { Worker } = await import('node:worker_threads');
+		const { once } = await import('node:events');
+		const log = start(memory, capture);
+		try {
+			log.writes(20, 399104, 64);
+			const run = log.imports({
+				a: {
+					async run() {
+						const worker = new Worker(
+							`
+                const {workerData}=require('node:worker_threads');
+                const v=new Int32Array(workerData.buffer);
+                v[99787]=123;
+                v[99795]=42;
+                setTimeout(()=>{v[99787]=0;},180);
+            `,
+							{ eval: true, workerData: memory }
+						);
+						expect(await once(worker, 'exit')).toEqual([0]);
+					}
+				}
+			})!.a.run as () => Promise<void>;
+			await run();
+			expect(history(memory, log)).toEqual([
+				[399148, 123n, 2n ** 52n],
+				[399148, 0n, 2n ** 52n]
+			]);
+		} finally {
+			log.close();
+		}
+	},
+	15000
+);
+it('selects live cache lines or words from sparse ranges before entering native code', async () => {
+	const { selectHostWrites } = await import('../../../scripts/select-host-writes.mjs');
+	const memory = new WebAssembly.Memory({ initial: 2 });
+	const seen: number[][] = [];
+	const native = Object.assign(
+		(_memory: WebAssembly.Memory, r: Float64Array, invoke: () => void) => {
+			seen.push([...r]);
+			invoke();
+			return new Uint32Array();
+		},
+		{ mode: 'lines' }
+	);
+	const r = Float64Array.of(4104, 4128, 4, 4140, 5000, 4, 6000, 6400, 8);
+	const call = (mode: string, points: number[]) =>
+		selectHostWrites(Object.assign(native, { mode }), () => points)(memory, r, () => {});
+	call('lines', [6100, 4122, 4105, 4141]);
+	call('words', [6100, 4122, 4123, 4141]);
+	call('lines', []);
+	expect(seen).toEqual([
+		[4104, 4128, 4, 4140, 4160, 4, 6080, 6144, 8],
+		[4120, 4124, 4, 4140, 4144, 4, 6096, 6104, 8]
+	]);
+	expect(() => call('words', [4104, 4108, 4112, 4116, 4120])).toThrow(/four/);
+	expect(() => call('words', [4128])).toThrow(/outside/);
+});
+
+it.skipIf(!enabled)(
+	'drains concurrent Worker breakpoints into one live journal and retires stale ports',
+	async () => {
+		const { Worker } = await import('node:worker_threads');
+		const { fileURLToPath } = await import('node:url');
+		const { once } = await import('node:events');
+		const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+		const log = writeJournal({
+			current: {
+				exports: {
+					memory,
+					__wi_watching: new WebAssembly.Global({ value: 'i32', mutable: true }, 0)
+				}
+			} as WebAssembly.Instance
+		});
+		log.writes(20, 4096, 64);
+		const ports = [log.host.worker(4096, 64), log.host.worker(4096, 64)];
+		const workers = ports.map(
+			(port, i) =>
+				new Worker(
+					`
+        const {parentPort,workerData}=require('node:worker_threads');
+        const {file,memory,i,port}=workerData;
+        const {observeHostWords}=require(file);
+        const v=new Int32Array(memory.buffer);
+        const close=observeHostWords.begin(memory,Float64Array.of(4096+i*4,4100+i*4,4,4108,4112,4),port);
+        if(Atomics.add(v,0,1)===1)Atomics.notify(v,0);
+        else if(Atomics.wait(v,0,1,4000)==='timed-out')throw Error('start barrier');
+        for(let n=0;n<128;n++){
+            v[1024+i]=n;
+            v[1027]=i+1;
+        }
+        parentPort.once('message',()=>{
+            v[1024+i]=999;
+            parentPort.postMessage(close().length);
+        });
+        parentPort.postMessage('active');
+    `,
+					{ eval: true, workerData: { file: fileURLToPath(nativeFile), memory, i, port } }
+				)
+		);
+		try {
+			await Promise.all(workers.map((w) => once(w, 'message')));
+			const hits = history(memory, log);
+			expect(hits.length).toBe(512);
+			for (const [i, port] of ports.entries()) {
+				const source = 2n ** 52n + BigInt(port.writer * 4);
+				const local = hits.filter((e) => e[2] === source);
+				expect(local.length).toBe(256);
+				for (let n = 0; n < 128; n++) {
+					expect(local[2 * n]).toEqual([4096 + 4 * i, BigInt(n), source]);
+					expect(local[2 * n + 1][0]).toBe(4108);
+					expect([1n, 2n]).toContain(local[2 * n + 1][1]);
+				}
+			}
+			log.writes(20, 4096, 0);
+			log.writes(20, 4096, 64);
+			const ended = workers.map((w) => once(w, 'message'));
+			for (const w of workers) w.postMessage('retired');
+			expect(await Promise.all(ended)).toEqual([[0], [0]]);
+			expect(history(memory, log)).toEqual([]);
+		} finally {
+			log.close();
+			await Promise.all(workers.map((w) => w.terminate()));
+		}
+	},
+	15000
+);
+
+it.skipIf(!enabled)(
+	'rejects expired, incompatible, out-of-range and aliased writer ports before arming',
+	() => {
+		const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+		const log = writeJournal({
+			current: {
+				exports: {
+					memory,
+					__wi_watching: new WebAssembly.Global({ value: 'i32', mutable: true }, 0)
+				}
+			} as WebAssembly.Instance
+		});
+		log.writes(20, 4096, 64);
+		const port = log.host.worker(4096, 64);
+		const { observeHostWords } = createRequire(import.meta.url)(
+			'../../../node_modules/.cache/operator-page-watch/capture.node'
+		);
+		const start = (p: unknown, at = 4096) =>
+			observeHostWords.begin(memory, Float64Array.of(at, at + 4, 4), p);
+		try {
+			expect(() => start(port, 4100 + 64)).toThrow(/port/);
+			expect(() => start({ ...port, live: new Int32Array(memory.buffer, 0, 2) })).toThrow(
+				/port/
+			);
+			expect(() => start({ ...port, queue: new Int32Array(32) })).toThrow(/port/);
+			log.writes(20, 4096, 0);
+			expect(() => start(port)).toThrow(/port/);
+		} finally {
+			log.close();
+		}
+	}
+);

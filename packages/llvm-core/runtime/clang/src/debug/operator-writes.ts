@@ -846,8 +846,10 @@ function observeNativeMethods(report: NativeSink) {
  * contain a byte address, element width and the low and high words.
  * An overflow summary uses width 0, byte length and omitted count. */
 export type OperatorPageObserver = {
+	/** A participating worker's hardware data breakpoints or observer-side cache-line waits. */
+	readonly mode?: 'words' | 'lines';
 	(memory: WebAssembly.Memory, ranges: Float64Array, invoke: () => void): Uint32Array;
-	/** Hold private pages while a JSPI import is suspended. Call its result once to drain and restore. */
+	/** Observe the selected memory while a JSPI import is suspended. Call its result once to drain and restore. */
 	begin?(memory: WebAssembly.Memory, ranges: Float64Array): () => Uint32Array;
 	isPromise?(value: unknown): boolean;
 };
@@ -922,6 +924,13 @@ export function writeJournal(
 			const address = queue[offset + 1] >>> 0;
 			const width = queue[offset + 2];
 			const bits = BigInt(queue[offset + 3] >>> 0) | (BigInt(queue[offset + 4] >>> 0) << 32n);
+			// A native Worker may publish a hardware data breakpoint
+			// observation into this same queue. It carries no store operand
+			// or pre-hook and cannot participate in store-order inference.
+			if (queue[offset + 9] & 4) {
+				record(address, width, writer, bits, true, undefined, 2 ** 52 + writer * 4);
+				continue;
+			}
 			const previous =
 				tag < 0
 					? BigInt(queue[offset + 7] >>> 0) | (BigInt(queue[offset + 8] >>> 0) << 32n)
@@ -997,9 +1006,9 @@ export function writeJournal(
 		operand?: bigint,
 		fromWorker = false,
 		stamp?: Stamp,
-		pageObserved = false
+		observation = 0
 	) {
-		if (!n || !ranges.length || (insidePages && writer >= 2)) return;
+		if (!n || !ranges.length || (insidePages && writer >= 2 && !fromWorker)) return;
 		const first = find(p);
 		if (!ranges[first] || ranges[first].start >= p + n) return;
 		if (queue && !fromWorker) drain();
@@ -1009,19 +1018,17 @@ export function writeJournal(
 			const at = p <= start ? start : p - ((p - start) % stride);
 			for (let address = at; address < Math.min(p + n, end); address += stride) {
 				const bits = sampleBits(data, address, stride);
-				if (writer && !(pageObserved && operand === undefined)) {
+				if (writer && (!observation || operand !== undefined)) {
 					const whole = operand !== undefined && address === p && stride === n;
-					const exact = whole && !pageObserved;
+					const exact = whole && !observation;
 					if (recorded < historyLimit) {
 						log.push({
 							serial: recorded,
 							address,
 							bits: whole ? BigInt.asUintN(8 * stride, operand) : bits,
 							source:
-								writer * 4 +
-								(pageObserved
-									? 2 ** 42
-									: 2 * Number(!queue && exact) + Number(exact)),
+								observation ||
+								writer * 4 + 2 * Number(!queue && exact) + Number(exact),
 							stamp: exact ? stamp : undefined
 						});
 						recorded++;
@@ -1438,17 +1445,22 @@ export function writeJournal(
 		record(address >>> 0, length, 2);
 	}
 	function deliverPages(observations: Uint32Array) {
+		// The host import is writer 2. A line waiter cannot identify a writer.
+		const source =
+			observePages?.mode === 'lines'
+				? 2 ** 52
+				: 8 + (observePages?.mode === 'words' ? 2 ** 52 : 2 ** 42);
 		if (observations.length % 4) throw new Error('Incomplete page observation');
 		for (let i = 0; i < observations.length; i += 4) {
 			const p = observations[i],
 				size = observations[i + 1];
 			if (!size) {
 				missed += observations[i + 3];
-				record(p, observations[i + 2], 2, undefined, false, undefined, true);
+				record(p, observations[i + 2], 2, undefined, false, undefined, source);
 				continue;
 			}
 			const bits = BigInt(observations[i + 2]) | (BigInt(observations[i + 3]) << 32n);
-			record(p, size, 2, bits, false, undefined, true);
+			record(p, size, 2, bits, false, undefined, source);
 		}
 	}
 	function endPages() {
@@ -1485,6 +1497,7 @@ export function writeJournal(
 			if (insidePages) throw new Error('Nested host page observation');
 			const wasm = instance.current!.exports.memory as WebAssembly.Memory;
 			if (
+				!capture.mode &&
 				typeof SharedArrayBuffer !== 'undefined' &&
 				wasm.buffer instanceof SharedArrayBuffer
 			)

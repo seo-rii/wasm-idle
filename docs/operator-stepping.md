@@ -278,13 +278,22 @@ and then uses the operation selected by Clang to identify changes.
   Independent Workers can observe their own private memories concurrently.
   Outside those calls, another alias has no notification mechanism.
   A standard browser does not expose the required page protections.
+- For a shared Wasm page on Windows x64, `observeHostWords` supports four
+  aligned words per participating Worker, even at the same virtual address.
+  `observeHostLines` uses hardware waits for up to four 64-byte lines on
+  supported CPUs and requires no cooperation from the writing Worker.
+  A breakpoint reports the post-instruction observation. A line wake can
+  miss a short-lived value. Neither establishes the execution order of
+  simultaneous stores. See the [selection example](../packages/llvm-core/HOST_WRITES.md#shared-windows-pages-and-unmodified-workers).
 - To keep native typed arrays and DataViews, see the
   [host writer guide](../packages/llvm-core/HOST_WRITES.md). Set
   `observeNativeMethods: true` in a dedicated recording worker for calls
   through built-in methods, including existing aliases. Plain `words[i] = x`
   calls no method. In Node, `loadHostWriter(file)` can instrument a local
   JS or TS file as it loads, with no preliminary build or output file.
-  The existing build tool remains available for browser modules.
+  In a browser, `loadBrowserWriter` instruments a trusted JS or TS module
+  from source text, a File or a same-origin URL at load time. Already
+  executing code and unprocessed dependencies remain outside the loader.
   Indexed assignments, increments, DataView setters and `Atomics.store`
   report touched bytes synchronously through `host.wrote`. Neither a proxy
   nor a baseline copy is required, even for a view created before recording.

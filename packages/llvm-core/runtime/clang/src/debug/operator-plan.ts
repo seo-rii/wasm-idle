@@ -693,6 +693,13 @@ export function prepare(
 				f.node,
 				(n) =>
 					(n.kind === 'MemberExpr' && n.name === 'data') ||
+					// A native custom allocator may hand a lesson a shared
+					// mapping even if its data pointer never escapes.
+					(Boolean(emitDeclaration) &&
+						n.kind === 'VarDecl' &&
+						/\b(?:vector|basic_string)<[^<>,]+,\s*(?!\s*(?:std::)?allocator<)/u.test(
+							n.type?.desugaredQualType ?? n.type?.qualType ?? ''
+						)) ||
 					n.kind === 'CXXReinterpretCastExpr'
 			)
 		);

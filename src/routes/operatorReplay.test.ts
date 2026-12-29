@@ -39,11 +39,17 @@ function start(input: Recording = recording) {
 describe('operator replay', () => {
 	it('distinguishes page observations, passive samples and inferred store sequences', () => {
 		const word = { order: 1, writer: 2, target: 'v[0]', value: 5, exact: false };
+		expect(writeEvidence({ ...word, wordObserved: true })).toBe(
+			'data breakpoint · value after instruction'
+		);
 		expect(writeEvidence({ ...word, pageObserved: true })).toBe(
 			'page watch · value after instruction'
 		);
 		expect(writeEvidence({ ...word, overlap: { count: 3, positions: [1, 2] } })).toBe(
 			'possible position 1 or 2 of 3 overlapping stores'
+		);
+		expect(writeEvidence({ ...word, sampled: true, lineObserved: true })).toBe(
+			'cache line · observed change · time unknown'
 		);
 		expect(writeEvidence({ ...word, sampled: true })).toBe('memory sample · time unknown');
 		expect(writeEvidence({ ...word, exact: true, inferred: true, ordered: false })).toBe(

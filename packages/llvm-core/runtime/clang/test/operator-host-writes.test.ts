@@ -257,3 +257,37 @@ it('loads unbuilt TypeScript and JavaScript writers from disk without changing t
 		await rm(folder, { recursive: true, force: true });
 	}
 });
+
+it('reports only taken logical assignments through an existing raw alias and keeps observers isolated', async () => {
+	const mod = await compile(`
+        export async function edit(v:Uint16Array,index:()=>number){
+            const first=v[index()] ||= await Promise.resolve(19);
+            const again=v[index()] ||= 99;
+            const step=v[index()] &&= 7;
+            const last=v[index()] ??= 0;
+            return [first,again,step,last];
+        }`);
+	const view = new Uint16Array(6);
+	const calls: number[] = [];
+	const host = {
+		wrote: (a: Uint16Array, p: number, n: number) => {
+			expect(a).toBe(view);
+			expect([p, n]).toEqual([4, 2]);
+			calls.push(a[2]);
+		}
+	};
+	const release = mod.observeHostWrites(host);
+	release();
+	const close = mod.observeHostWrites(host);
+	release();
+	let keys = 0;
+	expect(
+		await mod.edit(view, () => {
+			keys++;
+			return 2;
+		})
+	).toEqual([19, 19, 7, 7]);
+	expect(keys).toBe(4);
+	expect(calls).toEqual([19, 7]);
+	close();
+});

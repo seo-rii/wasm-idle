@@ -1,17 +1,14 @@
 // Windows x64 only. Observe stores to this thread's own data mapping.
-// A protected page must have one writer while this object is active. No user
+// The page mode needs one writer. Word mode supports shared pages. No user
 // callbacks, heap allocation, or JS execution inside an exception handler.
 #pragma once
 #include <windows.h>
 #include <cstdint>
 #include <cstddef>
 
-namespace operator_debug {
-struct Span {
-    size_t begin, end, width;
-};
-using Sink = void (*)(void*, size_t, size_t, uint64_t) noexcept;
+#include "operator-word-watch.h"
 
+namespace operator_debug {
 class PageWatch final {
     static constexpr size_t page = 4096;
     static constexpr DWORD trap = 0x100;
@@ -35,7 +32,8 @@ class PageWatch final {
     size_t count = 0;
     Sink sink = nullptr;
     void* userdata = nullptr;
-    bool registered = false, failed = false;
+    bool registered = false, failed = false, words = false;
+    WordWatch selected;
     size_t at = 0, lo = 0, hi = 0, start = 0, size = 0;
     // One contiguous scalar or SIMD store plus both boundary elements.
     unsigned char before[7 + 64 + 7];
@@ -117,6 +115,9 @@ class PageWatch final {
         if (!self) return EXCEPTION_CONTINUE_SEARCH;
         EXCEPTION_RECORD& ex = *info->ExceptionRecord;
         CONTEXT& regs = *info->ContextRecord;
+        if (ex.ExceptionCode == EXCEPTION_SINGLE_STEP && self->words &&
+            self->selected.handle(regs, self->base, self->sink, self->userdata))
+            return EXCEPTION_CONTINUE_EXECUTION;
         if (ex.ExceptionCode == EXCEPTION_SINGLE_STEP && stepping) {
             self = stepping;
             regs.EFlags &= ~trap;
@@ -125,7 +126,7 @@ class PageWatch final {
             self->collect();
             return EXCEPTION_CONTINUE_EXECUTION;
         }
-        if (ex.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || ex.NumberParameters < 2 ||
+        if (self->words || ex.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || ex.NumberParameters < 2 ||
             ex.ExceptionInformation[0] != 1 || (regs.EFlags & trap) || stepping)
             return EXCEPTION_CONTINUE_SEARCH;
         size_t off;
@@ -182,7 +183,7 @@ public:
     ~PageWatch() { close(); }
 
     bool open(void* data, size_t length, DWORD kind, const Span* regions, size_t n,
-              Sink report, void* context) noexcept {
+              Sink report, void* context, bool sharedWords = false) noexcept {
         if (registered || !data || !report || !length || length > SIZE_MAX - 2*page ||
             (reinterpret_cast<uintptr_t>(data) & (page - 1)) || !regions || !n ||
             (kind != MEM_MAPPED && kind != MEM_PRIVATE)) return false;
@@ -192,6 +193,8 @@ public:
                 !r.width || r.width > 8 || (r.width & (r.width - 1)) ||
                 (r.end - r.begin) % r.width) return false;
         }
+        if (current && (sharedWords || current->words)) return false;
+        words = sharedWords;
         base = static_cast<unsigned char*>(data);
         limit = length;
         spans = regions;
@@ -205,13 +208,13 @@ public:
         // VirtualQuery can see a temporarily writable page while another
         // thread is stepping an instruction. Check its registration too.
         for (PageWatch* w = active; w; w = w->next)
-            if (conflicts(*w)) return false;
+            if ((!words || !w->words) && conflicts(*w)) return false;
         sink = report;
         userdata = context;
         failed = false;
         if (!handler) handler = AddVectoredExceptionHandler(1, fault);
         if (!handler) return false;
-        if (!setRanges(PAGE_READONLY, count)) {
+        if (!(words ? selected.open(base, spans, count) : setRanges(PAGE_READONLY, count))) {
             if (!active && RemoveVectoredExceptionHandler(handler)) handler = nullptr;
             return false;
         }
@@ -228,7 +231,8 @@ public:
         PageWatch** local = &current;
         while (*local && *local != this) local = &(*local)->localNext;
         if (!*local) return false; // The owning thread must release the view.
-        if (!setRanges(PAGE_READWRITE, count) || stepping == this) failed = true;
+        if (!(words ? selected.close() : setRanges(PAGE_READWRITE, count)) || stepping == this)
+            failed = true;
         if (stepping == this) stepping = nullptr;
         *local = localNext;
         localNext = nullptr;

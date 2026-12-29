@@ -124,6 +124,9 @@ template<${params}> struct __wi_view<${type}> {
 };`;
 }
 
+// The initial walk indexes nested nodes. Contiguous children are bound
+// lazily when a subscript exposes them. Selector slots are per AST node
+// so v[v[i]] and v[i++] = v[j] can use previously evaluated arguments.
 export function collectionHelpers(external = false, watch = false, threaded = false) {
 	return `
 #include <vector>
@@ -163,8 +166,6 @@ struct __wi_writer {
     int depth=0, count=0;
     template<class T> void read(const T& value){__wi_view<T>::read(value,*this);}
     void put(int kind,double value) {scratch.push_back({value,kind,0});}
-    // While the initial walk is in progress, index nested node addresses too.
-    // Bind contiguous storage lazily when a subscript exposes a child.
     template<class C> void prepare(const C& v) {
         using V=__wi_view<C>;
         if constexpr(!V::flat && !V::bits){
@@ -235,8 +236,6 @@ template<class T> struct __wi_view {
 ${names.map(specialization).join('\n')}
 ${observation}
 ${external ? externalObservers(watch, threaded) : ''}
-// The selector slots hold already evaluated arguments. A separate slot per
-// AST node keeps v[v[i]] and v[i++] = v[j] independent.
 enum __wi_action { __wi_full, __wi_read, __wi_put, __wi_push, __wi_pop,
                    __wi_tail, __wi_clear, __wi_query, __wi_insert, __wi_erase, __wi_front_add, __wi_front_remove, __wi_sort, __wi_rehash };
 struct __wi_selection { __SIZE_TYPE__ index=0; const void *mapped=nullptr; };
@@ -635,6 +634,9 @@ static inline T __wi_changed_value(int id,T value,const C&... roots) {
 // Operation 3 freezes a batch. Writes arriving during delivery go to the
 // next one. Operations 4 and 5 deliver the address and snapshot. Operation
 // 7 delivers every individual write, including restorations and repeats.
+// The watch covers both sides of an escaped pointer. Retire handles on
+// relocation, destruction and node removal, including invalidated children.
+// Each journal record carries bits, writer flags and an optional local rank.
 function externalObservers(watch: boolean, threaded: boolean) {
 	return `
 #define __WI_WATCH_WRITES ${watch ? 1 : 0}
@@ -662,8 +664,6 @@ static void __wi_resize_watch(const __wi_region& r,__wi_size size){
     __wi_pages(r.begin,size,true);
 #endif
 }
-// Retire handles before any later opaque call can inspect a destroyed
-// object, removed node, or a child whose position has been invalidated.
 static void __wi_expire(__wi_history& h, bool keepBuffer){
     for(auto it=__wi_retained.begin();it!=__wi_retained.end();){
         auto* node=it->second.history;
@@ -684,8 +684,6 @@ static void __wi_forget(__wi_history& h){
         h.registered=0;
     }
 }
-// A watch covers a live buffer, including addresses before and after the
-// pointer passed to the callee. Its lifetime ends at destruction or relocation.
 struct __wi_lifetime {
     __wi_history& h;
     ~__wi_lifetime(){
@@ -713,7 +711,6 @@ static void __wi_poll(){
     }
 #endif
     __wi_writes(3,0,0);
-    // Each record carries bits, writer flags and the optional local rank.
     unsigned long long occurrence[3]={};
     while(auto a=__wi_writes(7,(__wi_addr)occurrence,sizeof(occurrence))){
         auto region=__wi_retained.upper_bound(a);

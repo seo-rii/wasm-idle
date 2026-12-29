@@ -34,7 +34,7 @@ export interface OperatorStepRequest {
 	 * this dedicated worker. Existing indexed assignments bypass methods. */
 	observeNativeMethods?: boolean;
 	/** Optional desktop backend for unmodified host imports. Awaited imports need JSPI and a session-capable observer.
-	 * Requires private Wasm memory. Never posted to another worker. */
+	 * Shared memory requires a word or cache-line observer. Never posted to another worker. */
 	observeHostPages?: OperatorPageObserver;
 	/** In-process host integration. Async completions must write before the
 	 * last operator, for example during a JSPI wait. Never sent over postMessage. */

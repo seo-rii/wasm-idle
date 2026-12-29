@@ -7,10 +7,13 @@
 #include <memory>
 #include <new>
 #include "operator-page-watch.h"
+#include "operator-line-observer.h"
+#include "operator-word-port.h"
 
 namespace {
 using namespace v8;
 using operator_debug::Span;
+enum Mode { Pages, Words, Lines };
 struct Entry {
     uint32_t address, width, low, high;
 };
@@ -23,9 +26,9 @@ struct History {
     uint32_t* slots;
     size_t used = 0;
     explicit History(size_t pages) :
-        data(new(std::nothrow) Entry[capacity+pages]),
-        slots(static_cast<uint32_t*>(VirtualAlloc(nullptr, pages*sizeof(uint32_t),
-            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))) {}
+        data(pages ? new(std::nothrow) Entry[capacity+pages] : nullptr),
+        slots(pages ? static_cast<uint32_t*>(VirtualAlloc(nullptr, pages*sizeof(uint32_t),
+            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) : nullptr) {}
     ~History() { if (slots) VirtualFree(slots, 0, MEM_RELEASE); }
     static void add(void* ctx, size_t p, size_t width, uint64_t bits) noexcept {
         auto& h = *static_cast<History*>(ctx);
@@ -60,8 +63,11 @@ struct Session {
     std::unique_ptr<Span[]> spans;
     size_t length;
     History history;
+    std::unique_ptr<operator_debug::WordPort> port;
     operator_debug::PageWatch watch;
-    explicit Session(size_t bytes): length(bytes), history((bytes+4095)/4096) {}
+    std::unique_ptr<operator_debug::LineObserver> lines;
+    Session(size_t bytes, bool publish): length(bytes),
+        history(publish ? 0 : (bytes+4095)/4096) {}
 };
 static thread_local Session* pending = nullptr;
 
@@ -71,6 +77,7 @@ void fail(Isolate* isolate, const char* reason) {
 
 void deliver(const FunctionCallbackInfo<Value>& args, Session& s) {
     Isolate* isolate = args.GetIsolate();
+    if (s.lines && !s.lines->close()) return fail(isolate, "CPU wait returned repeatedly without blocking");
     if (!s.watch.close()) return fail(isolate, "Could not restore page observation state");
     auto memory = s.memory.Get(isolate);
     if (memory->Buffer()->GetBackingStore()->Data() != s.backing->Data() ||
@@ -103,13 +110,15 @@ void Finish(const FunctionCallbackInfo<Value>& args) {
 
 void observe(const FunctionCallbackInfo<Value>& args, bool deferred) {
     Isolate* isolate = args.GetIsolate();
-    if (args.Length() != (deferred ? 2 : 3) || !args[0]->IsWasmMemoryObject() ||
+    const auto mode = args.Data().As<Int32>()->Value();
+    const bool publish = mode == Words && deferred && args.Length() == 3;
+    if (args.Length() != (deferred && !publish ? 2 : 3) || !args[0]->IsWasmMemoryObject() ||
         !args[1]->IsFloat64Array() || (!deferred && !args[2]->IsFunction()))
         return fail(isolate, "Expected Wasm memory, live ranges and a valid page callback");
     Local<WasmMemoryObject> memory = args[0].As<WasmMemoryObject>();
     auto backing = memory->Buffer()->GetBackingStore();
     const size_t length = backing->ByteLength();
-    if (backing->IsShared() || !length || length > 0x100000000ULL)
+    if ((mode == Pages && backing->IsShared()) || !length || length > 0x100000000ULL)
         return fail(isolate, "Page observation requires private wasm32 memory");
     auto layout = args[1].As<Float64Array>();
     const size_t n = layout->Length() / 3;
@@ -128,15 +137,35 @@ void observe(const FunctionCallbackInfo<Value>& args, bool deferred) {
     for (size_t i = 0; i < n; ++i) {
         spans[i] = {size_t(values[i*3]), size_t(values[i*3+1]), size_t(values[i*3+2])};
     }
-    std::unique_ptr<Session> s(new(std::nothrow) Session(length));
-    if (!s || !s->history.data || !s->history.slots)
+    std::unique_ptr<Session> s(new(std::nothrow) Session(length, publish));
+    if (!s || (!publish && (!s->history.data || !s->history.slots)))
         return fail(isolate, "Cannot allocate the page history");
     s->memory.Reset(isolate, memory);
     s->backing = std::move(backing);
     s->spans = std::move(spans);
-    if (!s->watch.open(s->backing->Data(), length, MEM_PRIVATE, s->spans.get(), n,
-            History::add, &s->history))
-        return fail(isolate, "Cannot arm Wasm page observation in this worker");
+    operator_debug::Sink sink = History::add;
+    void* sinkData = &s->history;
+    if (publish) {
+        s->port.reset(new(std::nothrow) operator_debug::WordPort());
+        if (!s->port || !s->port->open(isolate->GetCurrentContext(), args[2],
+                    *s->backing, s->spans.get(), n) ||
+                memory->Buffer()->ByteLength() != length)
+            return fail(isolate, "Expected an active shared word port covering the watched addresses");
+        sink = operator_debug::WordPort::publish;
+        sinkData = s->port.get();
+    }
+    if (mode == Lines) {
+        if (!op_can_wait()) return fail(isolate, "64-byte WAITPKG unavailable on this CPU");
+        s->lines.reset(new(std::nothrow) operator_debug::LineObserver());
+        if (!s->lines || !s->lines->open(s->backing->Data(), length, s->spans.get(), n,
+                History::add, &s->history))
+            return fail(isolate, "Select up to four aligned live 64-byte cache lines");
+    } else if (!s->watch.open(s->backing->Data(), length, MEM_PRIVATE, s->spans.get(), n,
+            sink, sinkData, mode == Words)) {
+        return fail(isolate, mode == Words ?
+            "Select up to four aligned data words on a worker with no active debugger" :
+            "Cannot arm Wasm page observation in this worker");
+    }
     if (deferred) {
         auto token = Object::New(isolate);
         Local<Function> finish;
@@ -163,8 +192,18 @@ void IsHostPromise(const FunctionCallbackInfo<Value>& args) {
 } // namespace
 
 NODE_MODULE_INIT() {
-    auto fn = Function::New(context, Capture).ToLocalChecked();
-    NODE_SET_METHOD(fn.As<Object>(), "begin", Begin);
-    NODE_SET_METHOD(fn.As<Object>(), "isPromise", IsHostPromise);
-    exports->Set(context, String::NewFromUtf8Literal(context->GetIsolate(), "observeHostPages"), fn).Check();
+    auto* isolate = context->GetIsolate();
+    auto install = [&](Mode mode, const char* name, const char* kind) {
+        auto selector = Int32::New(isolate, mode);
+        auto fn = Function::New(context, Capture, selector).ToLocalChecked();
+        auto begin = Function::New(context, Begin, selector).ToLocalChecked();
+        fn->Set(context, String::NewFromUtf8Literal(isolate, "begin"), begin).Check();
+        if (kind) fn->Set(context, String::NewFromUtf8Literal(isolate, "mode"),
+            String::NewFromUtf8(isolate, kind).ToLocalChecked()).Check();
+        NODE_SET_METHOD(fn.As<Object>(), "isPromise", IsHostPromise);
+        exports->Set(context, String::NewFromUtf8(isolate, name).ToLocalChecked(), fn).Check();
+    };
+    install(Pages, "observeHostPages", nullptr);
+    install(Words, "observeHostWords", "words");
+    install(Lines, "observeHostLines", "lines");
 }

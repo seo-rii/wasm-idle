@@ -39,6 +39,8 @@ export interface OperatorStep {
 		inferred?: boolean;
 		external?: boolean;
 		sampled?: boolean;
+		lineObserved?: boolean;
+		wordObserved?: boolean;
 		pageObserved?: boolean;
 		overlap?: { count: number; positions: number[] };
 		/** Unique rank in this overlap only. */
@@ -161,7 +163,10 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 					}
 			}
 		const inferred = Boolean(Math.floor(source / 2 ** 40) & 1);
-		const candidates = Math.floor(source / 2 ** 43);
+		// Bits 43–51 encode possible positions. Bit 52 marks a
+		// hardware observation. Writer zero denotes an anonymous line
+		// change, nonzero IDs denote a particular thread's breakpoint.
+		const candidates = Math.floor(source / 2 ** 43) & 511;
 		const count = 31 - Math.clz32(candidates);
 		const overlap = candidates
 			? {
@@ -186,6 +191,8 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 					}
 				: {}),
 			...(source === 0 ? { sampled: true } : {}),
+			...(source === 2 ** 52 ? { sampled: true, lineObserved: true } : {}),
+			...(source > 2 ** 52 ? { wordObserved: true } : {}),
 			...(Math.floor(source / 2 ** 42) & 1 ? { pageObserved: true } : {}),
 			...(Math.floor(source / 2 ** 41) & 1 ? { external: true } : {}),
 			ordered: !inferred && Boolean(source & 2),

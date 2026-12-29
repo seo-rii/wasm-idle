@@ -27,6 +27,8 @@ export type RecordedStep = {
 		ordered?: boolean;
 		inferred?: boolean;
 		sampled?: boolean;
+		lineObserved?: boolean;
+		wordObserved?: boolean;
 		pageObserved?: boolean;
 		overlap?: { count: number; positions: number[] };
 		elementOrder?: { position: number; count: number };
@@ -62,7 +64,9 @@ export type OperatorPosition = {
 };
 
 export function writeEvidence(entry: NonNullable<RecordedStep['writes']>[number]) {
+	if (entry.wordObserved) return 'data breakpoint · value after instruction';
 	if (entry.pageObserved) return 'page watch · value after instruction';
+	if (entry.lineObserved) return 'cache line · observed change · time unknown';
 	if (entry.sampled) return 'memory sample · time unknown';
 	const rank = entry.elementOrder;
 	const local = rank ? `store ${rank.position} of ${rank.count} to this element · ` : '';

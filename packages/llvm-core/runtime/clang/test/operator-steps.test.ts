@@ -1881,75 +1881,118 @@ it('keeps indistinguishable histories unresolved and infers a unique mixed chain
 	log.close();
 });
 
-it.skipIf(
-	!available ||
-		process.platform !== 'win32' ||
-		!existsSync(
-			new URL(
-				'../../../node_modules/.cache/operator-page-watch/capture.node',
-				import.meta.url
+for (const mode of ['pages', 'words', 'lines'] as const) {
+	it.skipIf(
+		!available ||
+			process.platform !== 'win32' ||
+			!existsSync(
+				new URL(
+					'../../../node_modules/.cache/operator-page-watch/capture.node',
+					import.meta.url
+				)
 			)
-		)
-)(
-	'records raw indexed stores from an untouched host function on a real C++ vector',
-	async () => {
-		const { createRequire } = await import('node:module');
-		const { observeHostPages } = createRequire(import.meta.url)(
-			'../../../node_modules/.cache/operator-page-watch/capture.node'
-		);
-		const manifest = JSON.parse(
-			await readFile(new URL('runtime-manifest.v1.json', base), 'utf8')
-		);
-		const code = `#include <vector>
+	)(
+		'records raw indexed stores from an untouched host function on a real C++ vector (' +
+			mode +
+			')',
+		async ({ skip }) => {
+			const { createRequire } = await import('node:module');
+			const { observeHostPages, observeHostWords, observeHostLines } = createRequire(
+				import.meta.url
+			)('../../../node_modules/.cache/operator-page-watch/capture.node');
+			const { selectHostWrites } = await import('../../../scripts/select-host-writes.mjs');
+			if (mode === 'lines') {
+				try {
+					observeHostLines.begin(
+						new WebAssembly.Memory({ initial: 1 }),
+						Float64Array.of(0, 4, 4)
+					)();
+				} catch (e) {
+					if (String(e).includes('WAITPKG unavailable')) return skip();
+					throw e;
+				}
+			}
+			const manifest = JSON.parse(
+				await readFile(new URL('runtime-manifest.v1.json', base), 'utf8')
+			);
+			const code = `#include <vector>
 #include "external.h"
 int main(){
 	std::vector<int> v(100000,7);
 	edit(v.data());
 	int marker=1;
 }`;
-		let words: Int32Array;
-		function edit(i: number) {
-			words[i] = 138;
-			words[i] = 7;
-			words[99111] = 42;
-		}
-		const { events, pages } = await recordClangOperators(
-			{ runtimeBaseUrl, manifest, fetchImpl },
-			{
-				code,
-				language: 'CPP',
-				observeHostPages,
-				workspaceFiles: [
-					{ path: 'external.h', content: 'void edit(int*);' },
-					{
-						path: 'external.cpp',
-						content: `extern "C" __attribute__((import_module("native"),import_name("touch"))) void touch(int*);
-void edit(int* p){touch(p);}`
-					}
-				],
-				hostImports(_write, host) {
-					return {
-						native: {
-							touch(p: number) {
-								words = new Int32Array(host.buffer(), p, 100000);
-								edit(98763);
-							}
-						}
-					};
-				}
+			let words: Int32Array;
+			function edit(i: number) {
+				words[i] = 138;
+				if (mode === 'lines')
+					Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 160);
+				words[i] = 7;
+				words[99111] = 42;
 			}
-		);
-		const step = events.find((e) => code.slice(e.start, e.end) === 'edit(v.data())')!;
-		expect(step.writes?.map((w) => [w.target, w.value, w.pageObserved, w.exact])).toEqual([
-			['v[98763]', 138, true, false],
-			['v[98763]', 7, true, false],
-			['v[99111]', 42, true, false]
-		]);
-		expect(step.elementChanges).toEqual(['v[99111] 7 → 42']);
-		expect(pages.stats).toMatchObject({ visited: 100000, transmitted: 1, candidates: 2 });
-	},
-	180000
-);
+			const { events, pages } = await recordClangOperators(
+				{ runtimeBaseUrl, manifest, fetchImpl },
+				{
+					code,
+					language: 'CPP',
+					observeHostPages:
+						mode === 'pages'
+							? observeHostPages
+							: selectHostWrites(
+									mode === 'lines' ? observeHostLines : observeHostWords,
+									(r: Float64Array) => [
+										r[0] + 4 * 99111,
+										r[0] + 4 * 98763,
+										r[0] + 4 * 98763 + 1
+									]
+								),
+					workspaceFiles: [
+						{ path: 'external.h', content: 'void edit(int*);' },
+						{
+							path: 'external.cpp',
+							content: `extern "C" __attribute__((import_module("native"),import_name("touch"))) void touch(int*);
+void edit(int* p){touch(p);}`
+						}
+					],
+					hostImports(_write, host) {
+						return {
+							native: {
+								touch(p: number) {
+									words = new Int32Array(host.buffer(), p, 100000);
+									edit(98763);
+								}
+							}
+						};
+					}
+				}
+			);
+			const step = events.find((e) => code.slice(e.start, e.end) === 'edit(v.data())')!;
+			expect(
+				step.writes?.every(
+					(w) =>
+						!w.ordered && !w.overlap && (mode !== 'lines' || (w.sampled && !w.writer))
+				)
+			).toBe(true);
+			const flag =
+				mode === 'words'
+					? 'wordObserved'
+					: mode === 'lines'
+						? 'lineObserved'
+						: 'pageObserved';
+			const items = step.writes?.map((w) => [w.target, w.value, w[flag], w.exact]);
+			// Independent lines publish observations without a total order.
+			if (mode === 'lines') items?.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+			expect(items).toEqual([
+				['v[98763]', 138, true, false],
+				['v[98763]', 7, true, false],
+				['v[99111]', 42, true, false]
+			]);
+			expect(step.elementChanges).toEqual(['v[99111] 7 → 42']);
+			expect(pages.stats).toMatchObject({ visited: 100000, transmitted: 1, candidates: 2 });
+		},
+		180000
+	);
+}
 
 it('uses early samples even when the three stores all finish before any post-hook', () => {
 	const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
