@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { buildStandaloneSandbox } from './build-standalone-sandbox.mjs';
 
 test('builds a deterministic module with the original browser Worker embedded', async () => {
@@ -16,3 +18,10 @@ test('builds a deterministic module with the original browser Worker embedded', 
 test('accepts only lowercase runtime names', async () => {
 	await assert.rejects(buildStandaloneSandbox('../other'), /lowercase runtime name/);
 });
+
+for (const language of ['purescript', 'rattle']) {
+	test(`${language} adapter still matches after its own receipt is recorded`, () => {
+		const script = new URL(`./sync-wasm-${language}.mjs`, import.meta.url);
+		execFileSync(process.execPath, [fileURLToPath(script), '--adapter-only', '--check']);
+	});
+}

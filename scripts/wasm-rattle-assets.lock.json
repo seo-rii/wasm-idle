@@ -112,8 +112,8 @@
 			"sha256": "c5419decebf8e90bbd35359df7bc6fd685d2b4f640faa2e5333b56471e4456d5"
 		},
 		"sandbox.mjs": {
-			"bytes": 124885,
-			"sha256": "6bfc4c5f7fee0a42184e024468fd909647ba5343433bd4328eccdb4a3f5a9e87"
+			"bytes": 135098,
+			"sha256": "e10184267898360f852f2c2b26573f275da5797a44fb8474e4df887fe8786eb5"
 		}
 	}
 }

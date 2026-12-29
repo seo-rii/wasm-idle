@@ -2,13 +2,14 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { build } from 'esbuild';
 import { gzipSync } from 'fflate';
 import { format, resolveConfig } from 'prettier';
 import { limitWasmMemory } from '../src/lib/playground/wasmMemory.js';
+import { buildStandaloneSandbox } from './build-standalone-sandbox.mjs';
 import { readTarFiles } from './sync-wasm-rescript.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -195,27 +196,6 @@ async function bundle(entry, options) {
 	return result.outputFiles[0].contents;
 }
 
-async function buildAdapter() {
-	return bundle('src/lib/playground/rattle.ts', {
-		alias: { '@wasm-idle/core': join(root, 'packages/core/src'), $lib: join(root, 'src/lib') },
-		plugins: [
-			{
-				name: 'rattle-standalone',
-				setup(builder) {
-					builder.onResolve({ filter: /\?raw$/ }, ({ path, resolveDir }) => ({
-						path: resolve(resolveDir, path.slice(0, -4)),
-						namespace: 'raw'
-					}));
-					builder.onLoad({ filter: /.*/, namespace: 'raw' }, async ({ path }) => ({
-						contents: await readFile(path, 'utf8'),
-						loader: 'text'
-					}));
-				}
-			}
-		]
-	});
-}
-
 async function buildAssets(dir, sourceTarball) {
 	const files = await archive(lock.rattle, sourceTarball);
 	const disk = await buildImage(dir, files);
@@ -294,7 +274,7 @@ export async function syncWasmRattleAssets({
 		if ((await readFile(profilePath, 'utf8')) !== version)
 			throw new Error('Stale Rattle profile');
 	} else await writeFile(profilePath, version);
-	await install('sandbox.mjs', await buildAdapter());
+	await install('sandbox.mjs', await buildStandaloneSandbox('rattle'));
 	if (record)
 		await writeFile(
 			lockPath,

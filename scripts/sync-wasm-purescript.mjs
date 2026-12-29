@@ -9,6 +9,7 @@ import { gzipSync } from 'fflate';
 import { format, resolveConfig } from 'prettier';
 import { limitWasmMemory } from '../src/lib/playground/wasmMemory.js';
 import { compilePureScript } from './runtime-workers/purescript-compiler.mjs';
+import { buildStandaloneSandbox } from './build-standalone-sandbox.mjs';
 import { readTarFiles } from './sync-wasm-rescript.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -42,27 +43,6 @@ async function bundle(entry, options) {
 	if (Object.values(result.metafile.outputs).some((output) => output.imports.length))
 		throw new Error('PureScript bundles must be self-contained');
 	return result.outputFiles[0].contents;
-}
-
-async function buildAdapter() {
-	return bundle('src/lib/playground/purescript.ts', {
-		alias: { '@wasm-idle/core': join(root, 'packages/core/src'), $lib: join(root, 'src/lib') },
-		plugins: [
-			{
-				name: 'purescript-standalone',
-				setup(builder) {
-					builder.onResolve({ filter: /\?raw$/ }, ({ path, resolveDir }) => ({
-						path: resolve(resolveDir, path.slice(0, -4)),
-						namespace: 'raw'
-					}));
-					builder.onLoad({ filter: /.*/, namespace: 'raw' }, async ({ path }) => ({
-						contents: await readFile(path, 'utf8'),
-						loader: 'text'
-					}));
-				}
-			}
-		]
-	});
 }
 
 async function buildLibraries(packages, compiler, notices) {
@@ -226,7 +206,7 @@ export async function syncWasmPureScriptAssets({
 		if ((await readFile(profilePath, 'utf8')) !== version)
 			throw new Error('Stale PureScript profile');
 	} else await writeFile(profilePath, version);
-	await install('sandbox.mjs', await buildAdapter());
+	await install('sandbox.mjs', await buildStandaloneSandbox('purescript'));
 	if (record)
 		await writeFile(
 			lockPath,
