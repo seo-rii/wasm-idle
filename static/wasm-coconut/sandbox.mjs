@@ -314,9 +314,13 @@ def compile_bytecode(source, filename, optimization, byte_limit, invalidation_mo
     with io.StringIO(source_text, newline=None) as lines:
         for _ in range(2):
             header = lines.readline().encode("ascii", "replace")
-            cookie = tokenize.cookie_re.match(header)
+            # CPython 3.13 matches text for cookies but bytes for blank lines.
+            # CPython 3.14 uses bytes for both.
+            text_cookie = isinstance(tokenize.cookie_re.pattern, str)
+            cookie = tokenize.cookie_re.match(header.decode("ascii") if text_cookie else header)
             if cookie:
-                encoding = tokenize._get_normal_name(cookie.group(1).decode("ascii"))
+                name = cookie.group(1)
+                encoding = tokenize._get_normal_name(name if text_cookie else name.decode("ascii"))
                 try:
                     codecs.lookup(encoding)
                 except LookupError:
