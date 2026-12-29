@@ -44,6 +44,18 @@ test('pins both raw gzip and HTTP-decoded Lua Wasm bodies', async (t) => {
 	t.after(() => server.close());
 	const url = new URL('http://127.0.0.1:' + server.address().port + '/glue.wasm.gz');
 	assert.deepEqual(await fetchLuaWasm(url), new Uint8Array(wasm));
+	// The Lua Worker installs a cache that returns reconstructed responses without a URL.
+	const network = globalThis.fetch.bind(globalThis);
+	const cached = t.mock.method(globalThis, 'fetch', async (...args) => {
+		const response = await network(...args);
+		return new Response(response.body, { headers: response.headers });
+	});
+	await assert.rejects(fetchLuaWasm(url), /Expected a complete Lua Wasm response/);
+	assert.deepEqual(
+		await fetchLuaWasm(url, { assetPrefix: 'wasm-lua', fetch: network }),
+		new Uint8Array(wasm)
+	);
+	cached.mock.restore();
 	encoded = true;
 	assert.deepEqual(await fetchLuaWasm(url), new Uint8Array(wasm));
 

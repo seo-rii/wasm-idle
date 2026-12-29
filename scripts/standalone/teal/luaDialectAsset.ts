@@ -1,5 +1,6 @@
 import {
 	fetchPinnedRuntimeAsset,
+	type ImportLockedRuntimeModuleOptions,
 	loadPersistentRuntimeAsset,
 	resolveRuntimeAssetLockEntry,
 	verifyRuntimeAssetIntegrity
@@ -19,9 +20,9 @@ function luaReceipt(url: URL, name: string) {
 
 // A .gz URL can yield gzip or already-decoded Wasm. Cross-origin hosts do not
 // always expose Content-Encoding, and Content-Length can describe the wire bytes.
-async function readLuaWasm(url: URL, decodedBytes: number) {
+async function readLuaWasm(url: URL, decodedBytes: number, network = globalThis.fetch) {
 	const compressed = luaReceipt(url, 'glue.wasm.gz');
-	const response = await fetch(url.href, {
+	const response = await network.call(globalThis, url.href, {
 		credentials: 'omit',
 		redirect: 'error',
 		referrerPolicy: 'no-referrer'
@@ -49,22 +50,31 @@ async function readLuaWasm(url: URL, decodedBytes: number) {
 }
 
 /** Verify and cache the logical Wasm bytes for either delivery form. */
-export async function fetchLuaWasm(url: URL) {
+export async function fetchLuaWasm(url: URL, options?: ImportLockedRuntimeModuleOptions) {
 	if (!/^https?:$/u.test(url.protocol) || url.username || url.password || url.hash)
 		throw new Error('Lua Wasm requires an uncredentialed HTTP(S) URL');
 	const expected = luaReceipt(url, 'glue.wasm');
 	return loadPersistentRuntimeAsset({
 		identity: { url: url.href, ...expected, validationKey: 'lua-wasm-exact-url-v1' },
-		load: () => readLuaWasm(url, expected.bytes)
+		cache: options?.persistentCache,
+		load: () => readLuaWasm(url, expected.bytes, options?.fetch)
 	});
 }
 
 /** Raw static hosts serve JS as plain text. Import verified Wasmoon bytes in this Worker. */
-export async function loadLuaModule(url: string) {
+export async function loadLuaModule(url: string, options?: ImportLockedRuntimeModuleOptions) {
 	const receipt = luaReceipt(new URL(url), 'index.js');
+	// Both loaders verify the response URL. Use the original fetch saved by the Lua Worker
+	// because its global cache reconstructs responses without the network URL.
 	const [source, bytes] = await Promise.all([
-		fetchPinnedRuntimeAsset({ url, receipt, maxAssetBytes: receipt.bytes }),
-		fetchLuaWasm(new URL('./glue.wasm.gz', url))
+		fetchPinnedRuntimeAsset({
+			url,
+			receipt,
+			maxAssetBytes: receipt.bytes,
+			fetch: options?.fetch,
+			persistentCache: options?.persistentCache
+		}),
+		fetchLuaWasm(new URL('./glue.wasm.gz', url), options)
 	]);
 	const moduleUrl = URL.createObjectURL(new Blob([source.slice()], { type: 'text/javascript' }));
 	try {
