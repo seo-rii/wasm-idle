@@ -771,3 +771,90 @@ it.skipIf(!enabled)(
 		}
 	}
 );
+it.skipIf(!enabled)(
+	'publishes sparse selections immediately and keeps dirty blocks after the history fills',
+	async () => {
+		const { selectHostWrites } = await import('../../../scripts/select-host-writes.mjs');
+		const memory = new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true });
+		const log = writeJournal({
+			current: {
+				exports: {
+					memory,
+					__wi_watching: new WebAssembly.Global({ value: 'i32', mutable: true }, 0)
+				}
+			} as WebAssembly.Instance
+		});
+		const native = sharedObserver('observeHostWords');
+		const base = 4096,
+			end = 404096;
+		const at = base + 98763 * 4,
+			other = base + 13 * 4;
+		const selected = selectHostWrites(native, () => [at + 1, at + 2, other]);
+		log.writes(20, base, end - base);
+		const port = log.host.worker(base, end - base);
+		const finish = selected.begin(memory, Float64Array.of(base, end, 4), port);
+		const values = new Int32Array(memory.buffer, base);
+		try {
+			values[98763] = 138;
+			values[98763] = 7;
+			values[5000] = 3;
+			const tag = 2n ** 52n + BigInt(port.writer * 4);
+			expect(history(memory, log)).toEqual([
+				[at, 138n, tag],
+				[at, 7n, tag]
+			]);
+			for (let i = 2; i < 131073; i++) values[98763] = i;
+			values[13] = 42;
+			log.writes(3, 0, 0);
+			expect(log.writes(8, 0, 0)).toBe(2);
+			const seen = new Map<number, bigint>();
+			const out = new DataView(memory.buffer);
+			for (let p = log.writes(4, 0, 0); p; p = log.writes(4, 0, 0)) {
+				log.writes(5, 16, 0);
+				seen.set(p, out.getBigUint64(16, true));
+			}
+			expect(seen.get(at)).toBe(131072n);
+			expect(seen.get(other)).toBe(42n);
+			expect(seen.has(base + 5000 * 4)).toBe(false);
+			expect(seen.size).toBeLessThanOrEqual(2048);
+		} finally {
+			const tail = finish();
+			log.close();
+			expect(tail.length).toBe(0);
+		}
+	},
+	20000
+);
+
+it.skipIf(!enabled)(
+	'restores an active Worker breakpoint session on termination',
+	async () => {
+		const { Worker } = await import('node:worker_threads');
+		const { fileURLToPath } = await import('node:url');
+		const { once } = await import('node:events');
+		const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+		const worker = new Worker(
+			`
+        const {parentPort,workerData}=require('node:worker_threads');
+        const {file,memory}=workerData;
+        const {observeHostWords}=require(file);
+        const end=observeHostWords.begin(memory,Float64Array.of(4096,4100,4));
+        parentPort.on('message',()=>end());
+        parentPort.postMessage('armed');
+    `,
+			{ eval: true, workerData: { file: fileURLToPath(nativeFile), memory } }
+		);
+		try {
+			expect(await once(worker, 'message')).toEqual(['armed']);
+		} finally {
+			await worker.terminate();
+		}
+		const capture = sharedObserver('observeHostWords');
+		const v = new Uint32Array(memory.buffer);
+		const entries = capture(memory, Float64Array.of(4096, 4100, 4), () => {
+			v[1024] = 73;
+		});
+		expect([...entries]).toEqual([4096, 4, 73, 0]);
+	},
+	15000
+);

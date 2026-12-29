@@ -279,13 +279,18 @@ try {
 ```
 
 The native sink publishes into the recorder's existing shared queue
-after each hit. Only the observing thread configures its own breakpoints.
+after each hit. Use the same third argument with the `begin` method returned by
+`selectHostWrites` to publish sparse selections. Each participating Worker
+configures only its own breakpoints.
 Use the same byte stride as the live collection. The debugger drains
 published hits at the next step, labelled with the port's writer ID.
 Closing a published session returns an empty array. Releasing a range
 invalidates its ports even if later allocations reuse those addresses.
 Keep each watch within its live range and close it in the owning Worker.
 
+The debugger uses an assignment arrow for a known operand and “observed
+as” for post-access samples. In a race the thread that triggered a data
+breakpoint can differ from the thread that supplied the value read there.
 Neither mode resolves a global store order for independent
 threads. Line delivery order can differ from instruction order even on
 one writer. Unselected locations remain outside these observation modes.

@@ -63,8 +63,15 @@ export type OperatorPosition = {
 	writes?: RecordedStep['writes'];
 };
 
-export function writeEvidence(entry: NonNullable<RecordedStep['writes']>[number]) {
-	if (entry.wordObserved) return 'data breakpoint · value after instruction';
+type WriteEntry = NonNullable<RecordedStep['writes']>[number];
+export function describeWrite(entry: WriteEntry) {
+	const writer = entry.sampled ? 'Unknown writer' : 'Writer ' + entry.writer;
+	const relation = entry.exact ? ' ← ' : ' observed as ';
+	return `#${entry.order} · ${writer} · ${entry.target}${relation}${entry.value} (${writeEvidence(entry)})`;
+}
+
+export function writeEvidence(entry: WriteEntry) {
+	if (entry.wordObserved) return 'data breakpoint · a competing write may already be visible';
 	if (entry.pageObserved) return 'page watch · value after instruction';
 	if (entry.lineObserved) return 'cache line · observed change · time unknown';
 	if (entry.sampled) return 'memory sample · time unknown';

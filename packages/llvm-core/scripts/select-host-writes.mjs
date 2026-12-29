@@ -40,9 +40,11 @@ export function selectHostWrites(observer, select) {
 	}
 	capture.mode = mode;
 	if (observer.begin)
-		capture.begin = (memory, ranges) => {
+		capture.begin = (memory, ranges, ...args) => {
 			const layout = selection(ranges);
-			return layout.length ? observer.begin(memory, layout) : () => new Uint32Array();
+			return layout.length
+				? observer.begin(memory, layout, ...args)
+				: () => new Uint32Array();
 		};
 	capture.isPromise = observer.isPromise;
 	return capture;

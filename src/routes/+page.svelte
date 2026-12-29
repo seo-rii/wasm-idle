@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { createOperatorDebug } from './operatorDebug';
-	import { writeEvidence, type OperatorPosition } from './operatorReplay';
+	import { describeWrite, type OperatorPosition } from './operatorReplay';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { MOONBIT_SERVICE_POLICY } from '$lib/playground/moonbitServicePolicy';
 	import { parseDebugInteger } from './debugInteger';
@@ -4417,12 +4417,7 @@
 									/>
 								{/if}
 							</div>
-							<code
-								>#{entry.order} · {entry.sampled
-									? 'Unknown writer'
-									: 'Writer ' + entry.writer} · {entry.target} ← {entry.value}
-								({writeEvidence(entry)})</code
-							>
+							<code>{describeWrite(entry)}</code>
 							{#if entry.previousWrite !== undefined || entry.nextWrite !== undefined}
 								<div class="operator-track">
 									<span>Same element</span>

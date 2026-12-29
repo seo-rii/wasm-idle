@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DebugSessionEvent } from '@wasm-idle/core';
 import {
 	createOperatorReplay,
+	describeWrite,
 	writeEvidence,
 	type OperatorPosition,
 	type Recording
@@ -37,10 +38,21 @@ function start(input: Recording = recording) {
 }
 
 describe('operator replay', () => {
+	it('only attributes a stored value to the writer when its operand is known', () => {
+		const word = { order: 7, writer: 3, target: 'v[9]', value: 42, exact: false };
+		expect(describeWrite({ ...word, wordObserved: true })).toBe(
+			'#7 · Writer 3 · v[9] observed as 42 (data breakpoint · a competing write may already be visible)'
+		);
+		expect(describeWrite({ ...word, writer: 0, sampled: true, lineObserved: true })).toContain(
+			'Unknown writer · v[9] observed as 42'
+		);
+		expect(describeWrite({ ...word, exact: true })).toContain('Writer 3 · v[9] ← 42');
+	});
+
 	it('distinguishes page observations, passive samples and inferred store sequences', () => {
 		const word = { order: 1, writer: 2, target: 'v[0]', value: 5, exact: false };
 		expect(writeEvidence({ ...word, wordObserved: true })).toBe(
-			'data breakpoint · value after instruction'
+			'data breakpoint · a competing write may already be visible'
 		);
 		expect(writeEvidence({ ...word, pageObserved: true })).toBe(
 			'page watch · value after instruction'
