@@ -1015,16 +1015,19 @@ export async function assertBundlesForBrowser(directory, specifiers) {
 	// Vite only warns about a URL whose file is missing.
 	customLogger.warn = customLogger.warnOnce = (message) => void warnings.push(message);
 	customLogger.error = () => {};
+	// Slow plugin callbacks depend on host load. Keep all bundle correctness warnings fatal.
+	const checks = { bundlerTimings: false };
 	await build({
 		root: directory,
 		configFile: false,
 		publicDir: false,
 		logLevel: 'warn',
 		customLogger,
+		worker: { rolldownOptions: { checks } },
 		build: {
 			write: false,
 			chunkSizeWarningLimit: Infinity,
-			rolldownOptions: { input: entry, preserveEntrySignatures: 'strict' }
+			rolldownOptions: { input: entry, preserveEntrySignatures: 'strict', checks }
 		}
 	});
 	if (warnings.length > 0) {
