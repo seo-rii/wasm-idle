@@ -1,0 +1,74 @@
+.external-writes {
+	min-width: 0;
+	border-top: 1px solid var(--line, var(--edge, #dadfe8));
+	margin-top: 4px;
+	padding-top: 6px;
+	font-size: 13px;
+	line-height: 1.5;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+.external-writes summary {
+	cursor: pointer;
+	font-weight: 600;
+}
+.external-writes p:not(:empty) {
+	margin: 5px 0;
+	font-size: 12px;
+}
+.external-writes p:empty,
+.external-writes [hidden] {
+	display: none;
+}
+.external-writes input,
+.external-writes select,
+.external-writes button {
+	margin: 0;
+	font: inherit;
+	color: inherit;
+	background: transparent;
+	min-width: 0;
+	max-width: 100%;
+	box-sizing: border-box;
+}
+.external-writes select,
+.external-writes input[type='file'],
+.external-writes input[type='range'] {
+	display: block;
+	width: 100%;
+	margin: 7px 0;
+}
+.external-writes button,
+.external-writes input[type='number'],
+.external-writes select,
+.external-writes input::file-selector-button {
+	border: 1px solid var(--line, var(--edge, #dadfe8));
+	border-radius: 6px;
+	padding: 3px 7px;
+	color: inherit;
+	background: var(--surface, #fff);
+}
+.external-writes button,
+.external-writes input::file-selector-button {
+	cursor: pointer;
+}
+.external-writes button:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+.external-writes .write-navigation {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 5px;
+}
+.external-writes input[type='number'] {
+	flex: 1 1 9ch;
+	width: 12ch;
+	max-width: 19ch;
+}
+.external-writes output {
+	display: block;
+	font: 12px/1.6 var(--mono, monospace);
+	overflow-wrap: anywhere;
+}

@@ -2429,3 +2429,67 @@ int finish(int*){return waitForHost();}`
 	},
 	180000
 );
+it.skipIf(!available)(
+	'records sparse changes from an already loaded closure without a loader or a raw-view window',
+	async () => {
+		const { observeBrowserWrites } =
+			await import('../../../scripts/browser-write-checkpoints.mjs');
+		const manifest = JSON.parse(
+			await readFile(new URL('runtime-manifest.v1.json', base), 'utf8')
+		);
+		const code = `#include <vector>
+#include "external.h"
+int main(){
+ std::vector<int> v(100000,7);
+ edit(v.data());
+}`;
+		let alias: Int32Array;
+		function store(value: number) {
+			alias[763] = value;
+		}
+		const { events, pages } = await recordClangOperators(
+			{ runtimeBaseUrl, manifest, fetchImpl },
+			{
+				code,
+				language: 'CPP',
+				observeHostPages: observeBrowserWrites((ranges: Float64Array) => [
+					ranges[0] + 98763 * 4
+				]),
+				workspaceFiles: [
+					{ path: 'external.h', content: 'void edit(int*);' },
+					{
+						path: 'external.cpp',
+						content: `extern "C" __attribute__((import_module("native"),import_name("save"))) void save(int*);
+extern "C" __attribute__((import_module("native"),import_name("store"))) void store(int);
+void edit(int* p){save(p);store(123);store(7);store(42);}`
+					}
+				],
+				hostImports(_write, host) {
+					return {
+						native: {
+							save(p: number) {
+								alias = new Int32Array(host.buffer(), p, 100000).subarray(98000);
+							},
+							store
+						}
+					};
+				}
+			}
+		);
+		const step = events.find((e) => code.slice(e.start, e.end) === 'edit(v.data())')!;
+		expect(
+			step.writes?.map((w) => [
+				w.target,
+				w.value,
+				w.checkpointObserved,
+				w.writer,
+				w.pageObserved,
+				w.exact,
+				w.ordered
+			])
+		).toEqual([123, 7, 42].map((x) => ['v[98763]', x, true, 0, undefined, false, false]));
+		expect(step.elementChanges).toEqual(['v[98763] 7 → 42']);
+		expect(pages.stats).toMatchObject({ visited: 100000, candidates: 1, transmitted: 1 });
+	},
+	180000
+);

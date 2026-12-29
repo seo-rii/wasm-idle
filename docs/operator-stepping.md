@@ -43,6 +43,15 @@ Inspect the stack inside the deepest call to see four different values of `n`.
 The result of `x++` is 24 and the variable changes from 24 to 25. Stepping back
 restores the recorded 24 without calling the program again.
 
+## External write files
+
+Expand **External write log** in the operator debugger to open one or more
+local `.opwrites` files. Each file has its own position and thread ID.
+Enter a write number or use the slider and arrows. Only the selected
+block of up to 256 rows is read after checking the file boundaries.
+This timeline is independent of the currently selected expression.
+See [how to record a Windows file](../packages/llvm-core/HOST_WRITES.md#continuous-windows-recordings).
+
 ## C++ objects
 
 Try this program in C++17 or later. It deliberately disallows copying and moving.
@@ -278,10 +287,16 @@ and then uses the operation selected by Clang to identify changes.
   Independent Workers can observe their own private memories concurrently.
   Outside those calls, another alias has no notification mechanism.
   A standard browser does not expose the required page protections.
-- For a shared Wasm page on Windows x64, `observeHostWords` supports four
-  aligned words per participating Worker, even at the same virtual address.
-  `observeHostLines` uses hardware waits for up to four 64-byte lines on
-  supported CPUs and requires no cooperation from the writing Worker.
+- For a script loaded before recording, use [browser checkpoints](../packages/llvm-core/HOST_WRITES.md#direct-assignments-in-an-already-loaded-script).
+  Compare selected words at import boundaries and optionally at executable
+  locations in the existing script. A local index can select one computed
+  destination at a time. This can miss stores between checkpoints.
+- On Windows x64, `observeHostWords` switches to page watches beyond four
+  private words. A shared virtual page still has four hardware data
+  breakpoints per Worker. For larger sets, use JS statement checkpoints,
+  a dedicated mapping per writer or a file of atomic store operands.
+  `observeHostLines` allows up to `lineCapacity` 64-byte lines based on
+  the logical processor count. It needs no cooperation from the writer.
   A breakpoint reports the post-instruction observation. A line wake can
   miss a short-lived value. Neither establishes the execution order of
   simultaneous stores. See the [selection example](../packages/llvm-core/HOST_WRITES.md#shared-windows-pages-and-unmodified-workers).

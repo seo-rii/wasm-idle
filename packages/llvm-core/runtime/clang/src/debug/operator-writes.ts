@@ -846,11 +846,11 @@ function observeNativeMethods(report: NativeSink) {
  * contain a byte address, element width and the low and high words.
  * An overflow summary uses width 0, byte length and omitted count. */
 export type OperatorPageObserver = {
-	/** A participating worker's hardware data breakpoints or observer-side cache-line waits. */
-	readonly mode?: 'words' | 'lines';
+	/** A browser checkpoint, per-thread data breakpoint or observer-side CPU wait. */
+	readonly mode?: 'words' | 'lines' | 'checkpoints';
 	(memory: WebAssembly.Memory, ranges: Float64Array, invoke: () => void): Uint32Array;
 	/** Observe the selected memory while a JSPI import is suspended. Call its result once to drain and restore. */
-	begin?(memory: WebAssembly.Memory, ranges: Float64Array): () => Uint32Array;
+	begin?(memory: WebAssembly.Memory, ranges: Float64Array, args?: unknown[]): () => Uint32Array;
 	isPromise?(value: unknown): boolean;
 };
 
@@ -1447,9 +1447,15 @@ export function writeJournal(
 	function deliverPages(observations: Uint32Array) {
 		// The host import is writer 2. A line waiter cannot identify a writer.
 		const source =
-			observePages?.mode === 'lines'
-				? 2 ** 52
-				: 8 + (observePages?.mode === 'words' ? 2 ** 52 : 2 ** 42);
+			observePages?.mode === 'checkpoints'
+				? 2 ** 42
+				: observePages?.mode === 'lines'
+					? 2 ** 52
+					: 8 +
+						(observePages?.mode === 'words' &&
+						!('pageObserved' in observations && observations.pageObserved)
+							? 2 ** 52
+							: 2 ** 42);
 		if (observations.length % 4) throw new Error('Incomplete page observation');
 		for (let i = 0; i < observations.length; i += 4) {
 			const p = observations[i],
@@ -1509,7 +1515,10 @@ export function writeJournal(
 				layout[3 * i + 2] = r.stride;
 			}
 			if (capture.begin) {
-				finishPages = capture.begin(wasm, layout);
+				finishPages =
+					capture.mode === 'checkpoints'
+						? capture.begin(wasm, layout, args.slice())
+						: capture.begin(wasm, layout);
 				insidePages = true;
 				let deferred = false;
 				try {

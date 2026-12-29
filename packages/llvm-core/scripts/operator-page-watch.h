@@ -32,7 +32,7 @@ class PageWatch final {
     size_t count = 0;
     Sink sink = nullptr;
     void* userdata = nullptr;
-    bool registered = false, failed = false, words = false;
+    bool registered = false, failed = false, words = false, scalar = false;
     WordWatch selected;
     size_t at = 0, lo = 0, hi = 0, start = 0, size = 0;
     // One contiguous scalar or SIMD store plus both boundary elements.
@@ -143,6 +143,17 @@ class PageWatch final {
         // when that page belongs to this observer.
         self->size = off + 64 > self->start + page &&
             self->watches(self->start + page) ? 2 * page : page;
+        if (self->scalar) {
+            // The writer promised one aligned element per instruction.
+            // Looking at adjacent bytes here could attribute a concurrent
+            // write through another mapped alias to this thread.
+            self->size = page;
+            if (!self->protect(self->start, page, PAGE_READWRITE))
+                return EXCEPTION_CONTINUE_SEARCH;
+            stepping = self;
+            regs.EFlags |= trap;
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         self->lo = off >= 7 ? off - 7 : 0;
         self->hi = off + 71 < self->limit ? off + 71 : self->limit;
         // Never sample an unrelated or inaccessible neighboring page.
@@ -159,7 +170,18 @@ class PageWatch final {
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     void collect() noexcept {
-        for (size_t i = lower(at); i < count && spans[i].begin < at + 64; ++i) {
+        const size_t index = lower(at);
+        if (scalar) {
+            if (index == count || at < spans[index].begin) return;
+            const auto& r = spans[index];
+            if ((at-r.begin) % r.width) {
+                failed = true;
+                return;
+            }
+            sink(userdata, at, r.width, readWord(base+at, r.width));
+            return;
+        }
+        for (size_t i = index; i < count && spans[i].begin < at + 64; ++i) {
             const auto& r = spans[i];
             size_t p = at <= r.begin ? r.begin : at - (at - r.begin) % r.width;
             for (; p < r.end && p < at + 64; p += r.width) {
@@ -183,7 +205,8 @@ public:
     ~PageWatch() { close(); }
 
     bool open(void* data, size_t length, DWORD kind, const Span* regions, size_t n,
-              Sink report, void* context, bool sharedWords = false) noexcept {
+              Sink report, void* context, bool sharedWords = false,
+              bool alignedScalarStores = false) noexcept {
         if (registered || !data || !report || !length || length > SIZE_MAX - 2*page ||
             (reinterpret_cast<uintptr_t>(data) & (page - 1)) || !regions || !n ||
             (kind != MEM_MAPPED && kind != MEM_PRIVATE)) return false;
@@ -191,10 +214,12 @@ public:
             const auto& r = regions[i];
             if (r.begin >= r.end || r.end > length || (i && regions[i-1].end > r.begin) ||
                 !r.width || r.width > 8 || (r.width & (r.width - 1)) ||
-                (r.end - r.begin) % r.width) return false;
+                (r.end - r.begin) % r.width ||
+                (alignedScalarStores && (sharedWords || (r.begin % r.width)))) return false;
         }
         if (current && (sharedWords || current->words)) return false;
         words = sharedWords;
+        scalar = alignedScalarStores;
         base = static_cast<unsigned char*>(data);
         limit = length;
         spans = regions;

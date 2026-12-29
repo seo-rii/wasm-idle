@@ -113,6 +113,55 @@ describe('playground operator mode', () => {
 						.filter({ hasText: '25 24' })
 						.waitFor({ state: 'attached' });
 					const expression = page.getByLabel('Current expression');
+					if (language === 'CPP') {
+						const area = page.locator('.external-writes');
+						await area.locator('summary').click();
+						const file = area.getByLabel('Open local write logs');
+						const log = Buffer.alloc(32 + 24 * 3 + 16);
+						log.write('OPWRITE1');
+						[32, 24, 71, 82].forEach((v, i) => log.writeUInt32LE(v, 8 + i * 4));
+						[123, 7, 7].forEach((v, i) => {
+							const at = 32 + 24 * i;
+							log.writeBigUInt64LE(395060n, at);
+							log.writeBigUInt64LE(BigInt(v), at + 8);
+							log.writeUInt32LE(4, at + 16);
+							log.writeUInt32LE(2, at + 20);
+						});
+						log.write('OPEND001', log.length - 16);
+						log.writeBigUInt64LE(3n, log.length - 8);
+						const fixture = {
+							name: 'guest.opwrites',
+							mimeType: 'application/octet-stream',
+							buffer: log
+						};
+						await file.setInputFiles({
+							...fixture,
+							buffer: log.subarray(0, log.length - 16)
+						});
+						await area.getByText(/incomplete/).waitFor({ timeout: 5000 });
+						await file.setInputFiles(fixture);
+						const record = area.locator('output');
+						await record
+							.filter({ hasText: '123 (0x0000007b)' })
+							.waitFor({ timeout: 5000 });
+						const current = await expression.innerText();
+						await area.getByLabel('Next write', { exact: true }).click();
+						await record
+							.filter({ hasText: '7 (0x00000007)' })
+							.waitFor({ timeout: 5000 });
+						const number = area.getByLabel('Write number');
+						await number.fill('3');
+						await number.press('Enter');
+						await area.getByLabel('Previous write', { exact: true }).click();
+						expect(await number.inputValue()).toBe('2');
+						await area.getByLabel('Writer timeline').press('Home');
+						await record
+							.filter({ hasText: '123 (0x0000007b)' })
+							.waitFor({ timeout: 5000 });
+						expect(await number.inputValue()).toBe('1');
+						expect(await expression.innerText()).toBe(current);
+						await area.locator('summary').click();
+					}
 					const observed: string[] = [];
 					const edits = new Map([
 						['numbers[1]+=3 → 7', ['numbers', '[1]', '4', '7']],

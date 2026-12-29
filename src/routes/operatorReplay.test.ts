@@ -46,6 +46,9 @@ describe('operator replay', () => {
 		expect(describeWrite({ ...word, writer: 0, sampled: true, lineObserved: true })).toContain(
 			'Unknown writer · v[9] observed as 42'
 		);
+		expect(describeWrite({ ...word, writer: 0, sampled: true, checkpointObserved: true })).toBe(
+			'#7 · Unknown writer · v[9] observed as 42 (browser checkpoint · writer and time unknown)'
+		);
 		expect(describeWrite({ ...word, exact: true })).toContain('Writer 3 · v[9] ← 42');
 	});
 

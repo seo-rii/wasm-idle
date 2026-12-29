@@ -28,6 +28,7 @@ export type RecordedStep = {
 		inferred?: boolean;
 		sampled?: boolean;
 		lineObserved?: boolean;
+		checkpointObserved?: boolean;
 		wordObserved?: boolean;
 		pageObserved?: boolean;
 		overlap?: { count: number; positions: number[] };
@@ -71,6 +72,7 @@ export function describeWrite(entry: WriteEntry) {
 }
 
 export function writeEvidence(entry: WriteEntry) {
+	if (entry.checkpointObserved) return 'browser checkpoint · writer and time unknown';
 	if (entry.wordObserved) return 'data breakpoint · a competing write may already be visible';
 	if (entry.pageObserved) return 'page watch · value after instruction';
 	if (entry.lineObserved) return 'cache line · observed change · time unknown';

@@ -5,7 +5,14 @@
 #include <intrin.h>
 #include <immintrin.h>
 
-enum { OP_LINE_BYTES = 64, OP_LINE_LIMIT = 4 };
+enum { OP_LINE_BYTES = 64 };
+// Each active wait consumes one logical processor's monitor. Do not
+// silently rotate through ranges: a sleeping line would lose notifications.
+static inline unsigned op_line_capacity(void) {
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    return info.dwNumberOfProcessors;
+}
 static inline int op_can_wait(void) {
     int r[4];
     __cpuidex(r, 0, 0);

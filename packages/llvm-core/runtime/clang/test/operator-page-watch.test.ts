@@ -598,11 +598,15 @@ it.skipIf(!enabled)(
 );
 
 it.skipIf(!enabled)(
-	'drains immediate stores on four newly armed lines across restarts',
+	'drains immediate stores on all newly armed lines across restarts',
 	({ skip }) => {
 		const capture = sharedObserver('observeHostLines');
 		const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
-		const layout = Float64Array.of(4096, 4352, 4);
+		const selected = Math.min(
+			4,
+			(capture as OperatorPageObserver & { lineCapacity: number }).lineCapacity
+		);
+		const layout = Float64Array.of(4096, 4096 + 64 * selected, 4);
 		const original = new Uint32Array(memory.buffer, 4096, 80);
 		for (let round = 1; round <= 12; round++) {
 			let finish: () => Uint32Array;
@@ -613,14 +617,19 @@ it.skipIf(!enabled)(
 				throw e;
 			}
 			// Neither the first store nor shutdown waits for a timer or a writer handshake.
-			for (let i = 0; i < 5; i++) original[i * 16 + round] = round + i;
+			for (let i = 0; i <= selected; i++) original[i * 16 + round] = round + i;
 			const out = finish();
-			expect(out.length).toBe(16);
-			const rows = Array.from({ length: 4 }, (_, i) =>
+			expect(out.length).toBe(selected * 4);
+			const rows = Array.from({ length: selected }, (_, i) =>
 				Array.from(out.subarray(i * 4, i * 4 + 4))
 			);
 			expect(rows.sort((a, b) => a[0] - b[0])).toEqual(
-				Array.from({ length: 4 }, (_, i) => [4096 + i * 64 + round * 4, 4, round + i, 0])
+				Array.from({ length: selected }, (_, i) => [
+					4096 + i * 64 + round * 4,
+					4,
+					round + i,
+					0
+				])
 			);
 			expect(finish).toThrow(/ended/);
 		}
@@ -638,9 +647,20 @@ it.skipIf(!enabled)(
 			if (String(e).includes('WAITPKG unavailable')) return skip();
 			throw e;
 		}
-		expect(() => capture.begin!(memory, Float64Array.of(4096, 4356, 4))).toThrow(
-			/four aligned/
-		);
+		const { lineCapacity } = capture as OperatorPageObserver & { lineCapacity: number };
+		expect(lineCapacity).toBeGreaterThan(0);
+		const selected = Math.min(lineCapacity, 12);
+		const stop = capture.begin!(memory, Float64Array.of(4096, 4096 + selected * 64, 4));
+		const view = new Uint32Array(memory.buffer, 4096, selected * 16);
+		for (let i = 0; i < selected; i++) view[i * 16 + 5] = 100 + i;
+		const results = stop();
+		expect(results.length).toBe(4 * selected);
+		expect(
+			Array.from({ length: selected }, (_, i) => results[4 * i + 2]).sort((a, b) => a - b)
+		).toEqual(Array.from({ length: selected }, (_, i) => 100 + i));
+		expect(() =>
+			capture.begin!(memory, Float64Array.of(4096, 4096 + (lineCapacity + 1) * 64, 4))
+		).toThrow(/processor budget/);
 		const { Worker } = await import('node:worker_threads');
 		const { once } = await import('node:events');
 		const log = start(memory, capture);
@@ -696,7 +716,8 @@ it('selects live cache lines or words from sparse ranges before entering native 
 		[4104, 4128, 4, 4140, 4160, 4, 6080, 6144, 8],
 		[4120, 4124, 4, 4140, 4144, 4, 6096, 6104, 8]
 	]);
-	expect(() => call('words', [4104, 4108, 4112, 4116, 4120])).toThrow(/four/);
+	call('words', [4104, 4108, 4112, 4116, 4120]);
+	expect(seen.at(-1)).toHaveLength(15);
 	expect(() => call('words', [4128])).toThrow(/outside/);
 });
 
@@ -887,4 +908,46 @@ it.skipIf(!enabled)(
 		expect([...entries]).toEqual([4096, 4, 73, 0]);
 	},
 	15000
+);
+it.skipIf(!enabled)(
+	'uses sparse private pages after the fourth selected address and preserves provenance',
+	async () => {
+		const { selectHostWrites } = await import('../../../scripts/select-host-writes.mjs');
+		const memory = new WebAssembly.Memory({ initial: 8 });
+		const points = Array.from({ length: 32 }, (_, i) => 4096 + i * 8192 + 4 * (i % 11));
+		const view = new Uint32Array(memory.buffer);
+		const capture = selectHostWrites(sharedObserver('observeHostWords'), () =>
+			points.toReversed()
+		);
+		const log = start(memory, capture);
+		log.writes(20, 4096, 300000);
+		try {
+			const run = log.imports({
+				m: {
+					edit() {
+						for (const p of points) {
+							view[p / 4] = p;
+							view[p / 4] = 0;
+							view[p / 4 + 1] = 42;
+						}
+					}
+				}
+			})!.m.edit as () => void;
+			run();
+			const entries = history(memory, log);
+			expect(entries).toEqual(
+				points.flatMap((p) => [
+					[p, BigInt(p), 2n ** 42n + 8n],
+					[p, 0n, 2n ** 42n + 8n]
+				])
+			);
+			const byPage = selectHostWrites(pages(), () => points);
+			const raw = byPage(memory, Float64Array.of(4096, 304096, 4), () => {
+				view[points[22] / 4] = 12;
+			});
+			expect([...raw]).toEqual([points[22], 4, 12, 0]);
+		} finally {
+			log.close();
+		}
+	}
 );

@@ -2,6 +2,8 @@
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { createOperatorDebug } from './operatorDebug';
 	import { describeWrite, type OperatorPosition } from './operatorReplay';
+	import { attachWriteFile } from './operatorWriteFile.js';
+	import './operatorWriteFile.css';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { MOONBIT_SERVICE_POLICY } from '$lib/playground/moonbitServicePolicy';
 	import { parseDebugInteger } from './debugInteger';
@@ -4447,6 +4449,10 @@
 								</div>
 							{/if}
 						{/if}
+						<details class="external-writes">
+							<summary>External write log</summary>
+							<div use:attachWriteFile></div>
+						</details>
 						{#if !operatorRange}<span
 								>Showing the recorded expression from the active call.</span
 							>{/if}

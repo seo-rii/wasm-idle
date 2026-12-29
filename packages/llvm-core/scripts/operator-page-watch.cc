@@ -63,6 +63,7 @@ struct Session {
     std::unique_ptr<Span[]> spans;
     size_t length;
     History history;
+    bool privatePages = false;
     std::unique_ptr<operator_debug::WordPort> port;
     operator_debug::PageWatch watch;
     std::unique_ptr<operator_debug::LineObserver> lines;
@@ -87,7 +88,15 @@ void deliver(const FunctionCallbackInfo<Value>& args, Session& s) {
     auto output = ArrayBuffer::New(isolate, history.used * sizeof(Entry));
     if (history.used)
         std::memcpy(output->Data(), history.data.get(), history.used * sizeof(Entry));
-    args.GetReturnValue().Set(Uint32Array::New(output, 0, history.used * 4));
+    auto rows = Uint32Array::New(output, 0, history.used * 4);
+    if (s.privatePages) {
+        // A word request can outgrow the hardware. Keep the evidence type
+        // truthful even when the caller chose a sparse subset.
+        if (!rows->DefineOwnProperty(isolate->GetCurrentContext(),
+                String::NewFromUtf8Literal(isolate, "pageObserved"), True(isolate),
+                PropertyAttribute(DontEnum | ReadOnly)).FromMaybe(false)) return;
+    }
+    args.GetReturnValue().Set(rows);
 }
 void cleanup(void* value) {
     auto* session = static_cast<Session*>(value);
@@ -137,9 +146,25 @@ void observe(const FunctionCallbackInfo<Value>& args, bool deferred) {
     for (size_t i = 0; i < n; ++i) {
         spans[i] = {size_t(values[i*3]), size_t(values[i*3+1]), size_t(values[i*3+2])};
     }
+    // Private Wasm memory belongs to this worker. Switch to the existing
+    // sparse page observer if the selected words need more debug registers.
+    // Never change the permissions of a shared backing store.
+    size_t slots = 0;
+    if (mode == Words) {
+        for (size_t i = 0; i < n; ++i) {
+            const auto& span = spans[i];
+            if (!span.width || span.width > 8 || (span.width & (span.width-1)) ||
+                span.begin >= span.end || span.begin % span.width || span.end % span.width)
+                return fail(isolate, "Expected aligned scalar words");
+            slots += (span.end - span.begin) / span.width;
+        }
+    }
+    if (slots > 4 && backing->IsShared())
+        return fail(isolate, "Shared aligned words exceed the four data breakpoints. Use statement checkpoints or separate writer views.");
     std::unique_ptr<Session> s(new(std::nothrow) Session(length, publish));
     if (!s || (!publish && (!s->history.data || !s->history.slots)))
         return fail(isolate, "Cannot allocate the page history");
+    s->privatePages = slots > 4;
     s->memory.Reset(isolate, memory);
     s->backing = std::move(backing);
     s->spans = std::move(spans);
@@ -159,10 +184,10 @@ void observe(const FunctionCallbackInfo<Value>& args, bool deferred) {
         s->lines.reset(new(std::nothrow) operator_debug::LineObserver());
         if (!s->lines || !s->lines->open(s->backing->Data(), length, s->spans.get(), n,
                 History::add, &s->history))
-            return fail(isolate, "Select up to four aligned live 64-byte cache lines");
+            return fail(isolate, "Select aligned live 64-byte lines within the logical processor budget");
     } else if (!s->watch.open(s->backing->Data(), length, MEM_PRIVATE, s->spans.get(), n,
-            sink, sinkData, mode == Words)) {
-        return fail(isolate, mode == Words ?
+            sink, sinkData, mode == Words && !s->privatePages)) {
+        return fail(isolate, mode == Words && !s->privatePages ?
             "Select up to four aligned data words on a worker with no active debugger" :
             "Cannot arm Wasm page observation in this worker");
     }
@@ -198,6 +223,8 @@ NODE_MODULE_INIT() {
         auto fn = Function::New(context, Capture, selector).ToLocalChecked();
         auto begin = Function::New(context, Begin, selector).ToLocalChecked();
         fn->Set(context, String::NewFromUtf8Literal(isolate, "begin"), begin).Check();
+        if (mode == Lines) fn->Set(context, String::NewFromUtf8Literal(isolate, "lineCapacity"),
+            Integer::NewFromUnsigned(isolate, op_line_capacity())).Check();
         if (kind) fn->Set(context, String::NewFromUtf8Literal(isolate, "mode"),
             String::NewFromUtf8(isolate, kind).ToLocalChecked()).Check();
         NODE_SET_METHOD(fn.As<Object>(), "isPromise", IsHostPromise);

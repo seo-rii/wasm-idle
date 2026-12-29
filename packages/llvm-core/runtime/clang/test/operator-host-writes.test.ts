@@ -291,3 +291,205 @@ it('reports only taken logical assignments through an existing raw alias and kee
 	expect(calls).toEqual([19, 7]);
 	close();
 });
+it('accepts pre-existing closures over raw views and sees changes on import return', async () => {
+	const { observeBrowserWrites } = await import('../../../scripts/browser-write-checkpoints.mjs');
+	const memory = new WebAssembly.Memory({ initial: 3, maximum: 4 });
+	const v = new Uint32Array(memory.buffer, 4096, 30000);
+	const alias = v.subarray(12000);
+	function original(index: number) {
+		alias[index] = 19;
+		v[222] = 51;
+	}
+	const capture = observeBrowserWrites((r: Float64Array, [i]: number[]) => [
+		r[0] + (12000 + i) * 4 + 1,
+		r[0] + (12000 + i) * 4
+	]);
+	const gate = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+	const log = writeJournal(
+		{ current: { exports: { memory, __wi_watching: gate } } as WebAssembly.Instance },
+		false,
+		capture
+	);
+	const addr = 4096 + 4 * 12002;
+	const host = log.imports({
+		m: {
+			original,
+			async restore(i: number) {
+				alias[i] = 5;
+				await Promise.resolve();
+				alias[i] = 11;
+				throw Error('stop');
+			}
+		}
+	})!.m;
+	try {
+		log.writes(20, 4096, v.byteLength);
+		(host.original as CallableFunction)(2);
+		expect(v[222]).toBe(51);
+		await expect((host.restore as CallableFunction)(2)).rejects.toThrow('stop');
+		log.writes(3, 0, 0);
+		const data = new DataView(memory.buffer);
+		for (const value of [19, 11]) {
+			expect(log.writes(7, 16, 0)).toBe(addr);
+			expect(data.getUint32(16, true)).toBe(value);
+			expect(data.getBigUint64(24, true)).toBe(2n ** 42n);
+		}
+		expect(log.writes(7, 16, 0)).toBe(0);
+		expect(log.writes(4, 0, 0)).toBe(addr);
+		log.writes(5, 16, 0);
+		expect(data.getUint32(16, true)).toBe(11);
+		expect(log.writes(4, 0, 0)).toBe(0);
+	} finally {
+		log.close();
+	}
+});
+it('checks only selected scalar offsets, preserves 64-bit payloads and releases stale checkpoints', async () => {
+	const { observeBrowserWrites } = await import('../../../scripts/browser-write-checkpoints.mjs');
+	const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 });
+	const layout = Float64Array.of(0, 4, 1, 8, 12, 2, 16, 24, 8);
+	const capture = observeBrowserWrites(() => [1, 8, 23]);
+	const finish = capture.begin(memory, layout);
+	expect(() => capture.begin(memory, layout)).toThrow(/already/);
+	new Uint8Array(memory.buffer)[1] = 7;
+	new DataView(memory.buffer).setUint16(8, 0xbafe, true);
+	new DataView(memory.buffer).setBigUint64(16, 0xf001122334455667n, true);
+	expect(capture.checkpoint()).toBe(false);
+	capture.checkpoint();
+	memory.grow(1);
+	new Uint8Array(memory.buffer)[1] = 0;
+	expect([...finish()]).toEqual([
+		1, 1, 7, 0, 8, 2, 0xbafe, 0, 16, 8, 0x34455667, 0xf0011223, 1, 1, 0, 0
+	]);
+	const end = capture.begin(memory, layout);
+	expect(finish).toThrow(/ended/);
+	expect([...end()]).toEqual([]);
+	const stop = capture.expose();
+	try {
+		expect(() => capture.expose()).toThrow(/unused/);
+		expect(capture.checkpoint()).toBe(false);
+	} finally {
+		stop();
+		stop();
+	}
+	const release = capture.expose();
+	try {
+		stop();
+		expect(() => capture.expose()).toThrow(/unused/);
+	} finally {
+		release();
+	}
+	expect(() => observeBrowserWrites(() => [4]).begin(memory, layout)).toThrow(/outside/);
+	expect(() => observeBrowserWrites(() => []).begin(memory, Float64Array.of(1, 3, 4))).toThrow(
+		/range/
+	);
+});
+
+it('follows one computed destination, releases the previous one and coalesces fixed locations', async () => {
+	const { observeBrowserWrites } = await import('../../../scripts/browser-write-checkpoints.mjs');
+	const memory = new WebAssembly.Memory({ initial: 64, maximum: 65 });
+	const layout = Float64Array.of(4096, 4096 + 1000000 * 4, 4);
+	const addresses: number[] = [];
+	const observer = observeBrowserWrites(() => [4100], {
+		resolveIndex: (ranges: Float64Array, index: number, [first]: number[]) => {
+			addresses.push(index);
+			return index < 0 ? undefined : ranges[0] + (first + index) * 4;
+		}
+	});
+	const finish = observer.begin(memory, layout, [1]);
+	layout[0] = 0;
+	const v = new Uint32Array(memory.buffer, 4096);
+	observer.checkpoint(999998);
+	v[999999] = 12;
+	observer.checkpoint(999998);
+	v[999999] = 0;
+	observer.checkpoint(0);
+	v[999999] = 11;
+	v[1] = 44;
+	observer.checkpoint(5);
+	v[6] = 91;
+	observer.checkpoint(-1);
+	v[6] = 0;
+	memory.grow(1);
+	observer.checkpoint(2);
+	new Uint32Array(memory.buffer, 4096)[3] = 42;
+	expect([...finish()]).toEqual([
+		4004092, 4, 12, 0, 4004092, 4, 0, 0, 4100, 4, 44, 0, 4120, 4, 91, 0, 4108, 4, 42, 0
+	]);
+	expect(addresses).toEqual([999998, 999998, 0, 5, -1, 2]);
+});
+it('fails the import if a conditional breakpoint could not sample a requested index', async () => {
+	const { observeBrowserWrites } = await import('../../../scripts/browser-write-checkpoints.mjs');
+	const memory = new WebAssembly.Memory({ initial: 1 });
+	const observer = observeBrowserWrites(() => [], {
+		resolveIndex: (_: Float64Array, i: number) => 4 * i
+	});
+	const finish = observer.begin(memory, Float64Array.of(0, 16, 4));
+	expect(observer.checkpoint(5)).toBe(false);
+	expect(finish).toThrow(/sample/);
+	expect([...observer.begin(memory, Float64Array.of(0, 16, 4))()]).toEqual([]);
+});
+
+it('installs distinct statement locations and restores them on partial setup errors', async () => {
+	const { installWriteBreakpoints } =
+		await import('../../../scripts/browser-write-breakpoints.mjs');
+	const url = 'https://lesson.example/writer.js';
+	const calls: string[] = [];
+	let report: ((script: object) => void) | undefined;
+	const session = {
+		on(_: string, f: (script: object) => void) {
+			report = f;
+		},
+		off() {
+			report = undefined;
+		},
+		async send(method: string, options: { breakpointId?: string; condition?: string }) {
+			calls.push(method);
+			switch (method) {
+				case 'Debugger.enable':
+					report!({ scriptId: '9', url, hasSourceURL: true });
+					report!({
+						scriptId: '4',
+						url,
+						startLine: 1,
+						startColumn: 0,
+						endLine: 6,
+						endColumn: 1
+					});
+					return {};
+				case 'Debugger.getPossibleBreakpoints':
+					return {
+						locations: [1, 2, 2, 3, 4].map((lineNumber) => ({
+							lineNumber,
+							columnNumber: 0
+						}))
+					};
+				case 'Debugger.setBreakpoint':
+					expect(options.condition).toContain('typeof pos');
+					if (calls.filter((m) => m === method).length > 1) throw Error('test failure');
+					return { breakpointId: 'first' };
+				case 'Debugger.removeBreakpoint':
+					expect(options.breakpointId).toBe('first');
+					return {};
+				default:
+					throw Error(method);
+			}
+		}
+	};
+	for (const invalid of ['i + 1', 'array[i]', 'x(),foo', 'a.b', 'xyz\n', '1']) {
+		await expect(installWriteBreakpoints(session, url, { indexName: invalid })).rejects.toThrow(
+			/Invalid/
+		);
+	}
+	expect(calls).toEqual([]);
+	await expect(
+		installWriteBreakpoints(session, url, { indexName: 'pos', startLine: 2, endLine: 4 })
+	).rejects.toThrow('test failure');
+	expect(report).toBeUndefined();
+	expect(calls).toEqual([
+		'Debugger.enable',
+		'Debugger.getPossibleBreakpoints',
+		'Debugger.setBreakpoint',
+		'Debugger.setBreakpoint',
+		'Debugger.removeBreakpoint'
+	]);
+});

@@ -4,6 +4,8 @@
 #pragma once
 #include "operator-word-watch.h"
 #include "operator-line-wait.h"
+#include <memory>
+#include <new>
 
 namespace operator_debug {
 class LineObserver final {
@@ -17,7 +19,7 @@ class LineObserver final {
         size_t line, count;
         Item items[OP_LINE_BYTES];
     };
-    Lane lanes[OP_LINE_LIMIT]{};
+    std::unique_ptr<Lane[]> lanes;
     size_t count = 0;
     unsigned char* data = nullptr;
     Sink report = nullptr;
@@ -75,6 +77,25 @@ public:
     bool open(void* base, size_t length, const Span* spans, size_t n,
               Sink sink, void* user) noexcept {
         if (data || !base || !spans || !n || !sink || !op_can_wait()) return false;
+        // Count distinct lines from the layout, before reading a single word.
+        // Reject overly broad ranges without first walking their contents.
+        const size_t capacity = op_line_capacity();
+        size_t needed = 0, previous = 0;
+        const uintptr_t address = reinterpret_cast<uintptr_t>(base);
+        if (length > UINTPTR_MAX - address) return false;
+        for (size_t i = 0; i < n; ++i) {
+            const Span& r = spans[i];
+            if (r.begin >= r.end || r.end > length || (i && spans[i-1].end > r.begin) ||
+                !r.width || r.width > 8 || (r.width & (r.width - 1)) ||
+                (address + r.begin) % r.width || (r.end - r.begin) % r.width) return false;
+            const size_t first = (address + r.begin) / OP_LINE_BYTES;
+            const size_t last = (address + r.end - 1) / OP_LINE_BYTES;
+            needed += last - first + (i && first == previous ? 0 : 1);
+            if (needed > capacity) return false;
+            previous = last;
+        }
+        lanes.reset(new(std::nothrow) Lane[needed]());
+        if (!lanes) return false;
         stopped = 0;
         failed = 0;
         data = static_cast<unsigned char*>(base);
@@ -82,14 +103,10 @@ public:
         context = user;
         for (size_t i = 0; i < n; ++i) {
             const Span& r = spans[i];
-            if (r.begin >= r.end || r.end > length || (i && spans[i-1].end > r.begin) ||
-                !r.width || r.width > 8 || (r.width & (r.width - 1)) ||
-                reinterpret_cast<uintptr_t>(data + r.begin) % r.width ||
-                (r.end - r.begin) % r.width) return reject();
             for (size_t p = r.begin; p < r.end; p += r.width) {
                 const auto line = reinterpret_cast<uintptr_t>(data + p) / OP_LINE_BYTES;
                 if (!count || lanes[count-1].line != line) {
-                    if (count == OP_LINE_LIMIT) return reject();
+                    if (count == needed) return reject();
                     Lane& next = lanes[count++];
                     next.line = line;
                     next.parent = this;
@@ -124,6 +141,7 @@ public:
         }
         if (ready) CloseHandle(ready);
         ready = nullptr;
+        lanes.reset();
         data = nullptr;
         return !failed;
     }

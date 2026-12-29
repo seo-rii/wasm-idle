@@ -42,7 +42,7 @@ after each supported store. A restoration can therefore appear in history
 without changing the final value. No polling, buffer snapshot or wrapper is
 needed on this path. Ordinary indexed assignment has no standard event
 hook in [ECMAScript](https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-typedarraysetelement).
-An already running function that bypasses the loader remains opaque.
+For a function loaded earlier, use [sparse checkpoints](#direct-assignments-in-an-already-loaded-script).
 
 Use a context whose script policy permits local module blob URLs. The
 loader executes the supplied code with that context's permissions. It does
@@ -67,6 +67,101 @@ In this build, omit the `typescript` option and any extra compiler script.
 The test exercises a real tab and a dedicated Worker with a C++ vector of
 100,000 elements. The expected history contains three writes, two
 candidate elements and one final delta.
+
+## Direct assignments in an already loaded script
+
+For a saved JS function that assigns through a raw typed array, use
+[`observeBrowserWrites`](scripts/browser-write-checkpoints.mjs). It works in
+a window, a Worker or Node. The module has no compiler dependency. Use
+the observer as `observeHostPages` in a `recordClangOperators` request.
+The function, its aliases and their prototypes stay intact.
+
+```js
+import { observeBrowserWrites } from './scripts/browser-write-checkpoints.mjs';
+
+const observer = observeBrowserWrites((ranges) => [ranges[0] + 4 * 99111], {
+	resolveIndex: (ranges, i) => ranges[0] + 4 * (98000 + i)
+});
+const release = observer.expose();
+try {
+	await recordClangOperators(options, { ...request, observeHostPages: observer });
+} finally {
+	release();
+}
+```
+
+This example uses a 100,000-element int buffer. The first callback sees
+the layout as triples of byte start, exclusive end and scalar width, and
+the arguments to the current host call. It returns fixed **byte offsets**.
+Those words are compared on import entry and return, including JSPI
+settlement. Leave out `expose` and `resolveIndex` for this path alone.
+For direct use outside the host, call
+`const finish = observer.begin(memory, layout, args)`, run the existing
+function and call `finish()` once. Rows contain byte offset, width, low
+bits and high bits as unsigned 32-bit words.
+
+To see transient changes within a call, set a
+[conditional breakpoint](https://developer.chrome.com/docs/devtools/javascript/breakpoints)
+in your own running lesson. Use `globalThis.__operatorCheckpoint?.()` at
+executable locations after the assignments. The callback always returns
+false. Where a computed subarray index `at` is in scope, use
+`globalThis.__operatorCheckpoint?.(at)` **before** its assignment as well.
+The example above maps `at` into a subarray starting at element 98000.
+Each checkpoint drains the preceding destination, then arms the new one.
+Only one dynamic baseline and the fixed selections are kept. Return
+`undefined` from `resolveIndex` for a location outside the intended region.
+The callback receives layout, current numeric index and import arguments.
+
+For automated tests use a fresh DevTools session for the same page and
+one exact, already loaded script URL. Install before executing the host
+call. The optional `indexName` is a single local identifier. Omit it for
+fixed offsets. Optional `startLine` and exclusive `endLine` are zero-based.
+
+```js
+import { installWriteBreakpoints } from './scripts/browser-write-breakpoints.mjs';
+
+const session = await page.context().newCDPSession(page);
+try {
+	const points = await installWriteBreakpoints(session, new URL('/writer.js', page.url()), {
+		indexName: 'at'
+	});
+	try {
+		await runLesson();
+	} finally {
+		await points.remove();
+	}
+} finally {
+	await session.detach();
+}
+```
+
+On Node, `observeLoadedWrites` from
+[`node-write-breakpoints.mjs`](scripts/node-write-breakpoints.mjs) uses
+a private inspector session in the calling thread. It takes the URL of an
+already imported local file, a selection function and the same options,
+including `resolveIndex`. Pass its `observer` to the recorder or call
+`observer.begin` directly. Always `await close()` on the returned session.
+Run `node packages/llvm-core/scripts/test-loaded-writers.mjs` from the
+workspace root to exercise four Workers with the same page. Each edits
+and restores 128 locations. Two follow local indices and two use lists.
+
+A checkpoint reports a changed value at an observation boundary. It
+carries `checkpointObserved: true`, `sampled: true`, `writer: 0`,
+`exact: false` and `ordered: false`. The browser exposes only certain
+executable locations. A same-value store, an intervening overwrite, an
+unavailable local or a change and restoration between hits can be invisible.
+Changes at several selected addresses in one interval have no known order.
+The cost of each hit scales with the fixed selection plus one computed
+destination. Breakpoints affect timing. No timer scans the buffer and no
+code is reloaded. There is no general callback for an arbitrary raw store
+in a browser. See [TypedArraySetElement in ECMAScript](https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-typedarraysetelement).
+
+From the workspace root, run `node scripts/test-operator-browser-checkpoints.mjs`
+for the control with breakpoints off, on and removed. With staged Clang
+assets, run `node scripts/test-operator-browser-guest.mjs`. Its original
+function makes 257 visible assignments to a C++ vector, restoring 128
+elements and changing one. The recorder visits 100,000 elements once,
+then sends a single final element.
 
 ## Original indexed writes in Windows x64 Node
 
@@ -221,7 +316,14 @@ selection skips observation for the call. Duplicate slots coalesce.
 Unsupported layouts fail before the import runs.
 
 - **Data breakpoints** use `observeHostWords` on each participating Worker.
-  Up to four aligned 1, 2, 4 or 8 byte words per thread can overlap other
+  For private Wasm memory, selecting more than four locations automatically
+  uses the selected page runs and reports `pageObserved`. You can also
+  pass `observeHostPages` directly to `selectHostWrites`.
+  For a single shared virtual address range, Windows x64 supports
+  [four hardware data breakpoints](https://learn.microsoft.com/en-us/visualstudio/debugger/using-breakpoints)
+  per thread. Larger requests fail before changing any page permissions.
+  Use JS statement checkpoints, distinct writer views, or recorded atomic
+  operands for larger sets. Each 1, 2, 4 or 8 byte aligned word can overlap other
   writers' addresses. A helper briefly pauses the requesting thread at
   registration and teardown to install and restore its own debug registers.
   Use a dedicated thread with no active native debugger. No page is made
@@ -234,8 +336,10 @@ Unsupported layouts fail before the import runs.
 - **Cache-line changes** use `observeHostLines` on the observing side only.
   Other Workers can write through existing aliases with no callbacks.
   The selector expands the requested element to its live part of a 64-byte
-  line. At most four lines can be active per session. Each uses a native
-  waiting thread. Setup waits for all selected lines to be armed before
+  line. `observeHostLines.lineCapacity` reports the session budget from
+  the system's logical processor count. Each active line uses a native
+  waiting thread. A request over budget fails before reading the data.
+  No time slicing across targets is used. Setup waits for all selected lines to be armed before
   invoking the host or returning from `begin`. This handshake only runs at
   startup. The writing code never waits for an acknowledgment.
   A CPU with 64-byte WAITPKG support is required.
@@ -298,6 +402,85 @@ breakpoint can differ from the thread that supplied the value read there.
 Neither mode resolves a global store order for independent
 threads. Line delivery order can differ from instruction order even on
 one writer. Unselected locations remain outside these observation modes.
+
+## Continuous Windows recordings
+
+In **Operator** mode, expand **External write log** inside the existing
+debugger and choose one or more completed `.opwrites` files. Switch files
+to change writers. Previous, next, the slider and a 1-based write number
+move independently of the main expression. The viewer keeps each
+writer's place. It reads the header, footer and at most 256 rows at the
+selected position using local file slices. Files stay on the device.
+
+Build these standalone Windows x64 examples in `packages/llvm-core/scripts`
+with a Windows SDK and a C++17 compiler. Supply new file names for every
+run. The writer creates the file and never replaces an existing one.
+
+```powershell
+clang++ -std=c++17 -O2 record-external-writes.cpp -o writer.exe
+.\writer.exe loop.opwrites
+clang++ -std=c++17 -O2 record-mapped-writes.cpp -o mapped.exe
+.\mapped.exe even.opwrites odd.opwrites
+clang++ -std=c++17 -O2 record-thread-writes.cpp -o threads.exe
+.\threads.exe a.opwrites b.opwrites c.opwrites d.opwrites
+```
+
+Use [`operator-write-stream.h`](scripts/operator-write-stream.h) in a
+participating writer. The following modes address different sharing cases.
+
+- [`PageRecording`](scripts/record-external-writes.cpp) installs one
+  page watch on a dedicated view. An ordinary loop then writes the same
+  element one million times, restores zero and stores zero again. The
+  optional second argument is an existing local lesson mapping name with
+  the `Local\StepLab-` prefix. The owning process can keep its original
+  view. Ensure the mapping is at least 400,000 bytes.
+- [`MappedRecording<T>`](scripts/record-mapped-writes.cpp) opens a dedicated
+  virtual view for each thread of the same physical mapping. Pass a new
+  path, an open mapping handle, an aligned file offset, element count and
+  an optional vector of zero-based element indices. An empty vector
+  selects the whole array. There is no four-address or cache-line budget.
+  Each writer uses the returned pointer. The example changes and restores
+  interleaved words in the same 4 KiB page, 65,536 records per writer.
+- [`WriteStream::store`](scripts/record-thread-writes.cpp) records a
+  lock-free integral atomic store's operand even if several threads
+  overwrite the same virtual addresses. Its byte offsets are relative to
+  the array passed to `store`. The memory order defaults to relaxed.
+  Release and sequentially consistent stores can also be requested.
+  Check the supplied index against your array bounds. Four threads each
+  write 100,000 times to 256 locations spanning 64 lines.
+
+Page recordings require ordinary, naturally aligned, one-element CPU
+stores of the specified width. Keep the spans and the allocation alive
+through close. Each protected virtual page belongs to exactly one writer.
+The fault supplies the destination. Only that element is read after the
+instruction, including when the same value was written. Use separate
+elements for reliable page samples. A competing overwrite through another
+mapping can win before the sample. Vectorized, bulk, unaligned, masked,
+kernel and device writes fall outside this scalar contract. The recording
+cannot recover a store removed by optimization.
+
+Each file has one owner thread. Check open, each explicit store and close.
+The recorder uses two 2,048-row buffers and a file thread. When storage
+falls behind the producer waits for space. This changes timing and needs
+disk space proportional to the recording. There is no polling or global
+store lock. The file is independent of the 131,072-entry inline replay.
+A clean close seals the recording. The reader rejects partial sizes,
+missing footers and inconsistent counts and validates each requested row.
+It makes no claim about the order between different files. An external
+process using its own unobserved mapping supplies no such history.
+A reader-side hardware wake alone cannot reconstruct overwritten values.
+
+The little-endian format uses a 32-byte header (`OPWRITE1`, 32-bit header
+size, row size, process and thread IDs, 64 reserved zero bits), 24-byte
+rows (64-bit byte offset and raw bits, 32-bit width and evidence) and a
+16-byte footer (`OPEND001` and a 64-bit row count). Evidence 1 is an
+operand, 2 a page sample, 3 a hardware data breakpoint sample. The UI
+shows the unsigned bits and hexadecimal representation. No process
+attachment or live address access is required for replay.
+
+Run `node scripts/test-operator-write-stream.mjs [path-to-clang++]` from
+the workspace root to compile all three examples and compare every record
+with the expected destination and bits through the debugger's file reader.
 
 ## Already loaded code in a recording worker
 

@@ -2,11 +2,14 @@
 // The callback sees byte start/end/stride triples, not a copy of the data.
 export function selectHostWrites(observer, select) {
 	const { mode } = observer;
-	if ((mode !== 'words' && mode !== 'lines') || typeof select !== 'function')
-		throw new TypeError('Expected a word or cache-line observer and a selector');
+	if (
+		!['words', 'lines', undefined].includes(mode) ||
+		typeof observer !== 'function' ||
+		typeof select !== 'function'
+	)
+		throw new TypeError('Expected an observer and a selector');
 	function selection(ranges) {
 		const picked = new Map();
-		const slots = new Set();
 		for (const address of select(ranges.slice())) {
 			let lo = 0,
 				hi = ranges.length / 3;
@@ -25,9 +28,6 @@ export function selectHostWrites(observer, select) {
 			const begin = Math.max(start, base);
 			if (start % width || ![1, 2, 4, 8].includes(width))
 				throw new RangeError('Select aligned scalar storage');
-			// Several selected ranges can share a line.
-			if (slots.add(base).size > 4)
-				throw new RangeError('Select at most four hardware slots');
 			picked.set(begin, [begin, Math.min(end, base + size), width]);
 		}
 		return Float64Array.from([...picked.values()].sort((a, b) => a[0] - b[0]).flat());

@@ -40,6 +40,7 @@ export interface OperatorStep {
 		external?: boolean;
 		sampled?: boolean;
 		lineObserved?: boolean;
+		checkpointObserved?: boolean;
 		wordObserved?: boolean;
 		pageObserved?: boolean;
 		overlap?: { count: number; positions: number[] };
@@ -191,9 +192,12 @@ export function createOperatorTrace(sites: Site[], maxSteps: number) {
 					}
 				: {}),
 			...(source === 0 ? { sampled: true } : {}),
+			...(source === 2 ** 42 ? { sampled: true, checkpointObserved: true } : {}),
 			...(source === 2 ** 52 ? { sampled: true, lineObserved: true } : {}),
 			...(source > 2 ** 52 ? { wordObserved: true } : {}),
-			...(Math.floor(source / 2 ** 42) & 1 ? { pageObserved: true } : {}),
+			...(source !== 2 ** 42 && Math.floor(source / 2 ** 42) & 1
+				? { pageObserved: true }
+				: {}),
 			...(Math.floor(source / 2 ** 41) & 1 ? { external: true } : {}),
 			ordered: !inferred && Boolean(source & 2),
 			exact: Boolean(source % 2),
