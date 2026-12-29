@@ -6,12 +6,9 @@ separately and supplied through explicit HTTP(S) URLs. Published tarballs omit g
 declaration maps because their TypeScript source tree is not part of the package; executable
 JavaScript, declarations, and every documented export remain available.
 
-The [operator debugger](../../docs/operator-stepping.md) is available through
-`@wasm-idle/llvm-core/clang/operators`. Install the optional peer `wabt@^1.0.39`
-in hosts that bundle this entry point or observe memory writes in linked programs.
-The playground already provides it.
-The [host write guide](HOST_WRITES.md) covers already loaded JS, Windows
-observers and how to open per-thread recordings in the operator debugger.
+The [operator debugger](../../docs/operator-stepping.md) uses
+`@wasm-idle/llvm-core/clang/operators`. Hosts bundling it or tracing linked writes
+need `wabt@^1.0.39` (included in the playground). See [host write recording](HOST_WRITES.md).
 
 The separate [`@wasm-idle/gcc`](../gcc/README.md) package hosts GNU GCC and binutils for
 Linux x86-64 compilation. Its compiler and Worker APIs are independent of this LLVM package.

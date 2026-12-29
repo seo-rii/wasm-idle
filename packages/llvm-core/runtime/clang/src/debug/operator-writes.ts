@@ -842,14 +842,13 @@ function observeNativeMethods(report: NativeSink) {
 	}
 }
 
-/** Input triples are live byte start, end and stride. Output records
- * contain a byte address, element width and the low and high words.
- * An overflow summary uses width 0, byte length and omitted count. */
+/** Input [start, end, stride] in bytes. Rows [address, width, low, high]
+ * or [address, 0, length, omitted count] on overflow. */
 export type OperatorPageObserver = {
-	/** A browser checkpoint, per-thread data breakpoint or observer-side CPU wait. */
+	/** Defaults to page observation. */
 	readonly mode?: 'words' | 'lines' | 'checkpoints';
 	(memory: WebAssembly.Memory, ranges: Float64Array, invoke: () => void): Uint32Array;
-	/** Observe the selected memory while a JSPI import is suspended. Call its result once to drain and restore. */
+	/** Return a one-shot drain for a suspended JSPI import. */
 	begin?(memory: WebAssembly.Memory, ranges: Float64Array, args?: unknown[]): () => Uint32Array;
 	isPromise?(value: unknown): boolean;
 };
@@ -1445,17 +1444,14 @@ export function writeJournal(
 		record(address >>> 0, length, 2);
 	}
 	function deliverPages(observations: Uint32Array) {
-		// The host import is writer 2. A line waiter cannot identify a writer.
-		const source =
-			observePages?.mode === 'checkpoints'
-				? 2 ** 42
-				: observePages?.mode === 'lines'
-					? 2 ** 52
-					: 8 +
-						(observePages?.mode === 'words' &&
-						!('pageObserved' in observations && observations.pageObserved)
-							? 2 ** 52
-							: 2 ** 42);
+		// Anonymous checkpoint and line samples omit the host's writer ID.
+		// The native word observer marks a fallback to private pages.
+		const mode = observePages?.mode;
+		let source = 2 ** 42 + 8;
+		if (mode === 'checkpoints') source = 2 ** 42;
+		else if (mode === 'lines') source = 2 ** 52;
+		else if (mode === 'words' && !('pageObserved' in observations && observations.pageObserved))
+			source = 2 ** 52 + 8;
 		if (observations.length % 4) throw new Error('Incomplete page observation');
 		for (let i = 0; i < observations.length; i += 4) {
 			const p = observations[i],

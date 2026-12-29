@@ -8841,6 +8841,12 @@
 			min-height: 460px;
 		}
 
+		/* In the stacked layout, fitting another terminal row must not grow
+		   the console again while the write log is being resized. */
+		.console-body:has(.external-writes[open]) > .terminal-shell {
+			contain: size;
+		}
+
 		.panel-resizer {
 			display: none;
 		}

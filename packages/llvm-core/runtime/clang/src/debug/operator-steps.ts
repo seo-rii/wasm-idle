@@ -30,26 +30,23 @@ export interface OperatorStepRequest {
 	compileArgs?: string[];
 	activePath?: string;
 	workspaceFiles?: BrowserClangWorkspaceFile[];
-	/** Temporarily observe typed array, DataView and Atomics methods in
-	 * this dedicated worker. Existing indexed assignments bypass methods. */
+	/** Hook typed array, DataView and Atomics methods in a dedicated worker. Indexed stores bypass these hooks. */
 	observeNativeMethods?: boolean;
-	/** Optional observer for unmodified host imports. Awaited imports need JSPI and a session-capable observer.
-	 * Use checkpoints, words or lines for shared memory. Never posted to another worker. */
+	/** Local host observer. Async imports need JSPI and begin(). Use checkpoints, words or lines on shared memory. */
 	observeHostPages?: OperatorPageObserver;
-	/** In-process host integration. Async completions must write before the
-	 * last operator, for example during a JSPI wait. Never sent over postMessage. */
+	/** In-process only. Finish async writes before the last operator. */
 	hostImports?: (
 		write: (address: number, bytes: Uint8Array) => void,
 		host: {
-			/** Current Wasm buffer for trusted native imports. Reacquire after growth. */
+			/** Reacquire the Wasm buffer after growth. */
 			buffer: () => ArrayBufferLike;
-			/** Tracked indexed writes and mutating methods. */
+			/** Track indexed and bulk writes. */
 			view: (address: number, length: number) => Uint8Array;
-			/** Wrap an existing typed array or DataView over this memory. */
+			/** Track an existing Wasm view. */
 			track: <T extends ArrayBufferView>(target: T) => T;
-			/** Native view for browser APIs. Report completions with changed. */
+			/** Native view. Report writes via changed(). */
 			rawView: (address: number, length: number) => Uint8Array;
-			/** Called by instrumented native view writers after a successful store. */
+			/** Report a completed native view store. */
 			wrote: (view: ArrayBufferView, byteOffset: number, byteLength: number) => void;
 			changed: (address: number, length: number) => void;
 			writer: () => (address: number, bytes: Uint8Array) => void;
@@ -58,10 +55,7 @@ export interface OperatorStepRequest {
 	) => WebAssembly.Imports;
 }
 
-/**
- * Opt-in teaching trace. Sibling units link normally. Only the active file gets operator sites. Run in a disposable worker.
- * Existing trace and LLDB modes do not pay for an AST pass or record/replay state.
- */
+/** Trace the active file in a disposable worker. Sibling units link normally. */
 export async function recordClangOperators(
 	options: BrowserClangRuntimeOptions,
 	request: OperatorStepRequest

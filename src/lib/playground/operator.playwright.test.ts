@@ -160,6 +160,25 @@ describe('playground operator mode', () => {
 							.waitFor({ timeout: 5000 });
 						expect(await number.inputValue()).toBe('1');
 						expect(await expression.innerText()).toBe(current);
+						const desktop = page.viewportSize()!;
+						for (const width of [950, 420]) {
+							await page.setViewportSize({ width, height: 900 });
+							await area.getByLabel('Next write', { exact: true }).click();
+							await record
+								.filter({ hasText: '7 (0x00000007)' })
+								.waitFor({ timeout: 5000 });
+							expect(
+								await area.evaluate((el) => el.clientWidth >= el.scrollWidth)
+							).toBe(true);
+							expect(await number.inputValue()).toBe('2');
+							await area.getByLabel('Previous write', { exact: true }).click();
+							await record
+								.filter({ hasText: '123 (0x0000007b)' })
+								.waitFor({ timeout: 5000 });
+						}
+						await page.setViewportSize(desktop);
+						expect(await number.inputValue()).toBe('1');
+						expect(await expression.innerText()).toBe(current);
 						await area.locator('summary').click();
 					}
 					const observed: string[] = [];
@@ -270,12 +289,18 @@ describe('playground operator mode', () => {
 					expect(await page.getByText('x 24 → 25', { exact: true }).isVisible()).toBe(
 						true
 					);
-					expect(
-						await page
-							.locator('.debug-current-expression')
-							.allTextContents()
-							.then((parts) => parts.join('').replaceAll('\u00a0', ' '))
-					).toBe(inc.split(' → ')[0]);
+					// Monaco paints the selection on the next frame, independently
+					// of the debugger label, especially after a viewport change.
+					await expect
+						.poll(
+							() =>
+								page
+									.locator('.debug-current-expression')
+									.allTextContents()
+									.then((parts) => parts.join('').replaceAll('\u00a0', ' ')),
+							{ timeout: 4000 }
+						)
+						.toBe(inc.split(' → ')[0]);
 					if (language === 'CPP') {
 						await button('Previous Operator').click();
 						expect(await expression.innerText()).toBe('c[0]=4 → 4');
