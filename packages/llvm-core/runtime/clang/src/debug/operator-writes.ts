@@ -927,7 +927,9 @@ export function writeJournal(
 			// observation into this same queue. It carries no store operand
 			// or pre-hook and cannot participate in store-order inference.
 			if (queue[offset + 9] & 4) {
-				record(address, width, writer, bits, true, undefined, 2 ** 52 + writer * 4);
+				// A line wake has no writer. The port ID only guards its lifetime.
+				const id = queue[offset + 9] & 8 ? 0 : writer;
+				record(address, width, id || 2, bits, true, undefined, 2 ** 52 + id * 4);
 				continue;
 			}
 			const previous =
@@ -1445,11 +1447,12 @@ export function writeJournal(
 	}
 	function deliverPages(observations: Uint32Array) {
 		// Anonymous checkpoint and line samples omit the host's writer ID.
-		// The native word observer marks a fallback to private pages.
+		// The native observer labels private-page and anonymous shared-line fallbacks.
 		const mode = observePages?.mode;
 		let source = 2 ** 42 + 8;
 		if (mode === 'checkpoints') source = 2 ** 42;
-		else if (mode === 'lines') source = 2 ** 52;
+		else if (mode === 'lines' || ('lineObserved' in observations && observations.lineObserved))
+			source = 2 ** 52;
 		else if (mode === 'words' && !('pageObserved' in observations && observations.pageObserved))
 			source = 2 ** 52 + 8;
 		if (observations.length % 4) throw new Error('Incomplete page observation');

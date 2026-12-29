@@ -23,6 +23,7 @@ class LineObserver final {
     size_t count = 0;
     unsigned char* data = nullptr;
     Sink report = nullptr;
+    bool (*initialize)(void*) noexcept = nullptr;
     void* context = nullptr;
     SRWLOCK publication = SRWLOCK_INIT;
     HANDLE ready = nullptr;
@@ -31,6 +32,12 @@ class LineObserver final {
     static DWORD WINAPI receive(void* opaque) noexcept {
         auto& lane = *static_cast<Lane*>(opaque);
         auto& observer = *lane.parent;
+        // A single-line file sink opens on its one producing thread.
+        if (observer.initialize && !observer.initialize(observer.context)) {
+            InterlockedExchange(&observer.failed, 1);
+            SetEvent(observer.ready);
+            return 1;
+        }
         unsigned short_wakes = 0;
         // The caller may immediately store and restore a word on return from
         // open(). Wait for every new thread to run and arm its own line first.
@@ -75,7 +82,7 @@ public:
     ~LineObserver() { close(); }
     // The caller holds a live, stable backing store through close().
     bool open(void* base, size_t length, const Span* spans, size_t n,
-              Sink sink, void* user) noexcept {
+              Sink sink, void* user, bool (*start)(void*) noexcept = nullptr) noexcept {
         if (data || !base || !spans || !n || !sink || !op_can_wait()) return false;
         // Count distinct lines from the layout, before reading a single word.
         // Reject overly broad ranges without first walking their contents.
@@ -94,6 +101,8 @@ public:
             if (needed > capacity) return false;
             previous = last;
         }
+        if (start && needed != 1) return false;
+        initialize = start;
         lanes.reset(new(std::nothrow) Lane[needed]());
         if (!lanes) return false;
         stopped = 0;

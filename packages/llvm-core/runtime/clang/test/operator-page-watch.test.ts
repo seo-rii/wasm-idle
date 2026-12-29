@@ -553,14 +553,13 @@ it.skipIf(!enabled)(
 );
 
 it.skipIf(!enabled)(
-	'keeps word hits distinct from page faults and refuses misaligned or excessive layouts',
+	'keeps word hits distinct from page faults and refuses misaligned layouts',
 	() => {
 		const capture = sharedObserver('observeHostWords');
 		const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
 		const v = new BigUint64Array(memory.buffer);
 		for (const bad of [
 			[4097, 4101, 4],
-			[4096, 4116, 4],
 			[4096, 4098, 0]
 		]) {
 			expect(() => capture.begin!(memory, Float64Array.from(bad))).toThrow(/aligned/);
@@ -950,4 +949,156 @@ it.skipIf(!enabled)(
 			log.close();
 		}
 	}
+);
+
+it.skipIf(!enabled)(
+	'uses anonymous line changes for more than four words on one shared backing store',
+	async ({ skip }) => {
+		const { selectHostWrites } = await import('../../../scripts/select-host-writes.mjs');
+		const capture = sharedObserver('observeHostWords');
+		const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+		const words = new Uint32Array(memory.buffer, 4096);
+		const range = Float64Array.of(4096, 4128, 4);
+		const run = () => {
+			for (let i = 0; i < 8; i++) words[i] = i + 10;
+		};
+		let rows: Uint32Array;
+		try {
+			rows = capture(memory, range, run);
+		} catch (e) {
+			if (String(e).includes('WAITPKG unavailable')) return skip();
+			throw e;
+		}
+		expect(rows).toHaveProperty('lineObserved', true);
+		expect(rows).not.toHaveProperty('pageObserved');
+		expect(rows.length).toBe(32);
+		const ends = capture.begin as (
+			m: WebAssembly.Memory,
+			r: Float64Array,
+			p: unknown
+		) => () => Uint32Array;
+		expect(() => ends(memory, range, {})).toThrow(/shared word port/);
+		const host = start(memory, capture);
+		try {
+			host.writes(20, 4096, 64);
+			const port = host.host.worker(4096, 64);
+			const done = ends(memory, range, port);
+			for (let i = 0; i < 8; i++) words[i] = i + 31;
+			expect(done()).toHaveLength(0);
+			expect(history(memory, host).sort((a, b) => Number(a[0]) - Number(b[0]))).toEqual(
+				Array.from({ length: 8 }, (_, i) => [4096 + 4 * i, BigInt(i + 31), 2n ** 52n])
+			);
+			const retired = ends(memory, range, port);
+			host.writes(20, 4096, 0);
+			words[0] = 135;
+			retired();
+			expect(history(memory, host)).toEqual([]);
+		} finally {
+			host.close();
+		}
+		const selected = selectHostWrites(capture, () => [4096, 4104, 4108, 4116, 4120, 4124]);
+		const log = start(memory, selected);
+		log.writes(20, 4096, 64);
+		try {
+			const edit = log.imports({
+				a: {
+					edit() {
+						for (let i = 0; i < 16; i++) words[i] = i + 100;
+					}
+				}
+			})!.a.edit as () => void;
+			edit();
+			expect(history(memory, log).sort((a, b) => Number(a[0]) - Number(b[0]))).toEqual(
+				[0, 2, 3, 5, 6, 7].map((i) => [4096 + 4 * i, BigInt(i + 100), 2n ** 52n])
+			);
+		} finally {
+			log.close();
+		}
+	}
+);
+
+it('does not claim that a shared fallback sampled the calling writer', () => {
+	const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+	const capture = Object.assign(
+		(_memory: WebAssembly.Memory, _ranges: Float64Array, run: () => void) => {
+			run();
+			return Object.assign(Uint32Array.of(4096, 4, 123, 0), { lineObserved: true });
+		},
+		{ mode: 'words' as const }
+	);
+	const log = start(memory, capture);
+	log.writes(20, 4096, 64);
+	try {
+		const edit = log.imports({
+			a: {
+				edit() {
+					new Uint32Array(memory.buffer)[1024] = 123;
+				}
+			}
+		})!.a.edit as () => void;
+		edit();
+		expect(history(memory, log)).toEqual([[4096, 123n, 2n ** 52n]]);
+	} finally {
+		log.close();
+	}
+});
+
+it.skipIf(!enabled)(
+	'keeps anonymous changes from eight selected words per Worker on one shared virtual line',
+	async ({ skip }) => {
+		const { Worker } = await import('node:worker_threads');
+		const { once } = await import('node:events');
+		const { fileURLToPath } = await import('node:url');
+		const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+		const capture = sharedObserver('observeHostWords');
+		try {
+			capture.begin!(memory, Float64Array.of(4096, 4160, 4))();
+		} catch (e) {
+			if (String(e).includes('WAITPKG unavailable')) return skip();
+			throw e;
+		}
+		const log = start(memory, capture);
+		log.writes(20, 4096, 64);
+		const workers = [0, 1].map(
+			(lane) =>
+				new Worker(
+					`
+			const {parentPort,workerData}=require('node:worker_threads');
+			const {file,memory,port,lane}=workerData;
+			const words=new Uint32Array(memory.buffer,4096,16);
+			const selected=[];
+			for(let i=lane;i<16;i+=2)selected.push(4096+4*i,4100+4*i,4);
+			const stop=require(file).observeHostWords.begin(memory,Float64Array.from(selected),port);
+			parentPort.once('message',()=>{
+				for(let i=lane;i<16;i+=2)words[i]=200+i;
+				parentPort.postMessage(stop().length);
+			});
+			parentPort.postMessage('ready');
+		`,
+					{
+						eval: true,
+						workerData: {
+							file: fileURLToPath(nativeFile),
+							memory,
+							port: log.host.worker(4096, 64),
+							lane
+						}
+					}
+				)
+		);
+		try {
+			await Promise.all(workers.map((w) => once(w, 'message')));
+			const pending = workers.map((w) => once(w, 'message'));
+			for (const w of workers) w.postMessage('start');
+			expect(await Promise.all(pending)).toEqual([[0], [0]]);
+			const rows = history(memory, log).sort((a, b) => Number(a[0]) - Number(b[0]));
+			expect(rows).toEqual(
+				Array.from({ length: 16 }, (_, i) => [4096 + 4 * i, BigInt(200 + i), 2n ** 52n])
+			);
+		} finally {
+			await Promise.all(workers.map((w) => w.terminate()));
+			log.close();
+		}
+	},
+	20000
 );

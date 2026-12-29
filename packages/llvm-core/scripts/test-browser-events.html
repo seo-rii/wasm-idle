@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>Original typed array event check</title>
+	</head>
+	<body>
+		<button type="button">Test control</button>
+		<a id="save" hidden download="window.opwrites">Save the window changes</a>
+		<pre id="report">Checking the window and worker…</pre>
+		<script src="./test-window-assignments.js"></script>
+		<script type="module">
+			import { verifyBrowserEvents } from './test-browser-events.mjs';
+			const report = document.querySelector('#report');
+			try {
+				report.textContent = JSON.stringify(
+					await verifyBrowserEvents((blob) => {
+						const save = document.querySelector('#save');
+						save.href = URL.createObjectURL(blob);
+						save.hidden = false;
+					})
+				);
+			} catch (error) {
+				report.textContent = String(error);
+			}
+		</script>
+	</body>
+</html>

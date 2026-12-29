@@ -1,5 +1,53 @@
 # Recording native JS and TypeScript writes to Wasm memory
 
+## Changes at existing browser events
+
+Use this path when the writer and view already exist. It needs no debugger,
+code transformation, loader or per-assignment call. In the following example
+a click handler already updates `saved[999]`. The writer can keep using any
+alias of that array.
+
+```js
+import { watchViewEvents, createEventLog } from './scripts/browser-write-checkpoints.mjs';
+
+const file = createEventLog();
+const stop = watchViewEvents(saved, [999], [{ target: button, type: 'click' }], file.append);
+// Leave the existing page running. Later, from the stop button:
+function finish() {
+	stop();
+	return file.seal(); // Save this local Blob with an .opwrites extension.
+}
+```
+
+Indices are relative to the supplied typed array. Offsets in the output are
+absolute **byte offsets in its buffer**. The observer samples only those
+words at registration, capture, bubbling and close. One pending
+[MessageChannel](https://developer.mozilla.org/en-US/docs/Web/API/MessageChannel)
+task per observer can catch changes from microtasks or stopped propagation.
+No work is scheduled while idle. Use `{ target: self, type: 'message' }` in a
+Worker. Keep the view live. Without the callback, `stop.takeRecords()` drains
+pending results without reading memory. Calling `stop()` once returns the tail.
+
+For the operator recorder pass `observeBrowserWrites(select, { events })`
+as `observeHostPages`. Here `select` returns byte addresses and `events` is
+the same array of existing event targets and types. The listeners live only
+during each observed import. The file and the operator timeline label these
+as observations. No writer identity, exact store count or order is inferred.
+
+[Indexed assignment](https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-typedarraysetelement)
+has no notification hook. A silent assignment between events can become
+visible at a later boundary. Two assignments restoring the initial value
+before that boundary can look identical to no assignment. Identical
+bit patterns do not produce an entry. There is no guarantee of immediate
+delivery for arbitrary code.
+
+Serve the scripts directory locally and open [the browser test](scripts/test-browser-events.html).
+It exercises a classic script, a subarray of a 64 MiB buffer, 256 clicks,
+128 Worker messages, stopped propagation, a deferred edit and an invisible
+restoration. Save the window log to open it in **External write log**.
+Run `node scripts/test-event-boundaries.mjs` in this package for the lifecycle
+and file-format tests.
+
 ## Original typed arrays in an ordinary browser
 
 Use `loadBrowserWriter` with a trusted JS or TypeScript module in a development
@@ -321,10 +369,13 @@ Unsupported layouts fail before the import runs.
   pass `observeHostPages` directly to `selectHostWrites`.
   For a single shared virtual address range, Windows x64 supports
   [four hardware data breakpoints](https://learn.microsoft.com/en-us/visualstudio/debugger/using-breakpoints)
-  per thread. Larger requests fail before changing any page permissions.
-  Use JS statement checkpoints, distinct writer views, or recorded atomic
-  operands for larger sets. Each 1, 2, 4 or 8 byte aligned word can overlap other
-  writers' addresses. A helper briefly pauses the requesting thread at
+  per thread. Above that count, `observeHostWords` automatically switches
+  to **anonymous changes** on the selected words in shared memory. This
+  requires WAITPKG and enough line slots as described below. The returned
+  rows carry `lineObserved`. No page permissions change. For the actual
+  per-thread operands use a [recording build](#recording-stores-to-the-same-virtual-addresses).
+  Each 1, 2, 4 or 8 byte aligned word can overlap other writers' addresses.
+  In hardware breakpoint mode a helper briefly pauses the requesting thread at
   registration and teardown to install and restore its own debug registers.
   Use a dedicated thread with no active native debugger. No page is made
   read-only and no recording lock spans an application store. Each hit
@@ -391,7 +442,9 @@ after each hit. Use the same third argument with the `begin` method returned by
 `selectHostWrites` to publish sparse selections. Each participating Worker
 configures only its own breakpoints.
 Use the same byte stride as the live collection. The debugger drains
-published hits at the next step, labelled with the port's writer ID.
+published hits at the next step. Breakpoint hits use the port's writer
+ID. Anonymous line samples use the port only for delivery and lifetime,
+with `writer: 0` even while the Worker is active.
 Closing a published session returns an empty array. Releasing a range
 invalidates its ports even if later allocations reuse those addresses.
 Keep each watch within its live range and close it in the owning Worker.
@@ -402,6 +455,96 @@ breakpoint can differ from the thread that supplied the value read there.
 Neither mode resolves a global store order for independent
 threads. Line delivery order can differ from instruction order even on
 one writer. Unselected locations remain outside these observation modes.
+
+## Recording stores to the same virtual addresses
+
+On Windows x64 you can build a recording version of your own C or C++
+translation unit. Point the build tool at a function and a bounded pointer
+argument. The original source, pointer identities and store expressions
+stay unchanged. This path uses the matching Clang and LLVM C API at build
+time. It does not use data breakpoints, page protections or sampling. There
+is no fixed number of addresses per thread and no scan of the buffer.
+
+These commands run from the package's `scripts` directory with Node 22+,
+Clang 21, the Windows SDK, MSVC C++ headers and the LLVM development
+files (`llvm-c` headers, `LLVM-C.lib`, `LLVM-C.dll`). Choose fresh paths.
+
+```powershell
+node build-store-recording.mjs test-direct-stores.cpp lesson.exe --watch write_values 0 4096 --link test-store-driver.cpp
+$env:OPERATOR_WRITE_DIR = (New-Item -ItemType Directory -Path records).FullName
+.\lesson.exe
+Remove-Item Env:OPERATOR_WRITE_DIR
+```
+
+Each `--watch` selects a defined IR symbol, zero-based pointer argument and
+byte length. Use an unmangled name for C linkage. Repeat for several
+functions in one file. Pass `--clang` with the path to `clang++.exe` if needed.
+A separate `--link` source can supply the ordinary driver. The build tool
+refuses to replace an existing executable. Without a nonempty output
+directory setting there is no recording. Each selected call gets a new file,
+sealed on normal return. Check stderr for recording errors.
+
+The pass runs before general optimization, promotes local slots, inlines
+small helpers and verifies its output with LLVM. It records the actual bits
+at supported scalar stores, including same-value writes. Integer atomic
+exchange, add, subtract and bitwise updates use the operand and the old
+value returned by the instruction. A failed compare-exchange contributes
+no row. This preserves the values even when another thread immediately
+overwrites the same address. Each invocation has its own order. No clock
+or global lock is used to manufacture a cross-thread order.
+
+Use a live numeric buffer and a scalar leaf function after inlining.
+The supported widths are 1, 2, 4 and 8 bytes. Passes reject opaque
+calls, exception edges, unsupported atomic operations and bulk writes.
+Only instructions that reach the pass in the selected body are covered.
+Supply the correct bounds. A partial store crossing them prevents sealing.
+A recording build changes timing and requires disk space. It cannot
+retroactively recover stores from an unmodified executable. Use atomics
+when different threads can write the same object in C++.
+
+`node test-store-recording.mjs path/to/clang++.exe` builds the unmodified
+example and its recorded counterpart. The test compares program output and
+1,442,376 rows. Four threads write to 1,024 shared atomic addresses, then
+use ordinary pointers on distinct elements of the same array. A separate
+loop writes one million consecutive values followed by two zeros. The last
+test checks an unsuccessful compare-exchange, successful updates and a
+store outside the selection.
+
+## Reading an existing external history
+
+On a read-only local mapping, [ExistingValues](scripts/operator-retained-values.h)
+supports two different sources. Neither requires a debugger or any recording
+code in the producer. The reader must already have access to the lesson's
+shared data and know its layout.
+
+- `sample(path, view, bytes, address, width)` waits for hardware wakes on
+  one selected word and saves changes that are still visible. It can miss
+  any number of transitions, including a restoration or same-value store.
+- `follow(path, view, bytes, countOffset, countBytes, first, width, stride)`
+  follows an **existing append-only sequence**. A 4- or 8-byte aligned,
+  release-published count precedes the array. The reader skips the prefix
+  present at registration. For each advance it reads only the selected
+  field from the new immutable entries, once each. Even if a million
+  updates coalesce into one wake, those entries remain readable. Their
+  offsets refer to the retained fields. This is the application's sequence,
+  not proof of the individual stores to a separate mutable cell.
+
+Keep the view valid until `close()` and check its result. Use a stable,
+monotonic count with no wrapping, overwriting or reallocation. A detected
+reset or overflow leaves the file unsealed. Both hardware modes require
+64-byte WAITPKG. Interrupts or OS limits may cause extra wakes. For a
+retained sequence you may instead pass `ExistingValues::Delivery::OnEvent`
+as the final argument. Call `onPublication()` from an existing consumer
+event or just close after the producer exits. This mode needs no special
+CPU, has no background timer and shows new rows only at those boundaries.
+
+Run `node scripts/test-existing-values.mjs path/to/clang++.exe` from this
+package. It starts two independent programs on a fresh local mapping.
+The producer has a normal single-cell mode and an application history mode.
+The reader opens a read-only view. The test checks every retained field
+including the repeated zero and validates the observed subset separately.
+Without a durable history or a mechanism that observes each store, a value
+overwritten before the next read cannot be recovered.
 
 ## Continuous Windows recordings
 
@@ -471,10 +614,14 @@ process using its own unobserved mapping supplies no such history.
 A reader-side hardware wake alone cannot reconstruct overwritten values.
 
 The little-endian format uses a 32-byte header (`OPWRITE1`, 32-bit header
-size, row size, process and thread IDs, 64 reserved zero bits), 24-byte
+size, row size, process and thread IDs, 64-bit source kind), 24-byte
 rows (64-bit byte offset and raw bits, 32-bit width and evidence) and a
 16-byte footer (`OPEND001` and a 64-bit row count). Evidence 1 is an
-operand, 2 a page sample, 3 a hardware data breakpoint sample. The UI
+operand, 2 a page sample, 3 a hardware data breakpoint sample. The header
+kind remains zero for those files. Kinds 4, 5 and 6 must match every row
+and mean anonymous memory changes, retained application entries and browser
+event samples. In the two reader modes the IDs belong to the reader.
+Browser recordings carry two zero IDs. The UI
 shows the unsigned bits and hexadecimal representation. No process
 attachment or live address access is required for replay.
 

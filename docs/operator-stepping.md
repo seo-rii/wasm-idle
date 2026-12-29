@@ -46,7 +46,10 @@ restores the recorded 24 without calling the program again.
 ## External write files
 
 Expand **External write log** in the operator debugger to open one or more
-local `.opwrites` files. Each file has its own position and thread ID.
+local `.opwrites` files. Each file has its own position. Recorded operands,
+page and breakpoint samples, anonymous memory changes, published histories
+and [browser event samples](../packages/llvm-core/HOST_WRITES.md#changes-at-existing-browser-events)
+have separate labels. An observer ID never identifies the writer.
 Enter a write number or use the slider and arrows. Only the selected
 block of up to 256 rows is read after checking the file boundaries.
 This timeline is independent of the currently selected expression.
@@ -288,13 +291,17 @@ and then uses the operation selected by Clang to identify changes.
   Outside those calls, another alias has no notification mechanism.
   A standard browser does not expose the required page protections.
 - For a script loaded before recording, use [browser checkpoints](../packages/llvm-core/HOST_WRITES.md#direct-assignments-in-an-already-loaded-script).
-  Compare selected words at import boundaries and optionally at executable
+  Compare selected words at import boundaries or on existing DOM and Worker
+  events without a debugger or changes to the writer. Optionally use executable
   locations in the existing script. A local index can select one computed
   destination at a time. This can miss stores between checkpoints.
 - On Windows x64, `observeHostWords` switches to page watches beyond four
-  private words. A shared virtual page still has four hardware data
-  breakpoints per Worker. For larger sets, use JS statement checkpoints,
-  a dedicated mapping per writer or a file of atomic store operands.
+  private words. More than four shared words switch to anonymous line
+  sampling, including when a live Worker port is used.
+  [A native recording build](../packages/llvm-core/HOST_WRITES.md#recording-stores-to-the-same-virtual-addresses)
+  can record actual per-thread operands at the same virtual addresses.
+  [Existing append-only data](../packages/llvm-core/HOST_WRITES.md#reading-an-existing-external-history)
+  can supply a complete retained series from an independent process.
   `observeHostLines` allows up to `lineCapacity` 64-byte lines based on
   the logical processor count. It needs no cooperation from the writer.
   A breakpoint reports the post-instruction observation. A line wake can

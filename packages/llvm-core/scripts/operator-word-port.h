@@ -9,7 +9,8 @@
 namespace operator_debug {
 class WordPort final {
     static constexpr size_t header = 3, words = 14, capacity = 131072;
-    static constexpr LONG hit = 4;
+    static constexpr LONG hit = 4, anonymous = 8;
+    LONG flags = hit;
     struct Buffer {
         std::shared_ptr<v8::BackingStore> owner;
         volatile LONG* data = nullptr;
@@ -29,7 +30,9 @@ class WordPort final {
 
 public:
     bool open(v8::Local<v8::Context> context, v8::Local<v8::Value> port,
-              const v8::BackingStore& memory, const Span* spans, size_t count) {
+              const v8::BackingStore& memory, const Span* spans, size_t count,
+              bool sampleLines = false) {
+        flags = sampleLines ? hit | anonymous : hit;
         if (!port->IsObject() || !memory.IsShared()) return false;
         auto object = port.As<v8::Object>();
         auto get = [&](const char* name, v8::Local<v8::Value>& value) {
@@ -66,7 +69,7 @@ public:
             out[2] = LONG(width);
             out[3] = LONG(bits);
             out[4] = LONG(bits >> 32);
-            out[9] = hit; // Post-instruction sample only. Never infer a timestamp.
+            out[9] = self.flags; // Transport ID need not identify the writer.
             InterlockedExchange(out, self.writer);
         } else {
             // Keep the final values available after detailed history fills.

@@ -110,3 +110,28 @@ describe('local per-writer file', () => {
 		}
 	});
 });
+
+describe('read-side provenance', () => {
+	it.each([4, 5, 6])('keeps mode %i separate from writer evidence', async (kind) => {
+		const { file, reads } = fixture(2000000, (part, v) => {
+			if (part === 'head') {
+				if (kind === 6) v.setBigUint64(16, 0n, true);
+				v.setBigUint64(24, BigInt(kind), true);
+			}
+			if (part === 'block') v.setUint32(20, kind, true);
+		});
+		const log = await openWriteFile(file);
+		expect(log.kind).toBe(kind);
+		expect((await log.readAt(0)).evidence).toBe(kind);
+		await expect(log.readAt(1)).rejects.toThrow(/record/);
+		expect(reads).toHaveLength(3);
+	});
+	it('rejects fictitious browser thread IDs and unknown sources', async () => {
+		for (const kind of [6n, 7n, 2n ** 63n]) {
+			const { file } = fixture(1, (part, v) => {
+				if (part === 'head') v.setBigUint64(24, kind, true);
+			});
+			await expect(openWriteFile(file)).rejects.toThrow(/unsealed/);
+		}
+	});
+});

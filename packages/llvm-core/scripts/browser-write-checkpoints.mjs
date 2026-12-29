@@ -45,7 +45,60 @@ function read(data, at, width) {
 	return data.getBigUint64(at, true);
 }
 
-export function observeBrowserWrites(select, { resolveIndex } = {}) {
+// A native event may already carry the boundary we need. Capture sees the
+// state at entry, bubbling can see the handler's result, and one posted task
+// catches microtask edits or stopped propagation. An idle observer runs no
+// tasks. Never replace a listener, edit a script or read the event payload.
+function listen(events, sample) {
+	if (!events?.length) return () => {};
+	const { port1, port2 } = new MessageChannel();
+	const subscribed = [];
+	let open = true,
+		queued = false;
+	function boundary() {
+		if (!open) return;
+		sample();
+		if (!queued && open) {
+			queued = true;
+			port2.postMessage(null);
+		}
+	}
+	port1.onmessage = () => {
+		queued = false;
+		if (open) sample();
+	};
+	function close() {
+		open = false;
+		port1.close();
+		port2.close();
+		for (const [target, type] of subscribed) {
+			target.removeEventListener(type, boundary, true);
+			target.removeEventListener(type, boundary, false);
+		}
+	}
+	try {
+		for (const { target, type } of events) {
+			if (
+				!target?.addEventListener ||
+				!target.removeEventListener ||
+				typeof type !== 'string' ||
+				!type
+			)
+				throw new TypeError('Expected an event target and event type');
+			target.addEventListener(type, boundary, { capture: true, passive: true });
+			subscribed.push([target, type]);
+			target.addEventListener(type, boundary, { passive: true });
+		}
+		return close;
+	} catch (error) {
+		close();
+		throw error;
+	}
+}
+
+export function observeBrowserWrites(select, { resolveIndex, events } = {}) {
+	if (events !== undefined && !Array.isArray(events))
+		throw new TypeError('Expected an array of events');
 	if (resolveIndex !== undefined && typeof resolveIndex !== 'function')
 		throw new TypeError('Expected a local index resolver');
 	if (typeof select !== 'function') throw new TypeError('Select the byte addresses to observe');
@@ -55,7 +108,9 @@ export function observeBrowserWrites(select, { resolveIndex } = {}) {
 		// Conditional breakpoints should never pause a lesson.
 		return false;
 	}
-	function begin(memory, layout, args = []) {
+	function begin(memory, layout, args = [], onChange) {
+		if (onChange !== undefined && typeof onChange !== 'function')
+			throw new TypeError('Expected a change listener');
 		if (active) throw new Error('An observation is already active');
 		const lookup = wordLookup(layout instanceof Float64Array ? layout.slice() : layout);
 		const ranges = layout.slice();
@@ -70,6 +125,11 @@ export function observeBrowserWrites(select, { resolveIndex } = {}) {
 			if (!words.has(word.at)) words.set(word.at, sample(word));
 		}
 		const history = [];
+		function takeRecords() {
+			const result = Uint32Array.from(history);
+			history.length = 0;
+			return result;
+		}
 		function collect(w) {
 			const bits = read(data, w.at, w.width);
 			if (bits === w.prior) return;
@@ -91,6 +151,7 @@ export function observeBrowserWrites(select, { resolveIndex } = {}) {
 				// Drain the destination from the preceding statement before the
 				// local loop index changes. Keep at most one dynamic baseline.
 				if (dynamic) collect(dynamic);
+				if (onChange && history.length) onChange(takeRecords());
 				if (resolveIndex && Number.isSafeInteger(index)) {
 					const address = resolveIndex(ranges, index, args);
 					if (address != null) {
@@ -107,21 +168,29 @@ export function observeBrowserWrites(select, { resolveIndex } = {}) {
 				failure = new Error('Cannot sample the selected write location', { cause });
 			}
 		}
+		const close = listen(events, () => observe());
 		active = observe;
-		return () => {
+		function finish() {
 			if (active !== observe) throw new Error('Observation already ended');
 			active = undefined;
+			close();
 			observe();
 			if (failure) throw failure;
-			return Uint32Array.from(history);
-		};
+			return takeRecords();
+		}
+		return Object.assign(finish, { takeRecords });
 	}
 	function capture(memory, layout, invoke) {
 		const finish = begin(memory, layout);
 		try {
 			invoke();
 		} catch (error) {
-			active = undefined;
+			// Preserve the host error, even when a sample also failed.
+			try {
+				finish();
+			} catch {
+				/* Host failure takes precedence. */
+			}
 			throw error;
 		}
 		return finish();
@@ -139,4 +208,90 @@ export function observeBrowserWrites(select, { resolveIndex } = {}) {
 		};
 	}
 	return Object.assign(capture, { mode: 'checkpoints', begin, checkpoint, expose });
+}
+
+// For an existing numeric typed array or subarray. Indices are relative to
+// this view. Rows contain absolute byte offsets in its original buffer.
+// A live consumer drains changes at each boundary. Without one the caller
+// can drain recorded rows with takeRecords() and receives the tail on close.
+export function watchViewEvents(view, indices, events, onChange) {
+	if (!ArrayBuffer.isView(view) || ![1, 2, 4, 8].includes(view.BYTES_PER_ELEMENT) || !view.length)
+		throw new TypeError('Expected a nonempty numeric typed array');
+	if (!Array.isArray(events) || !events.length)
+		throw new TypeError('Select at least one existing event');
+	const { byteOffset, byteLength, BYTES_PER_ELEMENT: width } = view;
+	const positions = Array.from(indices, (i) => {
+		if (!Number.isSafeInteger(i) || i < 0 || i >= view.length)
+			throw new RangeError('Index outside the observed view');
+		return byteOffset + i * width;
+	});
+	if (!positions.length) throw new RangeError('Select at least one element');
+	return observeBrowserWrites(() => positions, { events }).begin(
+		view,
+		Float64Array.of(byteOffset, byteOffset + byteLength, width),
+		[],
+		onChange
+	);
+}
+
+// In-memory .opwrites sink for the existing debugger's local file picker.
+// Only new samples enter this encoder. No memory snapshots or invented IDs.
+export function createEventLog() {
+	const chunks = [];
+	const header = new DataView(new ArrayBuffer(32));
+	new Uint8Array(header.buffer).set(new TextEncoder().encode('OPWRITE1'));
+	header.setUint32(8, 32, true);
+	header.setUint32(12, 24, true);
+	header.setUint32(24, 6, true);
+	chunks.push(header.buffer);
+	let block,
+		cursor = 0,
+		count = 0,
+		finished = false;
+	function append(rows) {
+		if (finished) throw new Error('Recording already closed');
+		if (!(rows instanceof Uint32Array) || rows.length % 4)
+			throw new TypeError('Invalid event rows');
+		for (let i = 0; i < rows.length; i += 4) {
+			const width = rows[i + 1];
+			if (
+				![1, 2, 4, 8].includes(width) ||
+				rows[i] + width > 2 ** 32 ||
+				(width < 8 && rows[i + 3]) ||
+				(width < 4 && rows[i + 2] >= 2 ** (width * 8))
+			)
+				throw new RangeError('Invalid event value');
+			if (!block || cursor === block.byteLength) {
+				if (block) chunks.push(block.buffer);
+				block = new DataView(new ArrayBuffer(24 * 2048));
+				cursor = 0;
+			}
+			block.setUint32(cursor, rows[i], true);
+			block.setUint32(cursor + 8, rows[i + 2], true);
+			block.setUint32(cursor + 12, rows[i + 3], true);
+			block.setUint32(cursor + 16, width, true);
+			block.setUint32(cursor + 20, 6, true);
+			cursor += 24;
+			count++;
+		}
+	}
+	function seal() {
+		if (finished) throw new Error('Recording already closed');
+		finished = true;
+		if (block) chunks.push(block.buffer.slice(0, cursor));
+		const end = new DataView(new ArrayBuffer(16));
+		new Uint8Array(end.buffer).set(new TextEncoder().encode('OPEND001'));
+		end.setBigUint64(8, BigInt(count), true);
+		const blob = new Blob([...chunks, end.buffer], { type: 'application/octet-stream' });
+		chunks.length = 0;
+		block = undefined;
+		return blob;
+	}
+	return {
+		append,
+		seal,
+		get count() {
+			return count;
+		}
+	};
 }

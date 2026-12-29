@@ -89,7 +89,12 @@ void deliver(const FunctionCallbackInfo<Value>& args, Session& s) {
     if (history.used)
         std::memcpy(output->Data(), history.data.get(), history.used * sizeof(Entry));
     auto rows = Uint32Array::New(output, 0, history.used * 4);
-    if (s.privatePages) {
+    if (s.lines) {
+        // An anonymous cache-line sample never proves which worker wrote.
+        if (!rows->DefineOwnProperty(isolate->GetCurrentContext(),
+                String::NewFromUtf8Literal(isolate, "lineObserved"), True(isolate),
+                PropertyAttribute(DontEnum | ReadOnly)).FromMaybe(false)) return;
+    } else if (s.privatePages) {
         // A word request can outgrow the hardware. Keep the evidence type
         // truthful even when the caller chose a sparse subset.
         if (!rows->DefineOwnProperty(isolate->GetCurrentContext(),
@@ -159,12 +164,14 @@ void observe(const FunctionCallbackInfo<Value>& args, bool deferred) {
             slots += (span.end - span.begin) / span.width;
         }
     }
-    if (slots > 4 && backing->IsShared())
-        return fail(isolate, "Shared aligned words exceed the four data breakpoints. Use statement checkpoints or separate writer views.");
+    // A shared backing store must stay writable for every worker. Beyond
+    // the hardware registers we can sample only the requested words after
+    // a line wake. The port retains its lifetime ID, not a writer claim.
+    const bool sampleLines = slots > 4 && backing->IsShared();
     std::unique_ptr<Session> s(new(std::nothrow) Session(length, publish));
     if (!s || (!publish && (!s->history.data || !s->history.slots)))
         return fail(isolate, "Cannot allocate the page history");
-    s->privatePages = slots > 4;
+    s->privatePages = slots > 4 && !sampleLines;
     s->memory.Reset(isolate, memory);
     s->backing = std::move(backing);
     s->spans = std::move(spans);
@@ -173,17 +180,17 @@ void observe(const FunctionCallbackInfo<Value>& args, bool deferred) {
     if (publish) {
         s->port.reset(new(std::nothrow) operator_debug::WordPort());
         if (!s->port || !s->port->open(isolate->GetCurrentContext(), args[2],
-                    *s->backing, s->spans.get(), n) ||
+                    *s->backing, s->spans.get(), n, sampleLines) ||
                 memory->Buffer()->ByteLength() != length)
             return fail(isolate, "Expected an active shared word port covering the watched addresses");
         sink = operator_debug::WordPort::publish;
         sinkData = s->port.get();
     }
-    if (mode == Lines) {
+    if (mode == Lines || sampleLines) {
         if (!op_can_wait()) return fail(isolate, "64-byte WAITPKG unavailable on this CPU");
         s->lines.reset(new(std::nothrow) operator_debug::LineObserver());
         if (!s->lines || !s->lines->open(s->backing->Data(), length, s->spans.get(), n,
-                History::add, &s->history))
+                sink, sinkData))
             return fail(isolate, "Select aligned live 64-byte lines within the logical processor budget");
     } else if (!s->watch.open(s->backing->Data(), length, MEM_PRIVATE, s->spans.get(), n,
             sink, sinkData, mode == Words && !s->privatePages)) {

@@ -19,14 +19,14 @@ export async function openWriteFile(file) {
 	}
 	const [header, footer] = await Promise.all([read(0, HEADER), read(size - FOOTER, FOOTER)]);
 	const pid = header.getUint32(16, true),
-		tid = header.getUint32(20, true);
+		tid = header.getUint32(20, true),
+		kind = Number(header.getBigUint64(24, true));
 	if (
 		String.fromCharCode(...new Uint8Array(header.buffer, 0, 8)) !== 'OPWRITE1' ||
 		header.getUint32(8, true) !== HEADER ||
 		header.getUint32(12, true) !== STRIDE ||
-		!pid ||
-		!tid ||
-		header.getBigUint64(24, true) !== 0n ||
+		![0, 4, 5, 6].includes(kind) ||
+		(kind === 6 ? pid !== 0 || tid !== 0 : !pid || !tid) ||
 		String.fromCharCode(...new Uint8Array(footer.buffer, 0, 8)) !== 'OPEND001' ||
 		footer.getBigUint64(8, true) !== BigInt(count)
 	)
@@ -51,14 +51,14 @@ export async function openWriteFile(file) {
 			evidence = view.getUint32(at + 20, true);
 		if (
 			![1, 2, 4, 8].includes(width) ||
-			![1, 2, 3].includes(evidence) ||
+			(kind ? evidence !== kind : ![1, 2, 3].includes(evidence)) ||
 			offset + BigInt(width) > 0xffffffffffffffffn ||
 			bits >> BigInt(8 * width)
 		)
 			throw new Error('Invalid write record');
 		return { offset, bits, width, evidence };
 	}
-	return { pid, tid, count, readAt };
+	return { pid, tid, kind, count, readAt };
 }
 
 /** @param {HTMLElement} node @param {string} [language] */
@@ -82,8 +82,8 @@ export function attachWriteFile(node, language = 'en') {
 		meta = el('p'),
 		result = el('output');
 	hint.textContent = tr(
-		'Open local .opwrites files. Each writer has its own timeline.',
-		'내 컴퓨터의 .opwrites 파일을 엽니다. 쓰기 순서는 스레드별로 표시합니다.'
+		'Open local .opwrites files. Each file has its own timeline.',
+		'내 컴퓨터의 .opwrites 파일을 엽니다. 기록 순서는 파일별로 표시합니다.'
 	);
 	const controls = el('div'),
 		row = el('div');
@@ -137,7 +137,10 @@ export function attachWriteFile(node, language = 'en') {
 				'',
 				tr('Stored operand', '저장 피연산자'),
 				tr('After page write', '페이지 쓰기 직후'),
-				tr('After watchpoint', '주소 쓰기 직후')
+				tr('After watchpoint', '주소 쓰기 직후'),
+				tr('Observed change', '관측된 변화'),
+				tr('Published value', '기존 이력 값'),
+				tr('Browser event', '브라우저 이벤트')
 			][evidence];
 			const hex = bits.toString(16).padStart(width * 2, '0');
 			result.textContent =
@@ -171,13 +174,25 @@ export function attachWriteFile(node, language = 'en') {
 			const loaded = await openWriteFile(file);
 			if (id !== revision) return;
 			log = loaded;
-			meta.textContent = 'PID ' + log.pid + ' · TID ' + log.tid;
+			const ids = 'PID ' + log.pid + ' · TID ' + log.tid;
+			const sample = tr(
+				'Some changes may be missed.',
+				'중간에 사라진 값은 빠질 수 있습니다.'
+			);
+			meta.textContent =
+				log.kind === 6
+					? tr('Browser events. ', '브라우저 이벤트에서 관측했습니다. ') + sample
+					: log.kind === 4
+						? tr('Observer ', '관측자 ') + ids + ' · ' + sample
+						: log.kind === 5
+							? tr('Existing history · Reader ', '기존 이력 · 읽은 쪽 ') + ids
+							: ids;
 			total.textContent = '/ ' + log.count.toLocaleString(ko ? 'ko-KR' : 'en-US');
 			number.max = slider.max = String(Math.max(1, log.count));
 			controls.hidden = false;
 			number.disabled = slider.disabled = next.disabled = previous.disabled = !log.count;
 			if (!log.count) {
-				result.textContent = tr('No writes', '기록된 쓰기가 없습니다');
+				result.textContent = tr('No entries', '기록이 없습니다');
 				slider.value = '1';
 				number.value = '';
 				return;

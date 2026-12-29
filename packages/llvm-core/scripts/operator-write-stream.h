@@ -38,6 +38,8 @@ class WriteStream final {
     DWORD owner = 0;
     unsigned current = 0;
     uint64_t written = 0;
+    uint32_t observation = 0;
+    SRWLOCK sampleLock = SRWLOCK_INIT;
     bool complete = true, failed = false;
 
     bool output(const void* data, DWORD n) noexcept {
@@ -89,15 +91,17 @@ class WriteStream final {
         owner = 0;
     }
 public:
-    enum Evidence : uint32_t { Operand = 1, Page = 2, Word = 3 };
+    enum Evidence : uint32_t { Operand = 1, Page = 2, Word = 3, Sample = 4, Retained = 5 };
     WriteStream() = default;
     WriteStream(const WriteStream&) = delete;
     WriteStream& operator=(const WriteStream&) = delete;
     ~WriteStream() { close(); }
     bool active() const noexcept { return worker != nullptr; }
     // Use a distinct path for each run and writer. Never overwrite a file.
-    bool open(const wchar_t* path) noexcept {
-        if (active() || !path || !*path) return false;
+    bool open(const wchar_t* path, uint32_t readerKind = 0) noexcept {
+        if (active() || !path || !*path ||
+            (readerKind && readerKind != Sample && readerKind != Retained)) return false;
+        observation = readerKind;
         file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW,
                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
         if (file == INVALID_HANDLE_VALUE) return false;
@@ -107,7 +111,7 @@ public:
         complete = true;
         failed = false;
         Header h{{'O','P','W','R','I','T','E','1'},sizeof(Header),sizeof(Row),
-                  GetCurrentProcessId(),owner,0};
+                  GetCurrentProcessId(),owner,observation};
         blocks.reset(new(std::nothrow) Batch[2]);
         if (!blocks || GetFileType(file) != FILE_TYPE_DISK || !output(&h, sizeof(h))) {
             release();
@@ -127,10 +131,23 @@ public:
         return active();
     }
     bool append(uint64_t offset, size_t width, uint64_t bits, Evidence evidence) noexcept {
-        if (!active() || GetCurrentThreadId() != owner || !complete) return false;
+        if (!active()) return false;
+        if (observation != Sample)
+            return GetCurrentThreadId() == owner && appendRow(offset, width, bits, evidence);
+        // Several waiting lanes may report anonymous changes into the same
+        // reader file. This lock is never held by the observed writer.
+        AcquireSRWLockExclusive(&sampleLock);
+        const bool ok = appendRow(offset, width, bits, evidence);
+        ReleaseSRWLockExclusive(&sampleLock);
+        return ok;
+    }
+private:
+    bool appendRow(uint64_t offset, size_t width, uint64_t bits, Evidence evidence) noexcept {
+        if (!complete) return false;
         if (!width || width > 8 || (width & (width-1)) || offset > UINT64_MAX-width ||
             (width < 8 && (bits >> (width*8))) ||
-            (evidence != Page && evidence != Word && evidence != Operand)) {
+            (observation ? evidence != observation :
+             (evidence != Page && evidence != Word && evidence != Operand))) {
             complete = false;
             return false;
         }
@@ -143,6 +160,7 @@ public:
         }
         return complete;
     }
+public:
     // For a single shared *virtual* address across threads. Record the
     // actual operand instead of reading a potentially overwritten word.
     template<class T> bool store(std::atomic<T>* base, size_t index, T value,
@@ -150,7 +168,7 @@ public:
         static_assert(std::is_integral_v<T> && sizeof(T) <= 8 &&
                       std::atomic<T>::is_always_lock_free && sizeof(std::atomic<T>) == sizeof(T));
         if (!active() || GetCurrentThreadId() != owner || !complete) return false;
-        if (!base || index >= SIZE_MAX/sizeof(T) ||
+        if (observation || !base || index >= SIZE_MAX/sizeof(T) ||
             (order != std::memory_order_relaxed && order != std::memory_order_release &&
              order != std::memory_order_seq_cst)) {
             complete = false;
