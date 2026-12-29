@@ -235,11 +235,15 @@ Unsupported layouts fail before the import runs.
   Other Workers can write through existing aliases with no callbacks.
   The selector expands the requested element to its live part of a 64-byte
   line. At most four lines can be active per session. Each uses a native
-  waiting thread. A CPU with 64-byte WAITPKG support is required.
+  waiting thread. Setup waits for all selected lines to be armed before
+  invoking the host or returning from `begin`. This handshake only runs at
+  startup. The writing code never waits for an acknowledgment.
+  A CPU with 64-byte WAITPKG support is required.
   [UMONITOR and UMWAIT](https://cdrdv2-public.intel.com/782151/253667-sdm-vol-2b.pdf#page=726)
   let the observer sleep without a polling timer. The observer verifies
   selected values after wakes and on close. Interrupts and OS time limits
-  can also wake it. It can miss short-lived or same-value stores and cannot
+  can also wake it. Repeated immediate returns without a change cause the
+  observer to yield and eventually fail the session, avoiding a busy loop. It can miss short-lived or same-value stores and cannot
   identify the writer. The samples carry `lineObserved: true`,
   `sampled: true`, `writer: 0` and `ordered: false`.
 

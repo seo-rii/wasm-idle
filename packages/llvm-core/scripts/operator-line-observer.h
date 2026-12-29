@@ -23,12 +23,18 @@ class LineObserver final {
     Sink report = nullptr;
     void* context = nullptr;
     SRWLOCK publication = SRWLOCK_INIT;
-    volatile LONG stopped = 0, failed = 0;
+    HANDLE ready = nullptr;
+    volatile LONG starting = 0, stopped = 0, failed = 0;
 
     static DWORD WINAPI receive(void* opaque) noexcept {
         auto& lane = *static_cast<Lane*>(opaque);
         auto& observer = *lane.parent;
         unsigned short_wakes = 0;
+        // The caller may immediately store and restore a word on return from
+        // open(). Wait for every new thread to run and arm its own line first.
+        op_arm_line(observer.data + lane.items[0].offset);
+        if (!InterlockedDecrement(&observer.starting)) SetEvent(observer.ready);
+        // The signal itself can cause a context switch. Rearm before reading.
         for (;;) {
             const bool finish = InterlockedCompareExchange(&observer.stopped, 0, 0) != 0;
             // The first check closes the startup gap. The last check closes
@@ -38,6 +44,8 @@ class LineObserver final {
                 auto& item = lane.items[i];
                 auto value = readWord(observer.data + item.offset, item.width);
                 if (value == item.before) continue;
+                // Count only empty, immediate returns against the CPU guard.
+                short_wakes = 0;
                 item.before = value;
                 AcquireSRWLockExclusive(&observer.publication);
                 observer.report(observer.context, item.offset, item.width, value);
@@ -48,8 +56,14 @@ class LineObserver final {
                 InterlockedExchange(&observer.failed, 1);
                 break;
             }
+            if (short_wakes && !(short_wakes % 16)) SwitchToThread();
         }
         return 0;
+    }
+
+    bool reject() noexcept {
+        close();
+        return false;
     }
 
 public:
@@ -61,6 +75,8 @@ public:
     bool open(void* base, size_t length, const Span* spans, size_t n,
               Sink sink, void* user) noexcept {
         if (data || !base || !spans || !n || !sink || !op_can_wait()) return false;
+        stopped = 0;
+        failed = 0;
         data = static_cast<unsigned char*>(base);
         report = sink;
         context = user;
@@ -69,11 +85,11 @@ public:
             if (r.begin >= r.end || r.end > length || (i && spans[i-1].end > r.begin) ||
                 !r.width || r.width > 8 || (r.width & (r.width - 1)) ||
                 reinterpret_cast<uintptr_t>(data + r.begin) % r.width ||
-                (r.end - r.begin) % r.width) return false;
+                (r.end - r.begin) % r.width) return reject();
             for (size_t p = r.begin; p < r.end; p += r.width) {
                 const auto line = reinterpret_cast<uintptr_t>(data + p) / OP_LINE_BYTES;
                 if (!count || lanes[count-1].line != line) {
-                    if (count == OP_LINE_LIMIT) return false;
+                    if (count == OP_LINE_LIMIT) return reject();
                     Lane& next = lanes[count++];
                     next.line = line;
                     next.parent = this;
@@ -82,13 +98,14 @@ public:
                 lane.items[lane.count++] = {p, r.width, readWord(data + p, r.width)};
             }
         }
+        ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!ready) return reject();
+        starting = static_cast<LONG>(count);
         for (size_t i = 0; i < count; ++i) {
             lanes[i].worker = CreateThread(nullptr, 0, receive, &lanes[i], 0, nullptr);
-            if (!lanes[i].worker) {
-                close();
-                return false;
-            }
+            if (!lanes[i].worker) return reject();
         }
+        if (WaitForSingleObject(ready, INFINITE) != WAIT_OBJECT_0 || failed) return reject();
         return true;
     }
     bool close() noexcept {
@@ -96,12 +113,18 @@ public:
             InterlockedExchange(&stopped, 1);
             for (size_t i = 0; i < count; ++i) {
                 HANDLE h = lanes[i].worker;
-                if (!h) continue;
-                WaitForSingleObject(h, INFINITE);
-                CloseHandle(h);
+                if (h) {
+                    WaitForSingleObject(h, INFINITE);
+                    CloseHandle(h);
+                    lanes[i].worker = nullptr;
+                }
+                lanes[i].count = 0;
             }
             count = 0;
         }
+        if (ready) CloseHandle(ready);
+        ready = nullptr;
+        data = nullptr;
         return !failed;
     }
 };

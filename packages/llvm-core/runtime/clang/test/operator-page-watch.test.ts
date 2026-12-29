@@ -598,6 +598,36 @@ it.skipIf(!enabled)(
 );
 
 it.skipIf(!enabled)(
+	'drains immediate stores on four newly armed lines across restarts',
+	({ skip }) => {
+		const capture = sharedObserver('observeHostLines');
+		const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+		const layout = Float64Array.of(4096, 4352, 4);
+		const original = new Uint32Array(memory.buffer, 4096, 80);
+		for (let round = 1; round <= 12; round++) {
+			let finish: () => Uint32Array;
+			try {
+				finish = capture.begin!(memory, layout);
+			} catch (e) {
+				if (round === 1 && String(e).includes('WAITPKG unavailable')) return skip();
+				throw e;
+			}
+			// Neither the first store nor shutdown waits for a timer or a writer handshake.
+			for (let i = 0; i < 5; i++) original[i * 16 + round] = round + i;
+			const out = finish();
+			expect(out.length).toBe(16);
+			const rows = Array.from({ length: 4 }, (_, i) =>
+				Array.from(out.subarray(i * 4, i * 4 + 4))
+			);
+			expect(rows.sort((a, b) => a[0] - b[0])).toEqual(
+				Array.from({ length: 4 }, (_, i) => [4096 + i * 64 + round * 4, 4, round + i, 0])
+			);
+			expect(finish).toThrow(/ended/);
+		}
+	}
+);
+
+it.skipIf(!enabled)(
 	'observes a raw, nonparticipating worker via a hardware line and keeps the restored intermediate value',
 	async ({ skip }) => {
 		const capture = sharedObserver('observeHostLines');
