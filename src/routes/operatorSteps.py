@@ -25,19 +25,32 @@ def _utf16(line, column):
 
 
 def _preview(value):
-    if type(value) in (int, float, str, bool, type(None)):
+    # Rendering a local must not trip Python's decimal digit limit. Bound the
+    # input to repr as well as the output, including elements inside a list.
+    if type(value) is int and value.bit_length() > 398:
+        return f"<int {value.bit_length()} bits>"
+    if type(value) is str:
+        return repr(value[:120])[:120]
+    if type(value) in (int, float, bool, type(None)):
         return repr(value)[:120]
     if type(value) in (list, tuple) and all(type(v) in (int, float, str, bool) for v in value[:12]):
-        return repr(value[:12])[:120] + ("…" if len(value) > 12 else "")
+        left, right = ("[", "]") if type(value) is list else ("(", ")")
+        items = ", ".join(_preview(v) for v in value[:12])
+        if type(value) is tuple and len(value) == 1:
+            items += ","
+        return (left + items + right + ("…" if len(value) > 12 else ""))[:120]
     return "<" + type(value).__name__ + ">"
 
 
 def _tap(index, value):
+    return _capture(index, value, sys._getframe(1))
+
+
+def _capture(index, value, frame):
     global _truncated, _active, _next_id, _frame_count
     if len(_steps) >= 4000 or _frame_count >= 16000:
         _truncated = True
         return value
-    frame = sys._getframe(1)
     frames = []
     active = {}
     while frame and frame.f_code.co_filename == 'main.py' and len(frames) < 128:
@@ -123,6 +136,29 @@ try:
     sys.stdin = io.StringIO(_input_text)
     with contextlib.redirect_stdout(_stdout), contextlib.redirect_stderr(_stderr):
         exec(compile(_tree, "main.py", "exec"), {"__name__": "__main__", "__wi_tap__": _tap})
+except SystemExit as error:
+    # Only an exit that escapes the program ends the recording. sys.exit()
+    # never returns to a call probe, so keep the last user frame explicitly.
+    if error.code is None:
+        _exit = 0
+    elif isinstance(error.code, int):
+        code = int.__int__(error.code)
+        _exit = code if -(1 << 31) <= code < (1 << 31) else -1
+    else:
+        print(error.code, file=_stderr)
+        _exit = 1
+    where = None
+    tb = error.__traceback__
+    while tb:
+        if tb.tb_frame.f_code.co_filename == "main.py":
+            where = tb
+        tb = tb.tb_next
+    if where:
+        line = where.tb_lineno
+        raw = _bytes[_positions[line-1]:_positions[line] if line < len(_positions) else None]
+        _sites.append(dict(start=_utf16(line, len(raw)-len(raw.lstrip())),
+                           end=_utf16(line, len(raw.rstrip())), operator="exit"))
+        _capture(len(_sites)-1, _exit, where.tb_frame)
 except BaseException as error:
     import traceback
     _exit = 1
