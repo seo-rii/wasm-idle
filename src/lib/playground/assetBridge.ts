@@ -1,3 +1,4 @@
+import { PYTHON_LINUX_LIBM } from './pythonCompileOptions';
 import {
 	RUNTIME_LOAD_ASSETS,
 	type ResolvedRuntimeAssetConfig,
@@ -278,6 +279,7 @@ const canUseClangLanguageSysroots = (
 
 const expectedAssetsForRuntime = (runtime: RuntimeAssetRuntime, languageSysroots = false) => {
 	const assets = new Set<string>(RUNTIME_LOAD_ASSETS[runtime]);
+	if (runtime === 'python') assets.add(PYTHON_LINUX_LIBM);
 	if (runtime === 'clang') assets.add(printscanLongDoubleAsset);
 	if (runtime === 'clang' && languageSysroots) {
 		assets.add(cSysrootAsset);
@@ -323,6 +325,10 @@ class RuntimeLoadProgress {
 	constructor(runtime: RuntimeAssetRuntime, languageSysroots = false, clangdHeaders = false) {
 		this.expectedAssets = expectedAssetsForRuntime(runtime);
 		this.optionalAssets = new Set<string>();
+		if (runtime === 'python') {
+			this.expectedAssets.delete(PYTHON_LINUX_LIBM);
+			this.optionalAssets.add(PYTHON_LINUX_LIBM);
+		}
 		if (runtime === 'clangd' && !clangdHeaders) {
 			this.expectedAssets.delete('clangd.headers.json.gz');
 			this.optionalAssets.add('clangd.headers.json.gz');

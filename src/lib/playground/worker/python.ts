@@ -25,6 +25,7 @@ import {
 } from '@wasm-idle/core';
 import { createPythonExecutionHelpers, PYTHON_SCRIPT_PROCESS } from './pythonExecution';
 import { createCoconutCompiler } from './coconutCompile';
+import { PYTHON_LINUX_LIBM } from '../pythonCompileOptions';
 import { compilePythonBytecode } from './pythonCompile';
 import { createPythonWorkspaceImports } from './pythonWorkspaceImports';
 import { createPythonWorkspaceFiles } from './pythonWorkspaceFiles';
@@ -382,7 +383,8 @@ const directPyodideRuntimeAssets = [
 	'pyodide.asm.mjs',
 	'pyodide-lock.json',
 	'pyodide.asm.wasm',
-	'python_stdlib.zip'
+	'python_stdlib.zip',
+	PYTHON_LINUX_LIBM
 ] as const;
 
 const resolvePinnedPackageBaseUrl = (version: string) => {
@@ -769,6 +771,7 @@ self.onmessage = async (event: any) => {
 		compile,
 		fileName,
 		optimize,
+		target = 'runtime',
 		invalidationMode,
 		timestamp,
 		maxArtifactBytes,
@@ -857,6 +860,17 @@ self.onmessage = async (event: any) => {
 			if (language !== 'python')
 				throw new Error('Bytecode compilation is supported only for Python');
 			await loadPyodide(baseUrl);
+			if (target !== 'runtime' && target !== 'linux-x86_64-glibc')
+				throw new Error('Unsupported Python bytecode target');
+			let linuxLibm: WebAssembly.Module | undefined;
+			if (target === 'linux-x86_64-glibc') {
+				if (
+					pyodide.runPython("__import__('sys').implementation.cache_tag") !==
+					'cpython-313'
+				)
+					throw new Error('Linux x86-64 glibc bytecode requires CPython 3.13');
+				linuxLibm = await compileWorkerRuntimeAsset(PYTHON_LINUX_LIBM);
+			}
 			postProgress(10, 'Compiling Python bytecode');
 			const compiled = compilePythonBytecode(
 				pyodide,
@@ -866,7 +880,8 @@ self.onmessage = async (event: any) => {
 				maxArtifactBytes,
 				{
 					invalidationMode,
-					timestamp
+					timestamp,
+					linuxLibm
 				}
 			);
 			postProgress(100, 'Python bytecode ready');

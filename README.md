@@ -1294,14 +1294,43 @@ const result = await compilePython('print("Hello")', {
 ```
 
 Each request uses a dedicated Pyodide worker and disposes it on success, failure, or cancellation.
-It calls CPython's `py_compile` without executing user code or installing its imports, and leaves
-the playground workspace and active interpreter unchanged. By default, the output uses checked-hash
-invalidation, which stores a source hash instead of a timestamp, and the relative `fileName` in
-tracebacks. With the same source, `fileName`, options, and CPython runtime version, repeated
-compilations produce identical bytes, regardless of the wall clock or temporary directory.
-Pin the runtime assets when comparing builds across machines or releases.
+The default `target: 'runtime'` calls CPython's `py_compile`. Compilation never executes user
+code or installs its imports. The playground workspace and active interpreter stay unchanged.
+The default checked-hash header records a source hash. Tracebacks use the relative `fileName`.
+Pin the runtime assets, source, filename and compiler options for reproducible builds.
+The wall clock and temporary directory do not affect the output.
 `fileName` defaults to `main.py`;
 `optimize` accepts `0`, `1` (remove assertions), or `2` (also remove docstrings).
+
+#### Matching Linux CPython 3.13
+
+Use `target: 'linux-x86_64-glibc'` with a Python asset loader serving **Pyodide 0.29.3**
+(CPython 3.13.2) and the optional [libm module](runtimes/pyodide/linux-libm/README.md).
+The bundled Pyodide uses CPython 3.14. Selecting this target requires supplying compatible
+runtime assets and does not change the bytecode version.
+
+```ts
+const result = await compilePython(source, {
+	fileName: 'Main.py',
+	target: 'linux-x86_64-glibc',
+	runtimeAssets: { python: python313Assets }
+});
+```
+
+The Python loader receives one additional request for `libm-x86_64-glibc.wasm` in this mode.
+Include its receipt if you supply an integrity map. The [build and test instructions](runtimes/pyodide/linux-libm/README.md)
+cover the extra module and its source archive.
+
+CPython's optimizer can produce different constants on wasm32 and Linux. This target accounts
+for 64-bit counts when repeating empty strings, bytes and tuples, and uses the rounding of
+Debian x86-64 glibc 2.41 with FMA for folded powers. CPython still compiles the program, with
+the original source bytes used for the header. The setting affects compilation only.
+
+Other native builds and CPU dispatch paths can differ. Compare complete files against your
+reference compiler before accepting artifacts. An incompatible Python version, a missing
+module or an unstable non-finite complex power raises an error so the host can compile natively.
+
+#### Invalidation modes
 
 The optional `invalidationMode` selects the bytecode header format:
 

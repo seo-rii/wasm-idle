@@ -5,6 +5,7 @@ import {
 	type PythonCompileOptions,
 	type PythonCompileResult
 } from '../pythonCompileOptions';
+import { linuxPower, PYTHON_LINUX_COMPILE } from './pythonCompileLinux';
 
 const PYTHON_COMPILE = String.raw`
 def compile_bytecode(source, filename, optimization, byte_limit, invalidation_mode, timestamp):
@@ -53,26 +54,31 @@ def compile_bytecode(source, filename, optimization, byte_limit, invalidation_mo
         "normalized": py_compile.PycInvalidationMode.CHECKED_HASH,
     }[invalidation_mode]
 
-    with tempfile.TemporaryDirectory(prefix="wasm-idle-pyc-") as directory:
-        source_path = os.path.join(directory, "main.py")
-        output_path = os.path.join(directory, "output.pyc")
-        with open(source_path, "wb") as source_file:
-            source_file.write(encoded_source)
-        if invalidation_mode == "timestamp":
-            os.utime(source_path, (timestamp, timestamp))
-        py_compile.compile(
-            source_path,
-            cfile=output_path,
-            dfile=filename,
-            doraise=True,
-            optimize=optimization,
-            invalidation_mode=mode,
-        )
-        size = os.path.getsize(output_path)
-        if size > byte_limit:
-            return {"byteLimitExceeded": size}
-        with open(output_path, "rb") as output_file:
-            data = output_file.read()
+    if "linux_power" in globals():
+        data = linux_bytecode(encoded_source, filename, optimization, invalidation_mode, timestamp)
+        if len(data) > byte_limit:
+            return {"byteLimitExceeded": len(data)}
+    else:
+        with tempfile.TemporaryDirectory(prefix="wasm-idle-pyc-") as directory:
+            source_path = os.path.join(directory, "main.py")
+            output_path = os.path.join(directory, "output.pyc")
+            with open(source_path, "wb") as source_file:
+                source_file.write(encoded_source)
+            if invalidation_mode == "timestamp":
+                os.utime(source_path, (timestamp, timestamp))
+            py_compile.compile(
+                source_path,
+                cfile=output_path,
+                dfile=filename,
+                doraise=True,
+                optimize=optimization,
+                invalidation_mode=mode,
+            )
+            size = os.path.getsize(output_path)
+            if size > byte_limit:
+                return {"byteLimitExceeded": size}
+            with open(output_path, "rb") as output_file:
+                data = output_file.read()
     if invalidation_mode == "normalized":
         # Preserve the runtime magic and complete code object, but remove the
         # source hash, flags, timestamp and source size for source-free artifacts.
@@ -94,7 +100,9 @@ export function compilePythonBytecode(
 	fileName: string,
 	optimize: 0 | 1 | 2,
 	maxArtifactBytes: number,
-	options: Pick<PythonCompileOptions, 'invalidationMode' | 'timestamp'> = {}
+	options: Pick<PythonCompileOptions, 'invalidationMode' | 'timestamp'> & {
+		linuxLibm?: WebAssembly.Module;
+	} = {}
 ): PythonCompileResult {
 	if (typeof code !== 'string') throw new TypeError('Python source must be a string');
 	if (typeof fileName !== 'string' || !/\.py$/i.test(fileName))
@@ -112,10 +120,12 @@ export function compilePythonBytecode(
 		optimization: optimize,
 		byte_limit: maxArtifactBytes,
 		invalidation_mode: invalidationMode,
-		timestamp: timestamp ?? 0
+		timestamp: timestamp ?? 0,
+		...(options.linuxLibm && { linux_power: linuxPower(options.linuxLibm) })
 	});
 	try {
-		const result = runtime.runPython(PYTHON_COMPILE, { globals });
+		const bridge = options.linuxLibm ? PYTHON_LINUX_COMPILE + PYTHON_COMPILE : PYTHON_COMPILE;
+		const result = runtime.runPython(bridge, { globals });
 		try {
 			const converted = result.toJs({
 				dict_converter: Object.fromEntries,

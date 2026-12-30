@@ -1,0 +1,147 @@
+// The optional math module is built separately in runtimes/pyodide/linux-libm.
+// Keep signed zero across Pyodide's JS boundary (plain integral Numbers become Python ints).
+export function linuxPower(module: WebAssembly.Module) {
+	const { exports } = new WebAssembly.Instance(module);
+	function operation(name: string) {
+		const fn = exports[name];
+		if (typeof fn !== 'function') throw new Error(`Missing Linux libm export ${name}`);
+		return fn as (...args: number[]) => number;
+	}
+	const pow = operation('__pow');
+	const hypot = operation('__hypot');
+	const atan2 = operation('__ieee754_atan2');
+	const exp = operation('__exp');
+	const log = operation('__log');
+	const cos = operation('__cos');
+	const sin = operation('__sin');
+
+	return (x: number, y: number, real?: number, imag?: number) => {
+		if (real === undefined || imag === undefined) return new Float64Array([pow(x, y)]);
+		// Keep the order of CPython 3.13's _Py_c_pow, including where each operation rounds.
+		const radius = hypot(x, y);
+		const angle = atan2(y, x);
+		let length = pow(radius, real);
+		let phase = angle * real;
+		if (imag !== 0) {
+			length *= exp(-angle * imag);
+			phase += imag * log(radius);
+		}
+		return new Float64Array([length * cos(phase), length * sin(phase)]);
+	};
+}
+
+export const PYTHON_LINUX_COMPILE = String.raw`
+def linux_code(source, filename, optimization):
+    import ast
+    import cmath
+    import math
+    import sys
+
+    if sys.implementation.cache_tag != "cpython-313":
+        raise ValueError("Linux x86-64 glibc bytecode requires CPython 3.13")
+
+    def compile_tree(obj, mode="exec", flags=0):
+        return compile(obj, filename, mode, flags, dont_inherit=True, optimize=optimization)
+
+    if b"*" not in source:
+        return compile_tree(source)
+
+    tree = compile_tree(source, flags=ast.PyCF_ONLY_AST)
+    deferred = any(
+        isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module == "__future__"
+        and any(name.name == "annotations" for name in stmt.names)
+        for stmt in tree.body
+    )
+    # Visit children first without recursing on long expressions. Postponed
+    # annotations must still stringify to their original expressions.
+    operations = []
+    stack = [(tree, None, None)]
+    while stack:
+        node, parent, slot = stack.pop()
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Pow)):
+            operations.append((node, parent, slot))
+        for key, child in ast.iter_fields(node):
+            if deferred and key in ("annotation", "returns"):
+                continue
+            if isinstance(child, ast.AST):
+                stack.append((child, node, key))
+            elif isinstance(child, list):
+                stack.extend((item, child, i) for i, item in enumerate(child)
+                             if isinstance(item, ast.AST))
+
+    # Ask the actual optimizer which subexpressions fold. Never evaluate
+    # source. Cache both successes and misses to avoid recompiling long chains.
+    constants = {}
+    def folded(expr):
+        if isinstance(expr, ast.Constant):
+            return expr
+        if expr in constants:
+            return constants[expr]
+        if isinstance(expr, ast.Name) and expr.id != "__debug__":
+            return None
+        result = compile_tree(ast.Expression(expr), "eval",
+                              ast.PyCF_ONLY_AST | ast.PyCF_OPTIMIZED_AST).body
+        return result if isinstance(result, ast.Constant) else None
+
+    def wide_repeat(seq, count):
+        return (type(seq) in (str, bytes, tuple) and not seq and type(count) is int
+                and -(1 << 63) <= count < (1 << 63)
+                and not -(1 << 31) <= count < (1 << 31))
+
+    for node, parent, key in reversed(operations):
+        left = folded(node.left)
+        right = folded(node.right) if left is not None else None
+        if left is None or right is None:
+            constants[node] = None
+            continue
+        a, b = left.value, right.value
+        if isinstance(node.op, ast.Mult):
+            # Change only the count. In particular, a folded empty string
+            # at the start of a suite must not become a docstring.
+            if wide_repeat(a, b):
+                right = node.right = ast.copy_location(ast.Constant(0), node.right)
+            elif wide_repeat(b, a):
+                left = node.left = ast.copy_location(ast.Constant(0), node.left)
+        probe = ast.copy_location(ast.BinOp(left, node.op, right), node)
+        result = constants[node] = folded(probe)
+        if not isinstance(node.op, ast.Pow) or result is None:
+            continue
+        if type(result.value) is float:
+            if not a or not math.isfinite(a) or not math.isfinite(b):
+                continue
+            value, = linux_power(float(a), float(b)).to_py()
+            if not math.isfinite(value):
+                raise ValueError("Cannot reproduce a non-finite real power on Linux")
+        elif type(result.value) is complex:
+            a, b = complex(a), complex(b)
+            # NaN signs and libm domain errors can vary even between native
+            # CPython builds. Leave these inputs to the caller's native compiler.
+            if not all(map(cmath.isfinite, (a, b, result.value))):
+                raise ValueError("Cannot reproduce a non-finite complex power on Linux")
+            if not a or (not b.imag and b.real.is_integer() and abs(b.real) <= 100):
+                continue  # CPython uses integer exponentiation here, without libm.
+            value = complex(*linux_power(a.real, a.imag, b.real, b.imag).to_py())
+            if not cmath.isfinite(value):
+                raise ValueError("Cannot reproduce a non-finite complex power on Linux")
+        else:
+            continue
+        replacement = constants[node] = ast.copy_location(ast.Constant(value), node)
+        if isinstance(parent, list):
+            parent[key] = replacement
+        else:
+            setattr(parent, key, replacement)
+
+    return compile_tree(tree)
+
+
+def linux_bytecode(source, filename, optimization, mode, timestamp):
+    from importlib import _bootstrap_external, util
+    # Release all AST references before marshal encodes its reference flags.
+    code = linux_code(source, filename, optimization)
+    if mode == "timestamp":
+        return _bootstrap_external._code_to_timestamp_pyc(code, timestamp, len(source))
+    return _bootstrap_external._code_to_hash_pyc(
+        code, util.source_hash(source), checked=mode != "unchecked-hash"
+    )
+
+`;
