@@ -194,8 +194,8 @@ describe('package install budgets', () => {
 			Object.fromEntries(scenarios.map((scenario) => [scenario.name, scenario.budget]))
 		).toEqual({
 			'wasm-idle root install': {
-				maxBytes: 5961728,
-				maxFiles: 1010,
+				maxBytes: 6102016,
+				maxFiles: 1024,
 				maxPackages: 6
 			},
 			'@wasm-idle/gcc install': {
@@ -209,8 +209,8 @@ describe('package install budgets', () => {
 				maxPackages: 3
 			},
 			'wasm-idle/container install': {
-				maxBytes: 6344704,
-				maxFiles: 1128,
+				maxBytes: 6484992,
+				maxFiles: 1142,
 				maxPackages: 7
 			},
 			'@wasm-idle/terminal install': {
@@ -224,13 +224,13 @@ describe('package install budgets', () => {
 				maxPackages: 25
 			},
 			'@wasm-idle/lsp install': {
-				maxBytes: 4990976,
-				maxFiles: 1050,
+				maxBytes: 5131264,
+				maxFiles: 1064,
 				maxPackages: 10
 			},
 			'all public packages/adapters aggregate': {
-				maxBytes: 40816640,
-				maxFiles: 3644,
+				maxBytes: 40956928,
+				maxFiles: 3658,
 				maxPackages: 70
 			}
 		});
@@ -345,6 +345,12 @@ describe('package install budgets', () => {
 				packages: scenario.budget.maxPackages
 			})
 		).toThrow('by 1 byte (0.00 MiB)');
+	});
+
+	it('keeps WABT optional for every LLVM install', () => {
+		const llvm = scenarios.filter((s) => s.packageNames.includes('@wasm-idle/llvm-core'));
+		expect(llvm.length).toBeGreaterThan(0);
+		for (const scenario of llvm) expect(scenario.absentPackageNames).toContain('wabt');
 	});
 
 	it('keeps heavy optional tooling out of focused installs', () => {

@@ -4,7 +4,7 @@ import { normalizeWorkspaceFilePath, workspaceFilePath } from './workspacePath';
 import { createProjectBreakpointSelection, workspaceDebugPath } from './workspaceBreakpoints';
 import layoutSource from './+layout.svelte?raw';
 import clientHook from '../hooks.client.ts?raw';
-import source from './+page.svelte?raw';
+import pageSource from './+page.svelte?raw';
 import { createApplicationRuntimeAssets } from '$lib/playground/applicationAssets';
 import { emptyProjectDirectories } from '$lib/container/workspace';
 import { mergeContainerWorkspace, sameWorkspaceFiles } from '$lib/playground/container/workspace';
@@ -31,6 +31,8 @@ import {
 	playgroundLanguages,
 	type PlaygroundLanguage
 } from './language-registry';
+
+const source = pageSource.replaceAll('\r\n', '\n');
 
 it('keeps literal POSIX debug filenames distinct from nested project paths', () => {
 	const literal = { path: 'names\\entry.cpp' };
@@ -1494,12 +1496,17 @@ describe('example route debug actions', () => {
 		expect(source).not.toContain('compilerDiagnosticLanguages.has(language)');
 	});
 
-	it('uses the same stdin capability for execution and the preload editor', () => {
+	it('uses preloaded stdin for recordings and honors live stdin for ordinary runs', () => {
 		expect(source).toMatch(
-			/const preloadedStdin =\s*liveStdinAvailable \? undefined : stdinInput/
+			/const recording =\s*enableDebug && operatorMode && debugLanguage\s*\? createOperatorDebug\(/
+		);
+		expect(source).toMatch(
+			/const preloadedStdin =\s*liveStdinAvailable && !recording \? undefined : stdinInput/
 		);
 		expect(source).toContain('stdin: preloadedStdin');
-		expect(source).toMatch(/\{#if !liveStdinAvailable\}\s+<div class="stdin-panel">/);
+		expect(source).toMatch(
+			/\{#if !liveStdinAvailable \|\| \(operatorMode && !runningMode\)\}\s+<div class="stdin-panel">/
+		);
 		expect(source).toContain('bind:value={stdinInput}');
 	});
 
@@ -1614,7 +1621,9 @@ describe('example route debug actions', () => {
 		expect(source).toMatch(
 			/const playground = \$derived\.by\([\s\S]*?createContainerPlaygroundBinding\(runtimeAssets, \{/
 		);
-		expect(source).toMatch(/<Terminal\s+bind:terminal\s+\{playground\}/s);
+		expect(source).toMatch(
+			/<Terminal\s+bind:terminal\s+playground=\{operatorDebug\?\.playground \?\? playground\}/s
+		);
 		expect(source).toContain(
 			'const shellAvailable = $derived(sharedBufferAvailable || supportsJspi());'
 		);

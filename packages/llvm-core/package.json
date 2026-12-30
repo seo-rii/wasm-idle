@@ -26,6 +26,11 @@
 			"import": "./dist/clang/src/index.js",
 			"default": "./dist/clang/src/index.js"
 		},
+		"./clang/operators": {
+			"types": "./dist/clang/src/debug/operator-steps.d.ts",
+			"import": "./dist/clang/src/debug/operator-steps.js",
+			"default": "./dist/clang/src/debug/operator-steps.js"
+		},
 		"./clang/jspi": {
 			"types": "./dist/clang/src/jspi.d.ts",
 			"import": "./dist/clang/src/jspi.js",
@@ -90,6 +95,14 @@
 		"@wasm-idle/core": "workspace:*",
 		"@bjorn3/browser_wasi_shim": "^0.4.2",
 		"fflate": "0.8.3"
+	},
+	"peerDependencies": {
+		"wabt": "^1.0.39"
+	},
+	"peerDependenciesMeta": {
+		"wabt": {
+			"optional": true
+		}
 	},
 	"devDependencies": {
 		"@types/node": "^24.19.2",

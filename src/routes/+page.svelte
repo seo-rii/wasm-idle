@@ -1,5 +1,9 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
+	import { createOperatorDebug } from './operatorDebug';
+	import { describeWrite, type OperatorPosition } from './operatorReplay';
+	import { attachWriteFile } from './operatorWriteFile.js';
+	import './operatorWriteFile.css';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { MOONBIT_SERVICE_POLICY } from '$lib/playground/moonbitServicePolicy';
 	import { parseDebugInteger } from './debugInteger';
@@ -944,10 +948,19 @@
 	const executionObserver = createExecutionObserver();
 
 	const debugLanguage = $derived(debugLanguageAdapters[language] ?? null);
+	let stepMode = $state<'line' | 'operator'>('line');
+	const canRecordOperators = $derived(['C', 'CPP', 'PYTHON'].includes(language));
+	const operatorMode = $derived(canRecordOperators && stepMode === 'operator');
+	let operatorDebug = $state.raw<ReturnType<typeof createOperatorDebug> | null>(null);
+	let operatorPosition = $state.raw<OperatorPosition | null>(null);
+	let writeIndex = $state(0);
 	const debugTransportAvailable = $derived(
-		sharedBufferAvailable ||
-		((lldbDebugLanguages.has(language) || ['PYTHON', 'RUBY', 'GO', 'LUA', 'JAVA'].includes(language)) && supportsJspi()) ||
-		($syncChannelStatus && ['LUA', 'RUBY', 'JAVA', 'GO'].includes(language))
+		operatorMode ||
+			sharedBufferAvailable ||
+			((lldbDebugLanguages.has(language) ||
+				['PYTHON', 'RUBY', 'GO', 'LUA', 'JAVA'].includes(language)) &&
+				supportsJspi()) ||
+			($syncChannelStatus && ['LUA', 'RUBY', 'JAVA', 'GO'].includes(language))
 	);
 	const selectedDebugMode = $derived(
 		lldbDebugLanguages.has(language) && (supportsJspi() || sharedBufferAvailable)
@@ -972,6 +985,17 @@
 	const debug = createDebugSessionController({
 		syncBreakpointsWhile: () => runningMode === 'debug'
 	});
+	const operatorRange = $derived(
+		operatorPosition &&
+			debug.paused &&
+			debug.frameId === operatorPosition.frameId &&
+			!debug.sourceRevisionStale &&
+			debug.selectedHistoryId === null &&
+			operatorPosition.sourcePath === activeDebugSourcePath &&
+			activeFile?.content === operatorPosition.source
+			? operatorPosition
+			: null
+	);
 	const selectBreakpointProject = createProjectBreakpointSelection(debug);
 	const debugHoverOptions = {
 		resolve: (expression: string) => debug.resolveHover(expression),
@@ -1094,9 +1118,11 @@
 	const knownRustTargetTriples = ['wasm32-wasip1', 'wasm32-wasip2', 'wasm32-wasip3'] as const;
 	const knownGoTargets = ['wasip1/wasm', 'wasip2/wasm', 'wasip3/wasm', 'js/wasm'] as const;
 	const debugTitle = $derived(
-		activeDebugBackend === 'trace' && lldbDebugLanguages.has(language)
-			? `${languageLabels[language] ?? language} · ${selectedDebugMode === 'trace' ? 'Trace' : 'Trace fallback'}`
-			: (debugTitles[language] ?? 'Pyodide Trace')
+		operatorDebug
+			? `${languageLabels[language]} · Operator replay`
+			: activeDebugBackend === 'trace' && lldbDebugLanguages.has(language)
+				? `${languageLabels[language] ?? language} · ${selectedDebugMode === 'trace' ? 'Trace' : 'Trace fallback'}`
+				: (debugTitles[language] ?? 'Pyodide Trace')
 	);
 	const loading = $derived(progressVisible);
 	const progressValue = $derived(progress > 1 ? 1 : progress);
@@ -2827,6 +2853,8 @@
 
 	function completeExecutionGeneration(generation: number) {
 		if (executionGeneration !== generation) return;
+		operatorDebug = null;
+		operatorPosition = null;
 		loadingProgress.reset();
 		runningMode = null;
 		activeExecution = null;
@@ -3347,12 +3375,24 @@
 			activeProgressSession = progressSession;
 			let progressOutcome: 'completed' | 'failed' | 'cancelled' | 'timed-out' = 'completed';
 			let executionError: unknown;
+			const recording =
+				enableDebug && operatorMode && debugLanguage
+					? createOperatorDebug(runtimeAssets, debugLanguage, (position) => {
+							if (generation === executionGeneration) {
+								writeIndex = 0;
+								operatorPosition = position;
+							}
+						})
+					: null;
+			operatorDebug = recording;
 			let executionDebugMode: NonNullable<SandboxExecutionOptions['debugMode']> = enableDebug
-				? selectedDebugMode
+				? recording
+					? 'trace'
+					: selectedDebugMode
 				: 'none';
 			let executionDebugSteppingOptions: SandboxExecutionOptions['debugSteppingOptions'];
 			runningMode = enableDebug ? 'debug' : 'run';
-			activeDebugBackend = enableDebug ? selectedDebugMode : null;
+			activeDebugBackend = enableDebug && !recording ? selectedDebugMode : null;
 			if (enableDebug && debugLspLanguages.has(language)) clangdRequested = true;
 			if (enableDebug) {
 				invalidateMemoryInspector();
@@ -3457,7 +3497,9 @@
 					progressOutcome = 'cancelled';
 					return;
 				}
-				const preloadedStdin = liveStdinAvailable ? undefined : stdinInput;
+				// Let the existing terminal switch to the disposable recording binding before prepare.
+				if (recording) await tick();
+				const preloadedStdin = liveStdinAvailable && !recording ? undefined : stdinInput;
 				const result = await executeTerminalRun({
 					terminal,
 					playground,
@@ -4249,7 +4291,12 @@
 							class="action-button debug-control"
 							onclick={() => debug.pause()}
 							disabled={(activeDebugBackend !== 'lldb' &&
-								!((language === 'JAVA' || clangJspiAvailable || (language === 'RUST' && supportsJspi())) && activeDebugBackend === 'trace')) ||
+								!(
+									(language === 'JAVA' ||
+										clangJspiAvailable ||
+										(language === 'RUST' && supportsJspi())) &&
+									activeDebugBackend === 'trace'
+								)) ||
 								!debug.active ||
 								debug.paused}
 							title={language === 'JAVA'
@@ -4260,24 +4307,57 @@
 							<span class="material-symbols-outlined" aria-hidden="true">pause</span>
 						</button>
 						<span class="debug-controls__divider" aria-hidden="true"></span>
+						{#if operatorDebug}
+							<button
+								class="action-button debug-control"
+								onclick={() =>
+									operatorDebug?.seek((operatorPosition?.index ?? 0) - 1)}
+								disabled={!debug.paused || !operatorPosition?.index}
+								title="Previous Operator"
+								aria-label="Previous Operator"
+							>
+								<span class="material-symbols-outlined" aria-hidden="true"
+									>undo</span
+								>
+							</button>
+							<button
+								class="action-button debug-control"
+								onclick={() => debug.sendCommand('stepInto')}
+								disabled={!debug.paused ||
+									!operatorPosition ||
+									operatorPosition.index === operatorPosition.total - 1}
+								title="Next Operator"
+								aria-label="Next Operator"
+							>
+								<span class="material-symbols-outlined" aria-hidden="true"
+									>redo</span
+								>
+							</button>
+						{/if}
 						<button
 							class="action-button debug-control"
 							onclick={() => debug.sendCommand('nextLine')}
 							disabled={!debug.paused || dataBreakpointLoading}
-							title="Next Line"
-							aria-label="Next Line"
+							title={operatorDebug ? 'Step Over' : 'Next Line'}
+							aria-label={operatorDebug ? 'Step Over' : 'Next Line'}
 						>
-							<span class="material-symbols-outlined" aria-hidden="true">redo</span>
+							<span class="material-symbols-outlined" aria-hidden="true"
+								>{operatorDebug ? 'step_over' : 'redo'}</span
+							>
 						</button>
-						<button
-							class="action-button debug-control"
-							onclick={() => debug.sendCommand('stepInto')}
-							disabled={!debug.paused || dataBreakpointLoading}
-							title="Step Into"
-							aria-label="Step Into"
-						>
-							<span class="material-symbols-outlined" aria-hidden="true">login</span>
-						</button>
+						{#if !operatorDebug}
+							<button
+								class="action-button debug-control"
+								onclick={() => debug.sendCommand('stepInto')}
+								disabled={!debug.paused || dataBreakpointLoading}
+								title="Step Into"
+								aria-label="Step Into"
+							>
+								<span class="material-symbols-outlined" aria-hidden="true"
+									>login</span
+								>
+							</button>
+						{/if}
 						<button
 							class="action-button debug-control"
 							onclick={() => debug.sendCommand('stepOut')}
@@ -4304,6 +4384,80 @@
 						</button>
 					</div>
 				</header>
+				{#if operatorPosition && operatorDebug}
+					<div class="operator-replay">
+						<div class="operator-track">
+							<strong>{operatorPosition.index + 1} / {operatorPosition.total}</strong>
+							<input
+								type="range"
+								aria-label="Operator step"
+								min="0"
+								max={operatorPosition.total - 1}
+								value={operatorPosition.index}
+								oninput={(event) =>
+									operatorDebug?.seek(event.currentTarget.valueAsNumber)}
+							/>
+							{#if operatorPosition.truncated}<span>Trace limit reached</span>{/if}
+						</div>
+						<code aria-label="Current expression"
+							>{operatorPosition.expression} → {operatorPosition.value}</code
+						>
+						{#each operatorPosition.changes as change (change)}<code>{change}</code
+							>{/each}
+						{#if operatorPosition.writes?.length}
+							{@const entries = operatorPosition.writes}
+							{@const entry = entries[writeIndex]}
+							<div class="operator-track">
+								<strong>Write history {writeIndex + 1} / {entries.length}</strong>
+								{#if entries.length > 1}
+									<input
+										type="range"
+										aria-label="Write observation"
+										min="0"
+										max={entries.length - 1}
+										bind:value={writeIndex}
+									/>
+								{/if}
+							</div>
+							<code>{describeWrite(entry)}</code>
+							{#if entry.previousWrite !== undefined || entry.nextWrite !== undefined}
+								<div class="operator-track">
+									<span>Same element</span>
+									<button
+										class="action-button action-button--icon"
+										title="Previous write to this element"
+										aria-label="Previous write to this element"
+										disabled={entry.previousWrite === undefined}
+										onclick={() =>
+											(writeIndex = entry.previousWrite ?? writeIndex)}
+									>
+										<span class="material-symbols-outlined" aria-hidden="true"
+											>chevron_left</span
+										>
+									</button>
+									<button
+										class="action-button action-button--icon"
+										title="Next write to this element"
+										aria-label="Next write to this element"
+										disabled={entry.nextWrite === undefined}
+										onclick={() => (writeIndex = entry.nextWrite ?? writeIndex)}
+									>
+										<span class="material-symbols-outlined" aria-hidden="true"
+											>chevron_right</span
+										>
+									</button>
+								</div>
+							{/if}
+						{/if}
+						<details class="external-writes">
+							<summary>External write log</summary>
+							<div use:attachWriteFile></div>
+						</details>
+						{#if !operatorRange}<span
+								>Showing the recorded expression from the active call.</span
+							>{/if}
+					</div>
+				{/if}
 				<div class="debug-hero__stats">
 					<div class="debug-metric">
 						<span>Breakpoints</span>
@@ -4927,7 +5081,7 @@
 		<div class="terminal-shell">
 			<Terminal
 				bind:terminal
-				{playground}
+				playground={operatorDebug?.playground ?? playground}
 				{programInputMode}
 				captureOutput={browser &&
 					(import.meta.env.DEV ||
@@ -5258,6 +5412,17 @@
 							<span>Compile .pyc</span>
 						</button>
 					{/if}
+				{/if}
+				{#if canRecordOperators && runningMode !== 'debug'}
+					<select
+						class="operator-mode"
+						aria-label="Stepping mode"
+						disabled={!!runningMode}
+						bind:value={stepMode}
+					>
+						<option value="line">Line</option>
+						<option value="operator">Operator</option>
+					</select>
 				{/if}
 				{#if runningMode === 'debug'}
 					<button
@@ -5719,6 +5884,7 @@
 							{debugLanguage}
 							{compilerDiagnostics}
 							pausedLine={debug.pausedLine}
+							{operatorRange}
 							bind:lspStatus={editorLspStatus}
 							onCursorLineChange={debug.setCursorLine}
 							onRunToCursor={runToCursorWhileDataBreakpointIdle}
@@ -5824,7 +5990,7 @@
 						{/if}
 					</div>
 					<div class="console-controls">
-						{#if liveStdinAvailable}
+						{#if liveStdinAvailable && !operatorDebug}
 							<label class="select-chip">
 								<span class="visually-hidden">Program input mode</span>
 								<select bind:value={programInputMode} disabled={!!runningMode}>
@@ -5908,26 +6074,28 @@
 							<button onclick={downloadWorkspaceBackup}>Export workspace</button>
 						</div>
 					{/if}
-					{#if !liveStdinAvailable}
+					{#if !liveStdinAvailable || (operatorMode && !runningMode)}
 						<div class="stdin-panel">
 							<div>
 								<strong>Preloaded stdin</strong>
 								<span>
-									{language === 'GRAPHQL'
-										? 'Optional JSON input: rootValue, variables and operationName. Leave empty to use the schema alone. Input is read when you click Run.'
-										: language === 'MINIZINC'
-											? 'Instance data for the model: dzn assignments (n = 8;) or a JSON object, passed to MiniZinc as stdin.dzn or stdin.json. Leave empty when the model needs no data.'
-										: language === 'SCALA'
-											? 'Enter Scala stdin before Run when the terminal service worker is unavailable.'
-											: language === 'DUCKDB'
-												? 'DuckDB reads this input from /dev/stdin. Enter it before Run.'
-											: language === 'POSTGRESQL'
-												? "PostgreSQL reads this input as the server file '/dev/blob' (COPY ... FROM '/dev/blob' or pg_read_file('/dev/blob')). Enter it before Run."
-												: language === 'CSHARP' ||
-													  language === 'FSHARP' ||
-													  language === 'VBNET'
-													? 'Enter .NET stdin before Run when the terminal service worker is unavailable.'
-													: 'Enter stdin before Run. The program receives EOF after this input.'}
+									{operatorMode
+										? 'Debug records the active file once with this input. The terminal shows final output.'
+										: language === 'GRAPHQL'
+											? 'Optional JSON input: rootValue, variables and operationName. Leave empty to use the schema alone. Input is read when you click Run.'
+											: language === 'MINIZINC'
+												? 'Instance data for the model: dzn assignments (n = 8;) or a JSON object, passed to MiniZinc as stdin.dzn or stdin.json. Leave empty when the model needs no data.'
+												: language === 'SCALA'
+													? 'Enter Scala stdin before Run when the terminal service worker is unavailable.'
+													: language === 'DUCKDB'
+														? 'DuckDB reads this input from /dev/stdin. Enter it before Run.'
+														: language === 'POSTGRESQL'
+															? "PostgreSQL reads this input as the server file '/dev/blob' (COPY ... FROM '/dev/blob' or pg_read_file('/dev/blob')). Enter it before Run."
+															: language === 'CSHARP' ||
+																  language === 'FSHARP' ||
+																  language === 'VBNET'
+																? 'Enter .NET stdin before Run when the terminal service worker is unavailable.'
+																: 'Enter stdin before Run. The program receives EOF after this input.'}
 								</span>
 							</div>
 							<textarea
@@ -7771,6 +7939,55 @@
 		color: var(--debug-tone);
 	}
 
+	.operator-mode {
+		background: var(--surface);
+		color: var(--text-2);
+		border: 1px solid var(--line);
+		border-radius: 9px;
+		font: inherit;
+		padding: 6px;
+	}
+	/* Reserve room for Variables below the expression and write history.
+	   Long change lists scroll independently of the sticky panel headers. */
+	.debug-shell:has(.operator-replay) {
+		max-height: 86%;
+	}
+	.debug-shell:has(.operator-replay) .debug-panels {
+		flex: 1 1 180px;
+		min-height: min(136px, 32%);
+		scroll-padding-top: 40px;
+	}
+	.operator-replay {
+		display: grid;
+		grid-auto-rows: max-content;
+		max-height: 44%;
+		min-height: 0;
+		overflow-y: auto;
+		padding: 8px 12px;
+		margin-block: 2px 6px;
+		gap: 6px;
+		min-width: 0;
+		background: var(--surface);
+		border: 1px solid var(--line);
+		border-radius: 12px;
+		font-size: 13px;
+		overflow-wrap: anywhere;
+	}
+	.operator-replay code {
+		white-space: pre-wrap;
+		max-height: 5em;
+		overflow: auto;
+	}
+	.operator-track {
+		display: flex;
+		gap: 10px;
+		align-items: center;
+		font-variant-numeric: tabular-nums;
+	}
+	.operator-track input {
+		flex: 1;
+		min-width: 48px;
+	}
 	.debug-controls {
 		flex: none;
 		display: flex;
@@ -8622,6 +8839,12 @@
 			width: 100% !important;
 			min-width: 0;
 			min-height: 460px;
+		}
+
+		/* In the stacked layout, fitting another terminal row must not grow
+		   the console again while the write log is being resized. */
+		.console-body:has(.external-writes[open]) > .terminal-shell {
+			contain: size;
 		}
 
 		.panel-resizer {

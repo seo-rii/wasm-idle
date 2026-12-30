@@ -21,6 +21,9 @@ Compiler source pins, patches, and reproducible asset builds live in
 [`seo-rii/wasm-llvm`](https://github.com/seo-rii/wasm-llvm); wasm-idle loads the generated
 artifacts from external URLs instead of embedding them in npm packages.
 
+For C, C++ and Python, select **Operator** next to **Debug** to
+[step through recorded expressions](docs/operator-stepping.md) in the editor.
+
 The optional [`wasm-idle/container` entry](docs/container-website.md#sharing-the-execution-host)
 shares the language/terminal owner, Bash/Clang setup, cancellation, and workspace synchronization
 between browser applications. Hosts provide their Worker entry and pinned assets; UI and account

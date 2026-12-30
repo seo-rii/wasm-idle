@@ -1705,7 +1705,8 @@ class Clang {
 				if (!rejected) for (const chunk of output) stdout(chunk);
 			}
 		}
-		const compilerArgs = cc1Args('-emit-obj', obj, languageArg, input);
+		// A local AST pass can deserialize system headers instead of dumping their entire AST.
+		const compilerArgs = cc1Args(options.emitOperatorPreamble ? '-emit-pch' : '-emit-obj', obj, languageArg, input);
 		this.trace(`compile ${input} -> ${obj}`);
 		try {
 			return await this.run(clang, true, 'clang', ...compilerArgs);
