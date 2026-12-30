@@ -7,11 +7,18 @@ import {
 } from '@wasm-idle/core';
 import type { SandboxProgress, SandboxRuntimeAssets } from './sandbox';
 
+export const PYTHON_LINUX_LIBM = 'libm-x86_64-glibc.wasm';
+
 export interface PythonCompileOptions {
 	/** Relative source path used in tracebacks. Defaults to main.py. */
 	fileName?: string;
 	/** 0 preserves assertions and docstrings; 1 removes assertions; 2 also removes docstrings. */
 	optimize?: 0 | 1 | 2;
+	/**
+	 * Defaults to the loaded runtime. Linux x86-64 glibc folding requires CPython 3.13
+	 * and libm-x86_64-glibc.wasm in the Python runtime assets.
+	 */
+	target?: 'runtime' | 'linux-x86_64-glibc';
 	/**
 	 * Defaults to reproducible checked-hash bytecode. `normalized` clears source-dependent
 	 * header fields for source-free execution and bytecode hashing, preserving the code payload.
@@ -85,6 +92,10 @@ export function resolvePythonCompileRequest(code: string, options: PythonCompile
 	if (![0, 1, 2].includes(optimize)) {
 		throw new RuntimeConfigurationError('Python optimize must be 0, 1, or 2');
 	}
+	const target = options.target === undefined ? 'runtime' : options.target;
+	if (target !== 'runtime' && target !== 'linux-x86_64-glibc') {
+		throw new RuntimeConfigurationError('Python target must be runtime or linux-x86_64-glibc');
+	}
 	const bytecodeOptions = resolvePythonBytecodeOptions(options);
 	const workspace = validateExecutionWorkspace(code, [], options.fileName ?? 'main.py', {
 		maxFileBytes: limits.maxWorkspaceBytes,
@@ -94,5 +105,5 @@ export function resolvePythonCompileRequest(code: string, options: PythonCompile
 	if (!/\.py$/i.test(fileName)) {
 		throw new RuntimeConfigurationError('Python compilation requires a .py file name');
 	}
-	return { fileName, optimize, limits, ...bytecodeOptions };
+	return { fileName, optimize, limits, target, ...bytecodeOptions };
 }

@@ -559,6 +559,7 @@ class Python implements Sandbox {
 					code,
 					fileName,
 					optimize,
+					target: request.target,
 					invalidationMode,
 					timestamp,
 					maxArtifactBytes: limits.maxOutputBytes

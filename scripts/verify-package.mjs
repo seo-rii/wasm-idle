@@ -111,7 +111,8 @@ export const scenarios = [
 		// Blood adds three JS/declaration pairs and seven asset receipts. The root install measures 5,959,666 bytes.
 		// The seven clang/operators JS/declaration pairs measure 139,222 compacted bytes.
 		// Include the manifest, docs and preamble option in a 137 KiB increment. WABT is optional.
-		budget: { maxBytes: 6102016, maxFiles: 1024, maxPackages: 6 },
+		// Linux CPython folding adds a JS/declaration pair and documentation. Allow 9 KiB for the 6,108,738-byte install.
+		budget: { maxBytes: 6111232, maxFiles: 1026, maxPackages: 6 },
 		absentPackageNames: [
 			'wabt',
 			'@katana-project/asm',
@@ -414,7 +415,8 @@ void [load, run, invalid];
 		// This includes the Elixir receipts and the Haskell workspace helper that two Workers import.
 		// Blood adds the same files as in the root install, which brings this one to 6,341,833 bytes.
 		// Includes the same 137 KiB and 14 files for clang/operators.
-		budget: { maxBytes: 6484992, maxFiles: 1142, maxPackages: 7 },
+		// Include the same 9 KiB and two files for the optional Linux CPython target.
+		budget: { maxBytes: 6494208, maxFiles: 1144, maxPackages: 7 },
 		absentPackageNames: [
 			'wabt',
 			'@wasm-idle/terminal',
@@ -657,7 +659,8 @@ void [shell, options, serve, result, javaAssets, binding.dispose()];
 		// 40,796,238 bytes in 3,638 files. Round up to KiB and keep 2 KiB of headroom.
 		// With Blood, the pinned aggregate measures 40,813,742 bytes in 3,644 files.
 		// Includes the same 137 KiB and 14 files for clang/operators.
-		budget: { maxBytes: 40956928, maxFiles: 3658, maxPackages: 70 },
+		// Include the same 9 KiB and two files for the optional Linux CPython target.
+		budget: { maxBytes: 40966144, maxFiles: 3660, maxPackages: 70 },
 		absentPackageNames: ['wabt'],
 		browserImports: ['wasm-idle', '@wasm-idle/react', '@wasm-idle/svelte', '@wasm-idle/vue'],
 		imports: [

@@ -589,6 +589,25 @@ describe('WorkerAssetBridge asset requests', () => {
 		expect(loader).not.toHaveBeenCalled();
 	});
 
+	it('accepts the optional Python libm asset and rejects unknown modules', async () => {
+		const postMessage = vi.fn();
+		const loader = vi.fn(async () => new Uint8Array([1, 2, 3]));
+		const bridge = new WorkerAssetBridge({ postMessage } as unknown as Worker, 'python', {
+			baseUrl: 'https://assets.example.com/python/',
+			loader,
+			useAssetBridge: true
+		});
+		for (const [id, asset] of ['libm-x86_64-glibc.wasm', 'other.wasm'].entries()) {
+			bridge.handleMessage({ data: { assetRequest: { id, asset } } } as MessageEvent);
+			await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(id + 1));
+			expect(postMessage.mock.calls[id]?.[0]).toMatchObject({
+				assetResponse: { id, ok: id === 0 }
+			});
+		}
+		expect(loader).toHaveBeenCalledOnce();
+		bridge.dispose();
+	});
+
 	it('authorizes only Python package files declared by the served lock file', async () => {
 		const postMessage = vi.fn();
 		const packageAsset = 'numpy-2.3.3-cp313-cp313-pyodide_2025_0_wasm32.whl';

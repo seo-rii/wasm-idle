@@ -78,12 +78,20 @@ describe('compilePython', () => {
 				code: 'raise RuntimeError("never run")',
 				fileName: '패키지/main.py',
 				optimize: 2,
+				target: 'runtime',
 				invalidationMode: 'checked-hash',
 				timestamp: undefined,
 				maxArtifactBytes: 64
 			}
 		]);
 		expect(workers[0].terminate).toHaveBeenCalledOnce();
+	});
+
+	it('forwards the Linux bytecode target only when requested', async () => {
+		await compilePython('v = (1+3j)**.5', { target: 'linux-x86_64-glibc' });
+		expect(workers[0].postMessage).toHaveBeenLastCalledWith(
+			expect.objectContaining({ compile: true, target: 'linux-x86_64-glibc' })
+		);
 	});
 
 	it.each([
@@ -136,6 +144,8 @@ describe('compilePython', () => {
 		{ fileName: '/main.py' },
 		{ fileName: 'main.txt' },
 		{ optimize: 3 },
+		{ target: 'linux' },
+		{ target: null },
 		{ limits: { compileTimeoutMs: 0 } },
 		{ limits: { maxWorkspaceBytes: 1 } }
 	])('rejects invalid input before creating a worker: %j', async (options) => {

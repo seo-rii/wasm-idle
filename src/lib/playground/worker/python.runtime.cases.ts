@@ -105,6 +105,8 @@ async function createRuntimeHarness({
 		},
 		runPython: vi.fn((source: string) => {
 			if (source === PYTHON_SNAPSHOT_RESTORE_SOURCE) return 2;
+			if (source === "__import__('sys').implementation.cache_tag")
+				return version === '0.29.3' ? 'cpython-313' : 'cpython-314';
 			if (source !== PYTHON_FLUSH_HOOK_FACTORY)
 				throw new Error('Unexpected Python initialization');
 			return installFlushHooks;
@@ -206,6 +208,76 @@ describe('Python worker runtime dispatch', () => {
 		expect(pyodide.loadPackagesFromImports).not.toHaveBeenCalled();
 		expect(pyodide.runPythonAsync).not.toHaveBeenCalled();
 		expect(pyodide.FS.writeFile).not.toHaveBeenCalled();
+	});
+
+	it('loads the glibc module only for Linux compilation with CPython 3.13', async () => {
+		const { onmessage, postMessage, pyodide } = await createRuntimeHarness({
+			version: '0.29.3'
+		});
+		await onmessage({
+			data: {
+				load: true,
+				assets: { baseUrl: 'https://assets.example.test/python/', useAssetBridge: true }
+			}
+		});
+		expect(workerAssets.loadWorkerRuntimeModule).toHaveBeenCalledExactlyOnceWith(
+			'pyodide.asm.wasm'
+		);
+		const compiled = { data: new Uint8Array([1, 2, 3]) };
+		compileBytecode.mockReturnValue(compiled);
+		const request = {
+			compile: true,
+			code: 'x = (1+3j)**.5',
+			fileName: 'Main.py',
+			optimize: 0,
+			target: 'linux-x86_64-glibc',
+			maxArtifactBytes: 4096
+		};
+		await onmessage({ data: request });
+		expect(workerAssets.loadWorkerRuntimeModule).toHaveBeenLastCalledWith(
+			'libm-x86_64-glibc.wasm'
+		);
+		expect(compileBytecode).toHaveBeenCalledExactlyOnceWith(
+			pyodide,
+			request.code,
+			'Main.py',
+			0,
+			4096,
+			expect.objectContaining({ linuxLibm: expect.any(WebAssembly.Module) })
+		);
+		expect(postMessage).toHaveBeenCalledWith({ compiled }, [compiled.data.buffer]);
+
+		workerAssets.loadWorkerRuntimeModule.mockRejectedValueOnce(new Error('missing libm'));
+		await onmessage({ data: request });
+		expect(postMessage).toHaveBeenLastCalledWith({ error: 'missing libm' });
+		expect(compileBytecode).toHaveBeenCalledOnce();
+	});
+
+	it('rejects the Linux target on CPython 3.14 before fetching libm', async () => {
+		const { onmessage, postMessage } = await createRuntimeHarness();
+		await onmessage({
+			data: {
+				load: true,
+				assets: { baseUrl: 'https://assets.example.test/python/', useAssetBridge: true }
+			}
+		});
+		await onmessage({
+			data: {
+				compile: true,
+				code: 'pass',
+				fileName: 'Main.py',
+				optimize: 0,
+				target: 'linux-x86_64-glibc',
+				maxArtifactBytes: 4096
+			}
+		});
+		expect(postMessage).toHaveBeenLastCalledWith({
+			error: expect.stringContaining('CPython 3.13')
+		});
+		expect(workerAssets.loadWorkerRuntimeModule).toHaveBeenCalledExactlyOnceWith(
+			'pyodide.asm.wasm'
+		);
+		expect(compileBytecode).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -340,7 +412,14 @@ describe('Python worker runtime dispatch', () => {
 				expect(workerAssets.configureWorkerRuntimeAssetAllowlist).toHaveBeenCalledWith({
 					baseUrl: expectedPackageBaseUrl,
 					assets: [packageAsset],
-					runtimeAssets: ['pyodide.mjs', 'pyodide.asm.mjs', 'pyodide-lock.json', 'pyodide.asm.wasm', 'python_stdlib.zip']
+					runtimeAssets: [
+						'pyodide.mjs',
+						'pyodide.asm.mjs',
+						'pyodide-lock.json',
+						'pyodide.asm.wasm',
+						'python_stdlib.zip',
+						'libm-x86_64-glibc.wasm'
+					]
 				});
 			}
 			expect(revokeObjectURL).toHaveBeenCalledTimes(2);
