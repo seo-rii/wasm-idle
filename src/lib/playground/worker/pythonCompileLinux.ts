@@ -88,6 +88,16 @@ def linux_code(source, filename, optimization):
                 and -(1 << 63) <= count < (1 << 63)
                 and not -(1 << 31) <= count < (1 << 31))
 
+    def may_retry_complex_power(a, b):
+        # Rounding hypot one bit higher or lower can make Pyodide overflow
+        # and leave a BinOp where Linux folds a finite complex constant.
+        if type(a) is not complex or not isinstance(b, (int, float, complex)):
+            return False
+        try:
+            return cmath.isfinite(a) and cmath.isfinite(b)
+        except OverflowError:
+            return False  # The exponent itself cannot be converted to double.
+
     for node, parent, key in reversed(operations):
         left = folded(node.left)
         right = folded(node.right) if left is not None else None
@@ -104,24 +114,27 @@ def linux_code(source, filename, optimization):
                 left = node.left = ast.copy_location(ast.Constant(0), node.left)
         probe = ast.copy_location(ast.BinOp(left, node.op, right), node)
         result = constants[node] = folded(probe)
-        if not isinstance(node.op, ast.Pow) or result is None:
+        if not isinstance(node.op, ast.Pow):
             continue
-        if type(result.value) is float:
+        kind = type(result.value) if result is not None else None
+        if kind is float:
             if not a or not math.isfinite(a) or not math.isfinite(b):
                 continue
             value, = linux_power(float(a), float(b)).to_py()
             if not math.isfinite(value):
                 raise ValueError("Cannot reproduce a non-finite real power on Linux")
-        elif type(result.value) is complex:
+        elif kind is complex or (result is None and may_retry_complex_power(a, b)):
             a, b = complex(a), complex(b)
             # NaN signs and libm domain errors can vary even between native
             # CPython builds. Leave these inputs to the caller's native compiler.
-            if not all(map(cmath.isfinite, (a, b, result.value))):
+            if result is not None and not all(map(cmath.isfinite, (a, b, result.value))):
                 raise ValueError("Cannot reproduce a non-finite complex power on Linux")
             if not a or (not b.imag and b.real.is_integer() and abs(b.real) <= 100):
                 continue  # CPython uses integer exponentiation here, without libm.
             value = complex(*linux_power(a.real, a.imag, b.real, b.imag).to_py())
             if not cmath.isfinite(value):
+                if result is None:
+                    continue  # Both targets leave the overflow for runtime.
                 raise ValueError("Cannot reproduce a non-finite complex power on Linux")
         else:
             continue
