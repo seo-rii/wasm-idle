@@ -1344,6 +1344,20 @@ it detects repeated string sets in separate constant tables, a class name
 already interned by another module, or distinct copies of a shared Unicode
 constant. These differences affect the file even when the code behaves identically.
 
+The two CPython 3.13 patch versions can also compile f-strings differently.
+In `f"{x != y=:}"` and `f"{x:{y}{z=:}}"`, for example, the debug label
+stored in the bytecode can change. The Linux target asks for native compilation
+for these formats, similar debug fields and ambiguous line breaks inside a format
+spec. Ordinary formats such as `f"{price:.2f}"` and `f"{count=}"` still compile
+in the browser. So do explicit line continuations and multiline formats in files
+that use only triple-quoted f-strings and the default encoding.
+
+Linux Python 3.13.5 can reject code accepted by Pyodide, including
+`__classdict__` as a type parameter, `!=` with `barry_as_FLUFL` enabled,
+and names such as `Ｔrue` that normalize to `True`, `False` or `None`.
+The Linux target declines to emit these files. Ordinary constants and strings
+containing these names are unaffected.
+
 #### Invalidation modes
 
 The optional `invalidationMode` selects the bytecode header format:

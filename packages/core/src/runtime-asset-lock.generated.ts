@@ -163,7 +163,7 @@ export const RUNTIME_ASSET_LOCK: RuntimeAssetLockManifest = /* @__PURE__ */ free
 		"wasm-cobol/runtime-manifest.v1.json": {"sha256":"83dd3ba5d09b9d8fdb7b0200793f664e7b7dc5d62aa18d38730fa82a341c7c67","bytes":573,"mediaType":"application/json"},
 		"wasm-coconut/coconut-3.3.1-py2.py3-none-any.whl": {"sha256":"7ec71128c707bb7db9c92b53ad4dcfb32446e0a6cfb04fc2859a9287d245577c","bytes":601166,"mediaType":"application/zip"},
 		"wasm-coconut/pyparsing-2.4.7-py2.py3-none-any.whl": {"sha256":"ef9d7589ef3c200abe66653d3f1ab1033c3c419ae9b9bdb1240a85b024efc88b","bytes":67842,"mediaType":"application/zip"},
-		"wasm-coconut/sandbox.mjs": {"sha256":"a155a48b2cd89e7301443c99618a04682260d74445ac510c8f4176357de4b705","bytes":260650,"mediaType":"text/javascript"},
+		"wasm-coconut/sandbox.mjs": {"sha256":"ee722c0382d9c6fd8c7693edb121ff6d85c87bc5000324867bcb71238376bd12","bytes":264947,"mediaType":"text/javascript"},
 		"wasm-commonlisp/THIRD_PARTY_NOTICES.txt": {"sha256":"7ba01a2b46315ba8684c290abfd812d1ec14634789a235dabc030952c6cbeedc","bytes":43801,"mediaType":"application/octet-stream"},
 		"wasm-commonlisp/ecl.mjs": {"sha256":"c9a2df8f418f637a2f5dc4a52842463a5a9df1a2dc5d24038ad01adb93969fa7","bytes":77142,"mediaType":"text/javascript"},
 		"wasm-commonlisp/ecl.wasm.gz.bin": {"sha256":"2d8d273a602db2e9677dd185351cf3019f3c31be0e0d6b4c14f7356f8f353a16","bytes":1535867,"encoding":"gzip","mediaType":"application/wasm","uncompressedSha256":"9aa43374a0fd991d841628eb209fbfd78e938636732692662f719383e52184c4","uncompressedBytes":4560196},

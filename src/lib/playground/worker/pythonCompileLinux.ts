@@ -35,10 +35,84 @@ export function linuxPower(module: WebAssembly.Module) {
 }
 
 export const PYTHON_LINUX_COMPILE = String.raw`
+def unstable_linux_format(tree, source):
+    import ast
+    import re
+
+    # In a debug field such as {x=:02}, CPython stores the label as a
+    # constant ending exactly where the format spec starts. Ordinary literal
+    # text before a formatted value ends at its opening brace instead.
+    lines = None
+    may_truncate = b"#" in source and b"}{" in source
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.JoinedStr):
+            continue
+        for i, field in enumerate(node.values):
+            if not isinstance(field, ast.FormattedValue) or field.format_spec is None:
+                continue
+            spec = field.format_spec
+            # Debian's 3.13.5 rejects some newlines accepted by Pyodide's 3.13.2.
+            if spec.lineno != field.end_lineno:
+                if lines is None:
+                    if b"coding" in source:
+                        return True
+                    # Only short quoted strings reject a physical line break.
+                    # Treat a possible mixture of both quote styles conservatively.
+                    short = re.search(br"""(?i)fr?(?:"(?!"")|'(?!''))""", source)
+                    lines = source.splitlines() if short else []
+                # One trailing backslash continues the line in either version.
+                if any(not s.endswith(b"\\") or s.endswith(b"\\\\")
+                       for s in lines[spec.lineno - 1:field.end_lineno - 1]):
+                    return True
+            if not i or not isinstance(node.values[i - 1], ast.Constant):
+                continue
+            label = node.values[i - 1]
+            if (label.end_lineno, label.end_col_offset) != (spec.lineno, spec.col_offset):
+                continue
+            # A label can include the preceding nested field. A comment
+            # marker, even inside a literal, can hide the closing brace.
+            if "}{" in label.value or (may_truncate and i > 1):
+                return True
+            # An earlier equals sign can change which expression text is saved.
+            for term in ast.walk(field.value):
+                if isinstance(term, (ast.NotEq, ast.keyword, ast.NamedExpr)):
+                    return True
+                if isinstance(term, ast.Lambda) and (term.args.defaults or any(term.args.kw_defaults)):
+                    return True
+    return False
+
+
+def incompatible_linux_identifier(tree, future):
+    import ast
+
+    # CPython has already normalized identifiers. A regular True, False or
+    # None is a Constant. An identifier such as fullwidth T followed by rue
+    # can normalize to the same text but occupy a name field instead.
+    reserved = ("True", "False", "None")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant):
+            continue
+        if isinstance(node, ast.type_param) and node.name == "__classdict__":
+            return True
+        if isinstance(node, ast.NotEq) and "barry_as_FLUFL" in future:
+            return True
+        # Imports may be dotted. Global, nonlocal and class patterns can
+        # contain lists of identifiers instead of individual name nodes.
+        for _, value in ast.iter_fields(node):
+            if isinstance(value, str):
+                if any(part in reserved for part in value.split(".")):
+                    return True
+            elif isinstance(value, list) and value and isinstance(value[0], str):
+                if any(name in reserved for name in value):
+                    return True
+    return False
+
+
 def linux_code(source, filename, optimization):
     import ast
     import cmath
     import math
+    import re
     import sys
 
     if sys.implementation.cache_tag != "cpython-313":
@@ -47,15 +121,29 @@ def linux_code(source, filename, optimization):
     def compile_tree(obj, mode="exec", flags=0):
         return compile(obj, filename, mode, flags, dont_inherit=True, optimize=optimization)
 
-    if b"*" not in source:
+    # An encoding cookie can hide non-ASCII names in ASCII source bytes.
+    encoded = b"coding" in source
+    check_names = (encoded or not source.isascii() or b"__classdict__" in source
+                   or b"barry_as_FLUFL" in source)
+    check_format = encoded or (b":" in source and re.search(br"""(?i)fr?['"]""", source))
+    if b"*" not in source and not check_names and not check_format:
         return compile_tree(source)
 
     tree = compile_tree(source, flags=ast.PyCF_ONLY_AST)
-    deferred = any(
-        isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module == "__future__"
-        and any(name.name == "annotations" for name in stmt.names)
-        for stmt in tree.body
-    )
+    future = {
+        name.name for stmt in tree.body
+        if isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module == "__future__"
+        for name in stmt.names
+    }
+    if check_names and incompatible_linux_identifier(tree, future):
+        del tree
+        raise ValueError("Cannot reproduce this identifier on Linux Python 3.13")
+    if check_format and unstable_linux_format(tree, source):
+        del tree
+        raise ValueError("Cannot reproduce this f-string format on Linux")
+    if not encoded and b"*" not in source:
+        return compile_tree(tree)
+    deferred = "annotations" in future
     # Visit children first without recursing on long expressions. Postponed
     # annotations must still stringify to their original expressions.
     operations = []
