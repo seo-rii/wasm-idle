@@ -38,6 +38,30 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 			'de4a16ca215d59c17cbccfc8449e17740a246f0e3a493da212478f15d54e0b6a'
 		],
 		[
+			'a finite complex power that overflows in Pyodide',
+			'x=(.8+2j)**924.970442067572\n',
+			0,
+			'55e0e1675af8d1850264935dae84aebc23fb60645adabad2dd8a2f577b8df188'
+		],
+		[
+			'a negative exponent at the complex overflow boundary',
+			'x=(.1+.2j)**-473.8625805511868\n',
+			0,
+			'42612ba4893b3e04d92b368406abc02123f64eda64a25b0e54b09fbddda123f0'
+		],
+		[
+			'a large integer exponent that requires complex libm',
+			'x=(68.3601544010506+1j)**168\n',
+			0,
+			'9640064194ac85de840e95001eb6defb7a7415ce121e3321ce3107d2651d8481'
+		],
+		[
+			'a negative real base and complex exponent',
+			'x=(-2.0)**(1+2j)\n',
+			0,
+			'5effc7723c78f2ba38a358511e89f946431d4322da7e1739dec3d74d3329728f'
+		],
+		[
 			'nested powers and imaginary exponents',
 			'x = (-5-11j)**.5, ((1+3j)**.5)**(1-2j), (1+3*((-1)**.5))**.5\n',
 			0,
@@ -90,6 +114,13 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 			linuxLibm
 		});
 		expect(createHash('sha256').update(data).digest('hex')).toBe(expected);
+	});
+
+	it('keeps runtime errors when neither compiler can fold a power', () => {
+		const source = `x = (1e308j)**101, 0j**-1, 0j**1j, 1j**"2", 1j**${'9'.repeat(400)}\n`;
+		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
+		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(actual.data).toEqual(expected.data);
 	});
 
 	it('rejects unstable non-finite powers, syntax errors and oversized files', () => {
