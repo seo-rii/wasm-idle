@@ -353,14 +353,16 @@ def linux_code(source, filename, optimization):
                 and not -(1 << 31) <= count < (1 << 31))
 
     def may_retry_complex_power(a, b):
-        # Rounding hypot one bit higher or lower can make Pyodide overflow
-        # and leave a BinOp where Linux folds a finite complex constant.
-        if type(a) is not complex or not isinstance(b, (int, float, complex)):
+        # Either operand can select CPython's complex power. Rounding hypot
+        # or pow differently can make only Pyodide overflow and leave a BinOp.
+        if type(a) is not complex and type(b) is not complex:
+            return False
+        if not isinstance(a, (int, float, complex)) or not isinstance(b, (int, float, complex)):
             return False
         try:
             return cmath.isfinite(a) and cmath.isfinite(b)
         except OverflowError:
-            return False  # The exponent itself cannot be converted to double.
+            return False  # An integer operand cannot be converted to double.
 
     for node, parent, key in reversed(operations):
         left = folded(node.left)
