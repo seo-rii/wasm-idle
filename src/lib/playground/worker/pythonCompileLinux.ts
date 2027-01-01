@@ -70,6 +70,32 @@ def unstable_linux_format(tree, source):
     return False
 
 
+def incompatible_linux_identifier(tree, future):
+    import ast
+
+    # CPython has already normalized identifiers. A regular True, False or
+    # None is a Constant. An identifier such as fullwidth T followed by rue
+    # can normalize to the same text but occupy a name field instead.
+    reserved = ("True", "False", "None")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant):
+            continue
+        if isinstance(node, ast.type_param) and node.name == "__classdict__":
+            return True
+        if isinstance(node, ast.NotEq) and "barry_as_FLUFL" in future:
+            return True
+        # Imports may be dotted. Global, nonlocal and class patterns can
+        # contain lists of identifiers instead of individual name nodes.
+        for _, value in ast.iter_fields(node):
+            if isinstance(value, str):
+                if any(part in reserved for part in value.split(".")):
+                    return True
+            elif isinstance(value, list) and value and isinstance(value[0], str):
+                if any(name in reserved for name in value):
+                    return True
+    return False
+
+
 def linux_code(source, filename, optimization):
     import ast
     import cmath
@@ -83,21 +109,29 @@ def linux_code(source, filename, optimization):
     def compile_tree(obj, mode="exec", flags=0):
         return compile(obj, filename, mode, flags, dont_inherit=True, optimize=optimization)
 
-    check_format = b":" in source and re.search(br"""(?i)fr?['"]""", source)
-    if b"*" not in source and not check_format:
+    # An encoding cookie can hide non-ASCII names in ASCII source bytes.
+    encoded = b"coding" in source
+    check_names = (encoded or not source.isascii() or b"__classdict__" in source
+                   or b"barry_as_FLUFL" in source)
+    check_format = encoded or (b":" in source and re.search(br"""(?i)fr?['"]""", source))
+    if b"*" not in source and not check_names and not check_format:
         return compile_tree(source)
 
     tree = compile_tree(source, flags=ast.PyCF_ONLY_AST)
+    future = {
+        name.name for stmt in tree.body
+        if isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module == "__future__"
+        for name in stmt.names
+    }
+    if check_names and incompatible_linux_identifier(tree, future):
+        del tree
+        raise ValueError("Cannot reproduce this identifier on Linux Python 3.13")
     if check_format and unstable_linux_format(tree, source):
         del tree
         raise ValueError("Cannot reproduce this f-string format on Linux")
     if b"*" not in source:
         return compile_tree(tree)
-    deferred = any(
-        isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module == "__future__"
-        and any(name.name == "annotations" for name in stmt.names)
-        for stmt in tree.body
-    )
+    deferred = "annotations" in future
     # Visit children first without recursing on long expressions. Postponed
     # annotations must still stringify to their original expressions.
     operations = []

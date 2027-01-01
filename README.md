@@ -1351,6 +1351,12 @@ for these formats, other debug fields with an embedded equals sign and multiline
 format specs. Ordinary formats such as
 `f"{price:.2f}"` and `f"{count=}"` still compile in the browser.
 
+Linux Python 3.13.5 can reject code accepted by Pyodide, including
+`__classdict__` as a type parameter, `!=` with `barry_as_FLUFL` enabled,
+and names such as `Ｔrue` that normalize to `True`, `False` or `None`.
+The Linux target declines to emit these files. Ordinary constants and strings
+containing these names are unaffected.
+
 #### Invalidation modes
 
 The optional `invalidationMode` selects the bytecode header format:

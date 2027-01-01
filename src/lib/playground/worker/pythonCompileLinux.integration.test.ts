@@ -360,6 +360,35 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 		expect(actual.data).toEqual(expected.data);
 	});
 
+	it.each([
+		'Ｔrue = 12\n',
+		'class Faｌse: pass\n',
+		'from pkg.Nｏne import x\n',
+		'def f():\n global Ｔrue\n',
+		'def f[__classdict__](): pass\n',
+		'def f[*__ｃlassdict__](): pass\n',
+		'type X[**__classdict__] = int\n',
+		'from __future__ import barry_as_FLUFL\nprint(x != y)\n'
+	])('defers identifiers rejected by the Linux 3.13 compiler: %s', (source) => {
+		expect(() =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm })
+		).toThrow('Python 3.13');
+	});
+
+	it.each([
+		'x = "Ｔrue", "Faｌse", "Nｏne", True, False, None\n',
+		'print(f"Ｔrue {True} {None}")\n',
+		'def f(한글): return 한글\n',
+		'class C[Ｔ]: pass\n',
+		'__classdict__ = 1\n',
+		'barry_as_FLUFL = "!="\n',
+		'from __future__ import barry_as_FLUFL\nprint(1 == 2)\n'
+	])('keeps ordinary identifiers, constants and imports: %s', (source) => {
+		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
+		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(actual.data).toEqual(expected.data);
+	});
+
 	it('keeps ordinary repeated Unicode literals', () => {
 		const source = 'x = "한글"\ny = ("한글",)\nprint(x, y)\n';
 		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
