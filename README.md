@@ -1319,7 +1319,8 @@ const result = await compilePython(source, {
 
 The Python loader receives one additional request for `libm-x86_64-glibc.wasm` in this mode.
 Include its receipt if you supply an integrity map. The [build and test instructions](runtimes/pyodide/linux-libm/README.md)
-cover the extra module and its source archive.
+cover the extra module and its source archive. Update older copies of the module
+and its receipt together. The compiler rejects modules with incompatible power rounding.
 
 CPython's optimizer can produce different constants on wasm32 and Linux. This target accounts
 for 64-bit counts when repeating empty strings, bytes and tuples, and uses the rounding of

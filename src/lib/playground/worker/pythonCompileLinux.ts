@@ -15,6 +15,10 @@ export function linuxPower(module: WebAssembly.Module) {
 	const cos = operation('__cos');
 	const sin = operation('__sin');
 
+	// Older loaders can still serve a module that rounds the last pow polynomial term twice.
+	if (pow(1.013, 621) !== 3044.1466377106717)
+		throw new Error('Incompatible Linux pow rounding. Rebuild libm-x86_64-glibc.wasm.');
+
 	return (x: number, y: number, real?: number, imag?: number) => {
 		if (real === undefined || imag === undefined) return new Float64Array([pow(x, y)]);
 		// Keep the order of CPython 3.13's _Py_c_pow, including where each operation rounds.

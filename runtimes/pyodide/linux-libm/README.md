@@ -47,8 +47,12 @@ A custom `runtimeAssets.python.loader` should serve the five Pyodide bootstrap f
 and `libm-x86_64-glibc.wasm`. Pyodide 0.29.3 ships `pyodide.asm.js` as a global
 factory. For the SDK's `pyodide.asm.mjs` request, return that text followed by a newline
 and `export default globalThis._createPyodideModule;`. Pin the math module's receipt
-alongside the bootstrap files. The reference module is 39,973 bytes with SHA-256
-`5826466ac08edc8503f9236340230bfba6759d691cb1ed9bb7e2bc6584aa217d`.
+alongside the bootstrap files. The reference module is 39,977 bytes with SHA-256
+`fd0ae5dadf66cbce96c885a5b1b8fe6fed08050d22d5d39976ee7c69ac6e74a6`.
+
+Replace older copies and their integrity receipts together. The compiler checks
+the rounding of `1.013**621` to detect modules that used two rounding steps
+for the last polynomial term in `pow`.
 
 ## Distribution and notices
 

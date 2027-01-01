@@ -122,6 +122,36 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 			'ccae54fc43eb51f3446f07288c8ff8fc07ec14f7e9957f48ece55c40fcedb68b'
 		],
 		[
+			'fused polynomial correction in pow',
+			'x=1.013**621\n',
+			0,
+			'9ccdd1d0a92a66995fb9425471029d5c375b5d80d081c6dae7c7c5815833d921'
+		],
+		[
+			'a large real power near overflow',
+			'x=(1.0368980896548625)**(19589.047987569174)\n',
+			0,
+			'd957134444fe666f0bfaa3e716e64e32685d70912b2d0ab35f917c37103f4d6e'
+		],
+		[
+			'a complex result near overflow',
+			'x=(-1.0368980896548625)**(19589.047987569174)\n',
+			0,
+			'9713ba72fe2fff369fc8df4002bb40be4d4d62defdea7181c560f2e34eab87f0'
+		],
+		[
+			'a real power rounded down near overflow',
+			'x=(1.0040427131456786)**(175925.53477568403)\n',
+			0,
+			'7b5b3924e50566e59ea4045959d3fe0fa56c2ce1769cbf7712263286824f829f'
+		],
+		[
+			'a negative base near overflow',
+			'x=(-1.0040427131456786)**(175925.53477568403)\n',
+			0,
+			'82c6a40bd3d25574cb53a81638e9d6977692fa64692ce40d5633ba13d125d6b8'
+		],
+		[
 			'fused rounding in pow and log',
 			'x=9.35930817986384e+223**-0.9969671770052804, (0.9575050121626241+0j)**(1+1j)\n',
 			0,
