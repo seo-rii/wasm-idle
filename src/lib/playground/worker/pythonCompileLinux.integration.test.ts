@@ -317,6 +317,24 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 		expect(actual.data).toEqual(expected.data);
 	});
 
+	it('detects split Unicode constants on a second compile with a mangled name', () => {
+		const source =
+			'field="_학생__점수"\nfields=("_학생__점수",)\nclass 학생:\n def get(self): return self.__점수\n';
+		const compile = () =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(createHash('sha256').update(compile().data).digest('hex')).toBe(
+			'3aca2e4b39ecce8dad7a08b10aeb1d4e44e9167b0bcd5ab973ccddf233e84d39'
+		);
+		expect(compile).toThrow('shared Unicode constants');
+	});
+
+	it('keeps ordinary repeated Unicode literals', () => {
+		const source = 'x = "한글"\ny = ("한글",)\nprint(x, y)\n';
+		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
+		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(actual.data).toEqual(expected.data);
+	});
+
 	it('preserves infinity and NaN-like bytes in non-numeric constants', () => {
 		const source =
 			'x=1e309, 1152921496016912384, b"\\x00\\x00\\x00\\x00\\x00\\x00\\xf8\\xff"\n';

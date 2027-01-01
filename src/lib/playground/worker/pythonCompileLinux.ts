@@ -170,6 +170,7 @@ def linux_bytecode_error(code, source):
     from inspect import CO_OPTIMIZED
 
     has_nested_scope = None
+    unicode_constants = {}
     string_sets = {}
     # Check what CPython kept, including nested code and containers.
     pending = [code]
@@ -209,6 +210,12 @@ def linux_bytecode_error(code, source):
                 pending.append(item)
         elif isinstance(value, (tuple, frozenset)):
             pending.extend(value)
+        elif isinstance(value, str) and not value.isascii():
+            # A tuple of literals can also serve as a method's co_names.
+            # Interning a mangled attribute on a later compile may split two
+            # references to the same non-ASCII constant into distinct strings.
+            if unicode_constants.setdefault(value, value) is not value:
+                return "Cannot reproduce shared Unicode constants on Linux"
         elif isinstance(value, (float, complex)) and value != value:
             # WebAssembly and x86 can choose different NaN signs even with finite literals.
             return "Cannot reproduce a folded NaN on Linux"
