@@ -166,9 +166,11 @@ def linux_code(source, filename, optimization):
 
 
 def linux_bytecode_error(code, source):
+    import sys
     from inspect import CO_OPTIMIZED
 
     has_nested_scope = None
+    string_sets = {}
     # WebAssembly and x86 can choose different NaN signs, even with finite
     # literals. Check what CPython kept, including nested code and containers.
     pending = [code]
@@ -189,7 +191,15 @@ def linux_bytecode_error(code, source):
                     )
                 if has_nested_scope:
                     return "Cannot reproduce class comprehension local order on Linux"
-            pending.extend(value.co_consts)
+            # Interning a string can rebuild its folded set. Equal sets in
+            # separate constant tables can therefore be written twice or
+            # shared by reference. A shared table is marshalled only once.
+            for item in value.co_consts:
+                if isinstance(item, frozenset) and any(
+                        isinstance(s, str) and len(s) > 1 and sys._is_interned(s) for s in item):
+                    if string_sets.setdefault(item, value.co_consts) is not value.co_consts:
+                        return "Cannot reproduce repeated string sets on Linux"
+                pending.append(item)
         elif isinstance(value, (tuple, frozenset)):
             pending.extend(value)
         elif isinstance(value, (float, complex)) and value != value:

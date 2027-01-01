@@ -282,6 +282,26 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 		expect(compile(source).data).toEqual(first.data);
 	});
 
+	it.each([
+		'def valid(s): return s in {"ok"}\nprint(input() in {"ok"})\n',
+		'def colors(): return {"BLUE","BLACK","WHITE"}\nx={"WHITE","BLACK","BLUE"}\n',
+		'print(x in {"ok"}, any(y in {"ok"} for y in rows))\n'
+	])('defers repeated string sets in separate constant tables: %s', (source) => {
+		expect(() =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm })
+		).toThrow('repeated string sets');
+	});
+
+	it.each([
+		'def a(s): return s in {"ok"}\ndef b(s): return s in {"ok"}\n',
+		'def valid(s): return s in {1,2,3}\nprint(input() in {1,2,3})\n',
+		'def valid(s): return s in {"ok"}\nprint(input() in {"next"})\n'
+	])('keeps shared constant tables and distinct or numeric sets: %s', (source) => {
+		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
+		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(actual.data).toEqual(expected.data);
+	});
+
 	it('preserves infinity and NaN-like bytes in non-numeric constants', () => {
 		const source =
 			'x=1e309, 1152921496016912384, b"\\x00\\x00\\x00\\x00\\x00\\x00\\xf8\\xff"\n';
