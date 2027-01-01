@@ -81,7 +81,10 @@ vi.mock('../src/module-loader.js', () => ({
 					symlink(target: string, path: string) {
 						host.symlinks.set(path, target);
 					},
-					rmdir() {},
+					rmdir(path: string) {
+						if (cwd === path || cwd.startsWith(path + '/'))
+							throw new Error('Cannot remove the working directory or its ancestor');
+					},
 					unlink(path: string) {
 						files.delete(path);
 					},
@@ -838,6 +841,28 @@ describe('GCC reference compilation (synthetic host, not compiler qualification)
 			compiler.dispose();
 		}
 	});
+
+	it.each(['/tmp/pch', '/tmp/pch/build'])(
+		'keeps the reference working directory %s intact when loading a PCH',
+		async (workDirectory) => {
+			const compiler = await createCrossGccCompiler(
+				bundle({ ...referenceDriver, workDirectory }, 'usr/include/c++/16/bits/stdc++.h')
+			);
+			const options = { reference: true, standard: 'c++17' } as const;
+			try {
+				await compiler.precompileHeader(options);
+				const result = await compiler.compile({
+					...options,
+					code: '#include <bits/stdc++.h>\nint main(){}'
+				});
+				expect(result.exitCode).toBe(0);
+				expect(host.calls[1]).toMatchObject({ cwd: workDirectory, pch: true });
+				expect(host.calls[1].files).toContain(`${workDirectory}/Main.cpp`);
+			} finally {
+				compiler.dispose();
+			}
+		}
+	);
 
 	it('refuses to precompile a reference header the bundle does not have', async () => {
 		const compiler = await createCrossGccCompiler(bundle());

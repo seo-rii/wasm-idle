@@ -129,9 +129,9 @@ export function mountGccPch(fs: GccFileSystem, header: string, bytes: Uint8Array
 	const slash = directory.lastIndexOf('/');
 	const parent = lookup(directory.slice(0, slash)).node;
 
-	// The sysroot is read-only. Use detached MEMFS nodes so GCC can mmap the
-	// candidate. getdents64 reconstructs the directory path from parent/name.
-	const scratch = '/tmp/pch';
+	// Use detached MEMFS nodes for mmap on the read-only sysroot. Keep them
+	// outside /tmp, where reference jobs run. getdents64 needs parent/name.
+	const scratch = '/pch';
 	fs.mkdirTree(scratch);
 	fs.writeFile(scratch + '/cached', bytes, { canOwn: true });
 	const node = lookup(scratch).node;
