@@ -56,6 +56,24 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 			'9640064194ac85de840e95001eb6defb7a7415ce121e3321ce3107d2651d8481'
 		],
 		[
+			'an integer base and a complex exponent that overflow only in Pyodide',
+			'x=(-3)**(644.7592393470446-0.45909494751642005j)\n',
+			0,
+			'a257c872bcb09eb0662612e3381d12a82a4dcbaae3de87e8a6adafaf47396dc0'
+		],
+		[
+			'a floating-point base with a negative real part in the exponent',
+			'x=(-0.0001)**(-77.04697023654302-0.04898546765082747j)\n',
+			0,
+			'be5e9aaf98cc03e3214ea1dbdae34185062752b8d7efd320262b206c467e257d'
+		],
+		[
+			'an adjacent complex exponent that overflows on both targets',
+			'x=(-0.0001)**(-77.04697023654302-0.04898546765082748j)\n',
+			0,
+			'1477b9833a7586cf6c33df15db00749ddd097aefaa3fade99bf120f6d462bd2d'
+		],
+		[
 			'a negative real base and complex exponent',
 			'x=(-2.0)**(1+2j)\n',
 			0,
@@ -117,7 +135,8 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 	});
 
 	it('keeps runtime errors when neither compiler can fold a power', () => {
-		const source = `x = (1e308j)**101, 0j**-1, 0j**1j, 1j**"2", 1j**${'9'.repeat(400)}\n`;
+		const huge = '9'.repeat(400);
+		const source = `x = (1e308j)**101, 0j**-1, 0j**1j, 1j**"2", 1j**${huge}, "2"**1j, ${huge}**1j\n`;
 		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
 		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
 		expect(actual.data).toEqual(expected.data);
@@ -127,6 +146,10 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 		const compile = (source: string, maxBytes = limit) =>
 			compilePythonBytecode(runtime, source, 'Main.py', 0, maxBytes, { linuxLibm });
 		expect(() => compile('x=(1+3j)**1e309')).toThrow('non-finite complex power');
+		// Pyodide folds this to a finite constant, but Linux overflows.
+		expect(() => compile('x=(-3)**(645.1977839146332-0.3057362838682498j)')).toThrow(
+			'non-finite complex power'
+		);
 		expect(() => compile('await f(2**2)')).toThrow('SyntaxError');
 		expect(() => compile('print((1+3j)**.5)\n', 148)).toThrow('149 bytes');
 		expect(compile('print((1+3j)**.5)\n', 149).data).toHaveLength(149);
