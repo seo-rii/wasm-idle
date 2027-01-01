@@ -120,32 +120,54 @@ export function matchesGccPchWorkspace(fs: GccFileSystem, paths: ReadonlyMap<str
  * Publish the candidate only during that scan. Opening a directory as an ordinary
  * header fails in GCC, and a direct request for its child never sees the cache bytes.
  */
-export function mountGccPch(fs: GccFileSystem, directory: string, bytes: Uint8Array) {
-	fs.mkdirTree(directory);
-	const node = fs.lookupPath?.(directory).node;
-	if (!node?.node_ops || !node.stream_ops)
-		throw new Error('GCC PCH requires a compiler directory');
-	const ops = node.node_ops as { readdir(node: GccFileSystemNode): string[] };
-	const streams = node.stream_ops as { close?(stream: unknown): void };
+export function mountGccPch(fs: GccFileSystem, header: string, bytes: Uint8Array) {
+	// libcpp remembers the text header's path and can reopen it on the next
+	// include. Offer the PCH beside that header without adding a search path.
+	const directory = header + '.gch';
 	const path = directory + '/cached';
+	const lookup = fs.lookupPath!.bind(fs);
+	const slash = directory.lastIndexOf('/');
+	const parent = lookup(directory.slice(0, slash)).node;
+
+	// The sysroot is read-only. Use detached MEMFS nodes so GCC can mmap the
+	// candidate. getdents64 reconstructs the directory path from parent/name.
+	const scratch = '/tmp/pch';
+	fs.mkdirTree(scratch);
+	fs.writeFile(scratch + '/cached', bytes, { canOwn: true });
+	const node = lookup(scratch).node;
+	const cached = lookup(scratch + '/cached').node;
+	fs.unlink(scratch + '/cached');
+	fs.rmdir(scratch);
+	if (!parent || !node?.node_ops || !node.stream_ops || !cached)
+		throw new Error('GCC PCH requires a compiler directory');
+	Object.assign(node, { parent, name: directory.slice(slash + 1) });
+
+	// Exact lookups only. A path through .gch/.. must still fail as it would
+	// in the original sysroot.
 	let visible = false;
+	fs.lookupPath = (name, options) => {
+		if (!options?.parent) {
+			if (name === directory) return { path: name, node };
+			if (visible && name === path) return { path: name, node: cached };
+		}
+		return lookup(name, options);
+	};
 	node.node_ops = {
-		...ops,
-		readdir(dir: GccFileSystemNode) {
-			if (!visible) {
-				fs.writeFile(path, bytes, { canOwn: true });
-				visible = true;
-			}
-			return ops.readdir(dir);
+		...node.node_ops,
+		readdir() {
+			visible = true;
+			return ['.', '..', 'cached'];
+		},
+		lookup(_dir: GccFileSystemNode, name: string) {
+			if (visible && name === 'cached') return cached;
+			throw new fs.ErrnoError(ENOENT);
 		}
 	};
+	const streams = node.stream_ops as { close?(stream: unknown): void };
 	node.stream_ops = {
 		...streams,
 		close(stream: unknown) {
-			if (visible) {
-				fs.unlink(path);
-				visible = false;
-			}
+			visible = false;
 			streams.close?.(stream);
 		}
 	};

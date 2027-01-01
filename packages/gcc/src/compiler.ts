@@ -366,6 +366,7 @@ export async function createGccCompiler(
 	>();
 	let precompiled:
 		| {
+				header: string;
 				flags: readonly string[];
 				bytes: Uint8Array;
 				workspaceLookups: Map<string, number>;
@@ -856,11 +857,8 @@ export async function createGccCompiler(
 				if (manifest.target === 'x86_64-linux-gnu') requireGccDirectoryTraversal(module.FS);
 				const argv = [...stage.argv];
 				const pch = stage.precompiledHeader;
-				if (pch && matchesGccPchWorkspace(module.FS, pch.workspaceLookups)) {
-					mountGccPch(module.FS, pchPath, pch.bytes);
-					// A reference command has no -isystem of its own to go before.
-					argv.splice(Math.max(argv.indexOf('-isystem'), 0), 0, '-isystem', pchDirectory);
-				}
+				if (pch && matchesGccPchWorkspace(module.FS, pch.workspaceLookups))
+					mountGccPch(module.FS, pch.header, pch.bytes);
 				if (stage.preparePch?.directories.length) {
 					for (const dir of stage.preparePch.directories) module.FS.mkdirTree(dir);
 					stage.preparePch.lookups.clear();
@@ -1104,7 +1102,7 @@ export async function createGccCompiler(
 		if (!result.workspace) return result;
 		const { workspace, ...completed } = result;
 		const bytes = workspace.get(pchPath)!;
-		precompiled = { flags: front.frontEndFlags, bytes, workspaceLookups: new Map() };
+		precompiled = { header, flags: front.frontEndFlags, bytes, workspaceLookups: new Map() };
 		return { ...completed, bytes: bytes.byteLength };
 	}
 	async function precompileHeader(request: CrossGccPrecompileRequest = {}) {
@@ -1159,7 +1157,7 @@ export async function createGccCompiler(
 		if (!result.workspace) return result;
 		const { workspace } = result;
 		const bytes = workspace.get(pchPath)!;
-		precompiled = { flags: frontEndFlags, bytes, workspaceLookups };
+		precompiled = { header, flags: frontEndFlags, bytes, workspaceLookups };
 		return {
 			exitCode: result.exitCode,
 			stdout: result.stdout,
