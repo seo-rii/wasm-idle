@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 ASSET = "libm-x86_64-glibc.wasm"
-ASSET_SHA256 = "5826466ac08edc8503f9236340230bfba6759d691cb1ed9bb7e2bc6584aa217d"
+ASSET_SHA256 = "fd0ae5dadf66cbce96c885a5b1b8fe6fed08050d22d5d39976ee7c69ac6e74a6"
 LIBC = Path("/usr/lib/wasm32-wasi/libc.a")
 LIBC_SHA256 = "b4d69bce4aba85f9e1014c57a583b1ea642d15fb95eb0a0b1314e0fd5880a767"
 DEBIAN = "https://deb.debian.org/debian/pool/main/"
@@ -150,6 +150,14 @@ EXP_EDITS = (
     ("  y = scale + scale * tmp;", "  double product = scale * tmp;\n  y = scale + product;"),
     ("lo = scale - y + scale * tmp;", "lo = scale - y + product;"),
 )
+# pow also fuses the final polynomial term into the log tail.
+POW_EDITS = (
+    ("p = (ar3\n       * (A[1]", "p = ((A[1]"),
+    (
+        "lo = lo1 + lo2 + lo3 + lo4 + p;",
+        "lo = __builtin_fma (ar3, p, lo1 + lo2 + lo3 + lo4);",
+    ),
+)
 # Near 1, log folds the last polynomial multiply into the low correction.
 LOG_EDITS = (
     ("y = r3 * (B[1]", "y = (B[1]"),
@@ -158,12 +166,17 @@ LOG_EDITS = (
 
 
 def patch_c(src):
-    for name, edits in (("e_exp.c", EXP_EDITS), ("e_pow.c", EXP_EDITS), ("e_log.c", LOG_EDITS)):
+    for name, edits in (
+        ("e_exp.c", EXP_EDITS),
+        ("e_pow.c", EXP_EDITS + POW_EDITS),
+        ("e_log.c", LOG_EDITS),
+    ):
         path = src / name
         text = path.read_text()
         for old, new in edits:
             text = replace_exact(text, name, old, new)
-        path.write_text("/* wasm-idle, 2026-12-30: match x86-64 FMA rounding. */\n" + text)
+        date = "2027-01-01" if name == "e_pow.c" else "2026-12-30"
+        path.write_text(f"/* wasm-idle, {date}: match x86-64 FMA rounding. */\n" + text)
 
 
 # LLVM's fmuladd permits separate rounds on Wasm. fma requires one round

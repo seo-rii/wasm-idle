@@ -15,6 +15,10 @@ export function linuxPower(module: WebAssembly.Module) {
 	const cos = operation('__cos');
 	const sin = operation('__sin');
 
+	// Older loaders can still serve a module that rounds the last pow polynomial term twice.
+	if (pow(1.013, 621) !== 3044.1466377106717)
+		throw new Error('Incompatible Linux pow rounding. Rebuild libm-x86_64-glibc.wasm.');
+
 	return (x: number, y: number, real?: number, imag?: number) => {
 		if (real === undefined || imag === undefined) return new Float64Array([pow(x, y)]);
 		// Keep the order of CPython 3.13's _Py_c_pow, including where each operation rounds.
@@ -149,10 +153,25 @@ def linux_code(source, filename, optimization):
     return compile_tree(tree)
 
 
+def check_linux_constants(code):
+    # WebAssembly and x86 can choose different NaN signs, even with finite
+    # literals. Check what CPython kept, including nested code and containers.
+    pending = [code]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, type(code)):
+            pending.extend(value.co_consts)
+        elif isinstance(value, (tuple, frozenset)):
+            pending.extend(value)
+        elif isinstance(value, (float, complex)) and value != value:
+            raise ValueError("Cannot reproduce a folded NaN on Linux")
+
+
 def linux_bytecode(source, filename, optimization, mode, timestamp):
     from importlib import _bootstrap_external, util
     # Release all AST references before marshal encodes its reference flags.
     code = linux_code(source, filename, optimization)
+    check_linux_constants(code)
     if mode == "timestamp":
         return _bootstrap_external._code_to_timestamp_pyc(code, timestamp, len(source))
     return _bootstrap_external._code_to_hash_pyc(

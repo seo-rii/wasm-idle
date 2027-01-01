@@ -1319,7 +1319,8 @@ const result = await compilePython(source, {
 
 The Python loader receives one additional request for `libm-x86_64-glibc.wasm` in this mode.
 Include its receipt if you supply an integrity map. The [build and test instructions](runtimes/pyodide/linux-libm/README.md)
-cover the extra module and its source archive.
+cover the extra module and its source archive. Update older copies of the module
+and its receipt together. The compiler rejects modules with incompatible power rounding.
 
 CPython's optimizer can produce different constants on wasm32 and Linux. This target accounts
 for 64-bit counts when repeating empty strings, bytes and tuples, and uses the rounding of
@@ -1327,8 +1328,10 @@ Debian x86-64 glibc 2.41 with FMA for folded powers. CPython still compiles the 
 the original source bytes used for the header. The setting affects compilation only.
 
 Other native builds and CPU dispatch paths can differ. Compare complete files against your
-reference compiler before accepting artifacts. An incompatible Python version, a missing
-module or an unstable non-finite complex power raises an error so the host can compile natively.
+reference compiler before accepting artifacts. The Linux target raises an error for an
+incompatible Python version, a missing module or an unstable non-finite complex power. It
+also asks the host to compile natively if the code contains a folded NaN. Even finite
+literals in expressions such as `1e308*2*0*-1` can produce different NaN sign bits.
 
 #### Invalidation modes
 
