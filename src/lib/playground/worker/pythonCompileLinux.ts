@@ -92,17 +92,25 @@ def linux_code(source, filename, optimization):
                 and -(1 << 63) <= count < (1 << 63)
                 and not -(1 << 31) <= count < (1 << 31))
 
-    def may_retry_complex_power(a, b):
-        # Either operand can select CPython's complex power. Rounding hypot
-        # or pow differently can make only Pyodide overflow and leave a BinOp.
-        if type(a) is not complex and type(b) is not complex:
-            return False
+    def retry_power_kind(a, b):
+        # Pyodide can leave a BinOp when only its libm overflows. Never
+        # override CPython's size limit for folding integer powers.
+        if isinstance(a, int) and isinstance(b, int):
+            return None
         if not isinstance(a, (int, float, complex)) or not isinstance(b, (int, float, complex)):
-            return False
+            return None
         try:
-            return cmath.isfinite(a) and cmath.isfinite(b)
+            if not cmath.isfinite(a) or not cmath.isfinite(b):
+                return None
         except OverflowError:
-            return False  # An integer operand cannot be converted to double.
+            return None  # An integer operand cannot be converted to double.
+        if isinstance(a, complex) or isinstance(b, complex):
+            return complex
+        # float_pow delegates a negative base with a fractional exponent
+        # to complex_pow, even when both operands are real.
+        if a < 0 and isinstance(b, float) and not b.is_integer():
+            return complex
+        return float
 
     for node, parent, key in reversed(operations):
         left = folded(node.left)
@@ -122,14 +130,16 @@ def linux_code(source, filename, optimization):
         result = constants[node] = folded(probe)
         if not isinstance(node.op, ast.Pow):
             continue
-        kind = type(result.value) if result is not None else None
+        kind = type(result.value) if result is not None else retry_power_kind(a, b)
         if kind is float:
             if not a or not math.isfinite(a) or not math.isfinite(b):
                 continue
             value, = linux_power(float(a), float(b)).to_py()
             if not math.isfinite(value):
+                if result is None:
+                    continue  # Both targets leave the overflow for runtime.
                 raise ValueError("Cannot reproduce a non-finite real power on Linux")
-        elif kind is complex or (result is None and may_retry_complex_power(a, b)):
+        elif kind is complex:
             a, b = complex(a), complex(b)
             # NaN signs and libm domain errors can vary even between native
             # CPython builds. Leave these inputs to the caller's native compiler.

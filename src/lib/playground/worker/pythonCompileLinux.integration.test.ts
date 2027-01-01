@@ -38,6 +38,36 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 			'de4a16ca215d59c17cbccfc8449e17740a246f0e3a493da212478f15d54e0b6a'
 		],
 		[
+			'a finite real power that overflows only in Pyodide',
+			'x=0.9968724024286958**-226586.75226028785\n',
+			0,
+			'35785e5fb0a32676ae0c9d98a0aed27d4119e2b9f92b07cb06de0fd86616776a'
+		],
+		[
+			'a negative real base that needs a complex result after overflow',
+			'x=(-0.9968724024286958)**-226586.75226028785\n',
+			0,
+			'5a48b84ed085c5457f789611cedbdcb67db15380a73e6f8b4ac3017d266194d9'
+		],
+		[
+			'an outer expression that folds after retrying a real power',
+			'x=(0.9968724024286958**-226586.75226028785)+1\n',
+			0,
+			'4b825dca4b62d6afa22e8e1ced64e388f96cc4dd01557add5ab0e9333c35a208'
+		],
+		[
+			'an adjacent real exponent that overflows on both targets',
+			'x=0.9968724024286958**-226586.75226028787\n',
+			0,
+			'ccc3944da0041801bbb68c80857338253e9f95782221bddbf4c8f4f957cddd89'
+		],
+		[
+			'the same overflow with a negative real base',
+			'x=(-0.9968724024286958)**-226586.75226028787\n',
+			0,
+			'218474f19dc76cfa0372c4e381d02d0e5e684c5258dc8521563c0066fddf2add'
+		],
+		[
 			'a finite complex power that overflows in Pyodide',
 			'x=(.8+2j)**924.970442067572\n',
 			0,
@@ -167,6 +197,14 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 	it('keeps runtime errors when neither compiler can fold a power', () => {
 		const huge = '9'.repeat(400);
 		const source = `x = (1e308j)**101, 0j**-1, 0j**1j, 1j**"2", 1j**${huge}, "2"**1j, ${huge}**1j\n`;
+		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
+		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(actual.data).toEqual(expected.data);
+	});
+
+	it('keeps integer size limits and failed conversions in the bytecode', () => {
+		const huge = '9'.repeat(400);
+		const source = `x = 2**65, 3**1024, 0.**-1, 1.**${huge}, ${huge}**1.5, 2.**"3"\n`;
 		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
 		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
 		expect(actual.data).toEqual(expected.data);
