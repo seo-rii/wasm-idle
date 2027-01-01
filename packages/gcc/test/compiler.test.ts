@@ -86,16 +86,8 @@ vi.mock('../src/module-loader.js', () => ({
 			const files = new Map<string, Uint8Array>();
 			const mkdirs: string[] = [];
 			const mtimes = new Map<string, number>();
-			const pchDirectory = '/pch/bits/stdc++.h.gch';
+			const pchDirectory = '/sysroot/usr/include/x86_64-linux-gnu/c++/16/bits/stdc++.h.gch';
 			const pchPath = pchDirectory + '/cached';
-			const dir = {
-				mode: 0o40755,
-				node_ops: {
-					readdir: () => (files.has(pchPath) ? ['.', '..', 'cached'] : ['.', '..'])
-				},
-				stream_ops: {} as { close?: () => void }
-			};
-			let hasPchDirectory = false;
 			const instance = await new Promise<WebAssembly.Instance>((resolve) => {
 				options.instantiateWasm({}, resolve);
 			});
@@ -104,10 +96,17 @@ vi.mock('../src/module-loader.js', () => ({
 				FS: {
 					mkdirTree(path: string) {
 						mkdirs.push(path);
-						if (path === pchDirectory) hasPchDirectory = true;
 					},
-					lookupPath() {
-						return { node: dir };
+					rmdir() {},
+					lookupPath(path: string) {
+						return {
+							node: {
+								mode: 0o40755,
+								node_ops: { readdir: () => [] as string[] },
+								stream_ops: {} as { close?: () => void },
+								contents: files.get(path)
+							}
+						};
 					},
 					unlink(path: string) {
 						files.delete(path);
@@ -158,12 +157,14 @@ vi.mock('../src/module-loader.js', () => ({
 				},
 				callMain(argv: string[]) {
 					let pchCandidate;
-					if (hasPchDirectory) {
-						expect(files.has(pchPath)).toBe(false);
-						expect(dir.node_ops.readdir()).toContain('cached');
-						pchCandidate = files.get(pchPath);
+					const lookup = (path: string) => this.FS.lookupPath(path).node;
+					const dir = lookup(pchDirectory);
+					expect(lookup(pchPath).contents).toBeUndefined();
+					if (dir.node_ops.readdir().includes('cached')) {
+						pchCandidate = lookup(pchPath).contents;
 						dir.stream_ops.close?.();
-						expect(files.has(pchPath)).toBe(false);
+						expect(lookup(pchPath).contents).toBeUndefined();
+						expect(lookup(pchDirectory + '/../stdc++.h').contents).toBeUndefined();
 					}
 					host.calls.push({ tool, argv, files, mkdirs, mtimes, pchCandidate });
 					const bmi = files.get('/gcc-std-modules/std.gcm');
@@ -2484,14 +2485,8 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 			const frontends = host.calls.filter((call) => call.tool === 'cc1plus');
 			expect(frontends).toHaveLength(2);
 			for (const call of frontends) {
-				const include = flags.indexOf('-isystem');
-				expect(call.argv.slice(0, -3)).toEqual([
-					...flags.slice(0, include),
-					'-isystem',
-					'/pch',
-					...flags.slice(include),
-					'-H'
-				]);
+				expect(call.argv.slice(0, -3)).toEqual([...flags, '-H']);
+				expect(call.mkdirs).not.toContain('/pch/bits/stdc++.h.gch');
 				expect(new TextDecoder().decode(call.pchCandidate)).toBe('gpch');
 			}
 			for (const request of [
@@ -2505,7 +2500,7 @@ describe('synthetic GCC host contract (not real compiler qualification)', () => 
 				host.calls.length = 0;
 				expect((await compiler.compile(request)).exitCode).toBe(0);
 				expect(host.calls[0].argv).not.toContain('/pch');
-				expect(host.calls[0].files.has('/pch/bits/stdc++.h.gch')).toBe(false);
+				expect(host.calls[0].pchCandidate).toBeUndefined();
 			}
 		} finally {
 			compiler.dispose();

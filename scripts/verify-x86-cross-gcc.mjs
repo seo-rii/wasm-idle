@@ -222,19 +222,44 @@ try {
 						const request = precompiled ? { ...fixture.request, traceIncludes: true } : fixture.request;
 						result = await compiler.compile(request, { signal: deadline.signal });
 						if (precompiled) {
-							const pchMarker = /^! \/pch\/bits\/stdc\+\+\.h\.gch\/cached$/m;
+							const pchMarker =
+								/^! \/sysroot\/usr\/include\/.*\/bits\/stdc\+\+\.h\.gch\/cached$/m;
 							precompiled.used = pchMarker.test(result.stderr);
 							if (!checkedFallback) {
+								const repeated = await compiler.compile(
+									{
+										...request,
+										emit: 'assembly',
+										code: '#include <bits/stdc++.h>\n#include <bits/stdc++.h>\nint repeated;'
+									},
+									{ signal: deadline.signal }
+								);
+								if (
+									repeated.exitCode !== 0 ||
+									!repeated.artifact ||
+									!pchMarker.test(repeated.stderr)
+								)
+									throw new Error(
+										'GCC could not reopen the precompiled header as text'
+									);
 								// An ordinary C++ token before the include prevents a PCH load.
-								const fallback = await compiler.compile({
-									...request,
-									emit: 'assembly',
-									code: '#if __has_include(<bits/stdc++.h.gch>) || __has_include(<bits/stdc++.h.gch/cached>)\n#error Private PCH is visible as source\n#endif\nstatic_assert(sizeof(int) > 0);\n#include <bits/stdc++.h>\nint fallback;'
-								}, { signal: deadline.signal });
-								if (fallback.exitCode !== 0 || !fallback.artifact ||
+								const fallback = await compiler.compile(
+									{
+										...request,
+										emit: 'assembly',
+										code: '#if __has_include("/pch/bits/stdc++.h") || __has_include(<bits/stdc++.h.gch/../stdc++.h>) || __has_include(<bits/stdc++.h.gch>) || __has_include(<bits/stdc++.h.gch/cached>)\n#error Private PCH is visible as source\n#endif\nstatic_assert(sizeof(int) > 0);\n#include <bits/stdc++.h>\nint fallback;'
+									},
+									{ signal: deadline.signal }
+								);
+								if (
+									fallback.exitCode !== 0 ||
+									!fallback.artifact ||
 									pchMarker.test(fallback.stderr) ||
-									!/^\. \/sysroot\/.*\/bits\/stdc\+\+\.h$/m.test(fallback.stderr))
-									throw new Error('GCC did not trace the expected textual PCH fallback');
+									!/^\. \/sysroot\/.*\/bits\/stdc\+\+\.h$/m.test(fallback.stderr)
+								)
+									throw new Error(
+										'GCC did not trace the expected textual PCH fallback'
+									);
 								precompiled.textualFallbackVerified = true;
 								checkedFallback = true;
 							}
@@ -359,7 +384,10 @@ try {
 			if (fixture.precompiledHeader) {
 				assert(result.precompiled?.bytes > 0);
 				const frontend = result.stages.find((stage) => stage.tool === 'cc1plus');
-				assert(frontend?.argv.includes('/pch'), 'SDK did not offer the prepared header to GCC');
+				assert(
+					frontend && !frontend.argv.includes('/pch'),
+					'PCH changed header search paths'
+				);
 				assert.equal(result.precompiled.used, true, 'GCC did not load the prepared header');
 				const reference = report.cases.find((other) => other.id === fixture.sameAs);
 				assert.equal(entry.artifact.sha256, reference?.artifact?.sha256, 'PCH changed the artifact');

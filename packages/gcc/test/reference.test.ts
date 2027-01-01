@@ -20,7 +20,14 @@ const host = vi.hoisted(() => ({
 	maxDescriptors: [] as number[],
 	warnings: [] as string[],
 	artifactBytes: 0,
-	calls: [] as { tool: string; argv: string[]; cwd: string; files: string[]; mounts: string[] }[],
+	calls: [] as {
+		tool: string;
+		argv: string[];
+		cwd: string;
+		files: string[];
+		mounts: string[];
+		pch: boolean;
+	}[],
 	fail: undefined as string | undefined
 }));
 
@@ -74,7 +81,16 @@ vi.mock('../src/module-loader.js', () => ({
 					symlink(target: string, path: string) {
 						host.symlinks.set(path, target);
 					},
-					lookupPath: () => ({ node: { mode: 0o40755, node_ops: {}, stream_ops: {} } }),
+					rmdir(path: string) {
+						if (cwd === path || cwd.startsWith(path + '/'))
+							throw new Error('Cannot remove the working directory or its ancestor');
+					},
+					unlink(path: string) {
+						files.delete(path);
+					},
+					lookupPath: (_path: string) => ({
+						node: { mode: 0o40755, node_ops: {}, stream_ops: {} }
+					}),
 					chdir(path: string) {
 						cwd = path;
 					},
@@ -105,7 +121,9 @@ vi.mock('../src/module-loader.js', () => ({
 				},
 				callMain(argv: string[]) {
 					host.maxDescriptors.push(module.FS.MAX_OPEN_FDS);
-					host.calls.push({ tool, argv, cwd, files: [...files.keys()], mounts });
+					const { node } = module.FS.lookupPath('/usr/include/c++/16/bits/stdc++.h.gch');
+					const pch = 'readdir' in node.node_ops;
+					host.calls.push({ tool, argv, cwd, files: [...files.keys()], mounts, pch });
 					if (tool.startsWith('cc1') && host.warnings.length) {
 						for (const line of host.warnings) options.printErr(line);
 						options.print('ok');
@@ -481,7 +499,8 @@ describe('Aonohako reference environment', () => {
 			const dir = '/work/aonohako-compile-91';
 			expect(host.calls.map((call) => call.cwd)).toEqual([dir, dir, dir, dir]);
 			expect(host.calls[1].argv).toContain(dir + '/Main.cpp');
-			expect(host.calls[1].argv).toContain('/pch');
+			expect(host.calls[1].argv).not.toContain('/pch');
+			expect(host.calls[1].pch).toBe(true);
 			expect(host.mtimes.get(dir + '/Main.cpp')).toBe(400_000);
 			for (const name of ['.tmp', '.home', '.cache', '.gocache', '.julia', '__img__'])
 				expect(host.directories.has(dir + '/' + name)).toBe(true);
@@ -793,9 +812,8 @@ describe('GCC reference compilation (synthetic host, not compiler qualification)
 
 			host.calls.length = 0;
 			expect((await compile('c++17')).exitCode).toBe(0);
+			expect(host.calls[0].pch).toBe(true);
 			expect(host.calls[0].argv).toEqual([
-				'-isystem',
-				'/pch',
 				'-quiet',
 				'-D_GNU_SOURCE',
 				'/tmp/judge-compile-0000000000/Main.cpp',
@@ -808,10 +826,10 @@ describe('GCC reference compilation (synthetic host, not compiler qualification)
 			// Another standard is another command: the header is not valid for it.
 			host.calls.length = 0;
 			expect((await compile('c++03')).exitCode).toBe(0);
-			expect(host.calls[0].argv).not.toContain('/pch');
+			expect(host.calls[0].pch).toBe(false);
 			host.calls.length = 0;
 			await compiler.compile({ code: 'int main(){}', language: 'cpp' });
-			expect(host.calls[0].argv).not.toContain('/pch');
+			expect(host.calls[0].pch).toBe(false);
 
 			await expect(
 				compiler.precompileHeader({ reference: true, standard: 'c++17', optimization: '3' })
@@ -823,6 +841,28 @@ describe('GCC reference compilation (synthetic host, not compiler qualification)
 			compiler.dispose();
 		}
 	});
+
+	it.each(['/tmp/pch', '/tmp/pch/build'])(
+		'keeps the reference working directory %s intact when loading a PCH',
+		async (workDirectory) => {
+			const compiler = await createCrossGccCompiler(
+				bundle({ ...referenceDriver, workDirectory }, 'usr/include/c++/16/bits/stdc++.h')
+			);
+			const options = { reference: true, standard: 'c++17' } as const;
+			try {
+				await compiler.precompileHeader(options);
+				const result = await compiler.compile({
+					...options,
+					code: '#include <bits/stdc++.h>\nint main(){}'
+				});
+				expect(result.exitCode).toBe(0);
+				expect(host.calls[1]).toMatchObject({ cwd: workDirectory, pch: true });
+				expect(host.calls[1].files).toContain(`${workDirectory}/Main.cpp`);
+			} finally {
+				compiler.dispose();
+			}
+		}
+	);
 
 	it('refuses to precompile a reference header the bundle does not have', async () => {
 		const compiler = await createCrossGccCompiler(bundle());
