@@ -1,6 +1,6 @@
 {
 	"name": "@wasm-idle/node",
-	"version": "1.8.0",
+	"version": "1.10.0",
 	"description": "Node.js host helpers for wasm-idle core",
 	"license": "MIT",
 	"type": "module",
@@ -20,7 +20,7 @@
 		"tag": "latest"
 	},
 	"peerDependencies": {
-		"@wasm-idle/core": "1.8.0"
+		"@wasm-idle/core": "1.10.0"
 	},
 	"dependencies": {
 		"@wasm-idle/core": "workspace:*"

@@ -1,6 +1,6 @@
 {
 	"name": "@wasm-idle/svelte",
-	"version": "1.8.0",
+	"version": "1.10.0",
 	"description": "Svelte bindings for wasm-idle core",
 	"license": "MIT",
 	"type": "module",
@@ -20,7 +20,7 @@
 		"tag": "latest"
 	},
 	"peerDependencies": {
-		"@wasm-idle/core": "1.8.0",
+		"@wasm-idle/core": "1.10.0",
 		"svelte": "^5.0.0"
 	},
 	"dependencies": {

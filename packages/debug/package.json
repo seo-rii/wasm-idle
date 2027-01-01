@@ -1,6 +1,6 @@
 {
 	"name": "@wasm-idle/debug",
-	"version": "1.8.0",
+	"version": "1.10.0",
 	"description": "Optional debugger UI and controller utilities for wasm-idle",
 	"license": "MIT",
 	"type": "module",
@@ -41,7 +41,7 @@
 		"tag": "latest"
 	},
 	"peerDependencies": {
-		"@wasm-idle/core": "1.8.0",
+		"@wasm-idle/core": "1.10.0",
 		"monaco-editor": "^0.55.0",
 		"svelte": "^5.0.0"
 	},

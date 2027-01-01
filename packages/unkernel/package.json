@@ -1,6 +1,6 @@
 {
 	"name": "@wasm-idle/unkernel",
-	"version": "1.8.0",
+	"version": "1.10.0",
 	"description": "Snapshot-backed runner for static x86-64 Linux programs in the browser",
 	"license": "MIT",
 	"type": "module",

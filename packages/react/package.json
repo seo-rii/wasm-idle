@@ -1,6 +1,6 @@
 {
 	"name": "@wasm-idle/react",
-	"version": "1.8.0",
+	"version": "1.10.0",
 	"description": "React hooks for wasm-idle core",
 	"license": "MIT",
 	"type": "module",
@@ -20,7 +20,7 @@
 		"tag": "latest"
 	},
 	"peerDependencies": {
-		"@wasm-idle/core": "1.8.0",
+		"@wasm-idle/core": "1.10.0",
 		"react": ">=18"
 	},
 	"dependencies": {
