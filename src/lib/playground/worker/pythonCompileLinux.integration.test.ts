@@ -248,6 +248,15 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 		).toThrow('non-finite complex power');
 	});
 
+	it('releases rejected code before a second compile in the same runtime', () => {
+		const compile = (source: string) =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		const source = 'def make():\n class Widget: pass\n';
+		const first = compile(source);
+		expect(() => compile(source + 'x=1e308*2*0*-1\n')).toThrow('NaN');
+		expect(compile(source).data).toEqual(first.data);
+	});
+
 	it('preserves infinity and NaN-like bytes in non-numeric constants', () => {
 		const source =
 			'x=1e309, 1152921496016912384, b"\\x00\\x00\\x00\\x00\\x00\\x00\\xf8\\xff"\n';
