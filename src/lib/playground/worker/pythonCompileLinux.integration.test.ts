@@ -68,6 +68,18 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 			'218474f19dc76cfa0372c4e381d02d0e5e684c5258dc8521563c0066fddf2add'
 		],
 		[
+			'a complex overflow next to a Linux exponential underflow',
+			'x=(7+1j)**(400+5251.224003067329j)\n',
+			0,
+			'08bc7b69f31e8e1c0f64c531114238849b83886e1f780d24bda19456574dbc48'
+		],
+		[
+			'a complex overflow with one infinite component and one NaN',
+			'x=(2+0j)**1024\n',
+			0,
+			'9355195b2b089fffd835f62d46549ac53ca90af61757d43beb49866b1caa955e'
+		],
+		[
 			'a finite complex power that overflows in Pyodide',
 			'x=(.8+2j)**924.970442067572\n',
 			0,
@@ -221,6 +233,19 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 		expect(() =>
 			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm })
 		).toThrow('NaN');
+	});
+
+	it.each([
+		// In Linux libm, exp(-angle * imag) or pow(radius, real) rounds to zero.
+		'x=(7+1j)**(400+5251.22400306733j)\n',
+		'x=(.4+.4j)**(1307.900297710737-999j)\n',
+		'((.6+.8j)**4)**(-1e19+999j)',
+		// CPython folds the outer expression to False, hiding the intermediate NaN.
+		'x=not ((7+1j)**(400+5251.22400306733j))\n'
+	])('defers a Linux NaN when Pyodide leaves a power for runtime: %s', (source) => {
+		expect(() =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm })
+		).toThrow('non-finite complex power');
 	});
 
 	it('preserves infinity and NaN-like bytes in non-numeric constants', () => {

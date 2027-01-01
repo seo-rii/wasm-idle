@@ -409,7 +409,9 @@ def linux_code(source, filename, optimization):
                 continue  # CPython uses integer exponentiation here, without libm.
             value = complex(*linux_power(a.real, a.imag, b.real, b.imag).to_py())
             if not cmath.isfinite(value):
-                if result is None:
+                # CPython raises on an infinite component, but folds two NaNs
+                # from zero times infinity even if Pyodide left a BinOp.
+                if result is None and cmath.isinf(value):
                     continue  # Both targets leave the overflow for runtime.
                 raise ValueError("Cannot reproduce a non-finite complex power on Linux")
         else:
