@@ -297,10 +297,12 @@ __wasm_idle_make_coconut_compiler
 \`;function Pr(e){let t=e.runPython(li),r;try{r=t()}finally{t.destroy()}return{compile(n,i){let s=r(n,i),o;try{o=s.toJs({dict_converter:Object.fromEntries})}finally{s.destroy()}if(typeof o?.python=="string"&&typeof o.filename=="string")return{python:o.python,filename:o.filename};let c=o?.error??{},l=Number.isSafeInteger(c.line)&&c.line>0?c.line:1,d=Number.isSafeInteger(c.column)&&c.column>0?c.column:void 0,a=d!==void 0&&c.endLine===c.line&&Number.isSafeInteger(c.endColumn)&&c.endColumn>d?c.endColumn:void 0;return{diagnostic:{lineNumber:l,...d!==void 0?{columnNumber:d}:{},...a!==void 0?{endColumnNumber:a}:{},severity:"error",message:typeof c.message=="string"?c.message:"parsing failed"}}},dispose(){r.destroy()}}}var St="libm-x86_64-glibc.wasm";function Sr(e){let t=e.invalidationMode===void 0?"checked-hash":e.invalidationMode;if(!["checked-hash","unchecked-hash","timestamp","normalized"].includes(t))throw new ae("Python invalidationMode must be checked-hash, unchecked-hash, timestamp, or normalized");if(t!=="timestamp"){if(e.timestamp!==void 0)throw new ae("Python timestamp requires timestamp invalidation mode");return{invalidationMode:t,timestamp:void 0}}let r=e.timestamp===void 0?0:e.timestamp;if(!Number.isInteger(r)||r<0||r>4294967295)throw new ae("Python timestamp must be an integer Unix time from 0 to 4294967295 seconds");return{invalidationMode:t,timestamp:r}}function kr(e){let{exports:t}=new WebAssembly.Instance(e);function r(a){let u=t[a];if(typeof u!="function")throw new Error(\`Missing Linux libm export \${a}\`);return u}let n=r("__pow"),i=r("__hypot"),s=r("__ieee754_atan2"),o=r("__exp"),c=r("__log"),l=r("__cos"),d=r("__sin");if(n(1.013,621)!==3044.1466377106717)throw new Error("Incompatible Linux pow rounding. Rebuild libm-x86_64-glibc.wasm.");return(a,u,y,f)=>{if(y===void 0||f===void 0)return new Float64Array([n(a,u)]);let m=i(a,u),p=s(u,a),_=n(m,y),h=p*y;return f!==0&&(_*=o(-p*f),h+=f*c(m)),new Float64Array([_*l(h),_*d(h)])}}var Tr=String.raw\`
 def unstable_linux_format(tree, source):
     import ast
+    import re
 
     # In a debug field such as {x=:02}, CPython stores the label as a
     # constant ending exactly where the format spec starts. Ordinary literal
     # text before a formatted value ends at its opening brace instead.
+    lines = None
     may_truncate = b"#" in source and b"}{" in source
     for node in ast.walk(tree):
         if not isinstance(node, ast.JoinedStr):
@@ -311,7 +313,17 @@ def unstable_linux_format(tree, source):
             spec = field.format_spec
             # Debian's 3.13.5 rejects some newlines accepted by Pyodide's 3.13.2.
             if spec.lineno != field.end_lineno:
-                return True
+                if lines is None:
+                    if b"coding" in source:
+                        return True
+                    # Only short quoted strings reject a physical line break.
+                    # Treat a possible mixture of both quote styles conservatively.
+                    short = re.search(br"""(?i)fr?(?:"(?!"")|'(?!''))""", source)
+                    lines = source.splitlines() if short else []
+                # One trailing backslash continues the line in either version.
+                if any(not s.endswith(b"\\\\") or s.endswith(b"\\\\\\\\")
+                       for s in lines[spec.lineno - 1:field.end_lineno - 1]):
+                    return True
             if not i or not isinstance(node.values[i - 1], ast.Constant):
                 continue
             label = node.values[i - 1]
@@ -389,7 +401,7 @@ def linux_code(source, filename, optimization):
     if check_format and unstable_linux_format(tree, source):
         del tree
         raise ValueError("Cannot reproduce this f-string format on Linux")
-    if b"*" not in source:
+    if not encoded and b"*" not in source:
         return compile_tree(tree)
     deferred = "annotations" in future
     # Visit children first without recursing on long expressions. Postponed

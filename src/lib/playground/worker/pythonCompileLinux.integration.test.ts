@@ -32,6 +32,30 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 	// py_compile.compile(..., dfile="Main.py", invalidation_mode=PycInvalidationMode.CHECKED_HASH).
 	it.each([
 		[
+			'an explicit continuation in a short format spec',
+			'text = f"{x:>4\\\n}"\n',
+			0,
+			'fbe087e290467ddd6a776a0844059ea3197e7c2d5c963ddb3400b843a3965501'
+		],
+		[
+			'a CRLF continuation in a format spec',
+			'text = f"{x:>4\\\r\n}"\n',
+			0,
+			'ca818fb657da4352a297cc70ddd10a76cb3cf8e93fb2cb0c64b599f6279f1527'
+		],
+		[
+			'a triple-quoted multiline format spec',
+			'text = f"""{x:>4\n}"""\n',
+			0,
+			'020a46388ce829817d5e225121773ce6defdaa71a5ff0621f32305da4cac7673'
+		],
+		[
+			'a raw multiline format spec',
+			'text = FR"""{x:>4\n}"""\n',
+			0,
+			'290ed48d6513235701f0270eebb2014d4777f808b9287ec3f993e195956e5556'
+		],
+		[
 			'complex powers',
 			'print((1+3j)**.5)\n',
 			0,
@@ -42,6 +66,12 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 			'x=0.9968724024286958**-226586.75226028785\n',
 			0,
 			'35785e5fb0a32676ae0c9d98a0aed27d4119e2b9f92b07cb06de0fd86616776a'
+		],
+		[
+			'a real power with an operator encoded by the source cookie',
+			'# coding: raw_unicode_escape\nx=0.9968724024286958\\u002a\\u002a-226586.75226028785\n',
+			0,
+			'2218229e371597d93980a05d76e72c16fb1d4619b41a2be26bde4d80f80b47f0'
 		],
 		[
 			'a negative real base that needs a complex result after overflow',
@@ -337,6 +367,8 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 		'print(f"{g(v=1) if {k:v} else z = :}")\n',
 		'print(f"{"a#b" != "$#" =\\\n:}")\n',
 		'print(f"{점수 != 기준 = :>10}")\n',
+		'text = f"{x:>4\\\\\n}"\n',
+		'text = f"""prefix""" f"{x:>4\n}" f"""suffix"""\n',
 		'print(f"{x!r:>4\n}")\n',
 		'print(f"{x:\r\n  # note\r\n }")\n'
 	])('defers f-string formats that vary across Python 3.13 patches: %s', (source) => {

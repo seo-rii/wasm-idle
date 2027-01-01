@@ -37,10 +37,12 @@ export function linuxPower(module: WebAssembly.Module) {
 export const PYTHON_LINUX_COMPILE = String.raw`
 def unstable_linux_format(tree, source):
     import ast
+    import re
 
     # In a debug field such as {x=:02}, CPython stores the label as a
     # constant ending exactly where the format spec starts. Ordinary literal
     # text before a formatted value ends at its opening brace instead.
+    lines = None
     may_truncate = b"#" in source and b"}{" in source
     for node in ast.walk(tree):
         if not isinstance(node, ast.JoinedStr):
@@ -51,7 +53,17 @@ def unstable_linux_format(tree, source):
             spec = field.format_spec
             # Debian's 3.13.5 rejects some newlines accepted by Pyodide's 3.13.2.
             if spec.lineno != field.end_lineno:
-                return True
+                if lines is None:
+                    if b"coding" in source:
+                        return True
+                    # Only short quoted strings reject a physical line break.
+                    # Treat a possible mixture of both quote styles conservatively.
+                    short = re.search(br"""(?i)fr?(?:"(?!"")|'(?!''))""", source)
+                    lines = source.splitlines() if short else []
+                # One trailing backslash continues the line in either version.
+                if any(not s.endswith(b"\\") or s.endswith(b"\\\\")
+                       for s in lines[spec.lineno - 1:field.end_lineno - 1]):
+                    return True
             if not i or not isinstance(node.values[i - 1], ast.Constant):
                 continue
             label = node.values[i - 1]
@@ -129,7 +141,7 @@ def linux_code(source, filename, optimization):
     if check_format and unstable_linux_format(tree, source):
         del tree
         raise ValueError("Cannot reproduce this f-string format on Linux")
-    if b"*" not in source:
+    if not encoded and b"*" not in source:
         return compile_tree(tree)
     deferred = "annotations" in future
     # Visit children first without recursing on long expressions. Postponed
