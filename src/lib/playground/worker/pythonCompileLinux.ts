@@ -171,15 +171,22 @@ def linux_bytecode_error(code, source):
 
     has_nested_scope = None
     string_sets = {}
-    # WebAssembly and x86 can choose different NaN signs, even with finite
-    # literals. Check what CPython kept, including nested code and containers.
+    # Check what CPython kept, including nested code and containers.
     pending = [code]
     while pending:
         value = pending.pop()
         if isinstance(value, type(code)):
+            # CPython stores a class's qualified name both in its first
+            # constant and in co_qualname. A previously interned name can turn
+            # one shared string into two strings with different marshal tags.
+            is_class = not value.co_flags & CO_OPTIMIZED and value.co_name != "<module>"
+            if (is_class and value.co_consts
+                    and value.co_consts[0] == value.co_qualname
+                    and value.co_consts[0] is not value.co_qualname):
+                return "Cannot reproduce an interned class name on Linux"
             # A class comprehension can get its hidden local slots from a set
             # of names captured by inner scopes. Their order varies by hash seed.
-            if (not value.co_flags & CO_OPTIMIZED and len(value.co_freevars) > 1
+            if (is_class and len(value.co_freevars) > 1
                     and len(set(value.co_varnames).intersection(value.co_freevars)) > 1):
                 # Check the original AST only for these classes. Optimization
                 # can remove a lambda while leaving its captured names behind.
@@ -203,6 +210,7 @@ def linux_bytecode_error(code, source):
         elif isinstance(value, (tuple, frozenset)):
             pending.extend(value)
         elif isinstance(value, (float, complex)) and value != value:
+            # WebAssembly and x86 can choose different NaN signs even with finite literals.
             return "Cannot reproduce a folded NaN on Linux"
 
 

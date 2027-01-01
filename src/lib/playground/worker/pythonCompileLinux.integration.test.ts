@@ -302,6 +302,21 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 		expect(actual.data).toEqual(expected.data);
 	});
 
+	it('defers a qualified class name that already belongs to an imported method', () => {
+		runtime.runPython('import zipfile');
+		const source = 'class ZipFile:\n class open: pass\n';
+		expect(() =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm })
+		).toThrow('interned class name');
+	});
+
+	it('keeps a module docstring that happens to match the module name', () => {
+		const source = '"<module>"\n';
+		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
+		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(actual.data).toEqual(expected.data);
+	});
+
 	it('preserves infinity and NaN-like bytes in non-numeric constants', () => {
 		const source =
 			'x=1e309, 1152921496016912384, b"\\x00\\x00\\x00\\x00\\x00\\x00\\xf8\\xff"\n';
