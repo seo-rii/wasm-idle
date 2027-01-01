@@ -328,6 +328,38 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 		expect(compile).toThrow('shared Unicode constants');
 	});
 
+	it.each([
+		'print(f"{1:{2}{3=:}}")\n',
+		'print(f"{price:{width}\\N{SPACE}{digits = :02}}")\n',
+		'print(f"{x != y=:}")\n',
+		'print(f"{(lambda n=2:n)()=:}")\n',
+		'print(f"{g(v=1)[:2]=:}")\n',
+		'print(f"{g(v=1) if {k:v} else z = :}")\n',
+		'print(f"{"a#b" != "$#" =\\\n:}")\n',
+		'print(f"{점수 != 기준 = :>10}")\n',
+		'print(f"{x!r:>4\n}")\n',
+		'print(f"{x:\r\n  # note\r\n }")\n'
+	])('defers f-string formats that vary across Python 3.13 patches: %s', (source) => {
+		expect(() =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm })
+		).toThrow('f-string');
+	});
+
+	it.each([
+		'print(f"{x=}, {y=:02}")\n',
+		'print(f"{x!=y!r} {x==y=:}")\n',
+		'print(f"{price:{width}.{digits}f}")\n',
+		'print(f"{price:{width}{digits}}")\n',
+		'print(f"{x!r:>4}")  # !=\n',
+		'print(f"price: {round(x, ndigits=2):.2f}")\n',
+		'print(f"{x != y} {x != y!r:>5}")\n',
+		'print("x != y=:")\n'
+	])('keeps ordinary formats and debug expressions: %s', (source) => {
+		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
+		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(actual.data).toEqual(expected.data);
+	});
+
 	it('keeps ordinary repeated Unicode literals', () => {
 		const source = 'x = "한글"\ny = ("한글",)\nprint(x, y)\n';
 		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);

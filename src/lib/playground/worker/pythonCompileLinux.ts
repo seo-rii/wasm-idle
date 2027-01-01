@@ -35,10 +35,46 @@ export function linuxPower(module: WebAssembly.Module) {
 }
 
 export const PYTHON_LINUX_COMPILE = String.raw`
+def unstable_linux_format(tree, source):
+    import ast
+
+    # In a debug field such as {x=:02}, CPython stores the label as a
+    # constant ending exactly where the format spec starts. Ordinary literal
+    # text before a formatted value ends at its opening brace instead.
+    may_truncate = b"#" in source and b"}{" in source
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.JoinedStr):
+            continue
+        for i, field in enumerate(node.values):
+            if not isinstance(field, ast.FormattedValue) or field.format_spec is None:
+                continue
+            spec = field.format_spec
+            # Debian's 3.13.5 rejects some newlines accepted by Pyodide's 3.13.2.
+            if spec.lineno != field.end_lineno:
+                return True
+            if not i or not isinstance(node.values[i - 1], ast.Constant):
+                continue
+            label = node.values[i - 1]
+            if (label.end_lineno, label.end_col_offset) != (spec.lineno, spec.col_offset):
+                continue
+            # A label can include the preceding nested field. A comment
+            # marker, even inside a literal, can hide the closing brace.
+            if "}{" in label.value or (may_truncate and i > 1):
+                return True
+            # An earlier equals sign can change which expression text is saved.
+            for term in ast.walk(field.value):
+                if isinstance(term, (ast.NotEq, ast.keyword, ast.NamedExpr)):
+                    return True
+                if isinstance(term, ast.Lambda) and (term.args.defaults or any(term.args.kw_defaults)):
+                    return True
+    return False
+
+
 def linux_code(source, filename, optimization):
     import ast
     import cmath
     import math
+    import re
     import sys
 
     if sys.implementation.cache_tag != "cpython-313":
@@ -47,10 +83,16 @@ def linux_code(source, filename, optimization):
     def compile_tree(obj, mode="exec", flags=0):
         return compile(obj, filename, mode, flags, dont_inherit=True, optimize=optimization)
 
-    if b"*" not in source:
+    check_format = b":" in source and re.search(br"""(?i)fr?['"]""", source)
+    if b"*" not in source and not check_format:
         return compile_tree(source)
 
     tree = compile_tree(source, flags=ast.PyCF_ONLY_AST)
+    if check_format and unstable_linux_format(tree, source):
+        del tree
+        raise ValueError("Cannot reproduce this f-string format on Linux")
+    if b"*" not in source:
+        return compile_tree(tree)
     deferred = any(
         isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module == "__future__"
         and any(name.name == "annotations" for name in stmt.names)
