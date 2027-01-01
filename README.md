@@ -1333,6 +1333,17 @@ incompatible Python version, a missing module or an unstable non-finite complex 
 also asks the host to compile natively if the code contains a folded NaN. Even finite
 literals in expressions such as `1e308*2*0*-1` can produce different NaN sign bits.
 
+Class comprehensions that capture multiple names in a lambda or generator can also
+require native compilation. For example, a class body in `class C[T, U]` can store
+`T` and `U` in either order for `[lambda: (T, U) for i in items]`, depending on the process hash
+seed. The Linux target raises an error when it finds potentially unstable class locals.
+
+CPython can also encode the same string or set twice in one process and share
+it by reference in another. The Linux target asks for native compilation when
+it detects repeated string sets in separate constant tables, a class name
+already interned by another module, or distinct copies of a shared Unicode
+constant. These differences affect the file even when the code behaves identically.
+
 #### Invalidation modes
 
 The optional `invalidationMode` selects the bytecode header format:

@@ -68,6 +68,18 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 			'218474f19dc76cfa0372c4e381d02d0e5e684c5258dc8521563c0066fddf2add'
 		],
 		[
+			'a complex overflow next to a Linux exponential underflow',
+			'x=(7+1j)**(400+5251.224003067329j)\n',
+			0,
+			'08bc7b69f31e8e1c0f64c531114238849b83886e1f780d24bda19456574dbc48'
+		],
+		[
+			'a complex overflow with one infinite component and one NaN',
+			'x=(2+0j)**1024\n',
+			0,
+			'9355195b2b089fffd835f62d46549ac53ca90af61757d43beb49866b1caa955e'
+		],
+		[
 			'a finite complex power that overflows in Pyodide',
 			'x=(.8+2j)**924.970442067572\n',
 			0,
@@ -211,6 +223,28 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 	});
 
 	it.each([
+		'class C[T,U]:\n x = [lambda: (T,U) for i in ()]\n',
+		'class C[T,U]:\n x = {i: ((T,U) for j in ()) for i in ()}\n',
+		'def f(a,b):\n class C:\n  x = [(lambda: a, lambda: b) for i in ()]\n',
+		// The lambda disappears, but the compiler still assigns slots to T and U.
+		'class C[T,U]:\n x = [False and (lambda: (T,U)) for i in ()]\n'
+	])('defers class locals whose order depends on the hash seed: %s', (source) => {
+		expect(() =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm })
+		).toThrow('class comprehension');
+	});
+
+	it.each([
+		'class C[T,U]:\n x = [(T,U) for i in ()]\n',
+		'class C[T]:\n x = [lambda: (i,T) for i in ()]\n',
+		'def f(a,b): return [lambda: (a,b) for i in ()]\n'
+	])('preserves deterministic comprehension bytecode: %s', (source) => {
+		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
+		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(actual.data).toEqual(expected.data);
+	});
+
+	it.each([
 		'x=1e308*2*0*-1\n',
 		'x=(1e309-1e309)+(-(1e309-1e309))\n',
 		'x=(-(1e309-1e309))/(1e309j+1e309)\n',
@@ -221,6 +255,84 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 		expect(() =>
 			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm })
 		).toThrow('NaN');
+	});
+
+	it.each([
+		// In Linux libm, exp(-angle * imag) or pow(radius, real) rounds to zero.
+		'x=(7+1j)**(400+5251.22400306733j)\n',
+		'x=(.4+.4j)**(1307.900297710737-999j)\n',
+		'((.6+.8j)**4)**(-1e19+999j)',
+		// CPython folds the outer expression to False, hiding the intermediate NaN.
+		'x=not ((7+1j)**(400+5251.22400306733j))\n'
+	])('defers a Linux NaN when Pyodide leaves a power for runtime: %s', (source) => {
+		expect(() =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm })
+		).toThrow('non-finite complex power');
+	});
+
+	it('releases rejected code before a second compile in the same runtime', () => {
+		const compile = (source: string) =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		const source = 'def make():\n class Widget: pass\n';
+		const first = compile(source);
+		expect(() => compile(source + 'x=1e308*2*0*-1\n')).toThrow('NaN');
+		expect(compile(source).data).toEqual(first.data);
+		const unstable = 'def make(T,U):\n class Widget:\n  x = [lambda: (T,U) for i in ()]\n';
+		expect(() => compile(unstable)).toThrow('class comprehension');
+		expect(compile(source).data).toEqual(first.data);
+	});
+
+	it.each([
+		'def valid(s): return s in {"ok"}\nprint(input() in {"ok"})\n',
+		'def colors(): return {"BLUE","BLACK","WHITE"}\nx={"WHITE","BLACK","BLUE"}\n',
+		'print(x in {"ok"}, any(y in {"ok"} for y in rows))\n'
+	])('defers repeated string sets in separate constant tables: %s', (source) => {
+		expect(() =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm })
+		).toThrow('repeated string sets');
+	});
+
+	it.each([
+		'def a(s): return s in {"ok"}\ndef b(s): return s in {"ok"}\n',
+		'def valid(s): return s in {1,2,3}\nprint(input() in {1,2,3})\n',
+		'def valid(s): return s in {"ok"}\nprint(input() in {"next"})\n'
+	])('keeps shared constant tables and distinct or numeric sets: %s', (source) => {
+		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
+		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(actual.data).toEqual(expected.data);
+	});
+
+	it('defers a qualified class name that already belongs to an imported method', () => {
+		runtime.runPython('import zipfile');
+		const source = 'class ZipFile:\n class open: pass\n';
+		expect(() =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm })
+		).toThrow('interned class name');
+	});
+
+	it('keeps a module docstring that happens to match the module name', () => {
+		const source = '"<module>"\n';
+		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
+		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(actual.data).toEqual(expected.data);
+	});
+
+	it('detects split Unicode constants on a second compile with a mangled name', () => {
+		const source =
+			'field="_학생__점수"\nfields=("_학생__점수",)\nclass 학생:\n def get(self): return self.__점수\n';
+		const compile = () =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(createHash('sha256').update(compile().data).digest('hex')).toBe(
+			'3aca2e4b39ecce8dad7a08b10aeb1d4e44e9167b0bcd5ab973ccddf233e84d39'
+		);
+		expect(compile).toThrow('shared Unicode constants');
+	});
+
+	it('keeps ordinary repeated Unicode literals', () => {
+		const source = 'x = "한글"\ny = ("한글",)\nprint(x, y)\n';
+		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
+		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(actual.data).toEqual(expected.data);
 	});
 
 	it('preserves infinity and NaN-like bytes in non-numeric constants', () => {

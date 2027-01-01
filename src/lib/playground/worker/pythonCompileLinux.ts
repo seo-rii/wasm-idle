@@ -149,7 +149,9 @@ def linux_code(source, filename, optimization):
                 continue  # CPython uses integer exponentiation here, without libm.
             value = complex(*linux_power(a.real, a.imag, b.real, b.imag).to_py())
             if not cmath.isfinite(value):
-                if result is None:
+                # CPython raises on an infinite component, but folds two NaNs
+                # from zero times infinity even if Pyodide left a BinOp.
+                if result is None and cmath.isinf(value):
                     continue  # Both targets leave the overflow for runtime.
                 raise ValueError("Cannot reproduce a non-finite complex power on Linux")
         else:
@@ -163,25 +165,72 @@ def linux_code(source, filename, optimization):
     return compile_tree(tree)
 
 
-def check_linux_constants(code):
-    # WebAssembly and x86 can choose different NaN signs, even with finite
-    # literals. Check what CPython kept, including nested code and containers.
+def linux_bytecode_error(code, source):
+    import sys
+    from inspect import CO_OPTIMIZED
+
+    has_nested_scope = None
+    unicode_constants = {}
+    string_sets = {}
+    # Check what CPython kept, including nested code and containers.
     pending = [code]
     while pending:
         value = pending.pop()
         if isinstance(value, type(code)):
-            pending.extend(value.co_consts)
+            # CPython stores a class's qualified name both in its first
+            # constant and in co_qualname. A previously interned name can turn
+            # one shared string into two strings with different marshal tags.
+            is_class = not value.co_flags & CO_OPTIMIZED and value.co_name != "<module>"
+            if (is_class and value.co_consts
+                    and value.co_consts[0] == value.co_qualname
+                    and value.co_consts[0] is not value.co_qualname):
+                return "Cannot reproduce an interned class name on Linux"
+            # A class comprehension can get its hidden local slots from a set
+            # of names captured by inner scopes. Their order varies by hash seed.
+            if (is_class and len(value.co_freevars) > 1
+                    and len(set(value.co_varnames).intersection(value.co_freevars)) > 1):
+                # Check the original AST only for these classes. Optimization
+                # can remove a lambda while leaving its captured names behind.
+                if has_nested_scope is None:
+                    import ast
+                    has_nested_scope = any(
+                        isinstance(node, (ast.Lambda, ast.GeneratorExp))
+                        for node in ast.walk(ast.parse(source))
+                    )
+                if has_nested_scope:
+                    return "Cannot reproduce class comprehension local order on Linux"
+            # Interning a string can rebuild its folded set. Equal sets in
+            # separate constant tables can therefore be written twice or
+            # shared by reference. A shared table is marshalled only once.
+            for item in value.co_consts:
+                if isinstance(item, frozenset) and any(
+                        isinstance(s, str) and len(s) > 1 and sys._is_interned(s) for s in item):
+                    if string_sets.setdefault(item, value.co_consts) is not value.co_consts:
+                        return "Cannot reproduce repeated string sets on Linux"
+                pending.append(item)
         elif isinstance(value, (tuple, frozenset)):
             pending.extend(value)
+        elif isinstance(value, str) and not value.isascii():
+            # A tuple of literals can also serve as a method's co_names.
+            # Interning a mangled attribute on a later compile may split two
+            # references to the same non-ASCII constant into distinct strings.
+            if unicode_constants.setdefault(value, value) is not value:
+                return "Cannot reproduce shared Unicode constants on Linux"
         elif isinstance(value, (float, complex)) and value != value:
-            raise ValueError("Cannot reproduce a folded NaN on Linux")
+            # WebAssembly and x86 can choose different NaN signs even with finite literals.
+            return "Cannot reproduce a folded NaN on Linux"
 
 
 def linux_bytecode(source, filename, optimization, mode, timestamp):
     from importlib import _bootstrap_external, util
     # Release all AST references before marshal encodes its reference flags.
     code = linux_code(source, filename, optimization)
-    check_linux_constants(code)
+    error = linux_bytecode_error(code, source)
+    if error:
+        # Pyodide retains the last traceback. Keeping the code alive there
+        # interns nested class names for the next compile, changing marshal bytes.
+        del code
+        raise ValueError(error)
     if mode == "timestamp":
         return _bootstrap_external._code_to_timestamp_pyc(code, timestamp, len(source))
     return _bootstrap_external._code_to_hash_pyc(
