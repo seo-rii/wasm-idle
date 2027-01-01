@@ -223,6 +223,28 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 	});
 
 	it.each([
+		'class C[T,U]:\n x = [lambda: (T,U) for i in ()]\n',
+		'class C[T,U]:\n x = {i: ((T,U) for j in ()) for i in ()}\n',
+		'def f(a,b):\n class C:\n  x = [(lambda: a, lambda: b) for i in ()]\n',
+		// The lambda disappears, but the compiler still assigns slots to T and U.
+		'class C[T,U]:\n x = [False and (lambda: (T,U)) for i in ()]\n'
+	])('defers class locals whose order depends on the hash seed: %s', (source) => {
+		expect(() =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm })
+		).toThrow('class comprehension');
+	});
+
+	it.each([
+		'class C[T,U]:\n x = [(T,U) for i in ()]\n',
+		'class C[T]:\n x = [lambda: (i,T) for i in ()]\n',
+		'def f(a,b): return [lambda: (a,b) for i in ()]\n'
+	])('preserves deterministic comprehension bytecode: %s', (source) => {
+		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
+		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(actual.data).toEqual(expected.data);
+	});
+
+	it.each([
 		'x=1e308*2*0*-1\n',
 		'x=(1e309-1e309)+(-(1e309-1e309))\n',
 		'x=(-(1e309-1e309))/(1e309j+1e309)\n',
@@ -254,6 +276,9 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 		const source = 'def make():\n class Widget: pass\n';
 		const first = compile(source);
 		expect(() => compile(source + 'x=1e308*2*0*-1\n')).toThrow('NaN');
+		expect(compile(source).data).toEqual(first.data);
+		const unstable = 'def make(T,U):\n class Widget:\n  x = [lambda: (T,U) for i in ()]\n';
+		expect(() => compile(unstable)).toThrow('class comprehension');
 		expect(compile(source).data).toEqual(first.data);
 	});
 

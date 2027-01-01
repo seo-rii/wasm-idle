@@ -425,13 +425,30 @@ def linux_code(source, filename, optimization):
     return compile_tree(tree)
 
 
-def linux_bytecode_error(code):
+def linux_bytecode_error(code, source):
+    from inspect import CO_OPTIMIZED
+
+    has_nested_scope = None
     # WebAssembly and x86 can choose different NaN signs, even with finite
     # literals. Check what CPython kept, including nested code and containers.
     pending = [code]
     while pending:
         value = pending.pop()
         if isinstance(value, type(code)):
+            # A class comprehension can get its hidden local slots from a set
+            # of names captured by inner scopes. Their order varies by hash seed.
+            if (not value.co_flags & CO_OPTIMIZED and len(value.co_freevars) > 1
+                    and len(set(value.co_varnames).intersection(value.co_freevars)) > 1):
+                # Check the original AST only for these classes. Optimization
+                # can remove a lambda while leaving its captured names behind.
+                if has_nested_scope is None:
+                    import ast
+                    has_nested_scope = any(
+                        isinstance(node, (ast.Lambda, ast.GeneratorExp))
+                        for node in ast.walk(ast.parse(source))
+                    )
+                if has_nested_scope:
+                    return "Cannot reproduce class comprehension local order on Linux"
             pending.extend(value.co_consts)
         elif isinstance(value, (tuple, frozenset)):
             pending.extend(value)
@@ -443,7 +460,7 @@ def linux_bytecode(source, filename, optimization, mode, timestamp):
     from importlib import _bootstrap_external, util
     # Release all AST references before marshal encodes its reference flags.
     code = linux_code(source, filename, optimization)
-    error = linux_bytecode_error(code)
+    error = linux_bytecode_error(code, source)
     if error:
         # Pyodide retains the last traceback. Keeping the code alive there
         # interns nested class names for the next compile, changing marshal bytes.
