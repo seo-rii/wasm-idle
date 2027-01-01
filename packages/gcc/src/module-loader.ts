@@ -24,6 +24,7 @@ export interface GccFileSystem {
 		}
 	): { path: string; node?: Pick<GccFileSystemNode, 'mode'> & Partial<GccFileSystemNode> };
 	mkdirTree(path: string): void;
+	rmdir(path: string): void;
 	symlink(target: string, path: string): void;
 	create?(path: string): GccFileSystemNode;
 	open?(node: GccFileSystemNode, flags: string): unknown;

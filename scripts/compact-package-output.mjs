@@ -14,17 +14,16 @@ const KEPT_COMMENT =
 /**
  * Minify a published module.
  *
- * Only white space, comments and the names of local variables go. Function and class names stay,
- * and a new line separates statements instead of a semicolon, so that a stack trace still tells
- * where an error is. Expressions are not rewritten: inlining a constant could turn an import that
- * is hidden from bundlers into one that they resolve.
+ * Keep function and class names and use line breaks between statements to preserve useful
+ * stack traces. Shorten boolean literals, but leave other compress passes disabled. Inlining
+ * a constant could turn an import that is hidden from bundlers into one that they resolve.
  *
  * @param {string} source
  */
 export async function minifyModule(source) {
 	const { code = '' } = await minify(source, {
 		module: true,
-		compress: false,
+		compress: { defaults: false, booleans: true },
 		mangle: { keep_classnames: true, keep_fnames: true },
 		format: {
 			comments: (_node, comment) => KEPT_COMMENT.test(comment.value),
