@@ -142,6 +142,27 @@ describe.skipIf(!directory)('CPython 3.13 Linux x86-64 bytecode', () => {
 		expect(actual.data).toEqual(expected.data);
 	});
 
+	it.each([
+		'x=1e308*2*0*-1\n',
+		'x=(1e309-1e309)+(-(1e309-1e309))\n',
+		'x=(-(1e309-1e309))/(1e309j+1e309)\n',
+		'def f(): return 0*1e309*-1\n',
+		'x=(1,0*1e309*-1)\n',
+		'x=q in {1,0*1e309*-1}\n'
+	])('defers a folded NaN to the native compiler: %s', (source) => {
+		expect(() =>
+			compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm })
+		).toThrow('NaN');
+	});
+
+	it('preserves infinity and NaN-like bytes in non-numeric constants', () => {
+		const source =
+			'x=1e309, 1152921496016912384, b"\\x00\\x00\\x00\\x00\\x00\\x00\\xf8\\xff"\n';
+		const expected = compilePythonBytecode(runtime, source, 'Main.py', 0, limit);
+		const actual = compilePythonBytecode(runtime, source, 'Main.py', 0, limit, { linuxLibm });
+		expect(actual.data).toEqual(expected.data);
+	});
+
 	it('rejects unstable non-finite powers, syntax errors and oversized files', () => {
 		const compile = (source: string, maxBytes = limit) =>
 			compilePythonBytecode(runtime, source, 'Main.py', 0, maxBytes, { linuxLibm });

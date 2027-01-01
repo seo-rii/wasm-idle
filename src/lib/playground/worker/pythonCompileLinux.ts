@@ -149,10 +149,25 @@ def linux_code(source, filename, optimization):
     return compile_tree(tree)
 
 
+def check_linux_constants(code):
+    # WebAssembly and x86 can choose different NaN signs, even with finite
+    # literals. Check what CPython kept, including nested code and containers.
+    pending = [code]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, type(code)):
+            pending.extend(value.co_consts)
+        elif isinstance(value, (tuple, frozenset)):
+            pending.extend(value)
+        elif isinstance(value, (float, complex)) and value != value:
+            raise ValueError("Cannot reproduce a folded NaN on Linux")
+
+
 def linux_bytecode(source, filename, optimization, mode, timestamp):
     from importlib import _bootstrap_external, util
     # Release all AST references before marshal encodes its reference flags.
     code = linux_code(source, filename, optimization)
+    check_linux_constants(code)
     if mode == "timestamp":
         return _bootstrap_external._code_to_timestamp_pyc(code, timestamp, len(source))
     return _bootstrap_external._code_to_hash_pyc(

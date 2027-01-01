@@ -1327,8 +1327,10 @@ Debian x86-64 glibc 2.41 with FMA for folded powers. CPython still compiles the 
 the original source bytes used for the header. The setting affects compilation only.
 
 Other native builds and CPU dispatch paths can differ. Compare complete files against your
-reference compiler before accepting artifacts. An incompatible Python version, a missing
-module or an unstable non-finite complex power raises an error so the host can compile natively.
+reference compiler before accepting artifacts. The Linux target raises an error for an
+incompatible Python version, a missing module or an unstable non-finite complex power. It
+also asks the host to compile natively if the code contains a folded NaN. Even finite
+literals in expressions such as `1e308*2*0*-1` can produce different NaN sign bits.
 
 #### Invalidation modes
 
